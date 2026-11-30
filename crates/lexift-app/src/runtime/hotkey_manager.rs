@@ -231,6 +231,7 @@ impl Drop for HotkeyRuntimeManager {
             let _ = port.unregister_annotation_hotkey();
             let _ = port.unregister_ocr_hotkey();
             let _ = port.unregister_screenshot_hotkey();
+            let _ = port.unregister_custom_screenshot_hotkey();
         }
         if let Some(port) = &self.port
             && let Err(error) = port.unregister_translate_hotkey()

@@ -4,13 +4,18 @@ use crate::{PixelPickerGlyphWindow, PixelPickerTextureWindow};
 use lexift_core::domain::{
     geometry::Point,
     screen_snapshot::{PixelSample, sample_pixels},
-    screenshot::{ScreenshotEvent, ScreenshotPhase, ScreenshotState},
+    screenshot::{PickerValue, ScreenshotEvent, ScreenshotPhase, ScreenshotState},
 };
 use slint::Model;
-use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    sync::Arc,
+    time::Instant,
+};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
-const CHARS: &str = "0123456789ABCDEF RG#(),-";
+const CHARS: &str = "0123456789abcdef rg#(),-";
 type Key = (u32, &'static str, i32);
 struct Assets {
     shells: Vec<Pixmap>,
@@ -22,6 +27,8 @@ struct State {
     id: u64,
     frames: Option<Arc<Vec<CapturedRegion>>>,
     point: Option<Point>,
+    origin: Option<Rect>,
+    guides: bool,
     core: ScreenshotState,
     result_at: Option<(u64, Instant)>,
     timer: slint::Timer,
@@ -29,6 +36,8 @@ struct State {
 }
 thread_local! {
     static STATE:RefCell<State>=RefCell::new(State::default());
+    static HEX: Cell<bool> = const { Cell::new(false) };
+    static RELATIVE: Cell<bool> = const { Cell::new(false) };
     static ASSETS:RefCell<HashMap<Key,Arc<Assets>>>=RefCell::new(HashMap::new());
 }
 fn key(scale: f32) -> Key {
@@ -44,6 +53,8 @@ pub(crate) fn begin(id: u64, frames: Arc<Vec<CapturedRegion>>, refresh: Rc<dyn F
         s.id = id;
         s.frames = Some(frames);
         s.point = None;
+        s.origin = None;
+        s.guides = false;
         s.refresh = Some(refresh);
     });
 }
@@ -64,13 +75,13 @@ pub(crate) fn clear() {
 pub(crate) fn sync(core: &ScreenshotState) {
     let changed = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let result = core.color_result.map(|r| r.request.id);
+        let result = core.color_result.map(|r| r.id);
         let changed = s.core.color_result != core.color_result || s.core.phase != core.phase;
-        if result != s.core.color_result.map(|r| r.request.id) {
+        if result != s.core.color_result.map(|r| r.id) {
             s.result_at = core
                 .color_result
-                .filter(|r| Some(r.request.point) == s.point)
-                .map(|r| (r.request.id, Instant::now()));
+                .filter(|r| Some(r.point) == s.point)
+                .map(|r| (r.id, Instant::now()));
             if s.result_at.is_some() {
                 let session = core.session;
                 s.timer.start(
@@ -119,7 +130,60 @@ pub(crate) fn point(id: u64, point: Option<Point>) -> bool {
 pub(crate) fn location() -> Option<Point> {
     STATE.with(|s| s.borrow().point)
 }
+pub(crate) fn guide_point() -> Option<Point> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        if s.guides { s.point } else { None }
+    })
+}
+pub(crate) fn toggle_guides(id: u64) -> bool {
+    let refresh = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.id != id || s.frames.is_none() {
+            return None;
+        }
+        s.guides = !s.guides;
+        s.refresh.clone()
+    });
+    if let Some(refresh) = refresh {
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if STATE.with(|s| s.borrow().id == id && s.borrow().frames.is_some()) {
+                refresh();
+            }
+        });
+        true
+    } else {
+        false
+    }
+}
 pub(crate) fn copy() -> bool {
+    copy_value(false)
+}
+
+pub(crate) fn set_origin(origin: Option<Rect>) {
+    STATE.with(|s| s.borrow_mut().origin = origin);
+}
+
+fn display_point(point: Point, origin: Option<Rect>) -> Point {
+    if let Some(origin) = origin.filter(|_| RELATIVE.get()) {
+        Point {
+            x: point.x.saturating_sub(origin.left),
+            y: point.y.saturating_sub(origin.top),
+        }
+    } else {
+        point
+    }
+}
+
+fn color_value(color: lexift_core::domain::screen_snapshot::Rgb) -> PickerValue {
+    if HEX.get() {
+        PickerValue::Hex(color)
+    } else {
+        PickerValue::Rgb(color)
+    }
+}
+
+fn copy_value(coordinates: bool) -> bool {
     let event = STATE.with(|s| {
         let s = s.borrow();
         if s.id != s.core.session
@@ -135,7 +199,11 @@ pub(crate) fn copy() -> bool {
         Some(ScreenshotEvent::CopyColor {
             session: s.id,
             point: sample.point,
-            color: sample.color,
+            value: if coordinates {
+                PickerValue::Coordinates(display_point(sample.point, s.origin))
+            } else {
+                color_value(sample.color)
+            },
         })
     });
     if let Some(event) = event {
@@ -144,6 +212,49 @@ pub(crate) fn copy() -> bool {
     } else {
         false
     }
+}
+
+pub(crate) fn handle_key<T: PartialEq>(
+    shift: &mut super::screenshot_guides::ModifierTap<T>,
+    event: &slint::winit_030::winit::event::KeyEvent,
+    modifiers: slint::winit_030::winit::keyboard::ModifiersState,
+    context: impl Fn() -> Option<T>,
+) -> bool {
+    use slint::winit_030::winit::keyboard::{Key, ModifiersState, NamedKey};
+    let bare_shift = !modifiers.alt_key() && !modifiers.control_key() && !modifiers.super_key();
+    if shift.update(event, NamedKey::Shift, || {
+        if bare_shift { context() } else { None }
+    }) {
+        HEX.set(!HEX.get());
+    } else if event.state.is_pressed()
+        && !event.repeat
+        && let Key::Character(key) = &event.logical_key
+    {
+        if modifiers.is_empty() && key.eq_ignore_ascii_case("p") && context().is_some() {
+            RELATIVE.set(!RELATIVE.get());
+        } else if modifiers == ModifiersState::ALT
+            && key.eq_ignore_ascii_case("c")
+            && context().is_some()
+        {
+            return copy_value(true);
+        } else {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    let refresh = STATE.with(|s| {
+        let s = s.borrow();
+        (s.id, s.refresh.clone())
+    });
+    if let (id, Some(refresh)) = refresh {
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if STATE.with(|s| s.borrow().id == id) {
+                refresh();
+            }
+        });
+    }
+    true
 }
 
 fn pixmap(
@@ -207,7 +318,7 @@ pub(crate) fn prepare(
     let w = super::create(lifecycle, PixelPickerTextureWindow::new)?;
     crate::theme::apply(&w);
     let mut shells = Vec::new();
-    for status in 0..3 {
+    for status in 0..2 {
         w.set_status(status);
         let mut image = None;
         for _ in 0..2 {
@@ -238,6 +349,9 @@ pub(crate) fn prepare(
 pub(crate) struct Feedback {
     pub host: Rect,
     pub bounds: Rect,
+    display_point: Point,
+    value: PickerValue,
+    #[cfg(test)]
     pub sample: PixelSample,
     pub status: i32,
     assets: Option<Arc<Assets>>,
@@ -254,11 +368,10 @@ impl Feedback {
         slint::Image::from_rgba8_premultiplied(pixels)
     }
     pub fn coordinates(&self) -> String {
-        format!("({}, {})", self.sample.point.x, self.sample.point.y)
+        format!("({}, {})", self.display_point.x, self.display_point.y)
     }
-    pub fn rgb(&self) -> String {
-        let c = self.sample.color;
-        format!("RGB({}, {}, {})", c.0, c.1, c.2)
+    pub fn color_text(&self) -> String {
+        self.value.text()
     }
     pub fn scale(&self) -> f32 {
         self.scale
@@ -290,10 +403,7 @@ impl Feedback {
             Transform::identity(),
             None,
         );
-        for (i, text) in [self.coordinates(), self.sample.color.hex(), self.rgb()]
-            .iter()
-            .enumerate()
-        {
+        for (i, text) in [self.coordinates(), self.color_text()].iter().enumerate() {
             let mut at = (x as f32 + 8. * scale).round();
             for c in text.chars() {
                 if let Some(j) = CHARS.chars().position(|g| g == c) {
@@ -311,20 +421,29 @@ impl Feedback {
         }
     }
 }
+#[cfg(test)]
 pub(crate) fn feedback(screens: &[(Rect, f32)], area: Option<Rect>) -> Option<Feedback> {
-    feedback_with_size(screens, area, None)
+    editor_feedback(screens, area, None)
+}
+pub(crate) fn editor_feedback(
+    screens: &[(Rect, f32)],
+    area: Option<Rect>,
+    toolbar: Option<Rect>,
+) -> Option<Feedback> {
+    feedback_with_size(screens, area, None, toolbar)
 }
 pub(crate) fn live_feedback(
     screens: &[(Rect, f32)],
     area: Option<Rect>,
     size: (u32, u32),
 ) -> Option<Feedback> {
-    feedback_with_size(screens, area, Some(size))
+    feedback_with_size(screens, area, Some(size), None)
 }
 fn feedback_with_size(
     screens: &[(Rect, f32)],
     area: Option<Rect>,
     size: Option<(u32, u32)>,
+    toolbar: Option<Rect>,
 ) -> Option<Feedback> {
     STATE.with(|s| {
         let s = s.borrow();
@@ -343,48 +462,29 @@ fn feedback_with_size(
         };
         let mut status = 0;
         if let Some(result) = s.core.color_result
-            && s.result_at.is_some_and(|(id, t)| {
-                id == result.request.id && t.elapsed() < Duration::from_secs(1)
-            })
-            && result.request.point == point
-            && result.request.color == sample.color
+            && s.result_at
+                .is_some_and(|(id, t)| id == result.id && t.elapsed() < Duration::from_secs(1))
+            && result.point == point
         {
-            status = if result.success { 1 } else { 2 };
+            status = 1;
         }
-        let (w, h) = (w as i32, h as i32);
-        let area = area.unwrap_or(host);
-        let gap = (16. * scale).round() as i32;
-        let mut position = None;
-        for (x, y) in [
-            (point.x + gap, point.y + gap),
-            (point.x - gap - w, point.y + gap),
-            (point.x + gap, point.y - gap - h),
-            (point.x - gap - w, point.y - gap - h),
-        ] {
-            if x >= area.left && y >= area.top && x + w <= area.right && y + h <= area.bottom {
-                position = Some((x, y));
-                break;
-            }
-        }
-        let (x, y) = position.unwrap_or((
-            point
-                .x
-                .saturating_add(gap)
-                .clamp(area.left, (area.right - w).max(area.left)),
-            point
-                .y
-                .saturating_add(gap)
-                .clamp(area.top, (area.bottom - h).max(area.top)),
-        ));
+        let area = area
+            .and_then(|area| intersection(area, host))
+            .unwrap_or(host);
+        let bounds = picker_bounds(
+            point,
+            (w as i32, h as i32),
+            area,
+            (16. * scale).round() as i32,
+            toolbar,
+        )?;
         let grid = Arc::new(grid(&sample, scale)?);
         Some(Feedback {
             host,
-            bounds: Rect {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            },
+            bounds,
+            display_point: display_point(sample.point, s.origin),
+            value: color_value(sample.color),
+            #[cfg(test)]
             sample,
             status,
             assets,
@@ -392,6 +492,66 @@ fn feedback_with_size(
             grid,
         })
     })
+}
+
+fn intersection(a: Rect, b: Rect) -> Option<Rect> {
+    let overlap = Rect {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    };
+    (overlap.left < overlap.right && overlap.top < overlap.bottom).then_some(overlap)
+}
+
+/// Keep the picker near the sample, using the toolbar edge when all nearby quadrants collide.
+fn picker_bounds(
+    point: Point,
+    (w, h): (i32, i32),
+    area: Rect,
+    gap: i32,
+    toolbar: Option<Rect>,
+) -> Option<Rect> {
+    let max_x = area.right - w;
+    let max_y = area.bottom - h;
+    if max_x < area.left || max_y < area.top {
+        return None;
+    }
+    let bounds = |(x, y)| Rect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    };
+    let valid = |r: &Rect| {
+        r.left >= area.left
+            && r.top >= area.top
+            && r.right <= area.right
+            && r.bottom <= area.bottom
+            && toolbar.is_none_or(|obstacle| intersection(*r, obstacle).is_none())
+            && !(r.left <= point.x && point.x < r.right && r.top <= point.y && point.y < r.bottom)
+    };
+    let quadrants = [
+        (point.x + gap, point.y + gap),
+        (point.x - gap - w, point.y + gap),
+        (point.x + gap, point.y - gap - h),
+        (point.x - gap - w, point.y - gap - h),
+    ];
+    if let Some(preferred) = quadrants.into_iter().map(bounds).find(&valid) {
+        return Some(preferred);
+    }
+    let clamp = |(x, y): (i32, i32)| (x.clamp(area.left, max_x), y.clamp(area.top, max_y));
+    let around_toolbar = toolbar.map(|t| {
+        let (x, y) = clamp(quadrants[0]);
+        [(t.left - w, y), (t.right, y), (x, t.top - h), (x, t.bottom)]
+    });
+    quadrants
+        .into_iter()
+        .chain(around_toolbar.into_iter().flatten())
+        .map(clamp)
+        .map(bounds)
+        .filter(valid)
+        .min_by_key(|r| r.left.abs_diff(quadrants[0].0) + r.top.abs_diff(quadrants[0].1))
 }
 fn grid(sample: &PixelSample, scale: f32) -> Option<Pixmap> {
     let mut image = Pixmap::new((150. * scale).round() as u32, (90. * scale).round() as u32)?;
@@ -474,6 +634,30 @@ fn line(image: &mut Pixmap, x: i32, y: i32, w: i32, h: i32, color: [u8; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_chooses_a_clear_quadrant_or_uses_the_toolbar_edge() {
+        let area = Rect {
+            left: -600,
+            top: -200,
+            right: 0,
+            bottom: 200,
+        };
+        let toolbar = Rect {
+            left: -590,
+            top: 10,
+            right: -10,
+            bottom: 60,
+        };
+        let point = Point { x: -300, y: -30 };
+        let original = picker_bounds(point, (184, 184), area, 16, None).unwrap();
+        assert!(intersection(original, toolbar).is_some());
+        let placed = picker_bounds(point, (184, 184), area, 16, Some(toolbar)).unwrap();
+        assert_eq!(placed.bottom, toolbar.top);
+        assert!(intersection(placed, toolbar).is_none());
+        let filled = picker_bounds(point, (184, 184), area, 16, Some(area));
+        assert!(filled.is_none());
+    }
     use slint::platform::{
         Platform, WindowAdapter,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -537,7 +721,7 @@ mod tests {
             events.borrow().as_slice(),
             [ScreenshotEvent::CopyColor {
                 point: Point { x: -5, y: 20 },
-                color: lexift_core::domain::screen_snapshot::Rgb(10, 20, 30),
+                value: PickerValue::Rgb(lexift_core::domain::screen_snapshot::Rgb(10, 20, 30)),
                 ..
             }]
         ));
@@ -554,10 +738,7 @@ mod tests {
     }
     #[test]
     fn cached_feedback_freezes_geometry_and_status_without_creating_more_assets() {
-        use lexift_core::domain::{
-            screen_snapshot::Rgb,
-            screenshot::{ColorRequest, ColorResult},
-        };
+        use lexift_core::domain::{screen_snapshot::Rgb, screenshot::ColorRequest};
         let b = setup();
         prepare(1.25, &lifecycle()).unwrap();
         point(7, Some(Point { x: -49, y: -29 }));
@@ -583,13 +764,10 @@ mod tests {
         sync(&ScreenshotState {
             session: 7,
             phase: ScreenshotPhase::Editing,
-            color_result: Some(ColorResult {
-                request: ColorRequest {
-                    id: 1,
-                    point: p,
-                    color: Rgb(10, 20, 30),
-                },
-                success: true,
+            color_result: Some(ColorRequest {
+                id: 1,
+                point: p,
+                value: PickerValue::Hex(Rgb(10, 20, 30)),
             }),
             ..Default::default()
         });

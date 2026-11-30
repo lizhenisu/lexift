@@ -231,7 +231,7 @@ fn prepare(
                     super::dispatch_pointer_input(window.window(), input);
                 }
             });
-            if !(lifecycle.exclude_view_from_capture)(window.window())
+            if !(lifecycle.set_view_capture_exclusion)(window.window(), true)
                 || window.show().is_err()
                 || !(lifecycle.complete_passive_window_show)(window.window(), sink)
             {

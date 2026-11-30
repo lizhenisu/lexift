@@ -560,7 +560,7 @@ fn prepare(
                         }
                     });
                     let valid = (l.configure_menu_window)(w.window())
-                        && (l.exclude_view_from_capture)(w.window())
+                        && (l.set_view_capture_exclusion)(w.window(), true)
                         && w.show().is_ok()
                         && (l.complete_toolbar_show)(w.window(), sink);
                     if !valid {
@@ -714,7 +714,7 @@ fn prepare_outline(request: Request, attempt: u8) {
                         ));
                         Some(
                             (l.configure_hint_window)(w.window())
-                                && (l.exclude_view_from_capture)(w.window())
+                                && (l.set_view_capture_exclusion)(w.window(), true)
                                 && w.show().is_ok(),
                         )
                     })

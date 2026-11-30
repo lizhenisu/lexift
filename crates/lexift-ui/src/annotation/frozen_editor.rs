@@ -18,12 +18,26 @@ pub(super) struct Editing {
     pub(super) image_content: Option<std::sync::Weak<tiny_skia::Pixmap>>,
     pub(super) feedback_placement: Option<(Point, slint::PhysicalSize)>,
     pub(super) toolbar_adjustment: u64,
+    pub(super) toolbar_hidden_by_user: bool,
     pub(super) keyboard: screenshot::keyboard::State,
     pub(super) initial_focus: Option<crate::screen_interaction::selection::SubmissionFocus>,
     pub(super) size_input: screenshot::size_input::State,
     pub(super) help: crate::screen_interaction::screenshot_help::State,
 }
 impl Editing {
+    pub(super) fn desktop_bounds(&self) -> Rect {
+        self.frames
+            .iter()
+            .map(|frame| frame.bounds)
+            .reduce(|a, b| Rect {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            })
+            .expect("a frozen editor has at least one capture region")
+    }
+
     pub(super) fn image(id: u64, bounds: Rect, frames: Arc<Vec<CapturedRegion>>) -> Self {
         let capture = Arc::new(ScreenCaptureFrame {
             revision: id,
@@ -52,6 +66,7 @@ impl Editing {
             presented: 0,
             feedback_placement: None,
             toolbar_adjustment: 0,
+            toolbar_hidden_by_user: false,
             keyboard: Default::default(),
             initial_focus: None,
             size_input: Default::default(),
@@ -95,11 +110,46 @@ fn input(r: &Registry, index: usize) -> Option<screenshot_preview::Input> {
             *saved = object;
         }
     }
+    let mask_bar = screenshot::mask_adjust::bar(r);
+    let mask_outline = screenshot::mask_adjust::outline(mask_bar.as_ref());
+    let crop = editing.region.bounds()?;
+    if editing.pin.is_none()
+        && !screenshot::long::image_editing()
+        && !history_editor::active()
+        && session.image_mask.is_none()
+        && screenshot::rounding::style_open()
+    {
+        session.screenshot_decoration =
+            screenshot::rounding::decoration().filter(|effect| effect.bounds(crop).is_ok());
+    }
+    let label = screenshot::label_feedback(r).filter(|label| label.host == layer.bounds);
+    let rounding_bar = screenshot::rounding::bar(r, label.as_ref());
+    let guides = crate::screen_interaction::pixel_picker::guide_point()
+        .filter(|_| screenshot::picker_available(r))
+        .and_then(|point| {
+            let canvas::Surface::Canvas(window) = &layer.host.window else {
+                return None;
+            };
+            let color = window.global::<crate::Colors>().get_screenshot_guide();
+            Some((
+                crate::screen_interaction::screenshot_guides::lines(
+                    layer.bounds,
+                    point,
+                    Some(crop),
+                    true,
+                ),
+                color,
+            ))
+        });
     Some(screenshot_preview::Input {
         snapshot,
         capture: editing.capture.clone(),
-        crop: editing.region.bounds()?,
-        label: screenshot::label_feedback(r).filter(|label| label.host == layer.bounds),
+        crop,
+        guides,
+        label,
+        rounding_bar,
+        mask_bar,
+        mask_outline,
         help: screenshot::help_feedback(r).filter(|help| help.host == layer.bounds),
         picker: crate::screen_interaction::pixel_picker::location()
             .filter(|p| {
@@ -111,6 +161,7 @@ fn input(r: &Registry, index: usize) -> Option<screenshot_preview::Input> {
             .and_then(|_| screenshot::picker_feedback(r)),
         hovered: r.hovered,
         crop_handles: r.document.session.image_mask.is_none()
+            && !screenshot::rounding::style_open()
             && r.document.mode.is_mouse()
             && editing.pin.is_none()
             && !screenshot::long::image_editing(),
@@ -193,6 +244,8 @@ pub(super) fn present(
         revision,
         frames.map(|frames| frames.into_iter().map(Arc::new).collect()),
         labels,
+        None,
+        None,
     );
 }
 pub(super) fn present_shared(
@@ -201,6 +254,8 @@ pub(super) fn present_shared(
     revision: u64,
     frames: Option<Vec<Arc<tiny_skia::Pixmap>>>,
     labels: Vec<(u64, Option<screenshot::size_input::Hit>)>,
+    mask_bar: Option<(u64, screenshot::mask_adjust::Bar)>,
+    rounding_bar: Option<(u64, screenshot::rounding::Bar)>,
 ) {
     let mut failed = false;
     let mut installed = false;
@@ -229,7 +284,9 @@ pub(super) fn present_shared(
         {
             return;
         }
-        if revision < editing.accepted_after || !image_transform::current(generation, id, revision)
+        if revision < editing.accepted_after
+            || !screenshot::refresh::accepts_frame(id, revision)
+            || !image_transform::current(generation, id, revision)
         {
             return;
         }
@@ -361,10 +418,21 @@ pub(super) fn present_shared(
                 failed = true;
             } else {
                 editing.size_input.presented.insert(canvas, label);
+                if let canvas::Surface::Canvas(window) = &window {
+                    let bar = rounding_bar
+                        .as_ref()
+                        .filter(|(owner, _)| *owner == canvas)
+                        .map(|(_, bar)| bar);
+                    screenshot::rounding::sync_accessibility(window, layer.scale(), bar);
+                }
             }
         }
         if let Some(toolbar) = r.toolbar_state.main.get() {
             toolbar.set_recording_available(screenshot::recording::available(r));
+        }
+        if !failed {
+            screenshot::mask_adjust::presented(id, mask_bar);
+            screenshot::rounding::presented(rounding_bar);
         }
         if first_feedback && !failed {
             tracing::debug!(

@@ -102,7 +102,8 @@ impl WindowsScreenCapturePort {
     }
 }
 
-/// GPU surface retirement is asynchronous; never photograph a still-visible original annotation.
+/// GPU surface retirement is asynchronous. The GDI fast path can read behind a
+/// visible view only when DWM confirms the full capture exclusion.
 fn screenshot_surfaces_retired(excluded: &[lexift_core::ports::magnifier::WindowToken]) -> bool {
     use windows::Win32::{
         Foundation::{HWND, LPARAM},
@@ -124,10 +125,15 @@ fn screenshot_surfaces_retired(excluded: &[lexift_core::ports::magnifier::Window
         }
         BOOL(1)
     }
-    if excluded
-        .iter()
-        .any(|w| unsafe { IsWindowVisible(HWND(w.0 as *mut _)) }.as_bool())
-    {
+    if excluded.iter().any(|w| {
+        let hwnd = HWND(w.0 as *mut _);
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return false;
+        }
+        let mut affinity = 0;
+        unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_err()
+            || affinity != WDA_EXCLUDEFROMCAPTURE.0
+    }) {
         return false;
     }
     let mut visible = false;

@@ -13,26 +13,25 @@ export component ScreenshotPixelPicker inherits Rectangle {
     accessible-role:image; accessible-label:@tr("Pixel magnifier");
     in property <image> grid;
     in property <string> coordinates;
-    in property <string> hex;
-    in property <string> rgb;
+    in property <string> color-value;
     in property <int> status;
     in property <float> render-scale:1;
     out property <length> content-width:max(PixelPickerStyle.width * root.render-scale,m0.preferred-width + 16px * root.render-scale,m1.preferred-width + 16px * root.render-scale,m2.preferred-width + 16px * root.render-scale);
-    m0 := Text {visible:false; text:@tr("C: Copy HEX");font-size:PixelPickerStyle.font-size * root.render-scale;}
-    m1 := Text {visible:false; text:@tr("Color copied");font-size:PixelPickerStyle.font-size * root.render-scale;}
-    m2 := Text {visible:false; text:@tr("Color copy failed");font-size:PixelPickerStyle.font-size * root.render-scale;}
+    m0 := Text {visible:false; text:@tr("C: Copy color · Alt+C: Copy coordinates");font-size:PixelPickerStyle.font-size * root.render-scale;}
+    m1 := Text {visible:false; text:@tr("Shift: Color format · P: Coordinates");font-size:PixelPickerStyle.font-size * root.render-scale;}
+    m2 := Text {visible:false; text:@tr("Could not copy value");font-size:PixelPickerStyle.font-size * root.render-scale;}
     background:Colors.screen-help-background; border-radius:4px * root.render-scale;
     Image { x:(parent.width - self.width)/2; y:PixelPickerStyle.inset * root.render-scale;
         width:15 * PixelPickerStyle.cell * root.render-scale; height:9 * PixelPickerStyle.cell * root.render-scale;
         source:root.grid; image-fit:fill; image-rendering:pixelated; }
-    for value[i] in [root.coordinates,root.hex,root.rgb]: Text {
+    for value[i] in [root.coordinates,root.color-value,m1.text]: Text {
         x:PixelPickerStyle.inset * root.render-scale; y:(PixelPickerStyle.text-top + i * PixelPickerStyle.line) * root.render-scale;
         width:parent.width - 2*self.x;height:PixelPickerStyle.line * root.render-scale;
         text:value; font-size:PixelPickerStyle.font-size * root.render-scale;color:Colors.screen-help-foreground;vertical-alignment:center;
     }
     Text { x:PixelPickerStyle.inset * root.render-scale; y:(PixelPickerStyle.text-top + 3 * PixelPickerStyle.line) * root.render-scale;
         width:parent.width - 2*self.x;height:PixelPickerStyle.line * root.render-scale;
-        text:root.status == 1 ? @tr("Color copied") : root.status == 2 ? @tr("Color copy failed") : @tr("C: Copy HEX");
+        text:root.status == 1 ? m2.text : m0.text;
         font-size:PixelPickerStyle.font-size * root.render-scale;color:Colors.screen-help-foreground;vertical-alignment:center;
     }
 }
@@ -64,15 +63,15 @@ export component PixelPickerGlyphWindow inherits Window {
     g7 := GlyphCell { x:168px * root.render-scale;y:0px;glyph:"7";render-scale:root.render-scale; }
     g8 := GlyphCell { x:192px * root.render-scale;y:0px;glyph:"8";render-scale:root.render-scale; }
     g9 := GlyphCell { x:216px * root.render-scale;y:0px;glyph:"9";render-scale:root.render-scale; }
-    g10 := GlyphCell { x:240px * root.render-scale;y:0px;glyph:"A";render-scale:root.render-scale; }
-    g11 := GlyphCell { x:264px * root.render-scale;y:0px;glyph:"B";render-scale:root.render-scale; }
-    g12 := GlyphCell { x:288px * root.render-scale;y:0px;glyph:"C";render-scale:root.render-scale; }
-    g13 := GlyphCell { x:312px * root.render-scale;y:0px;glyph:"D";render-scale:root.render-scale; }
-    g14 := GlyphCell { x:336px * root.render-scale;y:0px;glyph:"E";render-scale:root.render-scale; }
-    g15 := GlyphCell { x:360px * root.render-scale;y:0px;glyph:"F";render-scale:root.render-scale; }
+    g10 := GlyphCell { x:240px * root.render-scale;y:0px;glyph:"a";render-scale:root.render-scale; }
+    g11 := GlyphCell { x:264px * root.render-scale;y:0px;glyph:"b";render-scale:root.render-scale; }
+    g12 := GlyphCell { x:288px * root.render-scale;y:0px;glyph:"c";render-scale:root.render-scale; }
+    g13 := GlyphCell { x:312px * root.render-scale;y:0px;glyph:"d";render-scale:root.render-scale; }
+    g14 := GlyphCell { x:336px * root.render-scale;y:0px;glyph:"e";render-scale:root.render-scale; }
+    g15 := GlyphCell { x:360px * root.render-scale;y:0px;glyph:"f";render-scale:root.render-scale; }
     g16 := GlyphCell { x:384px * root.render-scale;y:0px;glyph:" ";render-scale:root.render-scale; }
-    g17 := GlyphCell { x:408px * root.render-scale;y:0px;glyph:"R";render-scale:root.render-scale; }
-    g18 := GlyphCell { x:432px * root.render-scale;y:0px;glyph:"G";render-scale:root.render-scale; }
+    g17 := GlyphCell { x:408px * root.render-scale;y:0px;glyph:"r";render-scale:root.render-scale; }
+    g18 := GlyphCell { x:432px * root.render-scale;y:0px;glyph:"g";render-scale:root.render-scale; }
     g19 := GlyphCell { x:456px * root.render-scale;y:0px;glyph:"#";render-scale:root.render-scale; }
     g20 := GlyphCell { x:480px * root.render-scale;y:0px;glyph:"(";render-scale:root.render-scale; }
     g21 := GlyphCell { x:504px * root.render-scale;y:0px;glyph:")";render-scale:root.render-scale; }

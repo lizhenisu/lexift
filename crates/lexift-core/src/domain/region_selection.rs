@@ -4,6 +4,34 @@ use super::geometry::{Point, Rect};
 mod aspect;
 pub use aspect::{AspectRatio, SizeAxis};
 
+/// Consecutive display selections alternate between the current display and the desktop.
+#[derive(Default)]
+pub struct DisplaySelection {
+    all_next: bool,
+}
+
+impl DisplaySelection {
+    pub fn next(&mut self, displays: &[Rect], pointer: Point) -> Option<Rect> {
+        let selected = if self.all_next {
+            displays.iter().copied().reduce(|a, b| Rect {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            })
+        } else {
+            displays.iter().copied().find(|d| {
+                pointer.x >= d.left
+                    && pointer.x < d.right
+                    && pointer.y >= d.top
+                    && pointer.y < d.bottom
+            })
+        }?;
+        self.all_next = !self.all_next;
+        Some(selected)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectionContext {
     pub source_session: u64,
@@ -62,6 +90,10 @@ impl RegionSelection {
     }
     pub fn active(&self) -> bool {
         self.start.is_some()
+    }
+    /// The pointer has not drifted far enough to turn this click into a drag.
+    pub fn candidate(&self) -> Option<Rect> {
+        self.candidate
     }
     pub fn bounds(&self) -> Option<Rect> {
         if let Some(bounds) = self.candidate {
@@ -228,11 +260,29 @@ pub enum RegionAdjustment {
     Resize(usize),
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RegionDragKeys {
+    pub shift: bool,
+    pub alt: bool,
+    pub space: bool,
+}
+
+struct RegionDrag {
+    original: Rect,
+    anchor: Rect,
+    start: Point,
+    last: Point,
+    handle: Option<usize>,
+    translating: bool,
+    rebased: bool,
+}
+
 /// A physical-pixel crop operation. Resize keeps the top-left corner fixed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionNudge {
     Move { dx: i32, dy: i32 },
     Resize { dw: i32, dh: i32 },
+    Expand { dx: i32, dy: i32 },
 }
 
 /// Mutable crop rectangle. Content remains in screen coordinates when the crop changes.
@@ -240,7 +290,7 @@ pub enum RegionNudge {
 pub struct RegionEditor {
     bounds: Option<Rect>,
     aspect: Option<AspectRatio>,
-    drag: Option<(Rect, Point, Option<usize>)>,
+    drag: Option<RegionDrag>,
     keyboard_origin: Option<Rect>,
 }
 impl RegionEditor {
@@ -255,6 +305,24 @@ impl RegionEditor {
     pub fn bounds(&self) -> Option<Rect> {
         self.bounds
     }
+    pub fn select_display(&mut self, bounds: Rect) -> bool {
+        if self.dragging()
+            || self.keyboard_adjusting()
+            || self.bounds == Some(bounds)
+            || bounds.left >= bounds.right
+            || bounds.top >= bounds.bottom
+        {
+            return false;
+        }
+        self.aspect = self.aspect.map(|_| {
+            AspectRatio::new(
+                (i64::from(bounds.right) - i64::from(bounds.left)) as u64,
+                (i64::from(bounds.bottom) - i64::from(bounds.top)) as u64,
+            )
+        });
+        self.bounds = Some(bounds);
+        true
+    }
     pub fn aspect(&self) -> Option<AspectRatio> {
         self.aspect
     }
@@ -262,8 +330,10 @@ impl RegionEditor {
         self.drag.is_some()
     }
     pub fn adjustment(&self) -> Option<RegionAdjustment> {
-        self.drag
-            .map(|(_, _, handle)| handle.map_or(RegionAdjustment::Move, RegionAdjustment::Resize))
+        self.drag.as_ref().map(|d| match d.handle {
+            Some(handle) if !d.translating => RegionAdjustment::Resize(handle),
+            _ => RegionAdjustment::Move,
+        })
     }
     /// Shared hit contract for pointer handling and cursor feedback; handles take priority.
     pub fn hit(&self, point: Point, scale: f32, allow_body: bool) -> Option<RegionAdjustment> {
@@ -297,24 +367,62 @@ impl RegionEditor {
             RegionAdjustment::Move => None,
             RegionAdjustment::Resize(h) => Some(h),
         };
-        self.drag = Some((self.bounds.unwrap(), point, handle));
+        let original = self.bounds.unwrap();
+        self.drag = Some(RegionDrag {
+            original,
+            anchor: original,
+            start: point,
+            last: point,
+            handle,
+            translating: false,
+            rebased: false,
+        });
         true
     }
     pub fn update(&mut self, point: Point, desktop: Rect) {
-        let Some((b, start, handle)) = self.drag else {
+        self.update_with_keys(point, desktop, RegionDragKeys::default());
+    }
+
+    /// Keep cancellation anchored to the press while rebasing the live resize at Space transitions.
+    pub fn update_with_keys(&mut self, point: Point, desktop: Rect, keys: RegionDragKeys) {
+        let Some(drag) = self.drag.as_mut() else {
             return;
         };
-        if handle.is_none() {
-            self.bounds = Some(translated(
-                b,
-                point.x.saturating_sub(start.x),
-                point.y.saturating_sub(start.y),
-                desktop,
-            ));
+        let translating = keys.space && drag.handle.is_some();
+        if translating != drag.translating {
+            drag.anchor = self.bounds.unwrap();
+            drag.start = drag.last;
+            drag.translating = translating;
+            drag.rebased = true;
+        }
+        drag.last = point;
+        let b = drag.anchor;
+        let start = drag.start;
+        let mut dx = point.x.saturating_sub(start.x);
+        let mut dy = point.y.saturating_sub(start.y);
+        let handle = drag.handle.filter(|_| !translating);
+        let Some(handle) = handle else {
+            if keys.shift {
+                if dx.unsigned_abs() >= dy.unsigned_abs() {
+                    dy = 0
+                } else {
+                    dx = 0
+                }
+            }
+            self.bounds = Some(translated(b, dx, dy, desktop));
+            return;
+        };
+        let aspect = if keys.shift {
+            Some(AspectRatio::new(1, 1))
+        } else {
+            self.aspect
+        };
+        if keys.alt {
+            self.bounds = Some(symmetric_drag(b, dx, dy, handle, aspect, desktop));
             return;
         }
-        if let Some(aspect) = self.aspect {
-            self.bounds = Some(aspect.dragged(b, start, point, handle.unwrap(), desktop));
+        if let Some(aspect) = aspect {
+            self.bounds = Some(aspect.dragged(b, start, point, handle, desktop));
             return;
         }
         let geometry = super::annotation::Bounds {
@@ -323,7 +431,13 @@ impl RegionEditor {
             right: b.right as f32,
             bottom: b.bottom as f32,
         };
-        let changed = geometry.resized(handle.unwrap(), (point.x as f32, point.y as f32));
+        let target = if drag.rebased {
+            let (x, y) = geometry.handles()[handle];
+            (x + dx as f32, y + dy as f32)
+        } else {
+            (point.x as f32, point.y as f32)
+        };
+        let changed = geometry.resized(handle, target);
         self.bounds = Some(Rect {
             left: (changed.left.round() as i32).max(desktop.left),
             top: (changed.top.round() as i32).max(desktop.top),
@@ -333,6 +447,19 @@ impl RegionEditor {
     }
     pub fn keyboard_adjusting(&self) -> bool {
         self.keyboard_origin.is_some()
+    }
+    /// Each wheel step shifts opposite edges by one physical pixel around the same center.
+    pub fn scroll(&mut self, steps: i32, desktop: Rect) -> bool {
+        let Some(b) = self.bounds else { return false };
+        if steps == 0 || self.dragging() || self.keyboard_adjusting() {
+            return false;
+        }
+        let change = 2 * i64::from(steps);
+        let width = i64::from(b.right) - i64::from(b.left) + change;
+        let height = i64::from(b.bottom) - i64::from(b.top) + change;
+        let next = centered(b, width, height, self.aspect, SizeAxis::Width, desktop);
+        self.bounds = Some(next);
+        next != b
     }
     pub fn begin_keyboard(&mut self) -> bool {
         if self.drag.is_some() || self.bounds.is_none() {
@@ -362,6 +489,7 @@ impl RegionEditor {
                 },
                 desktop,
             ),
+            RegionNudge::Expand { dx, dy } => self.expanded(b, dx, dy, desktop),
         };
         self.bounds = Some(next);
         next != b
@@ -393,26 +521,66 @@ impl RegionEditor {
         axis: SizeAxis,
         desktop: Rect,
     ) -> bool {
-        if self.dragging() || self.keyboard_adjusting() || self.bounds.is_none() {
+        self.apply_geometry((width, height), None, aspect, axis, desktop)
+    }
+
+    /// Apply a signed desktop origin and physical dimensions in one transaction.
+    /// An explicitly positioned rectangle is sized first, then clamped as a whole.
+    pub fn apply_geometry(
+        &mut self,
+        (width, height): (u64, u64),
+        origin: Option<Point>,
+        aspect: Option<AspectRatio>,
+        axis: SizeAxis,
+        desktop: Rect,
+    ) -> bool {
+        let Some(b) = self.bounds else {
+            return false;
+        };
+        if self.dragging()
+            || self.keyboard_adjusting()
+            || desktop.left >= desktop.right
+            || desktop.top >= desktop.bottom
+        {
             return false;
         }
-        let b = self.bounds.unwrap();
-        if self.aspect == aspect
+        if origin.is_none()
+            && self.aspect == aspect
             && width == (i64::from(b.right) - i64::from(b.left)) as u64
             && height == (i64::from(b.bottom) - i64::from(b.top)) as u64
         {
             return false;
         }
         self.aspect = aspect;
-        let next = self.resized(
-            b,
+        let anchor = if origin.is_some() { desktop } else { b };
+        let placed = self.resized(
+            anchor,
             width.min(i64::MAX as u64) as i64,
             height.min(i64::MAX as u64) as i64,
             axis,
             desktop,
         );
+        let next = origin.map_or(placed, |p| positioned(placed, p, desktop));
         self.bounds = Some(next);
         next != b
+    }
+    /// Move a numeric position draft without altering the confirmed dimensions.
+    pub fn apply_position(&mut self, origin: Point, desktop: Rect) -> bool {
+        let Some(bounds) = self.bounds else {
+            return false;
+        };
+        if self.dragging()
+            || self.keyboard_adjusting()
+            || i64::from(bounds.right) - i64::from(bounds.left)
+                > i64::from(desktop.right) - i64::from(desktop.left)
+            || i64::from(bounds.bottom) - i64::from(bounds.top)
+                > i64::from(desktop.bottom) - i64::from(desktop.top)
+        {
+            return false;
+        }
+        let next = positioned(bounds, origin, desktop);
+        self.bounds = Some(next);
+        next != bounds
     }
     fn resized(&self, b: Rect, width: i64, height: i64, axis: SizeAxis, desktop: Rect) -> Rect {
         let Some(aspect) = self.aspect else {
@@ -434,6 +602,53 @@ impl RegionEditor {
             ..b
         }
     }
+    fn expanded(&self, b: Rect, dx: i32, dy: i32, desktop: Rect) -> Rect {
+        if dx == 0 && dy == 0 {
+            return b;
+        }
+        let width = (i64::from(b.right) - i64::from(b.left)) as u64;
+        let height = (i64::from(b.bottom) - i64::from(b.top)) as u64;
+        let max_width = if dx < 0 {
+            i64::from(b.right) - i64::from(desktop.left)
+        } else {
+            i64::from(desktop.right) - i64::from(b.left)
+        }
+        .max(1) as u64;
+        let max_height = if dy < 0 {
+            i64::from(b.bottom) - i64::from(desktop.top)
+        } else {
+            i64::from(desktop.bottom) - i64::from(b.top)
+        }
+        .max(1) as u64;
+        let next_width = (width + u64::from(dx.unsigned_abs())).min(max_width);
+        let next_height = (height + u64::from(dy.unsigned_abs())).min(max_height);
+        if (next_width, next_height) == (width, height) {
+            return b;
+        }
+        let (w, h) = match self.aspect {
+            Some(aspect) if dx != 0 => {
+                aspect.fit(SizeAxis::Width, next_width, max_width, max_height)
+            }
+            Some(aspect) => aspect.fit(SizeAxis::Height, next_height, max_width, max_height),
+            None => (next_width, next_height),
+        };
+        let left = if dx < 0 {
+            i64::from(b.right) - w as i64
+        } else {
+            i64::from(b.left)
+        };
+        let top = if dy < 0 {
+            i64::from(b.bottom) - h as i64
+        } else {
+            i64::from(b.top)
+        };
+        Rect {
+            left: left as i32,
+            top: top as i32,
+            right: (left + w as i64) as i32,
+            bottom: (top + h as i64) as i32,
+        }
+    }
     pub fn finish_keyboard(&mut self) {
         self.keyboard_origin = None;
     }
@@ -449,8 +664,8 @@ impl RegionEditor {
         self.drag = None;
     }
     pub fn cancel(&mut self) -> bool {
-        if let Some((b, _, _)) = self.drag.take() {
-            self.bounds = Some(b);
+        if let Some(drag) = self.drag.take() {
+            self.bounds = Some(drag.original);
             true
         } else {
             false
@@ -470,6 +685,94 @@ fn resized(b: Rect, width: i64, height: i64, desktop: Rect) -> Rect {
     }
 }
 
+fn symmetric_drag(
+    b: Rect,
+    dx: i32,
+    dy: i32,
+    handle: usize,
+    aspect: Option<AspectRatio>,
+    desktop: Rect,
+) -> Rect {
+    let dx = i64::from(dx)
+        * match handle {
+            0 | 3 | 5 => -2,
+            2 | 4 | 7 => 2,
+            _ => 0,
+        };
+    let dy = i64::from(dy)
+        * match handle {
+            0..=2 => -2,
+            5..=7 => 2,
+            _ => 0,
+        };
+    if dx == 0 && dy == 0 {
+        return b;
+    }
+    let width = i64::from(b.right) - i64::from(b.left);
+    let height = i64::from(b.bottom) - i64::from(b.top);
+    let axis =
+        if i128::from(dx.abs()) * i128::from(height) >= i128::from(dy.abs()) * i128::from(width) {
+            SizeAxis::Width
+        } else {
+            SizeAxis::Height
+        };
+    centered(b, width + dx, height + dy, aspect, axis, desktop)
+}
+
+fn centered(
+    b: Rect,
+    width: i64,
+    height: i64,
+    aspect: Option<AspectRatio>,
+    axis: SizeAxis,
+    desktop: Rect,
+) -> Rect {
+    let x = i64::from(b.left) + i64::from(b.right);
+    let y = i64::from(b.top) + i64::from(b.bottom);
+    let capacity = |center: i64, low: i32, high: i32| {
+        (center - 2 * i64::from(low))
+            .min(2 * i64::from(high) - center)
+            .max(1)
+    };
+    let mw = capacity(x, desktop.left, desktop.right);
+    let mh = capacity(y, desktop.top, desktop.bottom);
+    let (w, h) = match aspect {
+        Some(ratio) => {
+            let value = match axis {
+                SizeAxis::Width => width,
+                SizeAxis::Height => height,
+            };
+            let (w, h) = ratio.fit(axis, value.max(1) as u64, mw as u64, mh as u64);
+            (w as i64, h as i64)
+        }
+        None => (
+            width.clamp(2 - x.rem_euclid(2), mw),
+            height.clamp(2 - y.rem_euclid(2), mh),
+        ),
+    };
+    let left = (x - w).div_euclid(2);
+    let top = (y - h).div_euclid(2);
+    Rect {
+        left: left as i32,
+        top: top as i32,
+        right: (left + w) as i32,
+        bottom: (top + h) as i32,
+    }
+}
+
+fn positioned(b: Rect, origin: Point, desktop: Rect) -> Rect {
+    let width = i64::from(b.right) - i64::from(b.left);
+    let height = i64::from(b.bottom) - i64::from(b.top);
+    let left = i64::from(origin.x).clamp(i64::from(desktop.left), i64::from(desktop.right) - width);
+    let top = i64::from(origin.y).clamp(i64::from(desktop.top), i64::from(desktop.bottom) - height);
+    Rect {
+        left: left as i32,
+        top: top as i32,
+        right: (left + width) as i32,
+        bottom: (top + height) as i32,
+    }
+}
+
 fn translated(b: Rect, dx: i32, dy: i32, desktop: Rect) -> Rect {
     let dx = dx.clamp(desktop.left - b.left, desktop.right - b.right);
     let dy = dy.clamp(desktop.top - b.top, desktop.bottom - b.bottom);
@@ -484,6 +787,236 @@ fn translated(b: Rect, dx: i32, dy: i32, desktop: Rect) -> Rect {
 #[cfg(test)]
 mod editor_tests {
     use super::*;
+    #[test]
+    fn numeric_position_clamps_the_whole_rectangle_at_negative_desktop_edges() {
+        let desktop = Rect {
+            left: -800,
+            top: -600,
+            right: 900,
+            bottom: 700,
+        };
+        let mut editor = RegionEditor::default();
+        editor.select_display(Rect {
+            left: 30,
+            top: 40,
+            right: 150,
+            bottom: 100,
+        });
+        let aspect = Some(AspectRatio::new(2, 1));
+        assert!(editor.apply_geometry(
+            (400, 200),
+            Some(Point { x: -950, y: 690 }),
+            aspect,
+            SizeAxis::Width,
+            desktop,
+        ));
+        assert_eq!(
+            editor.bounds(),
+            Some(Rect {
+                left: -800,
+                top: 500,
+                right: -400,
+                bottom: 700
+            })
+        );
+        assert_eq!(editor.aspect(), aspect);
+    }
+    #[test]
+    fn screenshot_drag_keys_rebase_without_changing_the_cancel_origin() {
+        let b = Rect {
+            left: -200,
+            top: -100,
+            right: 120,
+            bottom: 120,
+        };
+        let desktop = Rect {
+            left: -500,
+            top: -500,
+            right: 500,
+            bottom: 500,
+        };
+        let mut e = RegionEditor::new(b);
+        let shift = RegionDragKeys {
+            shift: true,
+            ..Default::default()
+        };
+        let alt = RegionDragKeys {
+            alt: true,
+            ..Default::default()
+        };
+        let space = RegionDragKeys {
+            space: true,
+            ..Default::default()
+        };
+        assert!(e.begin(Point { x: 0, y: 0 }, 1., true));
+        e.update_with_keys(Point { x: 65, y: 35 }, desktop, shift);
+        assert_eq!(e.bounds(), Some(translated(b, 65, 0, desktop)));
+        assert!(e.cancel());
+
+        let corner = Point {
+            x: b.right,
+            y: b.bottom,
+        };
+        assert!(e.begin(corner, 1., true));
+        let target = Point {
+            x: corner.x + 67,
+            y: corner.y + 37,
+        };
+        e.update_with_keys(target, desktop, shift);
+        assert_eq!(
+            e.bounds(),
+            Some(Rect {
+                right: 187,
+                bottom: 287,
+                ..b
+            })
+        );
+        e.update_with_keys(target, desktop, alt);
+        assert_eq!(
+            e.bounds(),
+            Some(Rect {
+                left: -267,
+                top: -137,
+                right: 187,
+                bottom: 157
+            })
+        );
+        assert!(e.cancel());
+
+        assert!(e.begin(corner, 1., true));
+        e.update(Point { x: 124, y: 124 }, desktop);
+        e.update_with_keys(target, desktop, space);
+        let moved = Rect {
+            left: -137,
+            top: -67,
+            right: 187,
+            bottom: 157,
+        };
+        assert_eq!(e.bounds(), Some(moved));
+        assert_eq!(e.adjustment(), Some(RegionAdjustment::Move));
+        e.update(target, desktop);
+        assert_eq!(e.bounds(), Some(moved));
+        e.update(Point { x: 191, y: 160 }, desktop);
+        assert_eq!(
+            e.bounds(),
+            Some(Rect {
+                right: 191,
+                bottom: 160,
+                ..moved
+            })
+        );
+        assert!(e.cancel());
+        assert_eq!(e.bounds(), Some(b));
+    }
+
+    #[test]
+    fn wheel_keeps_the_center_at_negative_coordinates_and_never_inverts_an_edge() {
+        let b = Rect {
+            left: -11,
+            top: -10,
+            right: 11,
+            bottom: 11,
+        };
+        let desktop = Rect {
+            left: -40,
+            top: -30,
+            right: 40,
+            bottom: 31,
+        };
+        let mut e = RegionEditor::new(b);
+        assert!(e.scroll(1, desktop));
+        assert_eq!(
+            e.bounds(),
+            Some(Rect {
+                left: -12,
+                top: -11,
+                right: 12,
+                bottom: 12
+            })
+        );
+        assert!(e.scroll(-1, desktop));
+        assert_eq!(e.bounds(), Some(b));
+        assert!(e.scroll(i32::MIN, desktop));
+        assert_eq!(
+            e.bounds(),
+            Some(Rect {
+                left: -1,
+                top: 0,
+                right: 1,
+                bottom: 1
+            })
+        );
+        assert!(!e.scroll(-1, desktop));
+        assert!(e.scroll(i32::MAX, desktop));
+        assert_eq!(e.bounds(), Some(desktop));
+    }
+
+    #[test]
+    fn display_shortcut_uses_physical_monitor_bounds_and_cycles_the_desktop() {
+        let left = Rect {
+            left: -1920,
+            top: -200,
+            right: 0,
+            bottom: 880,
+        };
+        let primary = Rect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let all = Rect {
+            left: -1920,
+            top: -200,
+            right: 2560,
+            bottom: 1440,
+        };
+        let displays = [primary, left];
+        let mut cycle = DisplaySelection::default();
+        assert_eq!(cycle.next(&displays, Point { x: -10, y: 1430 }), None);
+        assert_eq!(cycle.next(&displays, Point { x: -10, y: 240 }), Some(left));
+        assert_eq!(cycle.next(&displays, Point { x: -10, y: 240 }), Some(all));
+        assert_eq!(
+            cycle.next(&displays, Point { x: 100, y: 240 }),
+            Some(primary)
+        );
+    }
+    #[test]
+    fn keyboard_expansion_changes_only_the_directional_edge_and_respects_desktop() {
+        let desktop = Rect {
+            left: -100,
+            top: -50,
+            right: 100,
+            bottom: 100,
+        };
+        let original = Rect {
+            left: -20,
+            top: -10,
+            right: 20,
+            bottom: 10,
+        };
+        let mut editor = RegionEditor::new(original);
+        assert!(editor.begin_keyboard());
+        assert!(editor.nudge(RegionNudge::Expand { dx: -1, dy: 0 }, desktop));
+        assert_eq!(
+            editor.bounds(),
+            Some(Rect {
+                left: -21,
+                ..original
+            })
+        );
+        assert!(editor.nudge(RegionNudge::Expand { dx: 0, dy: -100 }, desktop));
+        let clamped = Rect {
+            left: -21,
+            top: -50,
+            ..original
+        };
+        assert_eq!(editor.bounds(), Some(clamped));
+        assert!(!editor.nudge(RegionNudge::Expand { dx: 0, dy: -1 }, desktop));
+        assert!(editor.cancel_keyboard());
+        assert_eq!(editor.bounds(), Some(original));
+    }
+
     #[test]
     fn absolute_size_shares_resize_limits_and_preserves_transactions() {
         let desktop = Rect {

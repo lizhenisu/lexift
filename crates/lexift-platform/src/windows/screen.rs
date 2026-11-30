@@ -8,7 +8,7 @@ use lexift_core::{
 use windows::Win32::{
     Foundation::POINT,
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
-    UI::WindowsAndMessaging::GetCursorPos,
+    UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos},
 };
 
 /// Provides physical cursor and monitor work-area coordinates on Windows.
@@ -109,6 +109,16 @@ pub(super) fn cursor_position() -> Result<Point> {
     Ok(Point {
         x: point.x,
         y: point.y,
+    })
+}
+
+pub(crate) fn set_cursor_position(point: Point) -> Result<()> {
+    unsafe { SetCursorPos(point.x, point.y) }.map_err(|error| {
+        tracing::debug!(
+            hresult = format_args!("{:#010X}", error.code().0 as u32),
+            "SetCursorPos failed"
+        );
+        Error::new("Could not move the cursor")
     })
 }
 

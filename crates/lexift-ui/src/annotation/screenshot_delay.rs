@@ -113,8 +113,12 @@ fn choose(sequence: u64, index: Option<i32>) {
             crate::bridge::screenshot_presets::open(None);
             return;
         }
-        if kind == 0 && matches!(index, Some(5..=9)) {
-            super::screenshot::request_multi(index.unwrap_or_default());
+        if kind == 0 && index == Some(6) {
+            super::custom::open();
+            return;
+        }
+        if kind == 0 && index == Some(5) {
+            super::screenshot::request_multi();
             return;
         }
         if kind == RECOGNITION_MENU {
@@ -412,10 +416,7 @@ fn menu_kind(kind: u8) {
             "Screenshot after 10 seconds",
             "Screenshot presets",
             "Multi-region screenshot",
-            "Multi-window screenshot",
-            "Polygon screenshot",
-            "Combine screenshot regions",
-            "Freehand screenshot",
+            "Custom screenshot",
         ]
     };
     w.set_options(slint::ModelRc::new(slint::VecModel::from(
@@ -535,7 +536,7 @@ fn prepare_menu(seq: u64, attempt: u8) {
                     )
                 }) && super::long::busy()
                     && !super::long::image_editing())
-                && !(l.exclude_view_from_capture)(w.window())
+                && !(l.set_view_capture_exclusion)(w.window(), true)
             {
                 if attempt < 20 {
                     prepare_menu(seq, attempt + 1);
@@ -591,7 +592,7 @@ fn prepare_menu(seq: u64, attempt: u8) {
         },
     );
 }
-pub(crate) fn begin(id: u64, seconds: u8, ready: Ready) {
+pub(crate) fn begin(id: u64, delay: Duration, ready: Ready) {
     clear();
     crate::bridge::cancel_idle_memory_trim();
     if !current(id) || !FLOW.with(|s| s.borrow().recovery.is_some()) {
@@ -609,7 +610,7 @@ pub(crate) fn begin(id: u64, seconds: u8, ready: Ready) {
         return;
     };
     crate::theme::apply(&w);
-    w.set_seconds(i32::from(seconds));
+    w.set_seconds(remaining_seconds(Instant::now() + delay, Instant::now()));
     let anchor = (l.toolbar_cursor_position)().unwrap_or_default();
     let Some(area) = (l.popup_work_area)(anchor) else {
         ready(Err(lexift_core::Error::new(
@@ -632,9 +633,9 @@ pub(crate) fn begin(id: u64, seconds: u8, ready: Ready) {
             }
         });
     });
-    prepare_countdown(id, seconds, area, 0);
+    prepare_countdown(id, delay, area, 0);
 }
-fn prepare_countdown(id: u64, seconds: u8, area: Rect, attempt: u8) {
+fn prepare_countdown(id: u64, delay: Duration, area: Rect, attempt: u8) {
     slint::Timer::single_shot(
         Duration::from_millis(if attempt == 0 { 0 } else { 16 }),
         move || {
@@ -654,7 +655,7 @@ fn prepare_countdown(id: u64, seconds: u8, area: Rect, attempt: u8) {
             };
             match prepare(w.window()) {
                 PassiveWindowPreparation::Pending if attempt < 20 => {
-                    prepare_countdown(id, seconds, area, attempt + 1);
+                    prepare_countdown(id, delay, area, attempt + 1);
                     return;
                 }
                 PassiveWindowPreparation::Ready => {}
@@ -698,10 +699,10 @@ fn prepare_countdown(id: u64, seconds: u8, area: Rect, attempt: u8) {
                 fail(id);
                 return;
             }
-            let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
+            let deadline = Instant::now() + delay;
             tracing::debug!(
                 session = id,
-                seconds,
+                delay_ms = delay.as_millis(),
                 "Screenshot countdown started after suspension"
             );
             let ready = VIEWS.with(|s| {

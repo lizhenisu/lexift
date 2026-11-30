@@ -1,5 +1,6 @@
 use super::{
     geometry::{Point, Rect},
+    screenshot_combine::{Mode, combine_masks},
     window_candidate::WindowCandidate,
 };
 use crate::{Error, Result, ports::screen_capture::CapturedRegion};
@@ -49,13 +50,35 @@ pub(super) fn subtract(a: Rect, b: Rect, out: &mut Vec<Rect>) {
     }
 }
 
-/// Ignore ordering changes between disjoint windows, which cannot alter ownership.
+/// Compare selectable windows and the layers that can occlude them.
 pub fn stable(before: &[Layer], after: &[Layer]) -> bool {
+    if before == after {
+        return true;
+    }
+    // An animated taskbar or tooltip outside the selectable windows cannot
+    // change pixel ownership. Keep it in the original snapshot for hit testing.
+    fn relevant(layers: &[Layer]) -> Vec<&Layer> {
+        layers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, layer)| {
+                (layer.selectable
+                    || layers[index + 1..].iter().any(|behind| {
+                        behind.selectable
+                            && intersection(layer.candidate.bounds, behind.candidate.bounds)
+                                .is_some()
+                    }))
+                .then_some(layer)
+            })
+            .collect()
+    }
+    let before = relevant(before);
+    let after = relevant(after);
     if before.len() != after.len() {
         return false;
     }
     let mut ranks = Vec::with_capacity(before.len());
-    for layer in before {
+    for layer in &before {
         let Some(rank) = after.iter().position(|current| {
             current.candidate.window == layer.candidate.window
                 && current.candidate.process_id == layer.candidate.process_id
@@ -79,9 +102,43 @@ pub struct Selection {
     pub layers: Vec<Layer>,
     pub selected: Vec<u32>,
     pub mask: Vec<Rect>,
+    pub adjustment: Option<Mode>,
 }
 
 impl Selection {
+    /// The first frozen layer owning this pixel, if it can be selected.
+    pub fn candidate_at(&self, point: Point) -> Option<(usize, &Layer)> {
+        self.layers
+            .iter()
+            .enumerate()
+            .find(|(_, layer)| {
+                layer.coverage.iter().any(|r| {
+                    r.left <= point.x && point.x < r.right && r.top <= point.y && point.y < r.bottom
+                })
+            })
+            .filter(|(_, layer)| layer.selectable)
+    }
+
+    pub fn pick(&mut self, point: Point, layout: &[Rect]) -> Result<()> {
+        if self.mask.is_empty() || self.adjustment.is_some() {
+            self.toggle(point, layout)?;
+        }
+        Ok(())
+    }
+
+    pub fn adjust_rect(&mut self, rect: Rect, layout: &[Rect]) -> Result<()> {
+        let Some(mode) = self.adjustment else {
+            return Ok(());
+        };
+        let portions: Vec<_> = layout
+            .iter()
+            .filter_map(|&display| intersection(rect, display))
+            .collect();
+        self.mask = combine_masks(&self.mask, &portions, mode)?;
+        self.adjustment = None;
+        Ok(())
+    }
+
     pub fn toggle(&mut self, point: Point, layout: &[Rect]) -> Result<()> {
         let pixel = Rect {
             left: point.x,
@@ -92,49 +149,44 @@ impl Selection {
         if !layout.iter().any(|r| intersection(*r, pixel).is_some()) {
             return Ok(());
         }
-        let Some(layer) = self
-            .layers
-            .iter()
-            .find(|l| l.coverage.iter().any(|r| intersection(*r, pixel).is_some()))
-            .filter(|l| l.selectable)
-        else {
+        let Some((index, layer)) = self.candidate_at(point) else {
             return Ok(());
         };
         let order = layer.candidate.order;
-        let mut selected = self.selected.clone();
-        if let Some(index) = selected.iter().position(|value| *value == order) {
-            selected.remove(index);
-        } else {
-            selected.push(order);
-        }
-        let mut mask = Vec::new();
-        for (index, layer) in self.layers.iter().enumerate() {
-            if !selected.contains(&layer.candidate.order) {
-                continue;
+        let mode = self.adjustment.unwrap_or_else(|| {
+            if self.selected.contains(&order) && !self.mask.is_empty() {
+                Mode::Remove
+            } else {
+                Mode::Add
             }
-            for &r in &layer.coverage {
-                let mut visible: Vec<_> =
-                    layout.iter().filter_map(|&b| intersection(r, b)).collect();
-                for front in &self.layers[..index] {
-                    for &b in &front.coverage {
-                        let mut rest = Vec::new();
-                        for part in visible {
-                            subtract(part, b, &mut rest);
-                        }
-                        if rest.len() > 16384 {
-                            return Err(Error::new("Window selection is too complex"));
-                        }
-                        visible = rest;
+        });
+        let mut window = Vec::new();
+        for &r in &layer.coverage {
+            let mut visible: Vec<_> = layout.iter().filter_map(|&b| intersection(r, b)).collect();
+            for front in &self.layers[..index] {
+                for &b in &front.coverage {
+                    let mut rest = Vec::new();
+                    for part in visible {
+                        subtract(part, b, &mut rest);
                     }
-                }
-                mask.extend(visible);
-                if mask.len() > 16384 {
-                    return Err(Error::new("Window selection is too complex"));
+                    if rest.len() > 16384 {
+                        return Err(Error::new("Window selection is too complex"));
+                    }
+                    visible = rest;
                 }
             }
+            window.extend(visible);
+            if window.len() > 16384 {
+                return Err(Error::new("Window selection is too complex"));
+            }
         }
-        self.selected = selected;
-        self.mask = mask;
+        self.mask = combine_masks(&self.mask, &window, mode)?;
+        match mode {
+            Mode::Add if !self.selected.contains(&order) => self.selected.push(order),
+            Mode::Remove => self.selected.retain(|&value| value != order),
+            Mode::Add => {}
+        }
+        self.adjustment = None;
         Ok(())
     }
 }
@@ -341,6 +393,29 @@ mod tests {
     }
 
     #[test]
+    fn choosing_windows_and_rectangles_consumes_only_explicit_adjustments() {
+        let mut selection = Selection {
+            layers: vec![layer(0, 0, 3, true), layer(1, 5, 8, true)],
+            ..Default::default()
+        };
+        let layout = [span(0, 8)];
+        let pick = |x| Point { x, y: 0 };
+        selection.pick(pick(0), &layout).unwrap();
+        selection.pick(pick(5), &layout).unwrap();
+        assert_eq!(selection.mask, [span(0, 3)]);
+        selection.adjustment = Some(Mode::Add);
+        selection.pick(pick(5), &layout).unwrap();
+        assert_eq!(selection.mask, [span(0, 3), span(5, 8)]);
+        assert_eq!(selection.adjustment, None);
+        selection.adjustment = Some(Mode::Remove);
+        selection.adjust_rect(span(2, 6), &layout).unwrap();
+        assert_eq!(selection.mask, [span(0, 2), span(6, 8)]);
+        selection.adjustment = Some(Mode::Remove);
+        selection.pick(pick(7), &layout).unwrap();
+        assert_eq!(selection.mask, [span(0, 2)]);
+    }
+
+    #[test]
     fn cancelled_save_preserves_selection_and_stale_success_cannot_close_retry() {
         use crate::{
             AppEvent, AppState,
@@ -426,6 +501,19 @@ mod tests {
         let overlap = layer(3, 3, 7, false);
         assert!(stable(&[a.clone(), b.clone()], &[b, a.clone()]));
         assert!(!stable(&[a.clone(), overlap.clone()], &[overlap, a]));
+    }
+
+    #[test]
+    fn unrelated_occluder_motion_does_not_disable_window_mode() {
+        let window = layer(1, 0, 4, true);
+        let before = [layer(2, 5, 8, false), window.clone()];
+        assert!(stable(&before, &[layer(2, 6, 9, false), window.clone()]));
+        assert!(stable(&before, std::slice::from_ref(&window)));
+        assert!(!stable(&before, &[layer(2, 3, 8, false), window.clone()]));
+        assert!(!stable(
+            &before,
+            &[layer(2, 5, 8, false), layer(1, 1, 4, true)]
+        ));
     }
 
     #[test]

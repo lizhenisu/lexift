@@ -4,6 +4,7 @@ use lexift_core::domain::{
     text_pin::{Command, Creation, Event, Failure},
 };
 use slint::ComponentHandle;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::collections::BTreeMap;
 
 type Preparation = fn(&slint::Window) -> PassiveWindowPreparation;
@@ -188,6 +189,18 @@ fn open(creation: Creation, text: Arc<str>) {
     crate::i18n::apply();
     window.set_content(text.as_ref().into());
     let native = window.window();
+    let weak = window.as_weak();
+    let capture_token = lifecycle.annotation_window_token.clone();
+    native.on_winit_window_event(move |_, event| {
+        if matches!(event, winit::event::WindowEvent::RedrawRequested)
+            && crate::annotation::screenshot::refresh::waiting_for_pin_redraw()
+            && let Some(window) = weak.upgrade()
+            && let Some(token) = capture_token(window.window())
+        {
+            crate::annotation::screenshot::refresh::pin_redraw_requested(token);
+        }
+        EventResult::Propagate
+    });
     native.set_position(slint::PhysicalPosition::new(
         creation.anchor.x,
         creation.anchor.y,
@@ -558,4 +571,28 @@ pub(crate) fn capture_visibility(visible: bool) -> bool {
     } else {
         true
     }
+}
+
+pub(crate) fn request_capture_redraws() -> Vec<lexift_core::ports::magnifier::WindowToken> {
+    let Some((_, lifecycle)) = services() else {
+        return Vec::new();
+    };
+    VIEWS.with(|slot| {
+        let slot = slot.borrow();
+        if !slot.capture_visible {
+            return Vec::new();
+        }
+        slot.views
+            .values()
+            .filter_map(|pin| {
+                let window = pin.window.window();
+                if pin.hidden || !pin.ready || !window.is_visible() {
+                    return None;
+                }
+                let token = (lifecycle.annotation_window_token)(window)?;
+                window.request_redraw();
+                Some(token)
+            })
+            .collect()
+    })
 }

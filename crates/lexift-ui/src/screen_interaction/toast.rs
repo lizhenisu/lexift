@@ -10,6 +10,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 pub(crate) enum Placement {
     AtPin(Point, Option<Rect>),
     BottomCenter(Rect),
+    ScreenshotFeedback(Rect, Option<Rect>, bool),
 }
 
 fn current_size(
@@ -69,6 +70,21 @@ fn geometry(w: &ScreenshotToastWindow, placement: &Placement) -> bool {
             area.left + ((area.right - area.left - size.width as i32) / 2).max(0),
             (area.bottom - size.height as i32 - (24. * dpi) as i32).max(area.top),
         ),
+        Placement::ScreenshotFeedback(_, Some(area), true) => PhysicalPosition::new(
+            area.left + ((area.right - area.left - size.width as i32) / 2).max(0),
+            (area.bottom - size.height as i32 - (w.get_screen_margin() * dpi) as i32).max(area.top),
+        ),
+        Placement::ScreenshotFeedback(bounds, area, _) => {
+            let point = crate::placement::place_toolbar_popup(
+                bounds,
+                size.width,
+                size.height,
+                area,
+                (8. * dpi) as i32,
+                crate::placement::Side::Before,
+            );
+            PhysicalPosition::new(point.x, point.y)
+        }
     };
     if window.position() != position {
         window.set_position(position);

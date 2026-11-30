@@ -2,25 +2,31 @@ import { Colors } from "design/colors.slint";
 import { Spacing } from "design/spacing.slint";
 import { Metrics } from "design/metrics.slint";
 import { SettingsButton } from "settings-controls.slint";
+import { CheckBox } from "annotation-fields.slint";
 
 // Confirmation owns no capture controls or preview state.
 export component LongCaptureConfirmation inherits Window {
     in property <string> heading: @tr("Long screenshot");
     in property <string> message: @tr("Clear screenshot annotations and start long capture?");
     in property <string> confirm-label: @tr("Start");
+    in property <string> checkbox-label;
+    in-out property <bool> checkbox-checked;
     title: root.heading; no-frame: true; always-on-top: true;
     background: Colors.surface;
     in property <length> minimum-content-width: Metrics.compact-panel-width;
     min-width:root.content-width;max-width:root.content-width;min-height:root.content-height;max-height:root.content-height;
     out property <length> content-width: max(root.minimum-content-width, title-metrics.preferred-width + 24px,
-        cancel-metrics.preferred-width + start-metrics.preferred-width + 4 * Spacing.medium + Spacing.small);
-    out property <length> content-height: Metrics.long-capture-confirmation-height;
+        cancel-metrics.preferred-width + start-metrics.preferred-width + 4 * Spacing.medium + Spacing.small,
+        checkbox-metrics.preferred-width + 4 * Spacing.medium);
+    out property <length> content-height: Metrics.long-capture-confirmation-height
+        + (root.checkbox-label != "" ? 32px : 0px);
     preferred-width: root.content-width; preferred-height: root.content-height;
     in property <bool> confirmation: true;
     callback confirm(); callback cancel();
     title-metrics := Text { visible: false; text: root.heading; }
     cancel-metrics := Text { visible: false; text: @tr("Cancel"); }
     start-metrics := Text { visible: false; text: root.confirm-label; }
+    checkbox-metrics := Text { visible: false; text: root.checkbox-label; }
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => { if event.text == Key.Escape { root.cancel(); return accept; } return reject; }
@@ -28,6 +34,9 @@ export component LongCaptureConfirmation inherits Window {
             padding: Spacing.medium; spacing: Spacing.small;
             Text { text: root.heading; color: Colors.foreground; font-weight: 600; }
             Text { text: root.message; wrap: word-wrap; color: Colors.foreground; vertical-stretch: 1; }
+            if root.checkbox-label != "": CheckBox {
+                text: root.checkbox-label; checked <=> root.checkbox-checked;
+            }
             HorizontalLayout {
                 spacing: Spacing.small;
                 SettingsButton { compact: true; label: @tr("Cancel"); clicked => { root.cancel(); } }

@@ -1774,14 +1774,14 @@ msgstr "高度"
 msgid "Lock aspect ratio"
 msgstr "锁定比例"
 
-msgid "C: Copy HEX"
-msgstr "C：复制 HEX"
+msgid "C: Copy color · Alt+C: Copy coordinates"
+msgstr "C 复制颜色 · Alt+C 复制坐标"
 
-msgid "Color copied"
-msgstr "颜色已复制"
+msgid "Shift: Color format · P: Coordinates"
+msgstr "Shift 切换颜色格式 · P 切换坐标"
 
-msgid "Color copy failed"
-msgstr "颜色复制失败"
+msgid "Could not copy value"
+msgstr "复制失败"
 
 msgid "Pixel magnifier"
 msgstr "像素放大镜"
@@ -2681,3 +2681,36 @@ msgstr "鼠标指针在选区之外"
 
 msgid "No frozen mouse pointer"
 msgstr "未捕获到鼠标指针"
+
+msgid "Keep screenshot mode"
+msgstr "保持截图模式"
+
+msgid "Use this mode for the next screenshot?"
+msgstr "下次截图时是否继续使用当前模式？"
+
+msgid "Do not ask again"
+msgstr "不再提醒"
+
+msgid "Yes"
+msgstr "是"
+
+msgid "Apply on every capture"
+msgstr "每次截图自动应用"
+
+msgid "Fixed size"
+msgstr "固定尺寸"
+
+msgid "Fixed position"
+msgstr "固定位置"
+
+msgid "Swap width and height"
+msgstr "交换宽高"
+
+msgid "Last screenshot region"
+msgstr "上次截图区域"
+
+msgid "Manage screenshot presets"
+msgstr "管理截图预设"
+
+msgid "Custom screenshot"
+msgstr "自定义截图"

@@ -269,6 +269,9 @@ pub(crate) struct SettingsFile {
     screenshot_auto_save: bool,
     #[serde(default)]
     screenshot_save_prefix: Option<String>,
+    screenshot_mode: Option<String>,
+    ask_screenshot_mode: Option<bool>,
+    screenshot_decoration: Option<DecorationFile>,
     #[serde(default)]
     ocr_language: Option<String>,
     #[serde(default = "default_true")]
@@ -293,6 +296,44 @@ pub(crate) struct SettingsFile {
     theme: String,
     #[serde(default = "default_ui_language")]
     ui_language: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct DecorationFile {
+    automatic: bool,
+    #[serde(default)]
+    enabled: Option<bool>,
+    border: bool,
+    strength: u8,
+    shadow_rgb: [u8; 3],
+    border_rgb: [u8; 3],
+}
+
+impl From<lexift_core::domain::screenshot_decoration::Preference> for DecorationFile {
+    fn from(v: lexift_core::domain::screenshot_decoration::Preference) -> Self {
+        Self {
+            automatic: v.automatic,
+            enabled: Some(v.enabled),
+            border: v.kind == lexift_core::domain::screenshot_decoration::Kind::Border,
+            strength: v.strength,
+            shadow_rgb: v.shadow_rgb,
+            border_rgb: v.border_rgb,
+        }
+    }
+}
+
+impl From<DecorationFile> for lexift_core::domain::screenshot_decoration::Preference {
+    fn from(v: DecorationFile) -> Self {
+        use lexift_core::domain::screenshot_decoration::{Kind, MAX_STRENGTH};
+        Self {
+            automatic: v.automatic,
+            enabled: v.automatic && v.enabled.unwrap_or(true),
+            kind: if v.border { Kind::Border } else { Kind::Shadow },
+            strength: v.strength.min(MAX_STRENGTH),
+            shadow_rgb: v.shadow_rgb,
+            border_rgb: v.border_rgb,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -412,6 +453,21 @@ impl ConfigFile {
                 quick_save_directory: settings.quick_save_directory.clone(),
                 screenshot_auto_save: settings.screenshot_auto_save,
                 screenshot_save_prefix: Some(settings.screenshot_save_prefix.as_str().into()),
+                screenshot_mode: match settings.screenshot_mode.mode {
+                    lexift_core::domain::screenshot::SelectionMode::Windows => {
+                        Some("windows".into())
+                    }
+                    lexift_core::domain::screenshot::SelectionMode::Polygon => {
+                        Some("polygon".into())
+                    }
+                    lexift_core::domain::screenshot::SelectionMode::Freehand => {
+                        Some("freehand".into())
+                    }
+                    _ => None,
+                },
+                ask_screenshot_mode: (!settings.screenshot_mode.ask).then_some(false),
+                screenshot_decoration: (settings.screenshot_decoration != Default::default())
+                    .then(|| settings.screenshot_decoration.into()),
                 ocr_language: settings.ocr_language.clone(),
                 ocr_enabled: settings.ocr_enabled,
                 ocr_korean_auto: settings.ocr_korean_auto,
@@ -538,6 +594,20 @@ impl ConfigFile {
                 .collect(),
             quick_save_directory: self.settings.quick_save_directory,
             screenshot_auto_save: self.settings.screenshot_auto_save,
+            screenshot_mode: lexift_core::domain::screenshot::ModePreference {
+                mode: match self.settings.screenshot_mode.as_deref() {
+                    Some("windows") => lexift_core::domain::screenshot::SelectionMode::Windows,
+                    Some("polygon") => lexift_core::domain::screenshot::SelectionMode::Polygon,
+                    Some("freehand") => lexift_core::domain::screenshot::SelectionMode::Freehand,
+                    _ => lexift_core::domain::screenshot::SelectionMode::Rectangle,
+                },
+                ask: self.settings.ask_screenshot_mode.unwrap_or(true),
+            },
+            screenshot_decoration: self
+                .settings
+                .screenshot_decoration
+                .map(Into::into)
+                .unwrap_or_default(),
             screenshot_save_prefix: self
                 .settings
                 .screenshot_save_prefix

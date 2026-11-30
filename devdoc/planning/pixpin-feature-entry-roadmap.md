@@ -4,6 +4,8 @@
 
 ## 入口规律
 
+Windows 异形截图入口另见 [PixPin 3.6.6.0 实机对照](pixpin-shape-entry-research.md)，包括确认选区前后的模式切换及输出后的模式保留提示。
+
 - 托盘和全局快捷键负责启动独立任务，例如截图、从剪贴板贴图、找回已关闭的贴图。PixPin 文档默认分别为 Ctrl+1、Ctrl+2、Ctrl+3。Lexift 沿用自己的快捷键配置和冲突规则。 [快速上手](https://pixpin.cn/docs/getting-started/quick-start)
 - 截图框选后，当前选区的标注、OCR、长截图、录屏和输出集中在截图工具条。较少用的动作可放在副工具条或更多菜单。 [基础截图](https://pixpin.cn/docs/screenshot/basics) · [截图设置](https://pixpin.cn/docs/settings/screenshot)
 - 长截图和录屏各有自己的控制条。处理单张贴图的动作放在该贴图右键菜单，跨贴图动作放在托盘。设置负责默认值、快捷键和入口配置。 [长截图](https://pixpin.cn/docs/screenshot/long-screenshot) · [屏幕录制](https://pixpin.cn/docs/screenshot/screen-recording) · [贴图基础](https://pixpin.cn/docs/pin/basics) · [快捷键与动作](https://pixpin.cn/docs/settings/shortcuts-actions)

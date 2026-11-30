@@ -9,6 +9,10 @@ pub enum PopupDismissCause {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PopupPointerInput {
+    MiddlePressed {
+        x: f32,
+        y: f32,
+    },
     NativeMoveFinished,
     FramePresented,
     FeedbackFramePresented,
@@ -141,6 +145,8 @@ pub enum RecordingWindowRole {
     Control,
 }
 type RecordingWindowPolicy = Rc<dyn Fn(&slint::Window, RecordingWindowRole) -> bool>;
+type ViewCapturePolicy = Rc<dyn Fn(&slint::Window, bool) -> bool>;
+type OrderRefreshViews = Rc<dyn Fn(&[lexift_core::ports::magnifier::WindowToken], bool) -> bool>;
 
 #[derive(Clone)]
 pub struct WindowLifecycleCallbacks {
@@ -153,6 +159,7 @@ pub struct WindowLifecycleCallbacks {
     pub(crate) prepare_screen_window: PrepareScreenWindow,
     pub(crate) complete_region_frame: CompleteRegionFrame,
     pub(crate) complete_screenshot_refresh: CompleteScreenshotRefresh,
+    pub(crate) order_screenshot_refresh_views: OrderRefreshViews,
     pub(crate) complete_passive_window_show: CompletePassiveWindowShow,
     pub(crate) complete_toolbar_show: CompletePassiveWindowShow,
     pub(super) toolbar_target_current:
@@ -164,6 +171,7 @@ pub struct WindowLifecycleCallbacks {
     pub(crate) begin_window_resize: BeginWindowResize,
     pub(crate) popup_work_area: PopupWorkArea,
     pub(crate) toolbar_cursor_position: ToolbarCursorPosition,
+    pub(crate) set_screenshot_cursor_position: Rc<dyn Fn(Point) -> bool>,
     pub(crate) cancel_toolbar_drag_on_escape: Rc<dyn Fn(&slint::Window) -> bool>,
     pub(crate) set_popup_dismissal: SetPopupDismissal,
     pub(crate) attach_tool_window: AttachToolWindow,
@@ -178,7 +186,7 @@ pub struct WindowLifecycleCallbacks {
         ) -> bool,
     >,
     pub(crate) configure_countdown_window: Rc<dyn Fn(&slint::Window) -> bool>,
-    pub(crate) exclude_view_from_capture: Rc<dyn Fn(&slint::Window) -> bool>,
+    pub(crate) set_view_capture_exclusion: ViewCapturePolicy,
     pub(crate) configure_hint_window: Rc<dyn Fn(&slint::Window) -> bool>,
     pub(crate) annotation_click_through: AnnotationClickThrough,
     pub(crate) annotation_corner_cursor: AnnotationCornerCursor,
@@ -248,6 +256,7 @@ impl WindowLifecycleCallbacks {
             prepare_screen_window: Rc::new(|_, _, _| PassiveWindowPreparation::Ready),
             complete_region_frame: Rc::new(|_| false),
             complete_screenshot_refresh: Rc::new(|_, _| false),
+            order_screenshot_refresh_views: Rc::new(|_, _| false),
             complete_passive_window_show: Rc::new(complete_passive_window_show),
             complete_toolbar_show: Rc::new(|_, _| true),
             toolbar_target_current: Rc::new(|_| false),
@@ -258,6 +267,7 @@ impl WindowLifecycleCallbacks {
             begin_window_resize: Rc::new(begin_window_resize),
             popup_work_area: Rc::new(|_| None),
             toolbar_cursor_position: Rc::new(|| None),
+            set_screenshot_cursor_position: Rc::new(|_| false),
             cancel_toolbar_drag_on_escape: Rc::new(|_| false),
             set_popup_dismissal: Rc::new(set_popup_dismissal),
             attach_tool_window: Rc::new(attach_tool_window),
@@ -267,7 +277,7 @@ impl WindowLifecycleCallbacks {
             countdown_handoff: Rc::new(|_, _| false),
             recording_preview_surface: Rc::new(|_, _| false),
             configure_countdown_window: Rc::new(|_| false),
-            exclude_view_from_capture: Rc::new(|_| false),
+            set_view_capture_exclusion: Rc::new(|_, _| false),
             configure_hint_window: Rc::new(|_| false),
             annotation_click_through: Rc::new(|_, _| false),
             annotation_corner_cursor: Rc::new(|_, _| false),
@@ -417,9 +427,9 @@ impl WindowLifecycleCallbacks {
     }
     pub fn with_capture_view_exclusion(
         mut self,
-        callback: impl Fn(&slint::Window) -> bool + 'static,
+        callback: impl Fn(&slint::Window, bool) -> bool + 'static,
     ) -> Self {
-        self.exclude_view_from_capture = Rc::new(callback);
+        self.set_view_capture_exclusion = Rc::new(callback);
         self
     }
 
@@ -456,6 +466,14 @@ impl WindowLifecycleCallbacks {
         callback: impl Fn(&[lexift_core::ports::magnifier::WindowToken], bool) -> bool + 'static,
     ) -> Self {
         self.complete_screenshot_refresh = Rc::new(callback);
+        self
+    }
+
+    pub fn with_screenshot_refresh_order(
+        mut self,
+        callback: impl Fn(&[lexift_core::ports::magnifier::WindowToken], bool) -> bool + 'static,
+    ) -> Self {
+        self.order_screenshot_refresh_views = Rc::new(callback);
         self
     }
 
@@ -583,6 +601,14 @@ impl WindowLifecycleCallbacks {
     }
 
     /// Supplies physical cursor coordinates while the selection toolbar is visible.
+    pub fn with_screenshot_cursor_position(
+        mut self,
+        set: impl Fn(Point) -> bool + 'static,
+    ) -> Self {
+        self.set_screenshot_cursor_position = Rc::new(set);
+        self
+    }
+
     pub fn with_toolbar_cursor_position(
         mut self,
         query: impl Fn() -> Option<Point> + 'static,

@@ -26,6 +26,8 @@ pub enum SettingsField {
     QuickSaveDirectory,
     ScreenshotAutoSave,
     ScreenshotSavePrefix,
+    ScreenshotMode,
+    ScreenshotDecoration,
     ScreenshotPresets,
     OcrLanguage,
     OcrKoreanAuto,
@@ -92,6 +94,8 @@ pub enum SettingsChange {
         directory: Option<String>,
     },
     ScreenshotSavePrefix(super::screenshot_save_name::Prefix),
+    ScreenshotMode(super::screenshot::ModePreference),
+    ScreenshotDecoration(super::screenshot_decoration::Preference),
     OcrLanguage(Option<String>),
     OcrKoreanAuto(bool),
     Provider(ProviderConfig),
@@ -137,6 +141,8 @@ impl SettingsChange {
             Self::QuickSaveDirectory { .. } => SettingsField::QuickSaveDirectory,
             Self::ScreenshotAutoSave { .. } => SettingsField::ScreenshotAutoSave,
             Self::ScreenshotSavePrefix(_) => SettingsField::ScreenshotSavePrefix,
+            Self::ScreenshotMode(_) => SettingsField::ScreenshotMode,
+            Self::ScreenshotDecoration(_) => SettingsField::ScreenshotDecoration,
             Self::OcrLanguage(_) => SettingsField::OcrLanguage,
             Self::OcrKoreanAuto(_) => SettingsField::OcrKoreanAuto,
             Self::Provider(_) => SettingsField::Provider,
@@ -284,6 +290,8 @@ impl SettingsChange {
                 directory: value, ..
             } => settings.quick_save_directory = Some(value.clone()),
             Self::ScreenshotSavePrefix(prefix) => settings.screenshot_save_prefix = prefix.clone(),
+            Self::ScreenshotMode(preference) => settings.screenshot_mode = *preference,
+            Self::ScreenshotDecoration(preference) => settings.screenshot_decoration = *preference,
             Self::ScreenshotAutoSave { enabled, directory } => {
                 if let Some(enabled) = enabled {
                     settings.screenshot_auto_save = *enabled;
@@ -363,6 +371,8 @@ impl SettingsChange {
             Self::RecordingFinishHotkey(value) => settings.recording_finish_hotkey == *value,
             Self::ScreenshotPresets { .. } => false,
             Self::ScreenshotSavePrefix(prefix) => settings.screenshot_save_prefix == *prefix,
+            Self::ScreenshotMode(preference) => settings.screenshot_mode == *preference,
+            Self::ScreenshotDecoration(preference) => settings.screenshot_decoration == *preference,
             Self::ScreenshotAutoSave { enabled, directory } => {
                 enabled.is_none_or(|value| settings.screenshot_auto_save == value)
                     && directory
@@ -416,6 +426,8 @@ pub struct Settings {
     pub screenshot_presets: Vec<super::screenshot_presets::Preset>,
     pub quick_save_directory: Option<String>,
     pub screenshot_auto_save: bool,
+    pub screenshot_mode: super::screenshot::ModePreference,
+    pub screenshot_decoration: super::screenshot_decoration::Preference,
     pub screenshot_save_prefix: super::screenshot_save_name::Prefix,
     pub ocr_language: Option<String>,
     pub ocr_enabled: bool,
@@ -447,6 +459,8 @@ impl Default for Settings {
             quick_save_directory: None,
             screenshot_auto_save: false,
             screenshot_save_prefix: Default::default(),
+            screenshot_mode: Default::default(),
+            screenshot_decoration: Default::default(),
             ocr_language: Some("auto".into()),
             ocr_enabled: true,
             ocr_korean_auto: false,

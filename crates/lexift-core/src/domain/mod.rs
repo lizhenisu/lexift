@@ -29,7 +29,9 @@ pub mod long_capture;
 pub mod pinned_image;
 pub mod screenshot;
 pub mod screenshot_cursor;
+pub mod screenshot_decoration;
 pub mod screenshot_presets;
+pub mod screenshot_rounding;
 pub mod screenshot_save_name;
 pub mod text_pin;
 

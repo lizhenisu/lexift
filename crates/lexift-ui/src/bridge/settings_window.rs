@@ -760,12 +760,16 @@ pub(super) fn settings_feedback_content(feedback: SettingsFeedback) -> (&'static
         SettingsFeedback::SettingsSaved(
             SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
-            | SettingsField::ScreenshotSavePrefix,
+            | SettingsField::ScreenshotSavePrefix
+            | SettingsField::ScreenshotDecoration
+            | SettingsField::ScreenshotMode,
         ) => ("Screenshot settings saved", false),
         SettingsFeedback::SettingsSaveFailed(
             SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
-            | SettingsField::ScreenshotSavePrefix,
+            | SettingsField::ScreenshotSavePrefix
+            | SettingsField::ScreenshotDecoration
+            | SettingsField::ScreenshotMode,
         ) => ("Could not save screenshot settings", true),
         SettingsFeedback::SettingsSaved(SettingsField::Theme) => ("Theme saved", false),
         SettingsFeedback::SettingsSaveFailed(SettingsField::Theme) => {

@@ -34,10 +34,13 @@ pub struct State {
     pub stage: Stage,
     pub request: ExportRequest,
     pub cursor: Option<Arc<Cursor>>,
+    pub held: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Requested(ExportRequest),
+    HeldRequested(ExportRequest),
+    HeldReleased(u64, u64),
     CursorCandidate(u64, u64, Option<Arc<Cursor>>),
     Suspended {
         session: u64,
@@ -95,7 +98,7 @@ pub enum Command {
 }
 pub(super) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<AppCommand> {
     let wrap = |c| vec![AppCommand::Screenshot(ScreenshotCommand::Refresh(c))];
-    if let Event::Requested(request) = event {
+    if let Event::Requested(request) | Event::HeldRequested(request) = &event {
         if s.phase != ScreenshotPhase::Editing
             || s.long.is_some()
             || request.session != s.session
@@ -109,8 +112,9 @@ pub(super) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<AppCommand> {
             operation: s.operation,
             version: s.frame_version + 1,
             stage: Stage::Suspending,
-            request,
+            request: request.clone(),
             cursor: None,
+            held: matches!(event, Event::HeldRequested(_)),
         });
         s.phase = ScreenshotPhase::Refreshing;
         s.color_pending = None;
@@ -120,6 +124,23 @@ pub(super) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<AppCommand> {
             session: s.session,
             operation: s.operation,
         });
+    }
+    if let Event::HeldReleased(session, operation) = event {
+        if s.phase == ScreenshotPhase::Refreshing
+            && s.session == session
+            && let Some(refresh) = s.refresh.as_mut().filter(|refresh| {
+                refresh.held
+                    && refresh.operation == operation
+                    && matches!(
+                        refresh.stage,
+                        Stage::Suspending | Stage::Capturing | Stage::Presenting
+                    )
+            })
+        {
+            refresh.stage = Stage::RollingBack;
+            return wrap(Command::Rollback { session, operation });
+        }
+        return vec![];
     }
     let (session, operation, stage, result) = match event {
         Event::Suspended {
@@ -156,7 +177,7 @@ pub(super) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<AppCommand> {
             }
             return vec![];
         }
-        Event::Requested(_) => unreachable!(),
+        Event::Requested(_) | Event::HeldRequested(_) | Event::HeldReleased(..) => unreachable!(),
     };
     let Some(refresh) = s.refresh.as_mut().filter(|r| {
         s.phase == ScreenshotPhase::Refreshing
@@ -243,6 +264,76 @@ mod tests {
     }
     fn emit(s: &mut AppState, e: Event) -> Vec<AppCommand> {
         s.reduce(AppEvent::Screenshot(ScreenshotEvent::Refresh(e)))
+    }
+    #[test]
+    fn releasing_a_hold_keeps_the_last_presented_version() {
+        let (mut s, mut request) = fixture();
+        for (operation, final_stage) in [(1, Stage::Committing), (2, Stage::Presenting)] {
+            request.request = operation;
+            emit(&mut s, Event::HeldRequested(request.clone()));
+            let commands = emit(
+                &mut s,
+                Event::Suspended {
+                    session: 7,
+                    operation,
+                    result: Ok(()),
+                },
+            );
+            assert!(matches!(
+                commands.as_slice(),
+                [AppCommand::Screenshot(ScreenshotCommand::Refresh(
+                    Command::Capture { .. }
+                ))]
+            ));
+            emit(
+                &mut s,
+                Event::Captured {
+                    session: 7,
+                    operation,
+                    result: Ok(()),
+                },
+            );
+            let presented = Event::Presented {
+                session: 7,
+                operation,
+                result: Ok(()),
+            };
+            if final_stage == Stage::Committing {
+                emit(&mut s, presented.clone());
+            }
+            assert_eq!(s.screenshot.refresh.as_ref().unwrap().stage, final_stage);
+            assert!(emit(&mut s, Event::HeldReleased(99, operation)).is_empty());
+            let commands = emit(&mut s, Event::HeldReleased(7, operation));
+            if final_stage == Stage::Committing {
+                assert!(commands.is_empty());
+                emit(
+                    &mut s,
+                    Event::Committed {
+                        session: 7,
+                        operation,
+                        result: Ok(()),
+                    },
+                );
+            } else {
+                assert!(matches!(
+                    commands.as_slice(),
+                    [AppCommand::Screenshot(ScreenshotCommand::Refresh(
+                        Command::Rollback { operation: 2, .. }
+                    ))]
+                ));
+                assert!(emit(&mut s, presented).is_empty());
+                emit(
+                    &mut s,
+                    Event::RolledBack {
+                        session: 7,
+                        operation,
+                    },
+                );
+            }
+            assert_eq!(s.screenshot.frame_version, 1);
+            assert!(s.screenshot.editable());
+            assert!(s.screenshot.error.is_none());
+        }
     }
     #[test]
     fn refresh_requires_both_presentation_and_runtime_commit_and_never_changes_region_history() {

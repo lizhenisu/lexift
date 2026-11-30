@@ -82,7 +82,7 @@ pub(crate) trait ViewPort: Send + Sync {
     fn begin_screenshot_delay(
         &self,
         _session: u64,
-        _seconds: u8,
+        _delay: std::time::Duration,
         ready: Box<dyn FnOnce(lexift_core::Result<std::time::Instant>) + Send>,
     ) {
         ready(Err(lexift_core::Error::new("Countdown unavailable")));
@@ -387,10 +387,10 @@ impl ViewPort for lexift_ui::UiHandle {
     fn begin_screenshot_delay(
         &self,
         session: u64,
-        seconds: u8,
+        delay: std::time::Duration,
         ready: Box<dyn FnOnce(lexift_core::Result<std::time::Instant>) + Send>,
     ) {
-        self.begin_screenshot_delay(session, seconds, ready);
+        self.begin_screenshot_delay(session, delay, ready);
     }
     fn suspend_screenshot_refresh(
         &self,

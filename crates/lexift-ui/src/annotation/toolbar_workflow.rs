@@ -10,9 +10,10 @@ pub(super) fn show_main(generation: u64, revision: u64, attempt: u8) {
         else {
             return;
         };
-        if r.screenshot
-            .as_ref()
-            .is_some_and(|e| e.pin.is_none() && e.region.dragging())
+        if screenshot::rounding::style_open()
+            || r.screenshot.as_ref().is_some_and(|e| {
+                e.pin.is_none() && (e.region.dragging() || e.toolbar_hidden_by_user)
+            })
         {
             return;
         }

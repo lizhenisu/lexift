@@ -133,6 +133,7 @@
 - [截图紧凑尺寸面板与拖动验证](releases/screenshot-size-panel.md)
 - [截图手动宽高输入验证](releases/screenshot-size-input.md)
 - [截图选区键盘精确调整验证](releases/screenshot-keyboard-adjustment.md)
+- [截图模式入口与异形选区验证](releases/screenshot-interaction-rework.md)
 - [鼠标模式语义与穿透回归](releases/mouse-mode-validation.md)
 - [截图选择对象模式回归](releases/screenshot-object-selection.md)
 - [截图选区调整反馈验证](releases/screenshot-region-adjustment.md)
@@ -153,7 +154,7 @@
 - [发布检查清单](releases/release-checklist.md)
 - [Release 测量](releases/release-performance.md)
 - [v0.1.0 候选验收记录](releases/release-validation-v0.1.0.md)
-- 发布说明：[v0.1.0](releases/notes/release-notes-v0.1.0.md)、[rc.16](releases/notes/release-notes-v0.0.1-rc.16.md)、[rc.15](releases/notes/release-notes-v0.0.1-rc.15.md)、[rc.14](releases/notes/release-notes-v0.0.1-rc.14.md)、[rc.13](releases/notes/release-notes-v0.0.1-rc.13.md)、[rc.12](releases/notes/release-notes-v0.0.1-rc.12.md)、[rc.11](releases/notes/release-notes-v0.0.1-rc.11.md)、[rc.10](releases/notes/release-notes-v0.0.1-rc.10.md)、[rc.9](releases/notes/release-notes-v0.0.1-rc.9.md)、[rc.8](releases/notes/release-notes-v0.0.1-rc.8.md)、[rc.7](releases/notes/release-notes-v0.0.1-rc.7.md)、[rc.6](releases/notes/release-notes-v0.0.1-rc.6.md)、[rc.5](releases/notes/release-notes-v0.0.1-rc.5.md)、[rc.4](releases/notes/release-notes-v0.0.1-rc.4.md)、[rc.3](releases/notes/release-notes-v0.0.1-rc.3.md)、[rc.2](releases/notes/release-notes-v0.0.1-rc.2.md)、[rc.1](releases/notes/release-notes-v0.0.1-rc.1.md)。
+- 发布说明：[v0.1.0](releases/notes/release-notes-v0.1.0.md)、[rc.17](releases/notes/release-notes-v0.0.1-rc.17.md)、[rc.16](releases/notes/release-notes-v0.0.1-rc.16.md)、[rc.15](releases/notes/release-notes-v0.0.1-rc.15.md)、[rc.14](releases/notes/release-notes-v0.0.1-rc.14.md)、[rc.13](releases/notes/release-notes-v0.0.1-rc.13.md)、[rc.12](releases/notes/release-notes-v0.0.1-rc.12.md)、[rc.11](releases/notes/release-notes-v0.0.1-rc.11.md)、[rc.10](releases/notes/release-notes-v0.0.1-rc.10.md)、[rc.9](releases/notes/release-notes-v0.0.1-rc.9.md)、[rc.8](releases/notes/release-notes-v0.0.1-rc.8.md)、[rc.7](releases/notes/release-notes-v0.0.1-rc.7.md)、[rc.6](releases/notes/release-notes-v0.0.1-rc.6.md)、[rc.5](releases/notes/release-notes-v0.0.1-rc.5.md)、[rc.4](releases/notes/release-notes-v0.0.1-rc.4.md)、[rc.3](releases/notes/release-notes-v0.0.1-rc.3.md)、[rc.2](releases/notes/release-notes-v0.0.1-rc.2.md)、[rc.1](releases/notes/release-notes-v0.0.1-rc.1.md)。
 
 ## 维护约定
 

@@ -5,6 +5,8 @@ import { AnnotationHintTarget } from "annotation-hint.slint";
 import { Colors } from "design/colors.slint";
 import { Metrics } from "design/metrics.slint";
 export enum AnnotationCursor { idle, drawing, text, moving, horizontal, vertical, diagonal-down, diagonal-up, corner-radius, brush }
+export struct ScreenshotRoundControl { left: length, top: length, width: length, height: length, slider: bool, action: int, value: int, maximum: int }
+
 
 // A transparent, live-desktop overlay. Pixel content is produced from Core objects in Rust.
 export component AnnotationCanvas inherits Window {
@@ -75,7 +77,9 @@ export component AnnotationCanvas inherits Window {
     changed height => { if root.image-view { root.viewport-resized(); } }
     in property <AnnotationCursor> cursor: AnnotationCursor.drawing;
     callback pointer(int, float, float);
+    callback middle-pressed(float, float);
     callback brush-size-scrolled(float);
+    callback region-scrolled(float, float, float) -> bool;
     callback escape-requested();
     callback undo-requested();
     callback redo-requested();
@@ -84,9 +88,42 @@ export component AnnotationCanvas inherits Window {
     callback finish-path-requested();
     callback backspace-requested();
     callback region-key(string, bool, bool, bool) -> bool;
+    in property <bool> mask-adjust-busy;
+    in property <int> mask-adjust-mode;
+    callback mask-draft-key(int) -> bool;
+    in property <[ScreenshotRoundControl]> round-controls;
+    callback round-control(int);
     forward-focus: keys;
     public function focus-input() { keys.focus(); }
     if !root.image-view: Image { source: root.frame; width: 100%; height: 100%; image-fit: fill; }
+    for control in root.round-controls: Rectangle {
+        x: control.left; y: control.top; width: control.width; height: control.height;
+        if !control.slider && control.action != 8 && control.action != 9: Rectangle {
+            accessible-role: button;
+            accessible-label: control.action == 2 ? @tr("Shadow") + " / " + @tr("Outline") :
+                control.action == 3 ? @tr("Shadow") :
+                control.action == 4 ? @tr("Outline") :
+                control.action == 6 ? @tr("Shadow") + " · " + @tr("Select color") :
+                control.action == 7 ? @tr("Outline") + " · " + @tr("Select color") :
+                control.action == 10 ? @tr("Refresh screenshot") : @tr("Corner radius");
+            accessible-action-default => { root.round-control(control.action); }
+        }
+        if control.action == 8 || control.action == 9: Rectangle {
+            accessible-role: checkbox; accessible-label: control.action == 8 ? @tr("Apply on every capture") : @tr("Lock aspect ratio");
+            accessible-checked: control.value != 0;
+            accessible-action-default => { root.round-control(control.action); }
+        }
+        if control.slider: Rectangle {
+            accessible-role: slider; accessible-label: control.action == 5 ?
+                @tr("Shadow") + " / " + @tr("Outline") : @tr("Corner radius");
+            accessible-value: "\{control.value}";
+            accessible-value-minimum: 0;
+            accessible-value-maximum: control.maximum;
+            accessible-value-step: 1;
+            accessible-action-increment => { root.round-control(1); }
+            accessible-action-decrement => { root.round-control(-1); }
+        }
+    }
     if root.image-view: Rectangle { width: 100%; height: 100%; background: Colors.background; }
     if root.image-view: Rectangle {
         x: 0px; y: 0px; width: 100%; height: 32px; background: Colors.surface;
@@ -203,7 +240,8 @@ export component AnnotationCanvas inherits Window {
         visible: !root.image-view;
         width: 100%;
         height: 100%;
-        mouse-cursor: root.cursor == AnnotationCursor.moving ? move
+        mouse-cursor: root.mask-adjust-mode != 0 ? crosshair
+            : root.cursor == AnnotationCursor.moving ? move
             : root.cursor == AnnotationCursor.text ? text
             : root.cursor == AnnotationCursor.horizontal ? ew-resize
             : root.cursor == AnnotationCursor.vertical ? ns-resize
@@ -212,9 +250,11 @@ export component AnnotationCanvas inherits Window {
             : root.cursor == AnnotationCursor.drawing ? crosshair : default;
         pointer-event(event) => {
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { root.pointer(0, self.mouse-x / 1px, self.mouse-y / 1px); }
+            if event.button == PointerEventButton.middle && event.kind == PointerEventKind.down { root.middle-pressed(self.mouse-x / 1px, self.mouse-y / 1px); }
             if event.kind == PointerEventKind.move { root.pointer(1, self.mouse-x / 1px, self.mouse-y / 1px); }
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.pointer(2, self.mouse-x / 1px, self.mouse-y / 1px); }
             if event.kind == PointerEventKind.cancel { root.pointer(3, self.mouse-x / 1px, self.mouse-y / 1px); }
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down && root.mask-adjust-mode != 0 { root.mask-draft-key(0); }
         }
         changed has-hover => { if !self.has-hover { root.pointer(4, self.mouse-x / 1px, self.mouse-y / 1px); } }
         scroll-event(event) => {
@@ -222,11 +262,16 @@ export component AnnotationCanvas inherits Window {
                 root.brush-size-scrolled(event.delta-y / 1px);
                 return accept;
             }
+            if root.region-scrolled(self.mouse-x / 1px, self.mouse-y / 1px, event.delta-y / 1px) { return accept; }
             return reject;
         }
     }
     keys := FocusScope {
         key-pressed(event) => {
+            if event.text == Key.Escape && root.mask-draft-key(0) { return accept; }
+            if event.text == Key.Return && root.mask-draft-key(1) { return accept; }
+            if event.text == Key.Backspace && root.mask-draft-key(2) { return accept; }
+            if (root.mask-adjust-mode != 0 || root.mask-adjust-busy) && (event.modifiers.control || event.text == Key.Delete) { return accept; }
             if root.image-menu-key-pending && event.text == Key.Escape {
                 root.close-image-menu(); return accept;
             }
@@ -238,11 +283,11 @@ export component AnnotationCanvas inherits Window {
             }
             if event.text == Key.Escape { root.escape-requested(); return accept; }
             if event.text == Key.Delete { root.delete-requested(); return accept; }
-            if event.text == Key.Return { root.finish-path-requested(); return accept; }
             if event.text == Key.Backspace { root.backspace-requested(); return accept; }
             if AnnotationHistory.action(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta) == 2 { root.history-key(2); return accept; }
             if AnnotationHistory.action(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta) == 1 { root.history-key(1); return accept; }
             if !event.modifiers.alt && !event.modifiers.meta && root.region-key(event.text, true, event.modifiers.control, event.modifiers.shift) { return accept; }
+            if event.text == Key.Return { root.finish-path-requested(); return accept; }
             return reject;
         }
         key-released(event) => {

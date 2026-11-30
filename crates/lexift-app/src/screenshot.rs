@@ -771,9 +771,19 @@ impl ScreenshotRuntime {
             document.map_or(Default::default(), |d| d.snapshot.session.image_orientation);
         let color = document.map_or(Default::default(), |d| d.snapshot.session.image_color);
         let image_scale = document.map_or(Default::default(), |d| d.snapshot.session.image_scale);
+        let radius = document.map_or(0, |d| d.snapshot.session.image_corner_radius);
         let Some(document) = document.filter(|_| !hidden) else {
+            let mut pixels = crop_frames(std::slice::from_ref(base.as_ref()), visible)?;
+            lexift_core::domain::screenshot_rounding::apply(
+                &mut pixels.pixels,
+                visible,
+                visible,
+                radius,
+                None,
+                cancel,
+            )?;
             return lexift_core::domain::image_transform::finish_scaled(
-                crop_frames(std::slice::from_ref(base.as_ref()), visible)?,
+                pixels,
                 base.bounds,
                 orientation,
                 color,
@@ -810,6 +820,14 @@ impl ScreenshotRuntime {
                 cancel,
             )?;
         }
+        lexift_core::domain::screenshot_rounding::apply(
+            &mut image.pixels,
+            visible,
+            visible,
+            radius,
+            None,
+            cancel,
+        )?;
         lexift_core::domain::image_transform::finish_scaled(
             image,
             base.bounds,
@@ -849,7 +867,7 @@ impl ScreenshotRuntime {
     /// A service gate orders writes; no runtime-state lock is held across the clipboard Port.
     async fn write_color(
         &self,
-        color: lexift_core::domain::screen_snapshot::Rgb,
+        value: lexift_core::domain::screenshot::PickerValue,
         cancel: Arc<AtomicBool>,
     ) -> Result<()> {
         let _gate = self.color_serial.lock().await;
@@ -858,7 +876,7 @@ impl ScreenshotRuntime {
             if cancel.load(Ordering::Acquire) {
                 return Err(Error::new("Color copy cancelled"));
             }
-            clipboard.write_text(&color.hex())
+            clipboard.write_text(&value.text())
         })
         .await
         .unwrap_or_else(|_| Err(Error::new("Color copy worker failed")))
@@ -1275,7 +1293,7 @@ impl ScreenshotRuntime {
                 let controller = controller.clone();
                 let task_runtime = controller.runtime.clone();
                 task_runtime.spawn(async move {
-                    let result = runtime.write_color(request.color, cancel).await;
+                    let result = runtime.write_color(request.value, cancel).await;
                     controller.dispatch(AppEvent::Screenshot(ScreenshotEvent::ColorCopied {
                         session,
                         request: request.id,
@@ -1363,12 +1381,12 @@ impl ScreenshotRuntime {
             }
             ScreenshotCommand::Countdown {
                 session,
-                seconds,
+                delay,
                 request,
             } => {
                 let this = self.clone();
                 let c = controller.clone();
-                controller.ui.begin_screenshot_delay(session, seconds, Box::new(move |result| {
+                controller.ui.begin_screenshot_delay(session, delay, Box::new(move |result| {
                     match result {
                         Err(error) => c.dispatch(AppEvent::Screenshot(ScreenshotEvent::Failed { session, error: error.to_string() })),
                         Ok(deadline) => {
@@ -1637,7 +1655,7 @@ impl ScreenshotRuntime {
                                         )
                                     }
                                     ScreenshotOutput::Pin => {
-                                        let (base, samples, pin_request) = this.retained_source(&frames, &request, operation)?;
+                                        let (base, samples, pin_request) = this.retained_source(&frames, &request, operation, &image)?;
                                         this.retain_history(&worker_controller,
                                             lexift_core::domain::image_history::workflow::OutputKey::Screenshot { session, operation },
                                             lexift_core::domain::image_history::ImageSnapshot {base:base.clone(),samples:samples.clone(),document:pin_request.clone(),hidden:false}, image.clone());
@@ -1668,7 +1686,7 @@ impl ScreenshotRuntime {
                                 };
                                 if kind != ScreenshotOutput::Pin && matches!(outcome, Ok(SaveOutcome::Saved)) {
                                     let key = lexift_core::domain::image_history::workflow::OutputKey::Screenshot { session, operation };
-                                    match this.retained_source(&frames, &request, operation) {
+                                    match this.retained_source(&frames, &request, operation, &image) {
                                         Ok((base, samples, document)) => this.retain_history(&worker_controller,
                                             key, lexift_core::domain::image_history::ImageSnapshot {base,samples,document,hidden:false}, image),
                                         Err(_) => {
@@ -1714,7 +1732,30 @@ impl ScreenshotRuntime {
         frames: &[CapturedRegion],
         request: &ExportRequest,
         operation: u64,
+        image: &Arc<CapturedRegion>,
     ) -> Result<(Arc<CapturedRegion>, Arc<ScreenCaptureFrame>, ExportRequest)> {
+        if request.snapshot.session.screenshot_decoration.is_some() {
+            // A decorated capture becomes a new image with the padded dimensions.
+            // Sharing its composed pixels avoids baking the effect again in a pin.
+            let mut snapshot = (*request.snapshot).clone();
+            snapshot.monitor = image.bounds;
+            snapshot.monitors = vec![(image.bounds, 1.)];
+            snapshot.scale = 1.;
+            snapshot.cursor = None;
+            snapshot.session = Arc::new(lexift_core::domain::annotation::Session::new());
+            return Ok((
+                image.clone(),
+                Arc::new(ScreenCaptureFrame {
+                    revision: operation,
+                    serial: operation,
+                    regions: Vec::new(),
+                }),
+                ExportRequest {
+                    snapshot: Arc::new(snapshot),
+                    ..request.clone()
+                },
+            ));
+        }
         let mut base = if let Some(mask) = &request.snapshot.session.image_mask {
             Arc::new(lexift_core::domain::screenshot_windows::compose(
                 frames, mask,
@@ -1905,15 +1946,15 @@ impl ScreenshotRuntime {
             rendered.push(self.render.compose(&snapshot, capture.clone(), cancelled)?);
         }
         let mut cropped = crop_frames(&rendered, request.snapshot.monitor)?;
-        if let Some(mask) = &request.snapshot.session.image_mask {
-            lexift_core::domain::screenshot_windows::clip_pixels(
-                &mut cropped.pixels,
-                cropped.bounds,
-                mask,
-                cancelled,
-            )?;
-        }
-        lexift_core::domain::image_transform::finish_scaled(
+        lexift_core::domain::screenshot_rounding::apply(
+            &mut cropped.pixels,
+            cropped.bounds,
+            cropped.bounds,
+            request.snapshot.session.image_corner_radius,
+            None,
+            cancelled,
+        )?;
+        let completed = lexift_core::domain::image_transform::finish_scaled(
             cropped,
             request
                 .snapshot
@@ -1924,7 +1965,16 @@ impl ScreenshotRuntime {
             request.snapshot.session.image_color,
             request.snapshot.session.image_scale,
             cancelled,
-        )
+        )?;
+        if let Some(effect) = request.snapshot.session.screenshot_decoration {
+            effect.compose(
+                completed,
+                request.snapshot.session.image_corner_radius,
+                cancelled,
+            )
+        } else {
+            Ok(completed)
+        }
     }
 }
 impl Drop for ScreenshotRuntime {
@@ -2170,7 +2220,7 @@ mod tests {
     }
     #[test]
     fn color_writes_run_off_thread_and_cancel_before_the_service_gate() {
-        use lexift_core::domain::screen_snapshot::Rgb;
+        use lexift_core::domain::{screen_snapshot::Rgb, screenshot::PickerValue};
         struct Colors(Mutex<Vec<(String, std::thread::ThreadId)>>, AtomicBool);
         impl ClipboardPort for Colors {
             fn read_text(&self) -> Result<Option<String>> {
@@ -2201,7 +2251,10 @@ mod tests {
             .unwrap()
             .block_on(async {
                 runtime
-                    .write_color(Rgb(1, 2, 3), Arc::new(AtomicBool::new(false)))
+                    .write_color(
+                        PickerValue::Hex(Rgb(1, 2, 3)),
+                        Arc::new(AtomicBool::new(false)),
+                    )
                     .await
                     .unwrap();
                 assert_eq!(clipboard.0.lock().unwrap()[0].0, "#010203");
@@ -2210,8 +2263,11 @@ mod tests {
                 let cancel = Arc::new(AtomicBool::new(false));
                 *runtime.color_job.lock().unwrap() = Some((1, 2, cancel.clone()));
                 let worker = runtime.clone();
-                let task =
-                    tokio::spawn(async move { worker.write_color(Rgb(4, 5, 6), cancel).await });
+                let task = tokio::spawn(async move {
+                    worker
+                        .write_color(PickerValue::Rgb(Rgb(4, 5, 6)), cancel)
+                        .await
+                });
                 runtime.sync(
                     &lexift_core::domain::screenshot::ScreenshotState::default(),
                     false,
@@ -2222,7 +2278,10 @@ mod tests {
                 clipboard.1.store(true, Ordering::Release);
                 assert!(
                     runtime
-                        .write_color(Rgb(7, 8, 9), Arc::new(AtomicBool::new(false)))
+                        .write_color(
+                            PickerValue::Rgb(Rgb(7, 8, 9)),
+                            Arc::new(AtomicBool::new(false))
+                        )
                         .await
                         .is_err()
                 );

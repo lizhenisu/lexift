@@ -1238,6 +1238,11 @@ unsafe extern "system" fn popup_input_subclass(
             (bridge.handler)(PopupPointerEvent::RightPressed { x, y });
             return LRESULT(0);
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_MBUTTONDOWN => {
+            let (x, y) = client_position(lparam.0);
+            (bridge.handler)(PopupPointerEvent::MiddlePressed { x, y });
+            return LRESULT(0);
+        }
         windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
             let (x, y) = client_position(lparam.0);
             (bridge.handler)(PopupPointerEvent::RightReleased { x, y });
@@ -1737,20 +1742,26 @@ pub(crate) fn configure_countdown_input(
         return Err(lexift_core::Error::new("Could not protect countdown input"));
     }
     configure_hwnd_extended_style(hwnd, passive_extended_style)?;
-    exclude_view_from_capture(window)?;
+    set_view_capture_exclusion(window, true)?;
     unsafe {
         let _ = EnableWindow(hwnd, true);
     }
     Ok(())
 }
 
-pub(crate) fn exclude_view_from_capture(
+pub(crate) fn set_view_capture_exclusion(
     window: &impl raw_window_handle::HasWindowHandle,
+    excluded: bool,
 ) -> lexift_core::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     };
-    unsafe { SetWindowDisplayAffinity(required_hwnd(window)?, WDA_EXCLUDEFROMCAPTURE) }
+    let affinity = if excluded {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    unsafe { SetWindowDisplayAffinity(required_hwnd(window)?, affinity) }
         .map_err(|error| lexift_core::Error::new(error.to_string()))
 }
 /// Live capture feedback uses the existing native RGBA presenter, so layered cross-process

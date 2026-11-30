@@ -1,3 +1,4 @@
+import { PinMenuEntry } from "pin-context-menu.slint";
 import { ImageCropFeedback } from "image-crop-feedback.slint";
 import { AnnotationHistory } from "annotation-hint.slint";
 import { Colors } from "design/colors.slint";
@@ -73,9 +74,85 @@ export component PinnedScreenshotWindow inherits Window {
     callback freeze-live();
     callback press-changed(bool); callback drag-requested(); callback close-requested(); callback zoom-requested(float,float,float);
     callback output-requested(int); callback option-requested(int,bool);
-    public function close-menu() { context.close(); }
-    public function open-menu(x:length,y:length) {
-        if root.context-available { context.show({x:x - MenuMetrics.shadow-inset,y:y - MenuMetrics.shadow-inset}); }
+    callback open-menu(float, float);
+    callback close-menu();
+    private property <bool> output-idle: !root.live && !root.output-busy && !root.cropping;
+    private property <bool> option-idle: root.policy-idle && !root.output-busy && !root.recognizing && !root.cropping;
+    private property <bool> colors-idle: !root.live && root.color-enabled && root.option-idle;
+    private property <PinMenuEntry> separator: {separator: true};
+    pure function menu-row(id: int, label: string, enabled: bool, mark: int, child: bool) -> PinMenuEntry {
+        return {id: id, label: label, enabled: enabled, mark: mark, child: child};
+    }
+    public pure function menu-entries(group: int) -> [PinMenuEntry] {
+        if group == 101 { return [
+            root.menu-row(200, @tr("{}%", 100), true, (root.content-opacity-percent == 100) ? 2 : 1, false),
+            root.menu-row(201, @tr("{}%", 80), true, (root.content-opacity-percent == 80) ? 2 : 1, false),
+            root.menu-row(202, @tr("{}%", 60), true, (root.content-opacity-percent == 60) ? 2 : 1, false),
+            root.menu-row(203, @tr("{}%", 40), true, (root.content-opacity-percent == 40) ? 2 : 1, false),
+            root.menu-row(204, @tr("{}%", 20), true, (root.content-opacity-percent == 20) ? 2 : 1, false)
+        ]; }
+        if group == 102 { return [
+            root.menu-row(210, root.zoom-presets[0] ? @tr("{}%", 25) : @tr("{}% (window limit)", 25), root.zoom-presets[0], (abs(root.zoom-percent - 25) < 0.01) ? 2 : 1, false),
+            root.menu-row(211, root.zoom-presets[1] ? @tr("{}%", 50) : @tr("{}% (window limit)", 50), root.zoom-presets[1], (abs(root.zoom-percent - 50) < 0.01) ? 2 : 1, false),
+            root.menu-row(212, root.zoom-presets[2] ? @tr("{}%", 75) : @tr("{}% (window limit)", 75), root.zoom-presets[2], (abs(root.zoom-percent - 75) < 0.01) ? 2 : 1, false),
+            root.menu-row(213, root.zoom-presets[3] ? @tr("{}%", 100) : @tr("{}% (window limit)", 100), root.zoom-presets[3], (abs(root.zoom-percent - 100) < 0.01) ? 2 : 1, false),
+            root.menu-row(214, root.zoom-presets[4] ? @tr("{}%", 150) : @tr("{}% (window limit)", 150), root.zoom-presets[4], (abs(root.zoom-percent - 150) < 0.01) ? 2 : 1, false),
+            root.menu-row(215, root.zoom-presets[5] ? @tr("{}%", 200) : @tr("{}% (window limit)", 200), root.zoom-presets[5], (abs(root.zoom-percent - 200) < 0.01) ? 2 : 1, false),
+            root.separator,
+            root.menu-row(216, @tr("Fit to work area"), true, 0, false)
+        ]; }
+        if group == 103 { return [
+            root.menu-row(220, @tr("Rotate left 90°"), true, 0, false),
+            root.menu-row(221, @tr("Rotate right 90°"), true, 0, false),
+            root.menu-row(222, @tr("Flip horizontally"), true, 0, false),
+            root.menu-row(223, @tr("Flip vertically"), true, 0, false)
+        ]; }
+        if group == 104 { return [
+            root.menu-row(230, @tr("{}", -100), true, (root.brightness == -100) ? 2 : 1, false),
+            root.menu-row(231, @tr("{}", -75), true, (root.brightness == -75) ? 2 : 1, false),
+            root.menu-row(232, @tr("{}", -50), true, (root.brightness == -50) ? 2 : 1, false),
+            root.menu-row(233, @tr("{}", -25), true, (root.brightness == -25) ? 2 : 1, false),
+            root.menu-row(234, @tr("0 (No adjustment)"), true, (root.brightness == 0) ? 2 : 1, false),
+            root.menu-row(235, @tr("+{}", 25), true, (root.brightness == 25) ? 2 : 1, false),
+            root.menu-row(236, @tr("+{}", 50), true, (root.brightness == 50) ? 2 : 1, false),
+            root.menu-row(237, @tr("+{}", 75), true, (root.brightness == 75) ? 2 : 1, false),
+            root.menu-row(238, @tr("+{}", 100), true, (root.brightness == 100) ? 2 : 1, false)
+        ]; }
+        if group == 105 { return [
+            root.menu-row(240, @tr("{}", -100), true, (root.contrast == -100) ? 2 : 1, false),
+            root.menu-row(241, @tr("{}", -75), true, (root.contrast == -75) ? 2 : 1, false),
+            root.menu-row(242, @tr("{}", -50), true, (root.contrast == -50) ? 2 : 1, false),
+            root.menu-row(243, @tr("{}", -25), true, (root.contrast == -25) ? 2 : 1, false),
+            root.menu-row(244, @tr("0 (No adjustment)"), true, (root.contrast == 0) ? 2 : 1, false),
+            root.menu-row(245, @tr("+{}", 25), true, (root.contrast == 25) ? 2 : 1, false),
+            root.menu-row(246, @tr("+{}", 50), true, (root.contrast == 50) ? 2 : 1, false),
+            root.menu-row(247, @tr("+{}", 75), true, (root.contrast == 75) ? 2 : 1, false),
+            root.menu-row(248, @tr("+{}", 100), true, (root.contrast == 100) ? 2 : 1, false)
+        ]; }
+        return [
+            root.menu-row(0, @tr("Freeze as ordinary pin"), root.live, 0, false),
+            root.menu-row(1, @tr("Copy image"), root.output-idle, 0, false),
+            root.menu-row(2, @tr("Save image"), root.output-idle, 0, false),
+            root.menu-row(3, root.recognizing ? @tr("Recognizing text…") : @tr("Recognize text"), root.output-idle && root.recognition-enabled, 0, false),
+            root.menu-row(4, @tr("View recognition result"), root.output-idle && root.recognition-enabled, 0, false),
+            root.separator,
+            root.menu-row(5, @tr("Annotate"), !root.live && !root.output-busy && !root.editing, 0, false),
+            root.menu-row(6, @tr("Hide annotations"), root.output-idle, (root.annotations-hidden) ? 2 : 1, false),
+            root.separator,
+            root.menu-row(7, @tr("Window shadow"), true, (root.shadow-enabled) ? 2 : 1, false),
+            root.menu-row(8, @tr("Always on top"), true, (root.topmost) ? 2 : 1, false),
+            root.menu-row(9, @tr("Lock position and size"), !root.live && root.option-idle, (root.locked) ? 2 : 1, false),
+            root.menu-row(10, @tr("Mouse passthrough"), !root.live && root.option-idle && !root.editing, (root.mouse-passthrough) ? 2 : 1, false),
+            root.menu-row(101, @tr("Opacity"), root.option-idle && !root.policy-busy, 0, true),
+            root.menu-row(102, @tr("Zoom: {}%", round(root.zoom-percent * 10) / 10), root.zoom-enabled && !root.locked && root.option-idle, 0, true),
+            root.menu-row(103, @tr("Rotate / flip"), !root.live && root.transform-enabled && !root.locked && root.option-idle, 0, true),
+            root.menu-row(11, @tr("Grayscale"), root.colors-idle, (root.grayscale) ? 2 : 1, false),
+            root.menu-row(12, @tr("Invert colors"), root.colors-idle, (root.inverted) ? 2 : 1, false),
+            root.menu-row(104, @tr("Brightness"), root.colors-idle, 0, true),
+            root.menu-row(105, @tr("Contrast"), root.colors-idle, 0, true),
+            root.separator,
+            root.menu-row(13, @tr("Close"), true, 0, false)
+        ];
     }
     forward-focus:keys;
     if root.shadow-enabled: PinGlow {width:parent.width; height:parent.height;}
@@ -119,75 +196,14 @@ export component PinnedScreenshotWindow inherits Window {
             mouse-cursor: root.editing && !root.browsing ? (root.cursor==AnnotationCursor.moving ? move : root.cursor==AnnotationCursor.text ? text : root.cursor==AnnotationCursor.horizontal ? ew-resize : root.cursor==AnnotationCursor.vertical ? ns-resize : root.cursor==AnnotationCursor.diagonal-down ? nwse-resize : root.cursor==AnnotationCursor.diagonal-up ? nesw-resize : root.cursor==AnnotationCursor.drawing ? crosshair : default) : default;
             scroll-event(event)=>{if event.delta-x != 0px || event.modifiers.control || event.modifiers.shift || event.modifiers.alt || event.modifiers.meta {return reject;}if root.locked && (!root.editing || root.navigating) {return accept;}if root.editing && !root.navigating && !root.browsing {root.edit-scroll(event.delta-y/1px);return accept;}root.zoom-requested(event.delta-y/1px,self.mouse-x/1px+root.frame-inset,self.mouse-y/1px+root.frame-inset);return accept;}
         }
-            // Context input remains available while browsing an edited pin; drawing is separate.
-            context := ContextMenuArea {
-                width:parent.width; height:parent.height; enabled:root.context-available;
-            Menu {
-                if root.live: MenuItem { title:@tr("Freeze as ordinary pin"); activated=>{root.freeze-live();} }
-                MenuItem { title:@tr("Copy image"); enabled:!root.live && !root.output-busy && !root.cropping; activated=>{root.output-requested(0);} }
-                MenuItem { title:@tr("Save image"); enabled:!root.live && !root.output-busy && !root.cropping; activated=>{root.output-requested(1);} }
-                MenuItem { title:root.recognizing ? @tr("Recognizing text…") : @tr("Recognize text"); enabled:!root.live && root.recognition-enabled && !root.output-busy && !root.cropping; activated=>{root.recognize-requested();} }
-                MenuItem { title:@tr("View recognition result"); enabled:!root.live && root.recognition-enabled && !root.output-busy && !root.cropping; activated=>{root.view-recognition-requested();} }
-                MenuSeparator {}
-                MenuItem { title:@tr("Annotate"); enabled:!root.live && !root.output-busy && !root.editing; activated=>{root.annotate-requested();} }
-                MenuItem { title:@tr("Hide annotations"); enabled:!root.live && !root.output-busy && !root.cropping; checkable:true; checked:root.annotations-hidden; activated=>{root.visibility-requested(!root.annotations-hidden);} }
-                MenuSeparator {}
-                MenuItem { title:@tr("Window shadow"); checkable:true; checked <=> root.shadow-enabled; activated=>{root.option-requested(0,self.checked);} }
-                MenuItem { title:@tr("Always on top"); checkable:true; checked <=> root.topmost; activated=>{root.option-requested(1,self.checked);} }
-                MenuItem { title:@tr("Lock position and size"); enabled:!root.live && root.policy-idle && !root.output-busy && !root.recognizing && !root.cropping; checkable:true; checked:root.locked; activated=>{root.policy-requested(!root.locked,root.mouse-passthrough);} }
-                MenuItem { title:@tr("Mouse passthrough"); enabled:!root.live && root.policy-idle && !root.output-busy && !root.recognizing && !root.cropping && !root.editing; checkable:true; checked:root.mouse-passthrough; activated=>{root.policy-requested(root.locked,!root.mouse-passthrough);} }
-                Menu {
-                    title:@tr("Opacity");
-                    enabled:root.policy-idle && !root.policy-busy && !root.output-busy && !root.recognizing && !root.cropping;
-                    for value in [100,80,60,40,20]: MenuItem {
-                        title: @tr("{}%", value); checkable:true; checked:root.content-opacity-percent == value;
-                        activated=>{root.opacity-requested(value);}
-                    }
-                }
-                Menu {
-                    title:@tr("Zoom: {}%", round(root.zoom-percent * 10) / 10);
-                    enabled:root.zoom-enabled && root.policy-idle && !root.locked && !root.output-busy && !root.recognizing && !root.cropping;
-                    for value[index] in [25,50,75,100,150,200]: MenuItem {
-                        title:root.zoom-presets[index] ? @tr("{}%",value) : @tr("{}% (window limit)",value);checkable:true;checked:abs(root.zoom-percent - value)<0.01;
-                        enabled:root.zoom-presets[index];activated=>{root.zoom-preset-requested(value);}
-                    }
-                    MenuSeparator {}
-                    MenuItem {title:@tr("Fit to work area");activated=>{root.zoom-preset-requested(0);}}
-                }
-                Menu {
-                    title:@tr("Rotate / flip");
-                    enabled:!root.live && root.transform-enabled && root.policy-idle && !root.locked && !root.output-busy && !root.recognizing && !root.cropping;
-                    MenuItem { title:@tr("Rotate left 90°"); activated=>{root.transform-requested(0);} }
-                    MenuItem { title:@tr("Rotate right 90°"); activated=>{root.transform-requested(1);} }
-                    MenuItem { title:@tr("Flip horizontally"); activated=>{root.transform-requested(2);} }
-                    MenuItem { title:@tr("Flip vertically"); activated=>{root.transform-requested(3);} }
-                }
-                MenuItem { title:@tr("Grayscale"); checkable:true; checked:root.grayscale; enabled:!root.live && root.color-enabled && root.policy-idle && !root.output-busy && !root.recognizing && !root.cropping; activated=>{root.color-requested(0);} }
-                MenuItem { title:@tr("Invert colors"); checkable:true; checked:root.inverted; enabled:!root.live && root.color-enabled && root.policy-idle && !root.output-busy && !root.recognizing && !root.cropping; activated=>{root.color-requested(1);} }
-                Menu {
-                    title:@tr("Brightness");
-                    enabled:!root.live && root.color-enabled && root.policy-idle && !root.output-busy && !root.recognizing && !root.cropping;
-                    for value in [-100,-75,-50,-25,0,25,50,75,100]: MenuItem {
-                        title:value == 0 ? @tr("0 (No adjustment)") : value > 0 ? @tr("+{}",value) : @tr("{}",value);
-                        checkable:true;checked:root.brightness == value;
-                        activated=>{root.brightness-requested(value);}
-                    }
-                }
-                Menu {
-                    title:@tr("Contrast");
-                    enabled:!root.live && root.color-enabled && root.policy-idle && !root.output-busy && !root.recognizing && !root.cropping;
-                    for value in [-100,-75,-50,-25,0,25,50,75,100]: MenuItem {
-                        title:value == 0 ? @tr("0 (No adjustment)") : value > 0 ? @tr("+{}",value) : @tr("{}",value);
-                        checkable:true;checked:root.contrast == value;
-                        activated=>{root.contrast-requested(value);}
-                    }
-                }
-                MenuSeparator {}
-                MenuItem { title:@tr("Close"); activated=>{root.close-requested();} }
-            }
                 keys := FocusScope {
                     key-released(event)=>{if event.text==" " && root.viewport-active {root.navigation-key(false);return accept;}return reject;}
                     key-pressed(event)=>{if root.window-suppressed || root.mouse-passthrough || root.policy-busy {return reject;}if event.text==" " && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift && root.viewport-active {if root.navigation-key(true) {return accept;}}if root.interactive && event.text==Key.Escape {root.escape-requested();return accept;}
+                    if root.context-available && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta &&
+                        (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                        root.open-menu(root.width / 2 / 1px, root.height / 2 / 1px);
+                        return accept;
+                    }
                     if root.editing && !root.browsing {
                         if event.text==Key.Delete {root.edit-key(1);return accept;}
                         if event.text==Key.Return {root.edit-key(2);return accept;}
@@ -195,7 +211,6 @@ export component PinnedScreenshotWindow inherits Window {
                         if AnnotationHistory.action(event.text,event.modifiers.control,event.modifiers.shift,event.modifiers.alt,event.modifiers.meta)==2 {root.edit-key(4);return accept;}
                         if AnnotationHistory.action(event.text,event.modifiers.control,event.modifiers.shift,event.modifiers.alt,event.modifiers.meta)==1 {root.edit-key(0);return accept;}
                     }return reject;} }
-            }
     }
 }
 export component ScreenshotToastWindow inherits Window {

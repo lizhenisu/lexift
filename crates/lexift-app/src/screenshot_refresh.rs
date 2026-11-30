@@ -313,23 +313,29 @@ fn prepare_with_cursor(
     let port = (r.capture)().ok_or_else(|| Error::new("Screen capture unavailable"))?;
     let capture_started = std::time::Instant::now();
     let cursor_before = port.screenshot_cursor();
-    let (captured, fast_path) = crate::annotation_export::capture_frozen_pixels(
-        port.clone(),
-        request.snapshot.monitors.iter().map(|(b, _)| *b).collect(),
-        request.snapshot.excluded.clone(),
-        cancel,
-    )?;
+    let regions = request.snapshot.monitors.iter().map(|(b, _)| *b).collect();
+    let excluded_windows = request.snapshot.excluded.clone();
+    let capture = lexift_core::ports::screen_capture::ScreenCaptureRequest {
+        revision: request.request,
+        regions,
+        paused_regions: vec![],
+        excluded_windows,
+    };
+    // The editor is visible during both single and held refresh. Only a
+    // verified capture behind those windows can replace the current frame.
+    let captured = port
+        .try_freeze_screenshot(&capture, cancel)?
+        .filter(|frame| frame.revision == capture.revision)
+        .ok_or_else(|| Error::new("Screenshot refresh failed"))?;
     *cursor = crate::annotation_export::stable_cursor(cursor_before, port.as_ref());
     tracing::debug!(
         session = request.session,
         operation = request.request,
-        fast_path,
         pixels,
         reserved_bytes = pixels.saturating_mul(56),
         elapsed_ms = capture_started.elapsed().as_millis(),
         "Screenshot refresh fresh pixels acquired"
     );
-    let captured = captured.ok_or_else(|| Error::new("Screenshot refresh cancelled"))?;
     if cancel.load(Ordering::Acquire) {
         return Err(Error::new("Screenshot refresh cancelled"));
     }
@@ -384,7 +390,7 @@ mod tests {
             screen_capture::ScreenCaptureRequest,
         },
     };
-    struct Capture;
+    struct Capture(bool);
     fn bounds() -> Rect {
         Rect {
             left: -3,
@@ -418,14 +424,16 @@ mod tests {
         }
         fn try_freeze_screenshot(
             &self,
-            _: &ScreenCaptureRequest,
+            request: &ScreenCaptureRequest,
             _: &AtomicBool,
         ) -> Result<Option<Arc<ScreenCaptureFrame>>> {
-            Ok(Some(Arc::new(ScreenCaptureFrame {
-                revision: 1,
-                serial: 1,
-                regions: vec![image()],
-            })))
+            Ok(self.0.then(|| {
+                Arc::new(ScreenCaptureFrame {
+                    revision: request.revision,
+                    serial: 1,
+                    regions: vec![image()],
+                })
+            }))
         }
     }
     struct Render;
@@ -490,7 +498,7 @@ mod tests {
     #[test]
     fn refresh_composes_initial_desktop_snapshot_once_and_ignores_current_annotation_snapshot() {
         let r = ScreenshotRuntime::new(
-            || Some(Arc::new(Capture)),
+            || Some(Arc::new(Capture(true))),
             Arc::new(Save),
             Arc::new(Render),
             Arc::new(Clipboard),
@@ -564,5 +572,30 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn refresh_requires_verified_capture_exclusion() {
+        for eligible in [false, true] {
+            let r = ScreenshotRuntime::new(
+                if eligible {
+                    || Some(Arc::new(Capture(true)))
+                } else {
+                    || Some(Arc::new(Capture(false)))
+                },
+                Arc::new(Save),
+                Arc::new(Render),
+                Arc::new(Clipboard),
+            );
+            let result = prepare_with_cursor(
+                &r,
+                &request(0.37),
+                &request(0.9),
+                &AtomicBool::new(false),
+                || Ok(vec![(bounds(), 1.25)]),
+                &mut None,
+            );
+            assert_eq!(result.is_ok(), eligible);
+        }
     }
 }

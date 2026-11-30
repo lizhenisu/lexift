@@ -164,6 +164,8 @@ impl RuntimeManager {
             | SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
             | SettingsField::ScreenshotSavePrefix
+            | SettingsField::ScreenshotDecoration
+            | SettingsField::ScreenshotMode
             | SettingsField::UiLanguage => {}
             SettingsField::RecordingPauseHotkey => self
                 .hotkey_port()
@@ -218,6 +220,8 @@ impl RuntimeManager {
             | SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
             | SettingsField::ScreenshotSavePrefix
+            | SettingsField::ScreenshotDecoration
+            | SettingsField::ScreenshotMode
             | SettingsField::UiLanguage => {}
             SettingsField::RecordingPauseHotkey => {
                 current.recording_pause_hotkey = config.recording_pause_hotkey

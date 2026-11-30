@@ -12,6 +12,7 @@ struct Panel {
     region: Option<LastRegion>,
     pending: Option<u64>,
     generation: u64,
+    size_owner: Option<(u64, Rc<dyn Fn()>)>,
 }
 struct Registry {
     prepare: fn(&slint::Window) -> PassiveWindowPreparation,
@@ -62,12 +63,26 @@ pub(super) fn apply_theme() {
 }
 
 pub(crate) fn close() {
-    REGISTRY.with(|r| {
-        if let Some(panel) = r.borrow_mut().as_mut().and_then(|r| r.panel.take()) {
-            let _ = panel.window.hide();
+    let panel = REGISTRY.with(|r| r.borrow_mut().as_mut().and_then(|r| r.panel.take()));
+    if let Some(panel) = panel {
+        let _ = panel.window.hide();
+        if let Some((_, closed)) = panel.size_owner {
+            slint::Timer::single_shot(Duration::ZERO, move || closed());
         }
-    });
+    }
     schedule_idle_memory_trim();
+}
+
+pub(crate) fn close_for_size(owner: u64) {
+    let owned = REGISTRY.with(|r| {
+        r.try_borrow()
+            .ok()
+            .and_then(|r| r.as_ref()?.panel.as_ref()?.size_owner.as_ref().map(|v| v.0))
+            == Some(owner)
+    });
+    if owned {
+        close();
+    }
 }
 
 pub(super) fn shutdown() {
@@ -90,6 +105,23 @@ fn layout(r: &Registry) -> Vec<lexift_core::domain::geometry::Rect> {
         .into_iter()
         .map(|(bounds, _)| bounds)
         .collect()
+}
+
+pub(crate) fn available_regions(
+    displays: &[lexift_core::domain::geometry::Rect],
+) -> Vec<(String, lexift_core::domain::geometry::Rect)> {
+    REGISTRY.with(|r| {
+        let slot = r.borrow();
+        slot.as_ref()
+            .into_iter()
+            .flat_map(|r| &r.presets)
+            .filter(|p| {
+                screenshot_presets::matches_layout(&p.region.layout, displays)
+                    && screenshot_presets::covers(p.region.bounds, displays)
+            })
+            .map(|p| (p.name.clone(), p.region.bounds))
+            .collect()
+    })
 }
 
 fn render(r: &Registry) {
@@ -151,6 +183,14 @@ pub(super) fn sync(state: &AppState) {
 }
 
 pub(crate) fn open(region: Option<LastRegion>) {
+    open_with_return(region, None);
+}
+
+pub(crate) fn open_for_size(region: Option<LastRegion>, owner: u64, closed: Rc<dyn Fn()>) -> bool {
+    open_with_return(region, Some((owner, closed)))
+}
+
+fn open_with_return(region: Option<LastRegion>, size_owner: Option<(u64, Rc<dyn Fn()>)>) -> bool {
     close();
     let prepared = REGISTRY.with(|r| {
         let mut slot = r.borrow_mut();
@@ -183,6 +223,7 @@ pub(crate) fn open(region: Option<LastRegion>) {
             region,
             pending: None,
             generation,
+            size_owner,
         });
         render(r);
         Some((generation, foreground))
@@ -190,6 +231,9 @@ pub(crate) fn open(region: Option<LastRegion>) {
     if let Some((generation, foreground)) = prepared {
         cancel_idle_memory_trim();
         prepare(generation, foreground, 0);
+        true
+    } else {
+        false
     }
 }
 
@@ -211,7 +255,7 @@ fn prepare(
                         dispatch_pointer_input(w.window(), event);
                     }
                 });
-                let shown = (r.lifecycle.exclude_view_from_capture)(w.window())
+                let shown = (r.lifecycle.set_view_capture_exclusion)(w.window(), true)
                     && w.show().is_ok()
                     && (r.lifecycle.complete_passive_window_show)(w.window(), sink);
                 if shown

@@ -380,6 +380,38 @@ pub(crate) fn complete_refresh(
     Ok(valid())
 }
 
+pub(crate) fn order_refresh_views(
+    windows: &[lexift_core::ports::magnifier::WindowToken],
+    active: bool,
+) -> Result<()> {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    let process = unsafe { GetCurrentProcessId() };
+    for window in windows {
+        let hwnd = HWND(window.0 as *mut _);
+        let mut owner = 0;
+        if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) } == 0 || owner != process {
+            return Err(Error::new("Screenshot refresh failed"));
+        }
+        super::annotation_window_order::refresh_canvas(hwnd, active)
+            .map_err(|_| Error::new("Screenshot refresh failed"))?;
+        if active && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )
+            }
+            .map_err(|_| Error::new("Screenshot refresh failed"))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn complete(window: &impl raw_window_handle::HasWindowHandle) -> Result<bool> {
     let hwnd = super::popup::required_hwnd(window)?;
     let Some(data) = reference(hwnd) else {

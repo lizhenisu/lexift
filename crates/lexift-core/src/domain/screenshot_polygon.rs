@@ -12,7 +12,34 @@ pub struct Polygon {
 pub enum Edit {
     Add(Point),
     Close,
+    FinishDrawing,
     Back,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adjustment {
+    pub mode: super::screenshot_combine::Mode,
+    pub draft: Polygon,
+}
+
+impl Adjustment {
+    pub fn new(mode: super::screenshot_combine::Mode) -> Self {
+        Self {
+            mode,
+            draft: Polygon::default(),
+        }
+    }
+
+    pub(super) fn apply(self, confirmed: &mut Polygon, mask: &[Rect]) -> Result<()> {
+        let Some(base) = &confirmed.mask else {
+            return Ok(());
+        };
+        confirmed.mask = Some(Arc::new(super::screenshot_combine::combine_masks(
+            base, mask, self.mode,
+        )?));
+        confirmed.points.clear();
+        Ok(())
+    }
 }
 
 pub(super) fn side(a: Point, b: Point, c: Point) -> i128 {
@@ -44,6 +71,14 @@ fn validate_edge(a: Point, b: Point, c: Point) -> Result<()> {
 
 impl Polygon {
     pub fn edit(&mut self, edit: Edit, displays: &[Rect]) -> Result<()> {
+        let edit = match edit {
+            Edit::FinishDrawing if self.mask.is_none() && self.points.len() < 3 => {
+                self.points.clear();
+                return Ok(());
+            }
+            Edit::FinishDrawing => Edit::Close,
+            edit => edit,
+        };
         match edit {
             Edit::Back => {
                 if self.mask.take().is_none() {
@@ -165,6 +200,48 @@ mod tests {
             right,
             bottom,
         }
+    }
+
+    #[test]
+    fn finishing_a_short_draft_clears_it_and_finishing_a_triangle_keeps_its_mask() {
+        let displays = [r(0, 0, 10, 10)];
+        let mut polygon = Polygon::default();
+        polygon.edit(Edit::Add(p(1, 1)), &displays).unwrap();
+        polygon.edit(Edit::Add(p(7, 1)), &displays).unwrap();
+        polygon.edit(Edit::FinishDrawing, &displays).unwrap();
+        assert_eq!(polygon, Polygon::default());
+
+        for vertex in [p(1, 1), p(7, 1), p(1, 7)] {
+            polygon.edit(Edit::Add(vertex), &displays).unwrap();
+        }
+        polygon.edit(Edit::FinishDrawing, &displays).unwrap();
+        let confirmed = polygon.clone();
+        assert!(confirmed.mask.as_ref().is_some_and(|mask| !mask.is_empty()));
+        polygon.edit(Edit::FinishDrawing, &displays).unwrap();
+        assert_eq!(polygon, confirmed);
+    }
+
+    #[test]
+    fn adjusting_a_shape_preserves_a_hole_in_the_confirmed_mask() {
+        use crate::domain::screenshot_combine::Mode;
+        let mut polygon = Polygon {
+            points: vec![p(0, 0), p(6, 0), p(6, 6), p(0, 6)],
+            mask: Some(Arc::new(vec![r(0, 0, 6, 6)])),
+        };
+        Adjustment::new(Mode::Remove)
+            .apply(&mut polygon, &[r(2, 2, 4, 4)])
+            .unwrap();
+        let mask = polygon.mask.as_ref().unwrap();
+        assert_eq!(mask.len(), 4);
+        assert!(
+            !mask
+                .iter()
+                .any(|b| b.left <= 3 && b.right > 3 && b.top <= 3 && b.bottom > 3)
+        );
+        Adjustment::new(Mode::Add)
+            .apply(&mut polygon, &[r(2, 2, 4, 4)])
+            .unwrap();
+        assert_eq!(polygon.mask.as_deref().unwrap(), &[r(0, 0, 6, 6)]);
     }
 
     #[test]

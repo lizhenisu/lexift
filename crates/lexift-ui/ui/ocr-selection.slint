@@ -1,9 +1,11 @@
 import { ToolButton } from "annotation.slint";
+import { AnnotationPresentation } from "annotation-hint.slint";
 export struct PolygonVertex { x: length, y: length }
 import { Colors } from "design/colors.slint";
 import { Spacing } from "design/spacing.slint";
 import { Typography } from "design/typography.slint";
 export struct MultiRegionMark { left: length, top: length, width: length, height: length, label: string, current: bool }
+export struct ScreenshotGuideLine { left: length, top: length, width: length, height: length }
 import { ScreenshotPixelPicker } from "screenshot-pixel-picker.slint";
 import { ScreenshotSizeLabel, SizeLabelStyle } from "screenshot-size-label.slint";
 import { ScreenshotHelp } from "screenshot-help.slint";
@@ -71,35 +73,65 @@ component SelectionAction inherits Rectangle {
     }
 }
 
+component ModeTile inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback chosen();
+    border-radius: 8px;
+    background: root.selected ? Colors.primary-container : hover.has-hover && root.enabled ? Colors.icon-button-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { if root.enabled { root.chosen(); } }
+    VerticalLayout {
+        spacing: Spacing.small;
+        padding: Spacing.small;
+        Rectangle {
+            height: 30px;
+            Image {
+                width: 24px; height: 24px;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                source: root.icon;
+                colorize: root.selected ? Colors.primary : root.enabled ? Colors.foreground : Colors.outline;
+            }
+        }
+        Text {
+            text: root.label; horizontal-alignment: center; vertical-alignment: center;
+            color: root.selected ? Colors.primary : root.enabled ? Colors.foreground : Colors.secondary-foreground;
+            font-size: Typography.compact-size; overflow: elide;
+        }
+    }
+    hover := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+    }
+}
+
 export component OcrSelectionWindow inherits Window {
-    in property <bool> mode-control;
     in property <bool> mode-windows-available;
-    in property <bool> mode-busy;
-    in property <bool> mode-confirm;
+    in property <int> mode-picker: -1;
     in property <int> selection-mode;
-    private property <bool> has-actions: root.multi-mode && root.multi-controls;
+    in property <int> next-mode-shortcut: -1;
+    in property <bool> mask-tools-hidden;
+    private property <bool> has-actions: root.multi-mode && root.multi-controls && !root.mask-tools-hidden;
     private property <bool> compact-actions: root.width < 900px;
-    private property <length> mode-button-size: 38px;
     private property <image> no-action-icon;
     private property <string> action-hint;
     changed selection-mode => { root.action-hint = ""; }
-    changed mode-confirm => { root.action-hint = ""; }
     changed has-actions => { root.action-hint = ""; }
     function set-action-hint(label: string, active: bool) {
         if active { root.action-hint = label; }
         else if root.action-hint == label { root.action-hint = ""; }
     }
     public pure function controls-contain(x: length, y: length) -> bool {
-        return dock.visible && x >= dock.x && x < dock.x + dock.width
-            && y >= dock.y && y < dock.y + dock.height;
-    }
-    public pure function mode-control-contains(x: length, y: length) -> bool {
-        let p = mode-anchor.absolute-position;
-        return root.mode-control && (root.mode-confirm || !root.has-actions ? root.controls-contain(x, y)
-            : x >= p.x && x < p.x + mode-anchor.width && y >= p.y && y < p.y + mode-anchor.height);
-    }
-    function open-mode-menu() {
-        mode-menu.show({x: 0px, y: dock.y + dock.height - mode-anchor.absolute-position.y + 4px});
+        return (dock.visible && x >= dock.x && x < dock.x + dock.width
+            && y >= dock.y && y < dock.y + dock.height)
+            || (info.visible && x >= info.x && x < info.x + info.width
+                && y >= info.y && y < info.y + info.height);
     }
     callback mode-action(int);
     in property <bool> multi-mode;
@@ -114,7 +146,20 @@ export component OcrSelectionWindow inherits Window {
     in property <length> frozen-cursor-height;
     in property <bool> mask-recognizing;
     in property <bool> mask-copy-enabled;
+    in property <bool> shape-adjustment-available;
+    in property <int> shape-adjustment;
+    in property <bool> selection-dock-anchored;
+    in property <length> selection-dock-left;
+    in property <length> selection-dock-right;
+    in property <length> selection-dock-top;
+    in property <length> selection-dock-bottom;
+    in property <string> selection-details;
     in property <bool> window-mode;
+    in property <bool> window-hover-visible;
+    in property <length> window-hover-x;
+    in property <length> window-hover-y;
+    in property <length> window-hover-width;
+    in property <length> window-hover-height;
     in property <bool> combine-mode;
     in property <bool> combine-remove;
     in property <bool> combine-busy;
@@ -122,7 +167,8 @@ export component OcrSelectionWindow inherits Window {
     in property <bool> polygon-mode;
     in property <bool> polygon-closed;
     in property <string> polygon-path: "M0 0";
-    in property <string> polygon-fill: "M0 0";
+    in property <string> mask-holes;
+    in property <string> mask-boundary;
     in property <[PolygonVertex]> polygon-vertices;
     in property <bool> multi-controls;
     in property <bool> multi-retry;
@@ -140,8 +186,7 @@ export component OcrSelectionWindow inherits Window {
     in property <length> picker-height;
     in property <image> picker-grid;
     in property <string> picker-coordinates;
-    in property <string> picker-hex;
-    in property <string> picker-rgb;
+    in property <string> picker-color-value;
     in property <int> picker-status;
     in property <bool> reuse-available;
     callback reuse-region() -> bool;
@@ -149,18 +194,22 @@ export component OcrSelectionWindow inherits Window {
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
-            if root.mode-confirm {
-                if event.text == Key.Escape { root.mode-action(5); }
-                if event.text == Key.Return { root.mode-action(6); }
-                return accept;
-            }
-            if root.mode-control && !root.mode-busy && event.text == Key.F2 {
-                root.open-mode-menu();
-                return accept;
-            }
             if root.multi-mode {
-                if root.mask-copy-mode && event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta && (event.text == "c" || event.text == "C") { root.multi-action(5); return accept; }
-                if event.text == Key.Return { root.multi-action(1); return accept; }
+                if root.mask-copy-mode && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                    if event.modifiers.shift && (event.text == "c" || event.text == "C") { root.multi-action(8); return accept; }
+                    if !event.modifiers.shift && event.text == "`" { root.multi-action(10); return accept; }
+                    if !event.modifiers.shift && event.text == " " && root.mask-copy-enabled { root.multi-action(11); return accept; }
+                }
+                if root.mask-copy-mode && event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta {
+                    if event.text == "c" || event.text == "C" { root.multi-action(5); return accept; }
+                    if event.text == "s" || event.text == "S" { if root.mask-copy-enabled { root.multi-action(1); } return accept; }
+                    if event.text == "t" || event.text == "T" { root.multi-action(6); return accept; }
+                }
+                if event.text == Key.Return {
+                    if !root.mask-copy-mode || (root.polygon-mode && !root.freehand-mode && !root.polygon-closed) { root.multi-action(1); }
+                    else { root.multi-action(5); }
+                    return accept;
+                }
                 if root.combine-mode && event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta && (event.text == "z" || event.text == "Z") { root.multi-action(0); return accept; }
                 if root.polygon-mode && !root.freehand-mode && event.text == Key.Backspace { root.multi-action(0); return accept; }
                 if !root.polygon-mode && !root.combine-mode && event.text == Key.Delete { root.multi-action(0); return accept; }
@@ -201,6 +250,7 @@ export component OcrSelectionWindow inherits Window {
     in property <length> selection-top;
     in property <length> selection-width;
     in property <length> selection-height;
+    in property <[ScreenshotGuideLine]> guide-lines;
     Image { source: root.frozen-image; width: parent.width; height: parent.height; image-fit: fill; }
     Image {
         source: root.frozen-cursor-image;
@@ -213,12 +263,19 @@ export component OcrSelectionWindow inherits Window {
         selecting: root.selecting; left: root.selection-left; top: root.selection-top;
         selection-width: root.selection-width; selection-height: root.selection-height;
     }
+    if root.screenshot-mode && !root.multi-mode && !root.window-mode && !root.polygon-mode && !root.combine-mode && root.mode-picker < 0: Rectangle {
+        width: parent.width; height: parent.height;
+        for line in root.guide-lines: Rectangle {
+            x: line.left; y: line.top; width: line.width; height: line.height;
+            background: Colors.screenshot-guide;
+        }
+    }
     if root.screenshot-mode && !root.window-mode && !root.polygon-mode && !root.combine-mode && root.help-visible: ScreenshotHelp {
         x: root.help-left; y: root.help-top; width: root.help-width; height: root.help-height; stage: 0; reuse-available: root.reuse-available;
     }
     if root.screenshot-mode && !root.window-mode && !root.polygon-mode && !root.combine-mode && root.picker-visible: ScreenshotPixelPicker {
         x:root.picker-left;y:root.picker-top;width:root.picker-width;height:root.picker-height;
-        grid:root.picker-grid;coordinates:root.picker-coordinates;hex:root.picker-hex;rgb:root.picker-rgb;status:root.picker-status;
+        grid:root.picker-grid;coordinates:root.picker-coordinates;color-value:root.picker-color-value;status:root.picker-status;
     }
     if root.screenshot-mode && !root.multi-mode && root.size-visible: ScreenshotSizeLabel {
         x:root.size-left; y:root.size-top; width:root.size-width; height:root.size-height; text:root.size-text;
@@ -227,6 +284,16 @@ export component OcrSelectionWindow inherits Window {
         width: min(parent.width - 32px, Metrics.ocr-hint-max-width);
         x: max(8px,(parent.width - self.width)/2); y: 24px;
         text: @tr("Drag to select. Release to translate. Escape or right-click to cancel.");
+    }
+    if root.next-mode-shortcut >= 0 && root.mode-picker < 0 && !root.selecting: ScreenInteractionHint {
+        x: Spacing.medium;
+        y: min(parent.height - self.height - Spacing.medium,
+            root.help-visible && root.help-left < self.x + self.width
+                ? root.help-top - self.height - Spacing.small : parent.height);
+        width: min(320px, max(1px, parent.width - 2 * Spacing.medium));
+        text: "Ctrl+Tab  ·  " + @tr("Screenshot mode") + "  →  " + (root.next-mode-shortcut == 4
+            ? @tr("Freehand screenshot") : root.next-mode-shortcut == 2 ? @tr("Polygon screenshot")
+            : root.next-mode-shortcut == 1 ? @tr("Multi-window screenshot") : @tr("Rectangle"));
     }
     // Measure in the existing host; first selection needs no texture-preparation HWND.
     measure-size := Text { visible:false; text:root.size-text; font-size:SizeLabelStyle.font-size; }
@@ -239,15 +306,26 @@ export component OcrSelectionWindow inherits Window {
     out property <float> measured-picker-width: measure-picker.content-width / 1px;
     out property <float> measured-picker-height: 184;
     callback cancelled();
-    if root.polygon-mode: Path {
+    if root.mask-copy-mode: Path {
         width: root.width; height: root.height;
         viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
-        commands: root.polygon-fill; fill: Colors.primary.with-alpha(0.20);
+        commands: "M0 0H\{root.width / 1px}V\{root.height / 1px}H0Z" + root.mask-holes;
+        fill: Colors.capture-mask;
     }
     if root.polygon-mode: Path {
         width: root.width; height: root.height;
         viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
         commands: root.polygon-path; stroke: Colors.primary; stroke-width: 2px;
+    }
+    if root.window-mode || root.combine-mode: Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        commands: root.mask-boundary; stroke: Colors.primary; stroke-width: Metrics.screen-selection-border;
+    }
+    if root.window-mode && root.window-hover-visible: Rectangle {
+        x: root.window-hover-x; y: root.window-hover-y;
+        width: root.window-hover-width; height: root.window-hover-height;
+        border-width: 2px; border-color: root.shape-adjustment == 2 ? Colors.error : Colors.primary;
     }
     for vertex in (root.freehand-mode ? [] : root.polygon-vertices): Rectangle {
         x: vertex.x - 3px; y: vertex.y - 3px; width: 6px; height: 6px;
@@ -256,8 +334,7 @@ export component OcrSelectionWindow inherits Window {
     for mark in root.multi-marks: Rectangle {
         x: mark.left; y: mark.top; width: mark.width; height: mark.height;
         border-width: mark.current ? 3px : 1px;
-        border-color: root.combine-mode && mark.current && root.combine-remove ? Colors.error : Colors.primary;
-        background: root.window-mode || (root.combine-mode && !mark.current) ? Colors.primary.with-alpha(0.16) : transparent;
+        border-color: mark.current && ((root.combine-mode && root.combine-remove) || root.shape-adjustment == 2) ? Colors.error : Colors.primary;
         if !root.window-mode && !root.combine-mode: Rectangle {
             x: 0px; y: 0px; height: 24px; width: label.preferred-width + 12px;
             background: Colors.screen-help-background;
@@ -272,56 +349,45 @@ export component OcrSelectionWindow inherits Window {
     }
 
     dock := Rectangle {
-        visible: root.mode-control || root.has-actions;
-        x: Spacing.medium; y: Spacing.medium;
-        width: min(max(0px, root.width - 2 * self.x),
-            root.mode-confirm ? confirmation.preferred-width
-                : root.has-actions ? normal.preferred-width : root.mode-button-size + 2 * Spacing.small);
-        height: root.mode-confirm ? confirmation.preferred-height
-            : root.has-actions ? normal.preferred-height : root.mode-button-size + 2 * Spacing.small;
+        visible: root.mode-picker < 0 && root.has-actions
+            && (!root.mask-copy-mode || root.selection-dock-anchored || root.multi-feedback != "");
+        x: root.selection-dock-anchored
+            ? max(Spacing.medium, min(root.width - self.width - Spacing.medium, root.selection-dock-right - self.width))
+            : Spacing.medium;
+        y: !root.selection-dock-anchored ? Spacing.medium
+            : root.selection-dock-bottom + self.height + 2 * Spacing.small <= root.height
+                ? root.selection-dock-bottom + Spacing.small
+                : max(Spacing.medium, root.selection-dock-top - self.height - Spacing.small);
+        width: min(max(0px, root.width - 2 * Spacing.medium), normal.preferred-width);
+        height: normal.preferred-height;
         border-radius: 10px; border-width: 1px;
         border-color: Colors.outline; background: Colors.surface;
         drop-shadow-color: Colors.menu-shadow;
         drop-shadow-offset-y: 3px; drop-shadow-blur: 12px;
 
         normal := VerticalLayout {
-            visible: !root.mode-confirm;
             padding: Spacing.small; spacing: 4px;
             HorizontalLayout {
                 spacing: 4px;
-                mode-anchor := Rectangle {
-                    width: root.mode-control ? root.mode-button-size : 0px; height: root.mode-button-size;
-                    visible: root.mode-control;
-                    ToolButton {
-                        kind: 35; label: @tr("Screenshot mode"); enabled: !root.mode-busy;
-                        clicked => { root.open-mode-menu(); }
-                    }
-                    mode-menu := ContextMenuArea {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        enabled: false;
-                        Menu {
-                            MenuItem { title: @tr("Rectangle"); checkable: true; checked: root.selection-mode == 0; activated => { root.mode-action(0); } }
-                            MenuItem { title: root.mode-windows-available ? @tr("Multi-window screenshot") : @tr("Multi-window screenshot") + " — " + @tr("Start a new screenshot"); enabled: root.mode-windows-available; checkable: true; checked: root.selection-mode == 1; activated => { root.mode-action(1); } }
-                            MenuItem { title: @tr("Polygon screenshot"); checkable: true; checked: root.selection-mode == 2; activated => { root.mode-action(2); } }
-                            MenuItem { title: @tr("Combine screenshot regions"); checkable: true; checked: root.selection-mode == 3; activated => { root.mode-action(3); } }
-                            MenuItem { title: @tr("Freehand screenshot"); checkable: true; checked: root.selection-mode == 4; activated => { root.mode-action(4); } }
-                        }
-                    }
-                }
-                if root.mode-control && root.has-actions: Rectangle {
-                    width: 1px; height: 22px; background: Colors.outline;
+                for tool in (root.has-actions && root.mask-copy-mode ? [0, 3, 5, 8, 10, 11, 13] : []): ToolButton {
+                    kind: tool;
+                    label: tool == 0 ? @tr("Geometry") : AnnotationPresentation.tool(tool, 0, 0);
+                    enabled: root.mask-copy-enabled;
+                    clicked => { root.multi-action(20 + tool); }
                 }
                 if root.has-actions && root.combine-mode: SelectionAction {
                     label: @tr("Add selection");
                     icon: root.compact-actions ? @image-url("icons/sequence-plus.svg") : root.no-action-icon;
-                    checkable: true; checked: !root.combine-remove; enabled: !root.combine-busy;
+                    checkable: true; checked: root.combine-mode ? !root.combine-remove : root.shape-adjustment == 1;
+                    enabled: !root.combine-busy;
                     clicked => { root.multi-action(3); }
                     hint-changed(label, active) => { root.set-action-hint(label, active); }
                 }
                 if root.has-actions && root.combine-mode: SelectionAction {
                     label: @tr("Subtract selection");
                     icon: root.compact-actions ? @image-url("icons/sequence-minus.svg") : root.no-action-icon;
-                    checkable: true; checked: root.combine-remove; enabled: !root.combine-busy;
+                    checkable: true; checked: root.combine-mode ? root.combine-remove : root.shape-adjustment == 2;
+                    enabled: !root.combine-busy;
                     clicked => { root.multi-action(4); }
                     hint-changed(label, active) => { root.set-action-hint(label, active); }
                 }
@@ -334,9 +400,10 @@ export component OcrSelectionWindow inherits Window {
                     enabled: root.multi-can-delete; clicked => { root.multi-action(0); }
                     hint-changed(label, active) => { root.set-action-hint(label, active); }
                 }
-                if root.has-actions: SelectionAction { prominent: true; label: root.freehand-mode ? @tr("Save PNG") : root.polygon-mode ? (root.polygon-closed ? @tr("Save PNG") : @tr("Close polygon")) : (root.window-mode || root.combine-mode) ? @tr("Save PNG") : root.multi-retry ? @tr("Retry") : @tr("Save all PNG"); enabled: root.multi-can-save; clicked => { root.multi-action(1); } }
+                if root.has-actions: SelectionAction { prominent: !root.mask-copy-mode; label: root.freehand-mode ? @tr("Save PNG") : root.polygon-mode ? (root.polygon-closed ? @tr("Save PNG") : @tr("Close polygon")) : (root.window-mode || root.combine-mode) ? @tr("Save PNG") : root.multi-retry ? @tr("Retry") : @tr("Save all PNG"); enabled: root.multi-can-save; clicked => { root.multi-action(1); } }
                 if root.has-actions && root.mask-copy-mode: SelectionAction {
                     label: @tr("Copy image");
+                    prominent: true;
                     icon: root.compact-actions ? @image-url("assets/icons/copy.svg") : root.no-action-icon;
                     enabled: root.mask-copy-enabled; clicked => { root.multi-action(5); }
                     hint-changed(label, active) => { root.set-action-hint(label, active); }
@@ -360,7 +427,6 @@ export component OcrSelectionWindow inherits Window {
                         }
                     }
                 }
-                if root.has-actions && root.mask-copy-mode: ToolButton { kind: 3; label: @tr("Annotate"); enabled: root.mask-copy-enabled; clicked => { root.multi-action(7); } }
                 if root.has-actions && root.mask-copy-mode: ToolButton { kind: 24; label: @tr("Pin screenshot"); enabled: root.mask-copy-enabled; clicked => { root.multi-action(6); } }
                 if root.has-actions: SelectionAction {
                     label: root.cursor-toggle-enabled ? @tr("Include mouse pointer") :
@@ -392,16 +458,50 @@ export component OcrSelectionWindow inherits Window {
                 }
             }
         }
-        confirmation := HorizontalLayout {
-            visible: root.mode-confirm;
-            padding: Spacing.small; spacing: 4px;
+    }
+    info := Rectangle {
+        visible: root.has-actions && root.selection-dock-anchored && root.shape-adjustment-available && root.mode-picker < 0;
+        x: max(Spacing.medium, min(root.selection-dock-left, root.width - self.width - Spacing.medium));
+        y: max(Spacing.medium, root.selection-dock-top - self.height - Spacing.small);
+        width: info-layout.preferred-width;
+        height: info-layout.preferred-height;
+        border-radius: 8px; border-width: 1px;
+        border-color: Colors.outline; background: Colors.surface;
+        drop-shadow-color: Colors.menu-shadow; drop-shadow-offset-y: 2px; drop-shadow-blur: 8px;
+        info-layout := HorizontalLayout {
+            padding: Spacing.small; spacing: Spacing.small;
             Text {
-                text: @tr("Discard the current selection?");
-                color: Colors.foreground; font-size: Typography.compact-size; vertical-alignment: center;
-                min-width: 50px; wrap: word-wrap;
+                text: root.selection-details; vertical-alignment: center;
+                color: Colors.secondary-foreground; font-size: Typography.compact-size;
             }
-            SelectionAction { label: @tr("Cancel"); clicked => { root.mode-action(5); } }
-            SelectionAction { label: @tr("Discard"); prominent: true; clicked => { root.mode-action(6); } }
+            SelectionAction {
+                label: @tr("Add selection"); icon: @image-url("icons/sequence-plus.svg");
+                checkable: true; checked: root.shape-adjustment == 1; enabled: !root.combine-busy;
+                clicked => { root.multi-action(3); }
+                hint-changed(label, active) => { root.set-action-hint(label, active); }
+            }
+            SelectionAction {
+                label: @tr("Subtract selection"); icon: @image-url("icons/sequence-minus.svg");
+                checkable: true; checked: root.shape-adjustment == 2; enabled: !root.combine-busy;
+                clicked => { root.multi-action(4); }
+                hint-changed(label, active) => { root.set-action-hint(label, active); }
+            }
+        }
+    }
+    if root.mode-picker >= 0: Rectangle {
+        width: min(488px, root.width - 2 * Spacing.medium);
+        height: 80px;
+        x: (root.width - self.width) / 2;
+        y: max(Spacing.medium, root.height - self.height - max(Spacing.medium, root.height * 0.055));
+        border-radius: 14px; border-width: 1px;
+        border-color: Colors.outline; background: Colors.surface;
+        drop-shadow-color: Colors.menu-shadow; drop-shadow-offset-y: 3px; drop-shadow-blur: 12px;
+        HorizontalLayout {
+            padding: Spacing.small; spacing: Spacing.small;
+            ModeTile { label: @tr("Rectangle"); icon: @image-url("assets/icons/screenshot.svg"); selected: root.mode-picker == 0; chosen => { root.mode-action(0); } }
+            ModeTile { label: @tr("Freehand screenshot"); icon: @image-url("assets/icons/capture-freehand.svg"); selected: root.mode-picker == 4; chosen => { root.mode-action(4); } }
+            ModeTile { label: @tr("Polygon screenshot"); icon: @image-url("assets/icons/edit-polygon.svg"); selected: root.mode-picker == 2; chosen => { root.mode-action(2); } }
+            ModeTile { label: @tr("Multi-window screenshot"); icon: @image-url("assets/icons/copy.svg"); selected: root.mode-picker == 1; enabled: root.mode-windows-available; chosen => { root.mode-action(1); } }
         }
     }
 }

@@ -343,6 +343,9 @@ fn screenshot_toolbars_are_exclusive_and_restore_document_undo_after_failed_outp
     REGISTRY.with(|s| {
         let slot = s.borrow();
         let r = slot.as_ref().unwrap();
+        let id = r.screenshot.as_ref().unwrap().id;
+        let picker_point = crate::screen_interaction::pixel_picker::location();
+        crate::screen_interaction::pixel_picker::point(id, None);
         let before = label_feedback(r).unwrap();
         let pixels = frame(r, 0).unwrap();
         let position = main.window().position();
@@ -356,13 +359,13 @@ fn screenshot_toolbars_are_exclusive_and_restore_document_undo_after_failed_outp
             "toolbar position and size must not move the label"
         );
         assert_eq!(before.text, after.text);
-        assert_eq!(
-            pixels.data(),
-            frame(r, 0).unwrap().data(),
-            "toolbar changes must not alter feedback pixels"
+        assert!(
+            pixels.data() == frame(r, 0).unwrap().data(),
+            "toolbar changes must not alter the background, crop, or size label"
         );
         main.window().set_position(position);
         main.window().set_size(size);
+        crate::screen_interaction::pixel_picker::point(id, picker_point);
     });
     let assert_feedback = || {
         let label = REGISTRY.with(|s| rendered_label(s.borrow().as_ref().unwrap()));
@@ -917,7 +920,11 @@ fn frozen_preview_masks_outside_annotations_and_export_excludes_controls() {
             capture: capture.clone(),
             crop,
             label: None,
+            mask_bar: None,
+            rounding_bar: None,
+            mask_outline: None,
             help: None,
+            guides: None,
             picker: None,
             hovered: None,
             crop_handles: true,
@@ -1708,6 +1715,7 @@ fn screenshot_completed_frames_ignore_newer_input_and_reject_late_results() {
             presented: 0,
             feedback_placement: None,
             toolbar_adjustment: 0,
+            toolbar_hidden_by_user: false,
             keyboard: Default::default(),
             initial_focus: None,
             help: Default::default(),

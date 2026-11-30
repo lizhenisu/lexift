@@ -161,6 +161,10 @@ pub enum PopupDismissCause {
 /// its logical coordinate system before dispatching them to the rendering backend.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PopupPointerEvent {
+    MiddlePressed {
+        x: f32,
+        y: f32,
+    },
     NativeMoveFinished,
     /// The region host released its first-frame bootstrap after a visible native paint.
     FramePresented,
@@ -858,6 +862,20 @@ pub fn complete_screenshot_refresh(
     }
 }
 
+/// Keep the current screenshot views above temporarily revealed pins without activating them.
+pub fn order_screenshot_refresh_views(
+    windows: &[lexift_core::ports::magnifier::WindowToken],
+    active: bool,
+) -> lexift_core::Result<()> {
+    #[cfg(target_os = "windows")]
+    return windows::screen_interaction_window::order_refresh_views(windows, active);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (windows, active);
+        Err(lexift_core::Error::new("Screenshot refresh failed"))
+    }
+}
+
 /// Queue the first-frame handoff only after the caller has returned from rendering.
 pub fn complete_screen_interaction_frame(
     window: &impl raw_window_handle::HasWindowHandle,
@@ -985,24 +1003,42 @@ pub fn configure_countdown_window(
     }
 }
 
-/// Excludes an owned top-level view without changing its input or activation policy.
-pub fn exclude_view_from_capture(
+/// Controls capture exclusion for an owned top-level view independently of input.
+pub fn set_view_capture_exclusion(
     window: &impl raw_window_handle::HasWindowHandle,
+    excluded: bool,
 ) -> lexift_core::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        windows::popup::exclude_view_from_capture(window)
+        windows::popup::set_view_capture_exclusion(window, excluded)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = window;
+        let _ = (window, excluded);
         Err(lexift_core::Error::new(
             "View capture exclusion is unavailable",
         ))
     }
 }
 
-/// Native view metrics; independent of capture and document ownership.
+/// Move the system pointer to a physical desktop pixel for keyboard screenshot positioning.
+pub fn set_screenshot_cursor_position(
+    point: lexift_core::domain::geometry::Point,
+) -> lexift_core::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::set_screenshot_cursor_position(point)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = point;
+        Err(lexift_core::Error::new(
+            "Screenshot cursor movement is unavailable",
+        ))
+    }
+}
+
+/// Native view metrics, independent of capture and document ownership.
 pub fn screenshot_display_metrics()
 -> lexift_core::Result<Vec<(lexift_core::domain::geometry::Rect, f32)>> {
     #[cfg(target_os = "windows")]

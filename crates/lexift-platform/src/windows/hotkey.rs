@@ -8,7 +8,7 @@ use std::{
 
 use lexift_core::{
     Error, Result,
-    domain::runtime_config::{HotkeyConfig, HotkeyKey},
+    domain::runtime_config::{HotkeyConfig, HotkeyKey, HotkeyModifiers},
     ports::hotkey::{HotkeyHandler, HotkeyPort},
 };
 use windows::Win32::{
@@ -32,6 +32,7 @@ pub(crate) struct WindowsHotkeyPort {
     annotation_listener: Mutex<Option<HotkeyListener>>,
     ocr_listener: Mutex<Option<HotkeyListener>>,
     screenshot_listener: Mutex<Option<HotkeyListener>>,
+    custom_screenshot_listener: Mutex<Option<HotkeyListener>>,
 }
 
 impl WindowsHotkeyPort {
@@ -42,6 +43,7 @@ impl WindowsHotkeyPort {
             annotation_listener: Mutex::new(None),
             ocr_listener: Mutex::new(None),
             screenshot_listener: Mutex::new(None),
+            custom_screenshot_listener: Mutex::new(None),
         }
     }
 }
@@ -98,6 +100,35 @@ impl HotkeyPort for WindowsHotkeyPort {
             .unwrap_or_else(|p| p.into_inner())
             .take()
         {
+            listener.shutdown();
+        }
+        Ok(())
+    }
+
+    fn register_custom_screenshot_hotkey(&self, handler: HotkeyHandler) -> Result<()> {
+        let mut owned = self
+            .custom_screenshot_listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if owned.is_some() {
+            return Err(Error::new(
+                "Custom screenshot shortcut is already registered",
+            ));
+        }
+        *owned = Some(start_listener(
+            HotkeyConfig::new(HotkeyModifiers::alt(), HotkeyKey::Digit(1))?,
+            handler,
+        )?);
+        Ok(())
+    }
+
+    fn unregister_custom_screenshot_hotkey(&self) -> Result<()> {
+        let listener = self
+            .custom_screenshot_listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(listener) = listener {
             listener.shutdown();
         }
         Ok(())
@@ -283,6 +314,7 @@ fn start_listener(config: HotkeyConfig, handler: HotkeyHandler) -> Result<Hotkey
 
 impl Drop for WindowsHotkeyPort {
     fn drop(&mut self) {
+        let _ = self.unregister_custom_screenshot_hotkey();
         if let Some(listener) = self
             .ocr_listener
             .get_mut()

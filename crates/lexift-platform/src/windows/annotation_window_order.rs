@@ -25,10 +25,16 @@ const LOWER_VISUAL: u32 = WM_APP + 0x52;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     Canvas,
+    RefreshCanvas,
     Pin,
     Unpinned,
     Tool { owner: usize },
     Visual,
+}
+impl Role {
+    fn is_canvas(self) -> bool {
+        matches!(self, Self::Canvas | Self::RefreshCanvas)
+    }
 }
 #[derive(Clone, Copy)]
 struct Entry {
@@ -107,8 +113,30 @@ fn register(hwnd: HWND, role: Role) -> Result<()> {
 }
 
 pub(super) fn canvas(hwnd: HWND) -> Result<()> {
-    register(hwnd, Role::Canvas)?;
+    if !snapshot()
+        .into_iter()
+        .any(|entry| entry.window() == hwnd && entry.role == Role::RefreshCanvas)
+    {
+        register(hwnd, Role::Canvas)?;
+    }
     super::annotation_overlay::mark(hwnd)
+}
+
+pub(super) fn refresh_canvas(hwnd: HWND, active: bool) -> Result<()> {
+    if snapshot()
+        .into_iter()
+        .any(|entry| entry.window() == hwnd && entry.role.is_canvas())
+    {
+        register(
+            hwnd,
+            if active {
+                Role::RefreshCanvas
+            } else {
+                Role::Canvas
+            },
+        )?;
+    }
+    Ok(())
 }
 /// Pins remain interactive above rebuilt annotation canvases, without capture exclusion.
 pub(crate) fn pin(hwnd: HWND) -> Result<()> {
@@ -161,10 +189,7 @@ fn request() {
     if REORDERING.get() {
         return;
     }
-    if let Some(canvas) = snapshot()
-        .into_iter()
-        .find(|entry| entry.role == Role::Canvas)
-    {
+    if let Some(canvas) = snapshot().into_iter().find(|entry| entry.role.is_canvas()) {
         post(canvas, RECONCILE);
     }
 }
@@ -192,6 +217,7 @@ fn rank(entry: Entry, entries: &[Entry]) -> usize {
         match role {
             Role::Visual => return 0,
             Role::Canvas => return rank,
+            Role::RefreshCanvas => return 2 * entries.len() + rank,
             Role::Pin => return entries.len() + rank,
             Role::Unpinned => return 0,
             Role::Tool { owner } => {
@@ -222,7 +248,12 @@ fn reconcile() {
     let mut tools: Vec<_> = order
         .iter()
         .copied()
-        .filter(|entry| matches!(entry.role, Role::Tool { .. } | Role::Pin))
+        .filter(|entry| {
+            matches!(
+                entry.role,
+                Role::Tool { .. } | Role::Pin | Role::RefreshCanvas
+            )
+        })
         .collect();
     tools.sort_by_key(|entry| (rank(*entry, &entries), entry.id));
     for tool in tools {
@@ -248,7 +279,7 @@ fn reconcile() {
     }
     REORDERING.set(false);
     let order = ordered(&entries);
-    if let Some(last_canvas) = order.iter().rposition(|entry| entry.role == Role::Canvas) {
+    if let Some(last_canvas) = order.iter().rposition(|entry| entry.role.is_canvas()) {
         for entry in &order[..last_canvas] {
             if entry.role == Role::Visual {
                 post(*entry, LOWER_VISUAL);
@@ -273,11 +304,18 @@ unsafe extern "system" fn subclass(
             if let Some(entry) = entries.iter().find(|entry| entry.id == id) {
                 let order = ordered(&entries);
                 let anchor = match entry.role {
-                    Role::Canvas => order
-                        .iter()
-                        .rfind(|entry| matches!(entry.role, Role::Tool { .. } | Role::Pin)),
-                    Role::Visual => order.iter().rfind(|entry| entry.role == Role::Canvas),
-                    Role::Tool { .. } | Role::Pin | Role::Unpinned => None,
+                    Role::Canvas => order.iter().rfind(|entry| {
+                        matches!(
+                            entry.role,
+                            Role::Tool { .. } | Role::Pin | Role::RefreshCanvas
+                        )
+                    }),
+                    Role::Visual => order.iter().rfind(|entry| entry.role.is_canvas()),
+                    Role::Pin | Role::Tool { .. } => order.iter().rfind(|other| {
+                        other.role == Role::RefreshCanvas
+                            && rank(*entry, &entries) < rank(**other, &entries)
+                    }),
+                    Role::Unpinned | Role::RefreshCanvas => None,
                 };
                 if let Some(anchor) = anchor {
                     position.hwndInsertAfter = anchor.window();
@@ -305,13 +343,13 @@ unsafe extern "system" fn subclass(
                 })
         };
         if let Some(entry) = entry.filter(|entry| alive(*entry)) {
-            if message == RECONCILE && entry.role == Role::Canvas {
+            if message == RECONCILE && entry.role.is_canvas() {
                 reconcile();
             } else if message == LOWER_VISUAL && entry.role == Role::Visual {
                 let entries = snapshot();
                 if let Some(canvas) = ordered(&entries)
                     .into_iter()
-                    .rfind(|entry| entry.role == Role::Canvas)
+                    .rfind(|entry| entry.role.is_canvas())
                 {
                     let result = unsafe {
                         SetWindowPos(
@@ -557,6 +595,16 @@ mod tests {
         let canvas = *entries.iter().find(|e| e.window() == canvas.0).unwrap();
         assert!(valid_order(&[pin, canvas], &entries));
         assert!(!valid_order(&[canvas, pin], &entries));
+        for active in [true, false] {
+            super::refresh_canvas(canvas.window(), active).unwrap();
+            // Input policy refresh must preserve the temporary tier.
+            super::canvas(canvas.window()).unwrap();
+            let entries = snapshot();
+            let refreshed = *entries.iter().find(|e| e.id == canvas.id).unwrap();
+            assert_eq!(valid_order(&[refreshed, pin], &entries), active);
+            assert_eq!(valid_order(&[pin, refreshed], &entries), !active);
+            assert!(!super::super::annotation_overlay::contains(pin.window()));
+        }
     }
 
     #[test]

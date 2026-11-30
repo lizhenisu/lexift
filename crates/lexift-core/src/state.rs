@@ -772,6 +772,13 @@ impl AppState {
                 self.desired_settings.screenshot_presets = self.settings.screenshot_presets.clone();
                 self.desired_settings.screenshot_save_prefix =
                     self.settings.screenshot_save_prefix.clone();
+                self.desired_settings.screenshot_mode = self.settings.screenshot_mode;
+                self.desired_settings.screenshot_decoration = self.settings.screenshot_decoration;
+                if matches!(change, SettingsChange::ScreenshotDecoration(_)) {
+                    self.screenshot.decoration_pending = None;
+                    self.screenshot.decoration = self.settings.screenshot_decoration;
+                }
+
                 if matches!(
                     change,
                     SettingsChange::QuickSaveDirectory { .. }
@@ -1170,6 +1177,8 @@ impl AppState {
                 | SettingsChange::ScreenshotPresets { .. }
                 | SettingsChange::ScreenshotAutoSave { .. }
                 | SettingsChange::ScreenshotSavePrefix(_)
+                | SettingsChange::ScreenshotMode(_)
+                | SettingsChange::ScreenshotDecoration(_)
         ) {
             change.apply_to(&mut self.desired_settings);
         }
@@ -1338,6 +1347,8 @@ impl AppState {
             | SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
             | SettingsField::ScreenshotSavePrefix
+            | SettingsField::ScreenshotMode
+            | SettingsField::ScreenshotDecoration
             | SettingsField::ScreenshotHotkey
             | SettingsField::ClipboardHistoryEnabled
             | SettingsField::ClipboardHistoryLimit
@@ -1368,6 +1379,8 @@ impl AppState {
             | SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
             | SettingsField::ScreenshotSavePrefix
+            | SettingsField::ScreenshotMode
+            | SettingsField::ScreenshotDecoration
             | SettingsField::ScreenshotHotkey
             | SettingsField::ClipboardHistoryEnabled
             | SettingsField::ClipboardHistoryLimit
@@ -1444,6 +1457,17 @@ impl AppState {
             }
             SettingsField::ScreenshotAutoSave => {
                 self.desired_settings.screenshot_auto_save = self.settings.screenshot_auto_save;
+            }
+            SettingsField::ScreenshotMode => {
+                self.desired_settings.screenshot_mode = self.settings.screenshot_mode;
+            }
+            SettingsField::ScreenshotDecoration => {
+                self.desired_settings.screenshot_decoration = self.settings.screenshot_decoration;
+                if self.screenshot.decoration_pending.take() == Some(self.screenshot.session)
+                    && self.screenshot.phase == crate::domain::screenshot::ScreenshotPhase::Editing
+                {
+                    self.screenshot.error = Some("Could not save screenshot settings".into());
+                }
             }
             SettingsField::ScreenshotSavePrefix => {
                 self.desired_settings.screenshot_save_prefix =

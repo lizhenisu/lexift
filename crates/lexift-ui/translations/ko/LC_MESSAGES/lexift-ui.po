@@ -1774,14 +1774,14 @@ msgstr "높이"
 msgid "Lock aspect ratio"
 msgstr "가로세로 비율 잠금"
 
-msgid "C: Copy HEX"
-msgstr "C: HEX 복사"
+msgid "C: Copy color · Alt+C: Copy coordinates"
+msgstr "C: 색상 복사 · Alt+C: 좌표 복사"
 
-msgid "Color copied"
-msgstr "색상 복사됨"
+msgid "Shift: Color format · P: Coordinates"
+msgstr "Shift: 색상 형식 · P: 좌표 전환"
 
-msgid "Color copy failed"
-msgstr "색상 복사 실패"
+msgid "Could not copy value"
+msgstr "값을 복사하지 못했습니다"
 
 msgid "Pixel magnifier"
 msgstr "픽셀 돋보기"
@@ -2681,3 +2681,36 @@ msgstr "마우스 포인터가 선택 영역 밖에 있습니다"
 
 msgid "No frozen mouse pointer"
 msgstr "캡처된 마우스 포인터가 없습니다"
+
+msgid "Keep screenshot mode"
+msgstr "스크린샷 모드 유지"
+
+msgid "Use this mode for the next screenshot?"
+msgstr "다음 스크린샷에도 이 모드를 사용할까요?"
+
+msgid "Do not ask again"
+msgstr "다시 묻지 않기"
+
+msgid "Yes"
+msgstr "예"
+
+msgid "Apply on every capture"
+msgstr "캡처할 때마다 적용"
+
+msgid "Fixed size"
+msgstr "크기 고정"
+
+msgid "Fixed position"
+msgstr "위치 고정"
+
+msgid "Swap width and height"
+msgstr "너비와 높이 바꾸기"
+
+msgid "Last screenshot region"
+msgstr "마지막 캡처 영역"
+
+msgid "Manage screenshot presets"
+msgstr "캡처 사전 설정 관리"
+
+msgid "Custom screenshot"
+msgstr "사용자 지정 스크린샷"

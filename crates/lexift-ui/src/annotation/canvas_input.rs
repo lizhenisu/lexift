@@ -31,7 +31,7 @@ pub(super) fn scroll_eraser_size(r: &mut Registry, delta: f32) {
 }
 
 pub(super) fn brush_size_scrolled(index: usize, delta: f32) {
-    if screenshot::recognizing() {
+    if screenshot::recognizing() || screenshot::mask_adjust::active() {
         return;
     }
     let generation = REGISTRY.with(|slot| {
@@ -103,6 +103,9 @@ pub(super) fn brush_size_scrolled(index: usize, delta: f32) {
 }
 
 pub(super) fn canvas_pointer(index: usize, event: i32, x: f32, y: f32) {
+    if screenshot::refresh::held_pointer(index, event) {
+        return;
+    }
     if pin_editor::recognition_busy() {
         return;
     }
@@ -110,6 +113,27 @@ pub(super) fn canvas_pointer(index: usize, event: i32, x: f32, y: f32) {
     let result = REGISTRY.with(|s| {
         let mut slot = s.borrow_mut();
         let r = slot.as_mut()?;
+        if !r.canvas_state.annotation_ready
+            && event == 0
+            && let Some(editing) = r
+                .screenshot
+                .as_ref()
+                .filter(|editing| editing.pin.is_none())
+            && screenshot::click::retains_selection_input(editing.id)
+            && let Some(layer) = r.canvas_state.canvases.get(index)
+        {
+            let (px, py) =
+                crate::screen_interaction::screen_point(layer.bounds, (x, y), layer.input_scale());
+            screenshot::click::press_candidate(
+                editing.id,
+                Point {
+                    x: px.round() as i32,
+                    y: py.round() as i32,
+                },
+                layer.scale(),
+            );
+            return None;
+        }
         if !r.canvas_state.annotation_ready
             || (r.document.mode.is_mouse() && r.screenshot.is_none())
         {

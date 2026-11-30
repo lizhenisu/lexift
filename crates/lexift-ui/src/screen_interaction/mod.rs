@@ -1,14 +1,94 @@
 //! Instance-owned screen surfaces shared by annotation and region selection.
 pub(crate) mod pixel_picker;
+pub(crate) mod screenshot_guides;
 pub(crate) mod screenshot_help;
 pub(crate) mod selection;
 pub(crate) mod size_label;
 pub(crate) mod toast;
 pub(crate) mod window;
 use crate::{PassiveWindowPreparation, WindowLifecycleCallbacks};
-use lexift_core::{domain::geometry::Rect, ports::screen_capture::CapturedRegion};
+use lexift_core::{
+    domain::geometry::{Point, Rect},
+    ports::screen_capture::CapturedRegion,
+};
 use slint::ComponentHandle;
 use std::{cell::Cell, rc::Rc, time::Duration};
+
+pub(crate) fn cursor_direction(key: &str) -> Option<[i32; 2]> {
+    match key.as_bytes() {
+        [b'w' | b'W'] => Some([0, -1]),
+        [b'a' | b'A'] => Some([-1, 0]),
+        [b's' | b'S'] => Some([0, 1]),
+        [b'd' | b'D'] => Some([1, 0]),
+        _ => None,
+    }
+}
+
+/// Keep pixel positioning within the actual frozen displays, including negative origins.
+pub(crate) fn move_cursor(
+    lifecycle: &WindowLifecycleCallbacks,
+    [dx, dy]: [i32; 2],
+    mut displays: impl Iterator<Item = Rect>,
+) -> bool {
+    let Some(point) = (lifecycle.toolbar_cursor_position)() else {
+        return false;
+    };
+    let target = Point {
+        x: point.x.saturating_add(dx),
+        y: point.y.saturating_add(dy),
+    };
+    displays.any(|b| {
+        target.x >= b.left && target.x < b.right && target.y >= b.top && target.y < b.bottom
+    }) && (lifecycle.set_screenshot_cursor_position)(target)
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn physical_cursor_steps_cross_adjacent_displays_and_stop_at_uncovered_pixels() {
+        let position = Rc::new(Cell::new(Point { x: -1, y: 4 }));
+        let life = WindowLifecycleCallbacks::new(
+            |_, _| true,
+            |_| true,
+            |_| true,
+            |_, _, _| true,
+            |_, _| true,
+            |_, _| true,
+            || true,
+        )
+        .with_toolbar_cursor_position({
+            let position = position.clone();
+            move || Some(position.get())
+        })
+        .with_screenshot_cursor_position({
+            let position = position.clone();
+            move |p| {
+                position.set(p);
+                true
+            }
+        });
+        let first = Rect {
+            left: -20,
+            top: -20,
+            right: 0,
+            bottom: 20,
+        };
+        let second = Rect {
+            left: 0,
+            top: 0,
+            right: 20,
+            bottom: 20,
+        };
+        let right = cursor_direction("D").unwrap();
+        assert!(!move_cursor(&life, right, [first].into_iter()));
+        assert_eq!(position.get(), Point { x: -1, y: 4 });
+        assert!(move_cursor(&life, right, [first, second].into_iter()));
+        assert_eq!(position.get(), Point { x: 0, y: 4 });
+        assert_eq!(cursor_direction("Ctrl+d"), None);
+    }
+}
 
 /// Create inside the backend attribute scope before a deferred HWND can exist.
 pub(crate) fn create<C: ComponentHandle>(

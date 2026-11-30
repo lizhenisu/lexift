@@ -4,23 +4,44 @@ import { Metrics } from "design/metrics.slint";
 import { WindowHeaderButton } from "design/window-header.slint";
 import { AnnotationHintTarget } from "annotation-hint.slint";
 import { LineEdit } from "annotation-fields.slint";
-import { SettingsButton, SettingsSwitch } from "settings-controls.slint";
+import { SettingsButton, SettingsSelectMenu, SettingsSwitch } from "settings-controls.slint";
 
 // The title band moves the window; dimensions and aspect lock remain drafts until applied.
 export component ScreenshotSizeInput inherits Window {
     in property <bool> image-resize:false;
+    in property <bool> standalone: false;
+    in property <[string]> delay-options;
+    in-out property <int> delay-index;
+    in-out property <bool> delay-open;
+    in property <bool> position-fields;
+    in-out property <bool> fixed-size: true;
+    in-out property <bool> fixed-position: true;
+    in property <bool> dimensions-valid: true;
+    in property <[string]> preset-options;
+    in property <[int]> preset-actions;
+    in-out property <bool> presets-open;
+    in property <bool> preset-manager-open;
+    callback preset-menu-visibility(bool);
+    in property <string> preset-selection;
+    callback preset-requested(int);
+    callback swap-requested();
+    in-out property <string> x-text;
+    in-out property <string> y-text;
+    callback position-changed();
     in property <string> feedback;
     callback reset-requested();
-    private property <string> caption: root.image-resize ? @tr("Resize image") : @tr("Screenshot size");
+    private property <string> caption: root.image-resize ? @tr("Resize image") : root.standalone ? @tr("Custom screenshot") : @tr("Screenshot size");
     title: root.caption; no-frame: true; always-on-top: true;
     background: transparent;
     out property <length> content-width: max(Metrics.compact-panel-width,
         title-metrics.preferred-width + 2 * (Metrics.compact-header-button + Metrics.compact-panel-inset),
         width-label.preferred-width + height-label.preferred-width + 2 * Metrics.compact-panel-inset + 64px,
         lock-label.preferred-width + (root.image-resize ? reset-button.preferred-width : Metrics.compact-switch-width) + 2 * Metrics.compact-panel-inset + Spacing.small,
-        cancel-button.width + apply-button.width + 2 * Metrics.compact-panel-inset + Spacing.small);
+        cancel-button.width + apply-button.width + (root.position-fields ? preset-button.width + Spacing.small : 0px) + 2 * Metrics.compact-panel-inset + Spacing.small);
     out property <length> content-height: Metrics.compact-header-height + 2 * Metrics.compact-panel-inset
-        + 16px + 4px + 2 * Metrics.compact-control-height + Metrics.compact-switch-height + 2 * Spacing.small + (root.feedback == "" ? 0px : 32px);
+        + 16px + 4px + 2 * Metrics.compact-control-height + Metrics.compact-switch-height + 2 * Spacing.small
+        + (root.position-fields ? 20px + Metrics.compact-control-height + Spacing.small + 2 * (Metrics.compact-switch-height + Spacing.small) : 0px)
+        + delay-row.height + (root.feedback == "" ? 0px : 32px);
     preferred-width: root.content-width; preferred-height: root.content-height;
     in-out property <string> width-text;
     in-out property <string> height-text;
@@ -36,22 +57,44 @@ export component ScreenshotSizeInput inherits Window {
     callback header-drag-requested(float, float);
     callback focus-width();
     focus-width => { width-input.focus-and-select(); }
+    changed presets-open => {
+        if root.presets-open { choices.focus-menu(); }
+        root.preset-menu-visibility(root.presets-open);
+    }
     changed width-text => { root.draft-changed(root.width-text, root.height-text); }
     changed height-text => { root.draft-changed(root.width-text, root.height-text); }
+    changed x-text => { root.position-changed(); }
+    changed y-text => { root.position-changed(); }
+    changed fixed-size => { root.position-changed(); }
+    changed fixed-position => { root.position-changed(); }
     title-metrics := Text { visible: false; text: root.caption; font-size: 13px; }
+    preset-metrics := Text { visible: false; text: @tr("Screenshot presets"); font-size: 14px; }
     forward-focus: keys;
     keys := FocusScope {
         forward-focus: width-input;
         capture-key-pressed(event) => {
-            if event.text == Key.Escape { root.escape-pressed(); return accept; }
-            if event.text == Key.Return {
-                if root.valid { root.apply(root.width-text, root.height-text); }
+            if root.preset-manager-open { return accept; }
+            if event.text == Key.Escape {
+                if !root.presets-open && !root.delay-open { root.escape-pressed(); }
                 return accept;
             }
+            if event.text == Key.Return { return accept; }
             return reject;
         }
         capture-key-released(event) => {
-            if event.text == Key.Escape { root.escape-released(); return accept; }
+            if root.preset-manager-open { return accept; }
+            if event.text == Key.Escape {
+                if root.delay-open { root.delay-open = false; delay-button.focus-button(); }
+                else if root.presets-open { root.presets-open = false; preset-button.focus-button(); }
+                root.escape-released(); return accept;
+            }
+            // Keep the owning window alive until the confirming key is released.
+            if event.text == Key.Return {
+                if root.delay-open { delays.confirm-active(); }
+                else if root.presets-open { choices.confirm-active(); }
+                else if root.valid { root.apply(root.width-text, root.height-text); }
+                return accept;
+            }
             return reject;
         }
         Rectangle {
@@ -79,19 +122,34 @@ export component ScreenshotSizeInput inherits Window {
                 AnnotationHintTarget { x: close-button.x; y: close-button.y; width: close-button.width; height: close-button.height;
                     text: @tr("Close"); hovered: close-button.hovered; pressed: close-button.pressed; }
             }
-            body := Rectangle {
+            size-switch-row := Rectangle {
                 x: Metrics.compact-panel-inset; y: header.height + Metrics.compact-panel-inset;
+                width: parent.width - 2 * self.x;
+                height: root.position-fields ? Metrics.compact-switch-height + Spacing.small : 0px;
+                if root.position-fields: Text { x: 0px; height: Metrics.compact-switch-height; text: @tr("Fixed size");
+                    color: Colors.foreground; font-size: 13px; vertical-alignment: center; }
+                if root.position-fields: SettingsSwitch { x: parent.width - self.width; compact: true;
+                    label: @tr("Fixed size"); checked: root.fixed-size; toggled(value) => { root.fixed-size = value; } }
+            }
+            body := Rectangle {
+                x: size-switch-row.x; y: size-switch-row.y + size-switch-row.height;
                 width: parent.width - 2 * self.x; height: 16px + 4px + Metrics.compact-control-height;
                 private property <length> field-width: (self.width - 44px) / 2;
                 width-label := Text { x: 0px; y: 0px; width: parent.field-width; height: 16px; text: @tr("Width"); font-size: 12px; color: Colors.secondary-foreground; }
                 height-label := Text { x: parent.field-width + 22px; y: 0px; width: parent.field-width; height: 16px; text: @tr("Height"); font-size: 12px; color: Colors.secondary-foreground; }
                 width-input := LineEdit { x: 0px; y: 20px; width: parent.field-width; height: Metrics.compact-control-height;
-                    text <=> root.width-text; accessible-role: text-input; accessible-label: @tr("Width");
+                    text <=> root.width-text; input-label: @tr("Width"); enabled: root.fixed-size;
                     edited => { root.dimension-edited(0); } }
-                Text { x: parent.field-width; y: 20px; width: 22px; height: Metrics.compact-control-height; text: "×";
+                if !root.position-fields: Text { x: parent.field-width; y: 20px; width: 22px; height: Metrics.compact-control-height; text: "×";
                     color: Colors.secondary-foreground; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                if root.position-fields && root.fixed-size && root.dimensions-valid: WindowHeaderButton {
+                    x: parent.field-width; y: 20px; width: 22px; height: Metrics.compact-control-height;
+                    border-radius: 4px; icon: @image-url("assets/icons/swap-horizontal.svg"); label: @tr("Swap width and height");
+                    clicked => { root.swap-requested(); }
+                    accessible-action-default => { root.swap-requested(); }
+                }
                 LineEdit { x: parent.field-width + 22px; y: 20px; width: parent.field-width; height: Metrics.compact-control-height;
-                    text <=> root.height-text; accessible-role: text-input; accessible-label: @tr("Height");
+                    text <=> root.height-text; input-label: @tr("Height"); enabled: root.fixed-size;
                     edited => { root.dimension-edited(1); } }
                 Text { x: parent.width - 18px; y: 20px; width: 18px; height: Metrics.compact-control-height; text: "px";
                     color: Colors.secondary-foreground; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
@@ -103,7 +161,7 @@ export component ScreenshotSizeInput inherits Window {
                     text: @tr("Lock aspect ratio"); font-size: 12px; color: Colors.secondary-foreground;
                     vertical-alignment: center; }
                 if !root.image-resize: SettingsSwitch { x: parent.width - self.width; y: 0px; compact: true;
-                    label: @tr("Lock aspect ratio"); checked: root.locked; enabled: root.locked || root.valid;
+                    label: @tr("Lock aspect ratio"); checked: root.locked; enabled: root.fixed-size && (root.locked || root.dimensions-valid);
                     toggled(value) => { root.lock-requested(value); } }
             }
             reset-button := SettingsButton {
@@ -111,19 +169,114 @@ export component ScreenshotSizeInput inherits Window {
                 y:lock-row.y; height:Metrics.compact-control-height; compact:true;
                 label:@tr("Original size"); clicked=>{root.reset-requested();}
             }
-            Text { x:Metrics.compact-panel-inset; y:lock-row.y + lock-row.height;
+            position-row := Rectangle {
+                visible: root.position-fields;
+                x: body.x; y: lock-row.y + lock-row.height;
+                width: body.width;
+                height: root.position-fields ? 20px + Metrics.compact-control-height + Metrics.compact-switch-height + 2 * Spacing.small : 0px;
+                private property <length> label-y: 2 * Spacing.small + Metrics.compact-switch-height;
+                Text { x: 0px; y: Spacing.small; height: Metrics.compact-switch-height; text: @tr("Fixed position");
+                    color: Colors.foreground; font-size: 13px; vertical-alignment: center; }
+                SettingsSwitch { x: parent.width - self.width; y: Spacing.small; compact: true;
+                    label: @tr("Fixed position"); checked: root.fixed-position; toggled(value) => { root.fixed-position = value; } }
+                Text { x: 0px; y: parent.label-y; height: 16px; text: "X"; font-size: 12px; color: Colors.secondary-foreground; }
+                Text { x: body.field-width + 22px; y: parent.label-y; height: 16px; text: "Y"; font-size: 12px; color: Colors.secondary-foreground; }
+                LineEdit { x: 0px; y: parent.label-y + 20px; width: body.field-width; height: Metrics.compact-control-height;
+                    text <=> root.x-text; input-label: "X"; enabled: root.fixed-position; }
+                LineEdit { x: body.field-width + 22px; y: parent.label-y + 20px; width: body.field-width; height: Metrics.compact-control-height;
+                    text <=> root.y-text; input-label: "Y"; enabled: root.fixed-position; }
+                Text { x: parent.width - 18px; y: parent.label-y + 20px; width: 18px; height: Metrics.compact-control-height; text: "px";
+                    color: Colors.secondary-foreground; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
+            }
+            delay-row := Rectangle {
+                visible: root.standalone;
+                x: body.x; y: position-row.y + position-row.height;
+                width: body.width;
+                height: root.standalone ? Metrics.compact-control-height + Spacing.small : 0px;
+                Text {
+                    x: 0px; width: max(0px, delay-button.x - Spacing.small);
+                    text: @tr("Delayed screenshot"); height: parent.height;
+                    color: Colors.foreground; font-size: 13px;
+                    vertical-alignment: center; horizontal-alignment: left; overflow: elide;
+                }
+                delay-button := SettingsButton {
+                    x: parent.width - self.width; y: Spacing.small / 2;
+                    height: Metrics.compact-control-height; width: min(140px, parent.width / 2);
+                    label: root.delay-options[root.delay-index]; compact: true;
+                    icon: @image-url("assets/icons/chevron-down.svg");
+                    clicked => {
+                        root.presets-open = false;
+                        root.delay-open = !root.delay-open;
+                        if root.delay-open { delays.focus-menu(); }
+                    }
+                }
+            }
+            Text { x:Metrics.compact-panel-inset; y:delay-row.y + delay-row.height;
                 width:parent.width - 2*self.x; height:root.feedback == "" ? 0px : 32px;
                 text:root.feedback; wrap:word-wrap; color:Colors.secondary-foreground; font-size:11px;
             }
             apply-button := SettingsButton {
-                x: parent.width - Metrics.compact-panel-inset - self.width; y: lock-row.y + lock-row.height + Spacing.small + (root.feedback == "" ? 0px : 32px);
-                label: @tr("Apply"); primary: true; compact: true; height: Metrics.compact-control-height; border-radius: 4px;
+                x: parent.width - Metrics.compact-panel-inset - self.width; y: delay-row.y + delay-row.height + Spacing.small + (root.feedback == "" ? 0px : 32px);
+                label: root.standalone ? @tr("Start") : @tr("Apply"); primary: true; compact: true; height: Metrics.compact-control-height; border-radius: 4px;
                 enabled: root.valid; clicked => { root.apply(root.width-text, root.height-text); }
             }
             cancel-button := SettingsButton {
                 x: apply-button.x - self.width - Spacing.small; y: apply-button.y;
                 label: @tr("Cancel"); compact: true; height: Metrics.compact-control-height; border-radius: 4px;
                 clicked => { root.cancel(); }
+            }
+            preset-button := SettingsButton {
+                visible: root.position-fields; x: Metrics.compact-panel-inset; y: apply-button.y;
+                label: root.preset-selection == "" ? @tr("Screenshot presets") : root.preset-selection;
+                width: min(root.standalone ? 205px : 170px, max(110px, preset-metrics.preferred-width + 54px));
+                elide-label: true;
+                icon: @image-url("assets/icons/chevron-down.svg");
+                compact: true; height: Metrics.compact-control-height; border-radius: 4px;
+                clicked => { root.delay-open = false; root.presets-open = !root.presets-open; }
+            }
+            TouchArea {
+                visible: root.presets-open; width: parent.width; height: parent.height;
+                clicked => { root.presets-open = false; preset-button.focus-button(); }
+            }
+            choices := SettingsSelectMenu {
+                visible: root.presets-open;
+                x: preset-button.x;
+                y: preset-button.y - self.height - 4px;
+                width: min(280px, parent.width - 2 * Metrics.compact-panel-inset);
+                height: min(224px, preset-button.y - 8px, root.preset-options.length * 40px);
+                options: root.preset-options;
+                selected-index: 0;
+                dismissed => { root.presets-open = false; preset-button.focus-button(); }
+                selected(index) => {
+                    root.presets-open = false;
+                    preset-button.focus-button();
+                    if index >= 0 && index < root.preset-actions.length {
+                        root.preset-requested(root.preset-actions[index]);
+                    }
+                }
+            }
+            TouchArea {
+                visible: root.delay-open; width: parent.width; height: parent.height;
+                clicked => { root.delay-open = false; delay-button.focus-button(); }
+            }
+            delays := SettingsSelectMenu {
+                visible: root.delay-open;
+                x: delay-row.x + delay-button.x;
+                y: delay-row.y - self.height - Spacing.small;
+                width: delay-button.width;
+                height: min(248px, delay-row.y - Spacing.small, root.delay-options.length * 40px);
+                options: root.delay-options;
+                selected-index: root.delay-index;
+                dismissed => { root.delay-open = false; delay-button.focus-button(); }
+                selected(index) => {
+                    root.delay-index = index;
+                    root.delay-open = false;
+                    delay-button.focus-button();
+                }
+            }
+            TouchArea {
+                visible: root.preset-manager-open;
+                width: parent.width; height: parent.height;
             }
         }
     }

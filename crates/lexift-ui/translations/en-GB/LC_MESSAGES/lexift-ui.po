@@ -1774,14 +1774,14 @@ msgstr "Height"
 msgid "Lock aspect ratio"
 msgstr "Lock aspect ratio"
 
-msgid "C: Copy HEX"
-msgstr "C: Copy HEX"
+msgid "C: Copy color · Alt+C: Copy coordinates"
+msgstr "C: Copy colour · Alt+C: Copy coordinates"
 
-msgid "Color copied"
-msgstr "Colour copied"
+msgid "Shift: Color format · P: Coordinates"
+msgstr "Shift: Colour format · P: Coordinates"
 
-msgid "Color copy failed"
-msgstr "Colour copy failed"
+msgid "Could not copy value"
+msgstr "Could not copy value"
 
 msgid "Pixel magnifier"
 msgstr "Pixel magnifier"
@@ -2681,3 +2681,36 @@ msgstr "Mouse pointer is outside the selection"
 
 msgid "No frozen mouse pointer"
 msgstr "No frozen mouse pointer"
+
+msgid "Keep screenshot mode"
+msgstr "Keep screenshot mode"
+
+msgid "Use this mode for the next screenshot?"
+msgstr "Use this mode for the next screenshot?"
+
+msgid "Do not ask again"
+msgstr "Do not ask again"
+
+msgid "Yes"
+msgstr "Yes"
+
+msgid "Apply on every capture"
+msgstr "Apply on every capture"
+
+msgid "Fixed size"
+msgstr "Fixed size"
+
+msgid "Fixed position"
+msgstr "Fixed position"
+
+msgid "Swap width and height"
+msgstr "Swap width and height"
+
+msgid "Last screenshot region"
+msgstr "Last screenshot region"
+
+msgid "Manage screenshot presets"
+msgstr "Manage screenshot presets"
+
+msgid "Custom screenshot"
+msgstr "Custom screenshot"

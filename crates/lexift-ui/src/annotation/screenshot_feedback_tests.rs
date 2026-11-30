@@ -52,6 +52,9 @@ fn fixture(scale: f32) -> Input {
         bottom: 320,
     };
     Input {
+        mask_bar: None,
+        rounding_bar: None,
+        mask_outline: None,
         snapshot: ExportSnapshot {
             cursor: None,
             session: Arc::new(Session::new()),
@@ -79,6 +82,7 @@ fn fixture(scale: f32) -> Input {
         },
         label: None,
         help: None,
+        guides: None,
         picker: None,
         hovered: None,
         crop_handles: true,

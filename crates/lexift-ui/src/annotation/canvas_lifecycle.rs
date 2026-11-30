@@ -128,6 +128,24 @@ pub(super) fn create_canvas(r: &mut Registry, index: usize) {
             brush_size_scrolled(index, delta);
         }
     });
+    window.on_middle_pressed(move |x, y| {
+        if canvas_current(generation, index, revision) {
+            screenshot::keyboard::pin_at_pointer(index, x, y);
+        }
+    });
+    window.on_region_scrolled(move |x, y, delta| {
+        canvas_current(generation, index, revision)
+            && screenshot::keyboard::scroll(index, x, y, delta)
+    });
+    window.on_mask_draft_key(move |action| {
+        canvas_current(generation, index, revision) && screenshot::mask_adjust::key(action)
+    });
+    let round_input = layer.input();
+    window.on_round_control(move |action| {
+        later_canvas(&round_input, generation, index, revision, move || {
+            screenshot::rounding::control(revision, action);
+        });
+    });
     let input = layer.input();
     let lifecycle = r.lifecycle.clone();
     window.on_escape_requested(move || {
@@ -197,6 +215,17 @@ pub(super) fn show_canvas(r: &mut Registry, index: usize, attempt: u8) {
         PassiveWindowPreparation::Ready => (r.prepare)(layer.window.window()),
         status => status,
     };
+    let frozen_input = r.screenshot.as_ref().is_some_and(|e| e.pin.is_none());
+    let preparation = if matches!(preparation, PassiveWindowPreparation::Ready)
+        && frozen_input
+        && layer.window.window().size() != slint::PhysicalSize::new(width, height)
+    {
+        // Native preparation can finish before Winit dispatches the hidden window resize.
+        // Slint's snapshot uses the adapter size, so defer layout until that event arrives.
+        PassiveWindowPreparation::Pending
+    } else {
+        preparation
+    };
     if let Some(timing) = r.canvas_state.cold_open_timing.as_mut() {
         let elapsed = stage_start.elapsed();
         timing.canvas_prepare += elapsed;
@@ -207,29 +236,27 @@ pub(super) fn show_canvas(r: &mut Registry, index: usize, attempt: u8) {
         PassiveWindowPreparation::Ready => {
             // Native pixel presentation bypasses Slint rendering. Prepare its input
             // tree while hidden so hit testing and root keyboard focus are ready.
-            if r.screenshot.as_ref().is_some_and(|e| e.pin.is_none())
-                && layer.window.window().take_snapshot().is_err()
-            {
+            if frozen_input && let Err(error) = layer.window.window().take_snapshot() {
+                tracing::warn!(index, %error, "Screenshot canvas input preparation failed");
                 r.close();
                 return;
             }
-            if r.screenshot.as_ref().is_some_and(|e| e.pin.is_none())
-                && crate::screen_interaction::size_label::prepare(
+            if frozen_input
+                && let Err(error) = crate::screen_interaction::size_label::prepare(
                     r.canvas_state.canvases[index].scale(),
                     &r.lifecycle,
                 )
-                .is_err()
             {
+                tracing::warn!(index, %error, "Screenshot size feedback preparation failed");
                 r.close();
                 return;
             }
-            if r.screenshot.as_ref().is_some_and(|e| e.pin.is_none()) {
-                if crate::screen_interaction::pixel_picker::prepare(
+            if frozen_input {
+                if let Err(error) = crate::screen_interaction::pixel_picker::prepare(
                     r.canvas_state.canvases[index].scale(),
                     &r.lifecycle,
-                )
-                .is_err()
-                {
+                ) {
+                    tracing::warn!(index, %error, "Screenshot pixel picker preparation failed");
                     r.close();
                     return;
                 }
@@ -239,13 +266,12 @@ pub(super) fn show_canvas(r: &mut Registry, index: usize, attempt: u8) {
                     y: host.top,
                 })
                 .unwrap_or(host);
-                if crate::screen_interaction::screenshot_help::prepare(
+                if let Err(error) = crate::screen_interaction::screenshot_help::prepare(
                     r.canvas_state.canvases[index].scale(),
                     area,
                     &r.lifecycle,
-                )
-                .is_err()
-                {
+                ) {
+                    tracing::warn!(index, %error, "Screenshot keyboard help preparation failed");
                     r.close();
                     return;
                 }
@@ -348,7 +374,10 @@ pub(super) fn render_initial_canvas(r: &mut Registry, index: usize) {
         return;
     };
     let label = screenshot::label_feedback(r)
-        .filter(|l| l.host == r.canvas_state.canvases[index].bounds && r.document.mode.is_mouse())
+        .filter(|label| label.host == r.canvas_state.canvases[index].bounds);
+    let bar = screenshot::rounding::bar(r, label.as_ref());
+    let label = label
+        .filter(|_| r.document.mode.is_mouse())
         .map(|l| screenshot::size_input::Hit {
             crop: l.crop,
             bounds: l.bounds,
@@ -378,6 +407,14 @@ pub(super) fn render_initial_canvas(r: &mut Registry, index: usize) {
     if !presented {
         r.close();
         return;
+    }
+    // The bootstrap raster already contains these controls: make its hit
+    // geometry available without waiting for the first background redraw.
+    if let Some(bar) = bar {
+        if let canvas::Surface::Canvas(window) = &layer.window {
+            screenshot::rounding::sync_accessibility(window, layer.scale(), Some(&bar));
+        }
+        screenshot::rounding::presented(Some((layer.revision(), bar)));
     }
     if let Some(e) = r.screenshot.as_mut() {
         e.size_input
@@ -487,6 +524,11 @@ pub(super) fn pointer_canvas(
             if canvas_current(generation, index, revision)
                 && let Some(window) = weak.upgrade()
             {
+                if let PopupPointerInput::MiddlePressed { x, y } = input {
+                    let scale = window.window().scale_factor().max(0.1);
+                    screenshot::keyboard::pin_at_pointer(index, x / scale, y / scale);
+                    return;
+                }
                 if let PopupPointerInput::LeftCancelled { x, y } = input {
                     let scale = window.window().scale_factor().max(0.1);
                     window.invoke_pointer(3, x / scale, y / scale);

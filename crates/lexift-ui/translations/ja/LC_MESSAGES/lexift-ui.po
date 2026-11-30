@@ -1774,14 +1774,14 @@ msgstr "高さ"
 msgid "Lock aspect ratio"
 msgstr "縦横比を固定"
 
-msgid "C: Copy HEX"
-msgstr "C: HEX をコピー"
+msgid "C: Copy color · Alt+C: Copy coordinates"
+msgstr "C: 色をコピー · Alt+C: 座標をコピー"
 
-msgid "Color copied"
-msgstr "色をコピーしました"
+msgid "Shift: Color format · P: Coordinates"
+msgstr "Shift: 色形式 · P: 座標の切り替え"
 
-msgid "Color copy failed"
-msgstr "色をコピーできませんでした"
+msgid "Could not copy value"
+msgstr "値をコピーできませんでした"
 
 msgid "Pixel magnifier"
 msgstr "ピクセル拡大鏡"
@@ -2681,3 +2681,36 @@ msgstr "マウスポインターが選択範囲外にあります"
 
 msgid "No frozen mouse pointer"
 msgstr "取得したマウスポインターがありません"
+
+msgid "Keep screenshot mode"
+msgstr "スクリーンショットモードを保持"
+
+msgid "Use this mode for the next screenshot?"
+msgstr "次のスクリーンショットでもこのモードを使用しますか？"
+
+msgid "Do not ask again"
+msgstr "今後は確認しない"
+
+msgid "Yes"
+msgstr "はい"
+
+msgid "Apply on every capture"
+msgstr "撮影ごとに適用"
+
+msgid "Fixed size"
+msgstr "サイズを固定"
+
+msgid "Fixed position"
+msgstr "位置を固定"
+
+msgid "Swap width and height"
+msgstr "幅と高さを入れ替え"
+
+msgid "Last screenshot region"
+msgstr "前回のキャプチャ範囲"
+
+msgid "Manage screenshot presets"
+msgstr "キャプチャプリセットを管理"
+
+msgid "Custom screenshot"
+msgstr "カスタムスクリーンショット"

@@ -25,7 +25,7 @@ component GlyphCell inherits Rectangle {
 export component SizeLabelGlyphWindow inherits Window {
     no-frame:true; background:transparent;
     in property <float> render-scale:1;
-    width:336px * root.render-scale; height:SizeLabelStyle.label-height * root.render-scale;
+    width:888px * root.render-scale; height:SizeLabelStyle.label-height * root.render-scale;
     g0 := GlyphCell { x:0px * root.render-scale; y:0px; glyph:"0"; render-scale:root.render-scale; }
     g1 := GlyphCell { x:24px * root.render-scale; y:0px; glyph:"1"; render-scale:root.render-scale; }
     g2 := GlyphCell { x:48px * root.render-scale; y:0px; glyph:"2"; render-scale:root.render-scale; }
@@ -40,5 +40,40 @@ export component SizeLabelGlyphWindow inherits Window {
     g11 := GlyphCell { x:264px * root.render-scale; y:0px; glyph:"×"; render-scale:root.render-scale; }
     g12 := GlyphCell { x:288px * root.render-scale; y:0px; glyph:"p"; render-scale:root.render-scale; }
     g13 := GlyphCell { x:312px * root.render-scale; y:0px; glyph:"x"; render-scale:root.render-scale; }
+    for index in 2: Image {
+        x:(339px + index * 24px) * root.render-scale; y:5px * root.render-scale;
+        width:18px * root.render-scale; height:18px * root.render-scale;
+        source:index == 0 ? @image-url("icons/sequence-plus.svg") : @image-url("icons/sequence-minus.svg");
+        colorize:Colors.foreground;
+    }
+    Image { x:387px * root.render-scale; y:5px * root.render-scale;
+        width:18px * root.render-scale; height:18px * root.render-scale;
+        source:@image-url("icons/screenshot-rounding.svg"); colorize:Colors.foreground;
+    }
+    Image { x:411px * root.render-scale; y:5px * root.render-scale;
+        width:18px * root.render-scale; height:18px * root.render-scale;
+        source:@image-url("icons/screenshot-decoration.svg"); colorize:Colors.foreground;
+    }
+    for i in 2: Text {
+        x:(432px + i * 104px) * root.render-scale;
+        width:104px * root.render-scale; height:parent.height;
+        text:i == 0 ? @tr("Shadow") : @tr("Outline"); color:Colors.foreground;
+        font-size:SizeLabelStyle.font-size * root.render-scale;
+        horizontal-alignment:center; vertical-alignment:center; overflow:elide;
+    }
+    Image { x:645px * root.render-scale; y:7px * root.render-scale;
+        width:14px * root.render-scale; height:14px * root.render-scale;
+        source:@image-url("assets/icons/check.svg"); colorize:Colors.foreground;
+    }
+    Text { x:664px * root.render-scale; width:176px * root.render-scale; height:parent.height;
+        text:@tr("Apply on every capture"); color:Colors.foreground;
+        font-size:SizeLabelStyle.font-size * root.render-scale; vertical-alignment:center; overflow:elide;
+    }
+    for index in 2: Image {
+        x:(843px + index * 24px) * root.render-scale; y:5px * root.render-scale;
+        width:18px * root.render-scale; height:18px * root.render-scale;
+        source:index == 0 ? @image-url("icons/screenshot-aspect.svg") : @image-url("assets/icons/refresh.svg");
+        colorize:Colors.foreground;
+    }
     out property <[float]> advances: [g0.advance / 1px, g1.advance / 1px, g2.advance / 1px, g3.advance / 1px, g4.advance / 1px, g5.advance / 1px, g6.advance / 1px, g7.advance / 1px, g8.advance / 1px, g9.advance / 1px, g10.advance / 1px, g11.advance / 1px, g12.advance / 1px, g13.advance / 1px];
 }

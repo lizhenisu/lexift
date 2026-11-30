@@ -6,6 +6,9 @@ import { MenuMetrics } from "design/menu.slint";
 import { AnnotationValues } from "annotation.slint";
 import { AnnotationChoiceRequest, ConnectorStylePreview, LineStylePreview } from "annotation-fields.slint";
 import { ScrollView } from "std-widgets.slint";
+import { SettingsButton } from "settings-controls.slint";
+import { Spacing } from "design/spacing.slint";
+import { Metrics } from "design/metrics.slint";
 
 export component AnnotationChoiceWindow inherits Window {
     in property <int> disabled-index: -1;
@@ -23,11 +26,14 @@ export component AnnotationChoiceWindow inherits Window {
     in property <int> checked-first: -1;
     in property <int> checked-second: -1;
     private property <length> group-heading-height: MenuMetrics.padding * 3;
-    title: "Lexift"; no-frame: true; always-on-top: true; background: transparent;
+    title: root.color-actions ? @tr("Select color") : "Lexift"; no-frame: true; always-on-top: true; background: transparent;
     in property <[string]> options;
     in property <bool> lines;
     in property <bool> connectors;
     in property <bool> color-mode;
+    in property <bool> color-actions;
+    private property <length> color-height: 300px;
+    private property <length> color-footer: root.color-actions ? Metrics.compact-control-height + 2 * Spacing.small : 0px;
     in property <bool> font-mode;
     in property <bool> sequence-shapes;
     in property <int> text-style-mode: 0;
@@ -80,7 +86,7 @@ export component AnnotationChoiceWindow inherits Window {
     out property <float> options-width: (option-metrics.preferred-width + 32px) / 1px;
     callback parameter-input-finished();
     in-out property <int> selected;
-    out property <length> menu-height: root.text-style-mode == 3 ? 104px : root.text-style-mode == 1 ? 90px : root.text-style-mode == 2 ? 176px : root.color-mode ? 300px : root.font-mode ? 320px : root.options.length * MenuMetrics.row-height + 8px + (root.two-choice-groups ? 2 * root.group-heading-height : 0px);
+    out property <length> menu-height: root.text-style-mode == 3 ? 104px : root.text-style-mode == 1 ? 90px : root.text-style-mode == 2 ? 176px : root.color-mode ? root.color-height + root.color-footer : root.font-mode ? 320px : root.options.length * MenuMetrics.row-height + 8px + (root.two-choice-groups ? 2 * root.group-heading-height : 0px);
     in-out property <length> font-scroll-y: 0px;
     callback center-selection();
     center-selection => { root.reveal-selection(true); }
@@ -96,7 +102,21 @@ export component AnnotationChoiceWindow inherits Window {
     callback cancel();
     forward-focus: keys;
     keys := FocusScope {
-        capture-key-pressed(event) => { if event.text == Key.Escape { root.cancel(); return accept; } if root.color-mode && event.text == Key.Return { root.hex-edited(root.hex-text,true); return accept; } return reject; }
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.cancel(); return accept; }
+            if root.color-mode && event.text == Key.Return {
+                if !root.color-actions { root.hex-edited(root.hex-text,true); }
+                return accept;
+            }
+            return reject;
+        }
+        capture-key-released(event) => {
+            if root.color-actions && event.text == Key.Return {
+                root.hex-edited(root.hex-text,true);
+                return accept;
+            }
+            return reject;
+        }
         key-pressed(event) => {
             if event.text == Key.Escape { root.cancel(); }
             else if root.color-mode || root.text-style-mode != 0 { return reject; }
@@ -123,7 +143,7 @@ export component AnnotationChoiceWindow inherits Window {
             content-width: max(self.visible-width, root.content-width * 1px);
             content-height: root.menu-height;
             AnnotationColorPicker {
-            width: parent.width; height: root.menu-height;
+            x: 0px; y: 0px; width: parent.width; height: root.color-height;
             hue <=> root.hue; saturation <=> root.saturation; value <=> root.value;
             preview: root.preview; bright: root.bright; hex-text <=> root.hex-text; invalid: root.invalid;
             hsv-edited(h,s,v) => { root.hsv-edited(h,s,v); }
@@ -131,6 +151,14 @@ export component AnnotationChoiceWindow inherits Window {
             input-active <=> root.parameter-input-active;
             input-finished => { root.parameter-input-finished(); }
             dragging(active) => { root.parameter-input-active = false; root.color-dragging(active); }
+            }
+            if root.color-actions: HorizontalLayout {
+                width: parent.width; y: root.color-height; height: root.color-footer;
+                padding: Spacing.small; spacing: Spacing.small; alignment: end;
+                SettingsButton { label: @tr("Cancel"); compact: true; height: Metrics.compact-control-height;
+                    clicked => { root.cancel(); } }
+                SettingsButton { label: @tr("Apply"); primary: true; compact: true; height: Metrics.compact-control-height; enabled: !root.invalid;
+                    clicked => { root.hex-edited(root.hex-text, true); } }
             }
         }
         if root.text-style-mode != 0: ScrollView {

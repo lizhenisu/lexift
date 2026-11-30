@@ -601,17 +601,24 @@ impl UiHandle {
     pub fn request_ocr(&self) {
         let _ = slint::invoke_from_event_loop(crate::ocr::request);
     }
+    pub fn request_custom_screenshot(&self) {
+        let _ = slint::invoke_from_event_loop(|| {
+            if !recording_shortcut_captured("Alt+1".into()) {
+                crate::annotation::screenshot::custom::open();
+            }
+        });
+    }
     pub fn begin_screenshot_delay(
         &self,
         session: u64,
-        seconds: u8,
+        delay: std::time::Duration,
         ready: Box<dyn FnOnce(lexift_core::Result<std::time::Instant>) + Send>,
     ) {
         let _ = slint::invoke_from_event_loop(move || {
             image_history::close();
             pin_manager::suspend();
             crate::annotation::screenshot::suspend(session);
-            crate::annotation::screenshot::delay::begin(session, seconds, ready);
+            crate::annotation::screenshot::delay::begin(session, delay, ready);
         });
     }
     pub fn suspend_screenshot_refresh(
@@ -621,9 +628,7 @@ impl UiHandle {
         ready: Box<dyn FnOnce(lexift_core::Result<()>) + Send>,
     ) {
         let _ = slint::invoke_from_event_loop(move || {
-            ready(crate::annotation::screenshot::refresh::suspend(
-                session, operation,
-            ))
+            crate::annotation::screenshot::refresh::suspend_with_ready(session, operation, ready)
         });
     }
     pub fn present_screenshot_refresh(

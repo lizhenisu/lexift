@@ -1056,6 +1056,10 @@ pub struct Session {
     pub image_source: Option<Rect>,
     /// Immutable source-space coverage for an editable shaped image.
     pub image_mask: Option<std::sync::Arc<Vec<Rect>>>,
+    /// Physical corner radius for the visible image; zero preserves rectangular pixels.
+    pub image_corner_radius: u32,
+    /// Temporary rectangle decoration frozen in the screenshot output request.
+    pub screenshot_decoration: Option<super::screenshot_decoration::Decoration>,
     pub next_sequence: i32,
     pub objects: Vec<Object>,
     pub selected: Option<usize>,
@@ -1140,6 +1144,7 @@ impl Session {
             image_crop: self.image_crop,
             image_source: self.image_source,
             image_mask: self.image_mask.clone(),
+            image_corner_radius: self.image_corner_radius,
             image_pixel_parameters: self.image_pixel_parameters,
             next_sequence: self.next_sequence,
             objects: self.objects.clone(),

@@ -1100,7 +1100,9 @@ pub(super) fn popup_pointer_sink(popup: slint::Weak<TranslationPopup>) -> PopupP
         use slint::platform::{PointerEventButton, WindowEvent};
         let event = match input {
             PopupPointerInput::FramePresented | PopupPointerInput::FeedbackFramePresented => return,
-            PopupPointerInput::RightPressed { .. } | PopupPointerInput::RightReleased { .. } => {
+            PopupPointerInput::MiddlePressed { .. }
+            | PopupPointerInput::RightPressed { .. }
+            | PopupPointerInput::RightReleased { .. } => {
                 return;
             }
             PopupPointerInput::NativeTopResizeRequested => {

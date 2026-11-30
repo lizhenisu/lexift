@@ -54,6 +54,12 @@ struct SizeDraft {
     aspect: Cell<Option<AspectRatio>>,
     axis: Cell<SizeAxis>,
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum PresetGeometry {
+    Size(u64, u64),
+    Region(Rect),
+}
 impl Drop for Popup {
     fn drop(&mut self) {
         self.input.retire();
@@ -61,6 +67,7 @@ impl Drop for Popup {
         (self.dismissal)(self.window.window(), false);
         (self.cancel_interaction)(self.window.window());
         let _ = self.window.hide();
+        crate::bridge::screenshot_presets::close_for_size(self.revision);
     }
 }
 impl State {
@@ -225,6 +232,182 @@ fn integer(text: &str) -> Option<u64> {
         n.saturating_mul(10).saturating_add(u64::from(b - b'0'))
     }))
 }
+pub(super) fn position(window: &ScreenshotSizeInput) -> Option<Point> {
+    Some(Point {
+        x: window.get_x_text().parse().ok()?,
+        y: window.get_y_text().parse().ok()?,
+    })
+}
+
+fn update_apply(window: &ScreenshotSizeInput) {
+    let dimensions =
+        integer(&window.get_width_text()).is_some() && integer(&window.get_height_text()).is_some();
+    window.set_dimensions_valid(dimensions);
+    window.set_valid(
+        (!window.get_fixed_size() || dimensions)
+            && (!window.get_fixed_position() || position(window).is_some()),
+    );
+}
+
+fn dimensions(bounds: Rect) -> (u64, u64) {
+    (
+        (i64::from(bounds.right) - i64::from(bounds.left)) as u64,
+        (i64::from(bounds.bottom) - i64::from(bounds.top)) as u64,
+    )
+}
+
+fn swap(q: Request, revision: u64) {
+    let Some((w, draft)) =
+        draft_target(q, revision).filter(|(w, _)| w.get_fixed_size() && w.get_dimensions_valid())
+    else {
+        return;
+    };
+    draft
+        .aspect
+        .set(draft.aspect.get().map(AspectRatio::swapped));
+    draft.axis.set(SizeAxis::Width);
+    let width = w.get_width_text();
+    w.set_width_text(w.get_height_text());
+    w.set_height_text(width);
+}
+
+fn fill_preset(q: Request, revision: u64, preset: PresetGeometry) {
+    let Some((w, draft)) = draft_target(q, revision) else {
+        return;
+    };
+    let (width, height) = match preset {
+        PresetGeometry::Size(width, height) => {
+            w.set_x_text("0".into());
+            w.set_y_text("0".into());
+            w.set_fixed_position(false);
+            w.set_locked(true);
+            draft.aspect.set(Some(AspectRatio::new(width, height)));
+            (width, height)
+        }
+        PresetGeometry::Region(bounds) => {
+            w.set_x_text(bounds.left.to_string().into());
+            w.set_y_text(bounds.top.to_string().into());
+            w.set_fixed_position(true);
+            dimensions(bounds)
+        }
+    };
+    w.set_fixed_size(true);
+    w.set_width_text(width.to_string().into());
+    w.set_height_text(height.to_string().into());
+    draft.axis.set(SizeAxis::Width);
+    if draft.aspect.get().is_some() {
+        draft.aspect.set(Some(AspectRatio::new(width, height)));
+    }
+    update_apply(&w);
+}
+
+pub(super) fn refresh_preset_options(
+    window: &ScreenshotSizeInput,
+    layout: &[Rect],
+    last: Option<Rect>,
+) -> Vec<(slint::SharedString, PresetGeometry)> {
+    let mut presets: Vec<(slint::SharedString, PresetGeometry)> =
+        crate::bridge::screenshot_presets::available_regions(layout)
+            .into_iter()
+            .map(|(label, bounds)| {
+                let (width, height) = dimensions(bounds);
+                (
+                    format!("{label} · {width} × {height}").into(),
+                    PresetGeometry::Region(bounds),
+                )
+            })
+            .collect();
+    presets.extend(
+        [
+            (1080, 1440),
+            (1080, 1920),
+            (900, 383),
+            (1146, 717),
+            (800, 800),
+        ]
+        .into_iter()
+        .map(|(width, height)| {
+            (
+                format!("{width} × {height}").into(),
+                PresetGeometry::Size(width, height),
+            )
+        }),
+    );
+    let mut rows = Vec::new();
+    if last.is_some() {
+        rows.push((crate::i18n::tr("Last screenshot region").into(), -1));
+    }
+    if !window.get_standalone() {
+        rows.push((crate::i18n::tr("Save region as preset").into(), -2));
+        rows.push((crate::i18n::tr("Manage screenshot presets").into(), -3));
+    }
+    rows.extend(presets.iter().map(|(label, _)| label.clone()).zip(0..));
+    let (options, actions): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    window.set_preset_options(slint::ModelRc::new(slint::VecModel::from(options)));
+    window.set_preset_actions(slint::ModelRc::new(slint::VecModel::from(actions)));
+    presets
+}
+
+fn edit_presets(q: Request, revision: u64, save: bool) {
+    let Some((w, draft)) = draft_target(q, revision) else {
+        return;
+    };
+    let region = if save {
+        REGISTRY.with(|slot| {
+            let slot = slot.borrow();
+            let e = slot.as_ref()?.screenshot.as_ref()?;
+            let origin = if w.get_fixed_position() {
+                Some(position(&w)?)
+            } else {
+                None
+            };
+            let mut region = lexift_core::domain::region_selection::RegionEditor::new(q.hit.crop);
+            if w.get_fixed_size() {
+                let size = (
+                    integer(&w.get_width_text())?,
+                    integer(&w.get_height_text())?,
+                );
+                region.apply_geometry(
+                    size,
+                    origin,
+                    draft.aspect.get(),
+                    draft.axis.get(),
+                    e.desktop_bounds(),
+                );
+            } else if let Some(origin) = origin {
+                region.apply_position(origin, e.desktop_bounds());
+            }
+            Some(lexift_core::domain::screenshot::LastRegion {
+                bounds: region.bounds()?,
+                layout: e.frames.iter().map(|f| f.bounds).collect(),
+            })
+        })
+    } else {
+        None
+    };
+    if !save || region.is_some() {
+        let dismissal = REGISTRY.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|r| r.lifecycle.set_popup_dismissal.clone())
+        });
+        let Some(dismissal) = dismissal else {
+            return;
+        };
+        w.set_preset_manager_open(true);
+        dismissal(w.window(), false);
+        let resumed = Rc::new(move || {
+            let Some((window, _)) = draft_target(q, revision) else {
+                return;
+            };
+            window.set_preset_manager_open(false);
+            dismissal(window.window(), true);
+        });
+        if !crate::bridge::screenshot_presets::open_for_size(region, revision, resumed.clone()) {
+            resumed();
+        }
+    }
+}
 fn valid(r: &Registry, q: Request, revision: u64) -> bool {
     matches(r, q)
         && r.screenshot
@@ -246,7 +429,9 @@ fn edit_dimension(q: Request, revision: u64, axis: SizeAxis) {
         return;
     };
     draft.axis.set(axis);
-    if let Some(ratio) = draft.aspect.get() {
+    if window.get_fixed_size()
+        && let Some(ratio) = draft.aspect.get()
+    {
         let source = match axis {
             SizeAxis::Width => window.get_width_text(),
             SizeAxis::Height => window.get_height_text(),
@@ -259,14 +444,15 @@ fn edit_dimension(q: Request, revision: u64, axis: SizeAxis) {
             }
         }
     }
-    window.set_valid(
-        integer(&window.get_width_text()).is_some() && integer(&window.get_height_text()).is_some(),
-    );
+    update_apply(&window);
 }
 fn lock_draft(q: Request, revision: u64, locked: bool) {
     let Some((window, draft)) = draft_target(q, revision) else {
         return;
     };
+    if !window.get_fixed_size() {
+        return;
+    }
     let ratio = if locked {
         let (Some(w), Some(h)) = (
             integer(&window.get_width_text()),
@@ -298,6 +484,9 @@ fn open(q: Request) {
             return;
         };
         crate::theme::apply(&window);
+        window.set_position_fields(true);
+        window.set_x_text(q.hit.crop.left.to_string().into());
+        window.set_y_text(q.hit.crop.top.to_string().into());
         window.set_width_text((q.hit.crop.right - q.hit.crop.left).to_string().into());
         window.set_height_text((q.hit.crop.bottom - q.hit.crop.top).to_string().into());
         let draft = Rc::new(SizeDraft {
@@ -307,12 +496,70 @@ fn open(q: Request) {
         window.set_locked(draft.aspect.get().is_some());
         let revision = window::next_revision();
         let input = window::InputWork::new();
+        let layout: Vec<_> = r
+            .screenshot
+            .as_ref()
+            .unwrap()
+            .frames
+            .iter()
+            .map(|f| f.bounds)
+            .collect();
+        let last = FLOW.with(|s| {
+            let s = s.borrow();
+            let last = s.state.last_region.as_ref()?;
+            lexift_core::domain::screenshot_presets::matches_layout(&last.layout, &layout)
+                .then_some(last.bounds)
+        });
+        let presets = Rc::new(RefCell::new(refresh_preset_options(&window, &layout, last)));
+        let menu_presets = presets.clone();
+        let dismissal = r.lifecycle.set_popup_dismissal.clone();
+        window.on_preset_menu_visibility(move |opened| {
+            if let Some((window, _)) = draft_target(q, revision) {
+                if opened {
+                    *menu_presets.borrow_mut() = refresh_preset_options(&window, &layout, last);
+                }
+                dismissal(
+                    window.window(),
+                    !opened && !window.get_preset_manager_open(),
+                );
+            }
+        });
+        window.on_swap_requested(move || swap(q, revision));
+        let work = input.clone();
+        window.on_preset_requested(move |index| {
+            let selected = if index == -1 {
+                last.map(|bounds| {
+                    (
+                        crate::i18n::tr("Last screenshot region").into(),
+                        PresetGeometry::Region(bounds),
+                    )
+                })
+            } else {
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|i| presets.borrow().get(i).cloned())
+            };
+            work.post(move || {
+                if let Some((label, preset)) = selected {
+                    fill_preset(q, revision, preset);
+                    if let Some((window, _)) = draft_target(q, revision) {
+                        window.set_preset_selection(label);
+                    }
+                } else if matches!(index, -2 | -3) {
+                    edit_presets(q, revision, index == -2);
+                }
+            });
+        });
         let weak = window.as_weak();
-        window.on_draft_changed(move |w, h| {
-            if draft_target(q, revision).is_some()
-                && let Some(window) = weak.upgrade()
-            {
-                window.set_valid(integer(w.as_str()).is_some() && integer(h.as_str()).is_some());
+        window.on_draft_changed(move |_, _| {
+            if let Some(window) = weak.upgrade() {
+                update_apply(&window);
+            }
+        });
+        let weak = window.as_weak();
+        window.on_position_changed(move || {
+            if let Some(window) = weak.upgrade() {
+                update_apply(&window);
             }
         });
         window.on_dimension_edited(move |axis| {
@@ -328,8 +575,26 @@ fn open(q: Request) {
         });
         window.on_lock_requested(move |locked| lock_draft(q, revision, locked));
         let work = input.clone();
+        let weak = window.as_weak();
         window.on_apply(move |w, h| {
-            work.post(move || finish(q, revision, Some((w.to_string(), h.to_string())), true));
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            let origin = if window.get_fixed_position() {
+                let Some(origin) = position(&window) else {
+                    return;
+                };
+                (origin.x != q.hit.crop.left || origin.y != q.hit.crop.top).then_some(origin)
+            } else {
+                None
+            };
+            let values = if window.get_fixed_size() {
+                (w.to_string(), h.to_string())
+            } else {
+                let (width, height) = dimensions(q.hit.crop);
+                (width.to_string(), height.to_string())
+            };
+            work.post(move || finish_at(q, revision, Some(values), origin, true));
         });
         hints::bind_size_input(&window, q.generation, hints::Owner::SizeInput(revision));
         window.on_header_drag_requested(move |x, y| drag::begin(q, revision, x, y));
@@ -347,11 +612,13 @@ fn open(q: Request) {
             slint::CloseRequestResponse::KeepWindowShown
         });
         let work = input.clone();
+        let weak = window.as_weak();
         let focused = std::cell::Cell::new(false);
         window.window().on_winit_window_event(move |_, event| {
             if let winit::event::WindowEvent::Focused(active) = event
                 && focused.replace(*active)
                 && !active
+                && weak.upgrade().is_some_and(|w| !w.get_preset_manager_open())
             {
                 work.post(move || finish(q, revision, None, false));
             }
@@ -504,7 +771,13 @@ fn place(r: &Registry, q: Request) -> bool {
     true
 }
 fn dismiss(q: Request, revision: u64, cause: PopupDismissCause) {
+    if draft_target(q, revision).is_some_and(|(w, _)| w.get_preset_manager_open()) {
+        return;
+    }
     if cause == PopupDismissCause::Escape {
+        if draft_target(q, revision).is_some_and(|(w, _)| w.get_presets_open()) {
+            return;
+        }
         escape(q, revision, false);
         return;
     }
@@ -560,6 +833,16 @@ fn panel_size(window: &ScreenshotSizeInput, scale: f32, area: Option<Rect>) -> s
     )
 }
 fn finish(q: Request, revision: u64, values: Option<(String, String)>, restore: bool) {
+    finish_at(q, revision, values, None, restore);
+}
+
+fn finish_at(
+    q: Request,
+    revision: u64,
+    values: Option<(String, String)>,
+    origin: Option<Point>,
+    restore: bool,
+) {
     let result = REGISTRY.with(|s| {
         let mut slot = s.borrow_mut();
         let r = slot.as_mut().filter(|r| valid(r, q, revision))?;
@@ -570,16 +853,20 @@ fn finish(q: Request, revision: u64, values: Option<(String, String)>, restore: 
         let focus = restore && permits_focus_activation(r, q.origin);
         let e = r.screenshot.as_mut().unwrap();
         let changed = if let Some((w, h)) = dimensions {
-            let mut desktop = e.frames[0].bounds;
-            for f in e.frames.iter().skip(1) {
-                desktop.left = desktop.left.min(f.bounds.left);
-                desktop.top = desktop.top.min(f.bounds.top);
-                desktop.right = desktop.right.max(f.bounds.right);
-                desktop.bottom = desktop.bottom.max(f.bounds.bottom);
+            let desktop = e.desktop_bounds();
+            let popup = e.size_input.popup.as_ref().unwrap();
+            let draft = &popup.draft;
+            if popup.window.get_fixed_size() {
+                e.region.apply_geometry(
+                    (w, h),
+                    origin,
+                    draft.aspect.get(),
+                    draft.axis.get(),
+                    desktop,
+                )
+            } else {
+                origin.is_some_and(|origin| e.region.apply_position(origin, desktop))
             }
-            let draft = &e.size_input.popup.as_ref().unwrap().draft;
-            e.region
-                .apply_size(w, h, draft.aspect.get(), draft.axis.get(), desktop)
         } else {
             false
         };
@@ -714,6 +1001,7 @@ mod tests {
                     presented: 0,
                     feedback_placement: None,
                     toolbar_adjustment: 0,
+                    toolbar_hidden_by_user: false,
                     keyboard: Default::default(),
                     initial_focus: None,
                     help: Default::default(),
@@ -797,6 +1085,146 @@ mod tests {
         assert_eq!(integer("00010"), Some(10));
         assert_eq!(integer("0"), Some(0));
         assert_eq!(integer(&"9".repeat(2000)), Some(u64::MAX));
+    }
+
+    #[test]
+    fn position_draft_validates_signed_input_and_commits_with_dimensions() {
+        use slint::platform::{Key, WindowEvent};
+        let f = Fixture::new();
+        let (window, _) = f.open();
+        assert_eq!(window.get_x_text().as_str(), "60");
+        assert_eq!(window.get_y_text().as_str(), "60");
+        window.set_x_text("-".into());
+        update_apply(&window);
+        assert!(!window.get_valid());
+        window.set_x_text("-20".into());
+        window.set_y_text("120".into());
+        window.set_width_text("220".into());
+        window.set_height_text("140".into());
+        update_apply(&window);
+        assert!(window.get_valid());
+        window.invoke_focus_width();
+        window.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(f.bounds(), ORIGINAL);
+        assert!(f.events.borrow().is_empty());
+        window.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        slint::platform::update_timers_and_animations();
+        let expected = Rect {
+            left: 0,
+            top: 120,
+            right: 220,
+            bottom: 260,
+        };
+        assert_eq!(f.bounds(), expected);
+        assert!(f.events.borrow().iter().any(|event| {
+            matches!(event, ScreenshotEvent::Selected { bounds, .. } if *bounds == expected)
+        }));
+    }
+
+    #[test]
+    fn selection_side_lock_changes_constraint_without_moving_the_selection() {
+        let f = Fixture::new();
+        let bar = REGISTRY.with(|slot| {
+            let slot = slot.borrow();
+            let r = slot.as_ref().unwrap();
+            let label = super::super::label_feedback(r).unwrap();
+            super::super::rounding::bar(r, Some(&label)).unwrap()
+        });
+        super::super::rounding::presented(Some((f.q.canvas, bar)));
+        assert!(super::super::rounding::control(f.q.canvas, 9));
+        assert_eq!(f.bounds(), ORIGINAL);
+        REGISTRY.with(|slot| {
+            let slot = slot.borrow();
+            let editing = slot.as_ref().unwrap().screenshot.as_ref().unwrap();
+            assert_eq!(editing.region.aspect(), Some(AspectRatio::new(4, 3)));
+        });
+        let (window, _) = f.open();
+        assert!(window.get_locked());
+        assert!(f.events.borrow().is_empty());
+    }
+
+    #[test]
+    fn swapped_draft_inverts_the_lock_and_ignores_disabled_dimensions() {
+        let f = Fixture::new();
+        let (window, rev) = f.open();
+        lock_draft(f.q, rev, true);
+        window.invoke_swap_requested();
+        assert_eq!(window.get_width_text().as_str(), "90");
+        assert_eq!(window.get_height_text().as_str(), "120");
+        window.set_width_text("180".into());
+        edit_dimension(f.q, rev, SizeAxis::Width);
+        assert_eq!(window.get_height_text().as_str(), "240");
+        window.set_fixed_size(false);
+        window.set_width_text("".into());
+        window.set_x_text("180".into());
+        window.set_y_text("90".into());
+        update_apply(&window);
+        assert!(window.get_valid());
+        assert_eq!(f.bounds(), ORIGINAL);
+        window.invoke_apply(window.get_width_text(), window.get_height_text());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(
+            f.bounds(),
+            Rect {
+                left: 180,
+                top: 90,
+                right: 300,
+                bottom: 180
+            }
+        );
+    }
+
+    #[test]
+    fn last_region_is_an_in_place_draft_with_the_matching_frozen_layout() {
+        use slint::{
+            Model,
+            platform::{Key, WindowEvent},
+        };
+        let f = Fixture::new();
+        let last = Rect {
+            left: 200,
+            top: 150,
+            right: 470,
+            bottom: 300,
+        };
+        FLOW.with(|slot| {
+            slot.borrow_mut().state.last_region =
+                Some(lexift_core::domain::screenshot::LastRegion {
+                    bounds: last,
+                    layout: vec![Rect {
+                        left: 0,
+                        top: 0,
+                        right: 800,
+                        bottom: 600,
+                    }],
+                });
+        });
+        let (window, _) = f.open();
+        assert_eq!(window.get_preset_actions().row_data(0), Some(-1));
+        let panel_width = window.get_content_width();
+        window.invoke_focus_width();
+        window.set_presets_open(true);
+        slint::platform::update_timers_and_animations();
+        window.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        window.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        slint::platform::update_timers_and_animations();
+        assert!(!window.get_presets_open());
+        assert_eq!(window.get_content_width(), panel_width);
+        assert_eq!(window.get_x_text().as_str(), "200");
+        assert_eq!(window.get_width_text().as_str(), "270");
+        assert_eq!(f.bounds(), ORIGINAL);
+        window.invoke_apply(window.get_width_text(), window.get_height_text());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(f.bounds(), last);
     }
     #[test]
     fn aspect_drafts_link_only_user_edits_and_apply_atomically() {
@@ -1401,42 +1829,62 @@ mod tests {
             ] {
                 crate::theme::set_current(theme);
                 for scale in [1., 1.25] {
-                    let window = ScreenshotSizeInput::new().unwrap();
-                    crate::theme::apply(&window);
-                    window.set_width_text("1920".into());
-                    window.set_height_text("1080".into());
-                    window.set_locked(true);
-                    window.window().dispatch_event(
-                        slint::platform::WindowEvent::ScaleFactorChanged {
-                            scale_factor: scale,
-                        },
-                    );
-                    window.window().set_size(panel_size(&window, scale, None));
-                    let image = window.window().take_snapshot().unwrap();
-                    assert_eq!(
-                        image.width(),
-                        (window.get_content_width() * scale).round() as u32
-                    );
-                    assert_eq!(
-                        image.height(),
-                        (window.get_content_height() * scale).round() as u32
-                    );
-                    assert!(
-                        window.get_content_width() >= 288. && window.get_content_width() <= 340.
-                    );
-                    assert!(window.get_content_height() <= 174.);
-                    assert!(image.as_slice().iter().any(|p| p.a > 0 && p.r != p.g));
-                    if std::env::var_os("LEXIFT_SIZE_INPUT_RENDER").is_some() {
-                        crate::i18n::write_test_bitmap(
-                            concat!(
-                                env!("CARGO_MANIFEST_DIR"),
-                                "/../../target/screenshot-aspect/render"
-                            ),
-                            &format!("{}-{}-{}", language.code(), dark, (scale * 100.) as i32),
-                            image.width(),
-                            image.height(),
-                            image.as_slice().iter().map(|p| [p.r, p.g, p.b, p.a]),
+                    for standalone in [false, true] {
+                        let window = ScreenshotSizeInput::new().unwrap();
+                        window.set_standalone(standalone);
+                        if standalone {
+                            window.set_delay_options(slint::ModelRc::new(slint::VecModel::from(
+                                vec!["0.5 s".into()],
+                            )));
+                        }
+                        crate::theme::apply(&window);
+                        window.set_position_fields(true);
+                        window.set_width_text("1920".into());
+                        window.set_height_text("1080".into());
+                        window.set_x_text("-1920".into());
+                        window.set_y_text("120".into());
+                        window.set_locked(true);
+                        window.window().dispatch_event(
+                            slint::platform::WindowEvent::ScaleFactorChanged {
+                                scale_factor: scale,
+                            },
                         );
+                        window.window().set_size(panel_size(&window, scale, None));
+                        let image = window.window().take_snapshot().unwrap();
+                        assert_eq!(
+                            image.width(),
+                            (window.get_content_width() * scale).round() as u32
+                        );
+                        assert_eq!(
+                            image.height(),
+                            (window.get_content_height() * scale).round() as u32
+                        );
+                        assert!(
+                            window.get_content_width() >= 288.
+                                && window.get_content_width() <= 520.
+                        );
+                        assert!(
+                            window.get_content_height() <= if standalone { 330. } else { 290. }
+                        );
+                        assert!(image.as_slice().iter().any(|p| p.a > 0 && p.r != p.g));
+                        if std::env::var_os("LEXIFT_SIZE_INPUT_RENDER").is_some() {
+                            crate::i18n::write_test_bitmap(
+                                concat!(
+                                    env!("CARGO_MANIFEST_DIR"),
+                                    "/../../target/screenshot-aspect/render"
+                                ),
+                                &format!(
+                                    "{}-{}-{}-{}",
+                                    language.code(),
+                                    dark,
+                                    (scale * 100.) as i32,
+                                    standalone
+                                ),
+                                image.width(),
+                                image.height(),
+                                image.as_slice().iter().map(|p| [p.r, p.g, p.b, p.a]),
+                            );
+                        }
                     }
                 }
             }

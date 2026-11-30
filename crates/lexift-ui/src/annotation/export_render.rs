@@ -67,9 +67,7 @@ pub(crate) fn compose_frozen(
     if rendered.len() == 1 && rendered[0].bounds == snapshot.monitor {
         return Ok(rendered.pop().unwrap());
     }
-    let mut image = lexift_core::domain::screen_snapshot::crop_frames(&rendered, snapshot.monitor)?;
-    clip(snapshot, &mut image.pixels, cancelled)?;
-    Ok(image)
+    lexift_core::domain::screen_snapshot::crop_frames(&rendered, snapshot.monitor)
 }
 
 pub(crate) fn compose(
@@ -142,6 +140,9 @@ pub(crate) fn compose(
     if let Some(cursor) = &snapshot.cursor {
         cursor.paint(snapshot.monitor, output.data_mut());
     }
+    // Clip frozen desktop pixels and the captured pointer before painting annotations.
+    // A stroke crossing a transparent hole remains visible over that hole.
+    clip(snapshot, output.data_mut(), cancelled)?;
     output.draw_pixmap(
         0,
         0,
@@ -150,7 +151,6 @@ pub(crate) fn compose(
         tiny_skia::Transform::identity(),
         None,
     );
-    clip(snapshot, output.data_mut(), cancelled)?;
     Ok(CapturedRegion {
         bounds: snapshot.monitor,
         pixels: output.take(),

@@ -918,7 +918,11 @@ enum ColorEdit {
     Hex(String, bool),
 }
 
-fn set_color_controls(window: &AnnotationChoiceWindow, hsv: color::Hsv, update_text: bool) {
+pub(super) fn set_color_controls(
+    window: &AnnotationChoiceWindow,
+    hsv: color::Hsv,
+    update_text: bool,
+) {
     let rgb = hsv.rgb();
     window.set_hue(hsv.hue);
     window.set_saturation(hsv.saturation);

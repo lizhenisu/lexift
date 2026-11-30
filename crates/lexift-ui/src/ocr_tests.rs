@@ -54,7 +54,7 @@ fn frozen_pixels_remain_clear_inside_selection_and_dim_outside_at_both_dpis() {
 }
 
 #[test]
-fn screenshot_selection_toolbar_renders_and_hits_as_one_panel() {
+fn screenshot_selection_info_and_output_toolbar_follow_confirmed_contour() {
     use lexift_core::domain::{settings::ThemePreference, ui_language::UiLanguage};
     let slot = Rc::new(RefCell::new(None));
     slint::platform::set_platform(Box::new(TestPlatform(slot.clone()))).unwrap();
@@ -62,14 +62,22 @@ fn screenshot_selection_toolbar_renders_and_hits_as_one_panel() {
     view.set_screenshot_mode(true);
     view.set_multi_mode(true);
     view.set_multi_controls(true);
-    view.set_mode_control(true);
     view.set_mask_copy_mode(true);
     view.set_mask_copy_enabled(true);
     view.set_polygon_mode(true);
     view.set_polygon_closed(true);
     view.set_multi_can_save(true);
     view.set_multi_can_delete(true);
-    view.set_multi_feedback("82 × 59 px".into());
+    view.set_selection_dock_anchored(true);
+    view.set_selection_dock_left(120.);
+    view.set_selection_dock_right(600.);
+    view.set_selection_dock_top(100.);
+    view.set_selection_dock_bottom(170.);
+    view.set_selection_details("480 × 70 px".into());
+    view.set_shape_adjustment_available(true);
+    view.set_mask_holes("M120 100V170H600V100Z".into());
+    let image = slint::SharedPixelBuffer::clone_from_slice(&[255u8; 4], 1, 1);
+    view.set_frozen_image(slint::Image::from_rgba8(image));
     view.show().unwrap();
     let window = slot.borrow().as_ref().unwrap().clone();
     for (language, theme, scale) in [
@@ -84,14 +92,11 @@ fn screenshot_selection_toolbar_renders_and_hits_as_one_panel() {
                 scale_factor: scale,
             });
         let width = if scale == 1. { 960. } else { 640. };
-        view.window().set_size(slint::LogicalSize::new(width, 200.));
-        assert!(view.invoke_controls_contain(30., 36.));
-        assert!(view.invoke_mode_control_contains(38., 36.));
-        assert!(view.invoke_controls_contain(100., 36.));
-        assert!(!view.invoke_mode_control_contains(100., 36.));
-        assert!(!view.invoke_controls_contain(2., 36.));
-        assert!(!view.invoke_controls_contain(32., 152.));
-        assert!(!view.invoke_controls_contain(width - 5., 36.));
+        view.window().set_size(slint::LogicalSize::new(width, 320.));
+        assert!(view.invoke_controls_contain(140., 75.));
+        assert!(view.invoke_controls_contain(580., 200.));
+        assert!(!view.invoke_controls_contain(38., 36.));
+        assert!(!view.invoke_controls_contain(150., 150.));
 
         let size = window.size();
         let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
@@ -102,8 +107,8 @@ fn screenshot_selection_toolbar_renders_and_hits_as_one_panel() {
         let at = |x: f32, y: f32| {
             pixels[(y * scale) as usize * size.width as usize + (x * scale) as usize]
         };
-        assert_ne!(at(30., 60.), at(2., 60.));
-        assert_eq!(at(32., 162.), at(2., 162.));
+        assert_eq!(at(150., 150.), slint::Rgb8Pixel::new(255, 255, 255));
+        assert!(at(30., 150.).r < 200);
         if let Ok(directory) = std::env::var("LEXIFT_SELECTION_RENDER") {
             crate::i18n::write_test_bitmap(
                 &directory,
@@ -114,14 +119,9 @@ fn screenshot_selection_toolbar_renders_and_hits_as_one_panel() {
             );
         }
     }
-    view.set_mode_confirm(true);
-    assert!(view.invoke_mode_control_contains(100., 36.));
-    view.set_mode_confirm(false);
-    view.set_multi_controls(false);
-    assert!(view.invoke_mode_control_contains(38., 36.));
-    assert!(!view.invoke_controls_contain(100., 36.));
-    view.set_mode_control(false);
-    assert!(!view.invoke_controls_contain(38., 36.));
+    view.set_mode_picker(4);
+    assert!(!view.invoke_controls_contain(140., 75.));
+    assert!(!view.invoke_controls_contain(580., 200.));
 }
 
 #[test]

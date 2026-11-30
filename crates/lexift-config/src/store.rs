@@ -326,6 +326,7 @@ mod tests {
             let mut settings = store.load().unwrap();
             assert_eq!(settings.quick_save_directory, None);
             assert!(!settings.screenshot_auto_save);
+            assert_eq!(settings.screenshot_decoration, Default::default());
             assert_eq!(settings.screenshot_save_prefix.as_str(), "Lexift");
             assert!(settings.screenshot_presets.is_empty());
             assert_eq!(settings.screenshot_hotkey.to_string(), "Alt + S");
@@ -339,6 +340,19 @@ mod tests {
             );
             assert_eq!(settings.target_language.0.as_str(), "de");
             settings.screenshot_auto_save = true;
+            settings.screenshot_decoration =
+                lexift_core::domain::screenshot_decoration::Preference {
+                    automatic: true,
+                    enabled: true,
+                    kind: lexift_core::domain::screenshot_decoration::Kind::Border,
+                    strength: 28,
+                    shadow_rgb: [25, 39, 88],
+                    border_rgb: [98, 19, 52],
+                };
+            settings.screenshot_mode = lexift_core::domain::screenshot::ModePreference {
+                mode: lexift_core::domain::screenshot::SelectionMode::Freehand,
+                ask: false,
+            };
             settings.screenshot_save_prefix =
                 lexift_core::domain::screenshot_save_name::Prefix::parse("文档 2.0").unwrap();
             settings.screenshot_hotkey = "Ctrl+Shift+F9".parse().unwrap();

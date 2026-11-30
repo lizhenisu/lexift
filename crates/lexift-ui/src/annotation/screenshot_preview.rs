@@ -11,7 +11,11 @@ pub(super) struct Input {
     pub snapshot: ExportSnapshot,
     pub capture: Arc<ScreenCaptureFrame>,
     pub crop: Rect,
+    pub guides: Option<(Vec<Rect>, slint::Color)>,
     pub label: Option<crate::screen_interaction::size_label::Feedback>,
+    pub mask_bar: Option<screenshot::mask_adjust::Bar>,
+    pub rounding_bar: Option<screenshot::rounding::Bar>,
+    pub mask_outline: Option<screenshot::mask_adjust::Outline>,
     pub help: Option<crate::screen_interaction::screenshot_help::Feedback>,
     pub picker: Option<crate::screen_interaction::pixel_picker::Feedback>,
     pub hovered: Option<usize>,
@@ -65,6 +69,8 @@ impl ImageBase {
             && self.snapshot.session.image_orientation == input.snapshot.session.image_orientation
             && self.snapshot.session.image_color == input.snapshot.session.image_color
             && self.snapshot.session.image_scale == input.snapshot.session.image_scale
+            && self.snapshot.session.image_corner_radius
+                == input.snapshot.session.image_corner_radius
     }
 }
 impl Base {
@@ -194,10 +200,42 @@ fn paint_cached(
             .iter_mut()
             .zip(dark.data().as_chunks::<4>().0)
         {
-            if pixel[3] == 0 {
-                *pixel = *background;
+            if pixel[3] < 255 {
+                let remaining = 255 - u16::from(pixel[3]);
+                for channel in 0..3 {
+                    let under = (u16::from(background[channel]) * remaining + 127) / 255;
+                    pixel[channel] = pixel[channel].saturating_add(under as u8);
+                }
+                pixel[3] = 255;
             }
         }
+    }
+    if let Some(effect) = snapshot
+        .session
+        .screenshot_decoration
+        .filter(|_| input.crop_border)
+    {
+        effect
+            .preview(
+                pixmap.data_mut(),
+                cache.base.as_ref()?.dark.data(),
+                monitor,
+                bounds,
+                snapshot.session.image_corner_radius,
+                cancelled,
+            )
+            .ok()?;
+    } else if input.crop_border && snapshot.session.image_corner_radius != 0 {
+        let dark = cache.base.as_ref()?.dark.as_ref();
+        lexift_core::domain::screenshot_rounding::apply(
+            pixmap.data_mut(),
+            monitor,
+            bounds,
+            snapshot.session.image_corner_radius,
+            Some(dark.data()),
+            cancelled,
+        )
+        .ok()?;
     }
     let geometry = Bounds {
         left: bounds.left as f32,
@@ -205,12 +243,15 @@ fn paint_cached(
         right: bounds.right as f32,
         bottom: bounds.bottom as f32,
     };
-    if input.crop_border && snapshot.session.image_mask.is_none() {
+    if input.crop_border
+        && snapshot.session.image_mask.is_none()
+        && snapshot.session.screenshot_decoration.is_none()
+    {
         crate::annotation_render::draw_erase_interaction(
             &mut pixmap,
             lexift_core::domain::annotation_erase::RoundedRectangle {
                 bounds: geometry,
-                rounding: 0.,
+                rounding: snapshot.session.image_corner_radius as f32,
                 creation_scale: 1.,
             },
             false,
@@ -228,6 +269,21 @@ fn paint_cached(
             );
         }
     }
+    if let Some((lines, color)) = &input.guides {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(color.red(), color.green(), color.blue(), color.alpha());
+        paint.anti_alias = false;
+        for line in lines {
+            if let Some(rect) = tiny_skia::Rect::from_xywh(
+                (line.left - monitor.left) as f32,
+                (line.top - monitor.top) as f32,
+                (line.right - line.left) as f32,
+                (line.bottom - line.top) as f32,
+            ) {
+                pixmap.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
+            }
+        }
+    }
     if let Some(help) = &input.help {
         help.paint(&mut pixmap, monitor);
     }
@@ -239,6 +295,15 @@ fn paint_cached(
             return None;
         }
         label.paint(&mut pixmap, monitor);
+    }
+    if let Some(outline) = &input.mask_outline {
+        outline.paint(&mut pixmap, monitor, snapshot.scale);
+    }
+    if let Some(bar) = &input.mask_bar {
+        bar.paint(&mut pixmap, monitor);
+    }
+    if let Some(bar) = &input.rounding_bar {
+        bar.paint(&mut pixmap);
     }
     Some(pixmap)
 }
@@ -361,6 +426,7 @@ fn compose_base(
         if let Some(cursor) = &snapshot.cursor {
             cursor.paint(monitor, frame.data_mut());
         }
+        crate::annotation_export_render::clip(snapshot, frame.data_mut(), cancelled).ok()?;
         let overlay = scene.render_document(&snapshot.session, monitor, snapshot.scale)?;
         frame.draw_pixmap(
             0,
@@ -370,7 +436,6 @@ fn compose_base(
             tiny_skia::Transform::identity(),
             None,
         );
-        crate::annotation_export_render::clip(snapshot, frame.data_mut(), cancelled).ok()?;
         frame
     };
     Some(pixmap)
@@ -479,13 +544,24 @@ fn render_frames(
     Some(frames)
 }
 fn finish_frame(
-    pixmap: tiny_skia::Pixmap,
+    mut pixmap: tiny_skia::Pixmap,
     input: &Input,
     cancelled: &AtomicBool,
     colors: bool,
 ) -> Option<tiny_skia::Pixmap> {
     let snapshot = &input.snapshot;
     let full = snapshot.monitor;
+    if colors {
+        lexift_core::domain::screenshot_rounding::apply(
+            pixmap.data_mut(),
+            full,
+            snapshot.session.image_crop.unwrap_or(full),
+            snapshot.session.image_corner_radius,
+            None,
+            cancelled,
+        )
+        .ok()?;
+    }
     let orientation = snapshot.session.image_orientation;
     let finish_started = Instant::now();
     let mut pixmap = if orientation == Default::default() {
@@ -691,6 +767,27 @@ impl Preview {
                                 })
                         }))
                         .collect();
+                    let mask_bar = job.canvases.iter().copied().zip(&job.inputs).find_map(
+                        |(revision, input)| {
+                            input
+                                .mask_bar
+                                .as_ref()
+                                .filter(|bar| bar.host() == input.snapshot.monitor)
+                                .map(|bar| (revision, bar.clone()))
+                        },
+                    );
+                    let rounding_bar =
+                        job.canvases
+                            .iter()
+                            .copied()
+                            .zip(&job.inputs)
+                            .find_map(|(id, input)| {
+                                input
+                                    .rounding_bar
+                                    .clone()
+                                    .filter(|bar| bar.host == input.snapshot.monitor)
+                                    .map(|bar| (id, bar))
+                            });
                     let _ = slint::invoke_from_event_loop(move || {
                         super::frozen_editor::present_shared(
                             job.generation,
@@ -698,6 +795,8 @@ impl Preview {
                             job.revision,
                             frames,
                             labels,
+                            mask_bar,
+                            rounding_bar,
                         )
                     });
                 }
@@ -773,7 +872,11 @@ mod timing_tests {
                 bottom: 400,
             },
             label: None,
+            mask_bar: None,
+            rounding_bar: None,
+            mask_outline: None,
             help: None,
+            guides: None,
             picker: None,
             hovered: None,
             crop_handles: true,

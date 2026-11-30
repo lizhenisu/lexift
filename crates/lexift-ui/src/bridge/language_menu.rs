@@ -354,7 +354,9 @@ pub(super) fn language_menu_pointer_sink(
         use slint::platform::{PointerEventButton, WindowEvent};
         let event = match input {
             PopupPointerInput::FramePresented | PopupPointerInput::FeedbackFramePresented => return,
-            PopupPointerInput::RightPressed { .. } | PopupPointerInput::RightReleased { .. } => {
+            PopupPointerInput::MiddlePressed { .. }
+            | PopupPointerInput::RightPressed { .. }
+            | PopupPointerInput::RightReleased { .. } => {
                 return;
             }
             PopupPointerInput::Moved { x, y } => WindowEvent::PointerMoved {

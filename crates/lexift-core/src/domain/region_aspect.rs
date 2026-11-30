@@ -15,6 +15,13 @@ pub struct AspectRatio {
     height: u64,
 }
 impl AspectRatio {
+    pub fn swapped(self) -> Self {
+        Self {
+            width: self.height,
+            height: self.width,
+        }
+    }
+
     pub fn new(width: u64, height: u64) -> Self {
         let (width, height) = (width.max(1), height.max(1));
         let (mut a, mut b) = (width, height);

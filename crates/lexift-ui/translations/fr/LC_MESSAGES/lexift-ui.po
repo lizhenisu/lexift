@@ -1774,14 +1774,14 @@ msgstr "Hauteur"
 msgid "Lock aspect ratio"
 msgstr "Verrouiller les proportions"
 
-msgid "C: Copy HEX"
-msgstr "C : Copier HEX"
+msgid "C: Copy color · Alt+C: Copy coordinates"
+msgstr "C : Copier la couleur · Alt+C : Coordonnées"
 
-msgid "Color copied"
-msgstr "Couleur copiée"
+msgid "Shift: Color format · P: Coordinates"
+msgstr "Maj : Format couleur · P : Coordonnées"
 
-msgid "Color copy failed"
-msgstr "Échec de copie de la couleur"
+msgid "Could not copy value"
+msgstr "Impossible de copier la valeur"
 
 msgid "Pixel magnifier"
 msgstr "Loupe de pixels"
@@ -2681,3 +2681,36 @@ msgstr "Le pointeur est hors de la sélection"
 
 msgid "No frozen mouse pointer"
 msgstr "Aucun pointeur capturé"
+
+msgid "Keep screenshot mode"
+msgstr "Conserver le mode de capture"
+
+msgid "Use this mode for the next screenshot?"
+msgstr "Utiliser ce mode pour la prochaine capture d’écran ?"
+
+msgid "Do not ask again"
+msgstr "Ne plus demander"
+
+msgid "Yes"
+msgstr "Oui"
+
+msgid "Apply on every capture"
+msgstr "Appliquer à chaque capture"
+
+msgid "Fixed size"
+msgstr "Taille fixe"
+
+msgid "Fixed position"
+msgstr "Position fixe"
+
+msgid "Swap width and height"
+msgstr "Permuter largeur et hauteur"
+
+msgid "Last screenshot region"
+msgstr "Dernière zone de capture"
+
+msgid "Manage screenshot presets"
+msgstr "Gérer les préréglages de capture"
+
+msgid "Custom screenshot"
+msgstr "Capture personnalisée"

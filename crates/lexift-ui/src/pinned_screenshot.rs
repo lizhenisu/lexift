@@ -16,6 +16,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+mod menu;
 pub(crate) mod policy;
 pub(crate) mod transform;
 pub(crate) mod visibility;
@@ -779,6 +780,27 @@ fn show_feedback_details(
 pub(crate) fn capture_visibility(visible: bool) -> bool {
     visibility::capture_visibility(visible) & crate::bridge::text_pin::capture_visibility(visible)
 }
+pub(crate) fn request_capture_redraws() -> Vec<lexift_core::ports::magnifier::WindowToken> {
+    let mut windows = crate::bridge::text_pin::request_capture_redraws();
+    STATE.with(|slot| {
+        let slot = slot.borrow();
+        let Some(r) = slot.as_ref().filter(|r| r.frozen) else {
+            return;
+        };
+        windows.extend(r.windows.values().filter_map(|pin| {
+            let window = pin.window.get().filter(|w| {
+                pin.phase == Phase::Visible
+                    && !pin.user_hidden
+                    && w.window().is_visible()
+                    && !w.get_mouse_passthrough()
+            })?;
+            let token = (r.lifecycle.annotation_window_token)(window.window())?;
+            window.window().request_redraw();
+            Some(token)
+        }));
+    });
+    windows
+}
 pub(crate) fn set_frozen(frozen: bool) {
     crate::bridge::text_pin::set_frozen(frozen);
     visibility::frozen(frozen);
@@ -872,6 +894,7 @@ pub(crate) fn active() -> bool {
     STATE.with(|s| s.borrow().as_ref().is_some_and(|s| !s.windows.is_empty()))
 }
 pub(crate) fn close_all() {
+    menu::close(None);
     let retired = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let r = s.as_mut()?;
@@ -1366,6 +1389,19 @@ fn show_from(
         let window = owned.get().ok_or(())?;
         window.set_live(is_live);
         window.window().on_winit_window_event(move |_, event| {
+            if matches!(event, winit::event::WindowEvent::RedrawRequested)
+                && crate::annotation::screenshot::refresh::waiting_for_pin_redraw()
+            {
+                let token = STATE.with(|slot| {
+                    let slot = slot.try_borrow().ok()?;
+                    let r = slot.as_ref()?;
+                    let window = r.windows.get(&id)?.window.get()?;
+                    (r.lifecycle.annotation_window_token)(window.window())
+                });
+                if let Some(token) = token {
+                    crate::annotation::screenshot::refresh::pin_redraw_requested(token);
+                }
+            }
             if is_live && matches!(event, winit::event::WindowEvent::RedrawRequested) {
                 queue_live_ack(id);
             }
@@ -1406,6 +1442,8 @@ fn show_from(
         window.on_recognize_requested(move || request_recognition(id, false));
         window.on_view_recognition_requested(move || request_recognition(id, true));
         window.on_output_requested(move |kind| request_output(id, kind));
+        window.on_open_menu(move |x, y| menu::open(id, x, y));
+        window.on_close_menu(move || menu::close(Some(id)));
         window.on_option_requested(move |kind, value| change_option(id, kind, value));
         window.on_annotate_requested(move || {
             if !visibility::operable(id) {
@@ -1839,8 +1877,7 @@ fn prepare(id: u64, attempt: u8) {
                     crate::PopupPointerInput::RightPressed { .. }
                         | crate::PopupPointerInput::RightReleased { .. }
                 ) {
-                    // A native menu can enter a nested User32 loop. Leave the input
-                    // bridge callback before opening it, and reject stale interaction epochs.
+                    // Defer window creation until the input bridge returns, and reject stale interaction epochs.
                     let weak = weak.clone();
                     let gate = gesture.clone();
                     let epoch = gate.menu_epoch.get();

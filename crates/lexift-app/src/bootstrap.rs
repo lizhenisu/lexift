@@ -271,7 +271,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_countdown_handoff(|windows,prepare|lexift_platform::countdown_handoff(windows,prepare).unwrap_or(false))
         .with_recording_preview_surface(lexift_platform::position_recording_preview_surface)
         .with_countdown_window(|window| window.with_winit_window(lexift_platform::configure_countdown_window).is_some_and(|r| r.is_ok()))
-        .with_capture_view_exclusion(|window| window.with_winit_window(lexift_platform::exclude_view_from_capture).is_some_and(|r| r.is_ok()))
+        .with_capture_view_exclusion(|window, excluded| window.with_winit_window(|native| lexift_platform::set_view_capture_exclusion(native, excluded)).is_some_and(|r| r.is_ok()))
         .with_hint_window(|window| window.with_winit_window(lexift_platform::configure_hint_window).is_some_and(|result| result.is_ok()))
         .with_popup_work_area(move |point| {
             screen_for_popup
@@ -282,6 +282,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_screenshot_displays(|| lexift_platform::screenshot_display_metrics().unwrap_or_default())
         .with_window_pin_presentation(|window| lexift_platform::confirm_window_pin_presentation(&window.window_handle()))
         .with_screenshot_refresh_presentation(|windows,presented| lexift_platform::complete_screenshot_refresh(windows,presented).unwrap_or(false))
+        .with_screenshot_refresh_order(|windows,active| lexift_platform::order_screenshot_refresh_views(windows,active).is_ok())
         .with_annotation_canvas(
             move || screen_for_annotation.as_ref().and_then(|screen| screen.displays().ok()).unwrap_or_default(),
             |window, enabled| match lexift_platform::set_annotation_click_through(&window.window_handle(), enabled) {
@@ -345,6 +346,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_toolbar_cursor_position(move || {
             screen_for_toolbar.as_ref()?.cursor_position().ok()
         })
+        .with_screenshot_cursor_position(|point| lexift_platform::set_screenshot_cursor_position(point).is_ok())
         .with_window_interaction_cancellation(|window| lexift_platform::cancel_window_interaction(&window.window_handle()).is_ok())
         .with_toolbar_drag_cancellation(|window| {
             lexift_platform::cancel_toolbar_drag_on_escape(&window.window_handle())
@@ -585,6 +587,14 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         tracing::warn!(%error, "screenshot shortcut registration failed");
     }
+    if let Some(port) = services.runtime_manager.hotkey_port() {
+        let custom_ui = ui.handle();
+        if let Err(error) = port.register_custom_screenshot_hotkey(Arc::new(move || {
+            custom_ui.request_custom_screenshot();
+        })) {
+            tracing::warn!(%error, "custom screenshot shortcut registration failed");
+        }
+    }
     controller.dispatch(lexift_core::AppEvent::HotkeyRegistrationsChanged(
         services.runtime_manager.hotkey_registrations(),
     ));
@@ -648,6 +658,9 @@ fn map_pointer_event(event: lexift_platform::PopupPointerEvent) -> lexift_ui::Po
             lexift_ui::PopupPointerInput::Moved { x, y }
         }
         lexift_platform::PopupPointerEvent::Exited => lexift_ui::PopupPointerInput::Exited,
+        lexift_platform::PopupPointerEvent::MiddlePressed { x, y } => {
+            lexift_ui::PopupPointerInput::MiddlePressed { x, y }
+        }
         lexift_platform::PopupPointerEvent::RightPressed { x, y } => {
             lexift_ui::PopupPointerInput::RightPressed { x, y }
         }

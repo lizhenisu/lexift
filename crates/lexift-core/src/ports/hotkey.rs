@@ -34,6 +34,15 @@ pub trait HotkeyPort: Send + Sync {
         Ok(())
     }
 
+    fn register_custom_screenshot_hotkey(&self, _handler: HotkeyHandler) -> Result<()> {
+        Err(crate::Error::new(
+            "Custom screenshot shortcut is unavailable",
+        ))
+    }
+    fn unregister_custom_screenshot_hotkey(&self) -> Result<()> {
+        Ok(())
+    }
+
     fn register_screenshot_hotkey(
         &self,
         _config: HotkeyConfig,

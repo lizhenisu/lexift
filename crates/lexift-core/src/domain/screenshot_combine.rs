@@ -9,6 +9,96 @@ use std::sync::Arc;
 const MAX_PARTS: usize = 4096;
 const MAX_UNDO: usize = 64;
 
+/// Combine scanline masks without comparing every source rectangle to every target rectangle.
+pub(super) fn combine_masks(base: &[Rect], edit: &[Rect], mode: Mode) -> Result<Vec<Rect>> {
+    use std::collections::BTreeMap;
+    let mut events = Vec::new();
+    for (source, mask) in [base, edit].into_iter().enumerate() {
+        for &r in mask {
+            if r.left < r.right && r.top < r.bottom {
+                events.push((r.top, source, r.left, r.right, 1i32));
+                events.push((r.bottom, source, r.left, r.right, -1i32));
+            }
+        }
+    }
+    events.sort_unstable_by_key(|e| e.0);
+    let mut active = BTreeMap::<(i32, usize), i32>::new();
+    let mut rows = events.chunk_by(|a, b| a.0 == b.0).peekable();
+    let mut result = Vec::new();
+    let mut work = 0usize;
+    let mut previous_start = 0;
+    while let Some(group) = rows.next() {
+        let y = group[0].0;
+        for &(_, source, left, right, delta) in group {
+            for (x, change) in [(left, delta), (right, -delta)] {
+                let entry = active.entry((x, source)).or_default();
+                *entry += change;
+                if *entry == 0 {
+                    active.remove(&(x, source));
+                }
+            }
+        }
+        let Some(next) = rows.peek() else { break };
+        let bottom = next[0].0;
+        work += active.len();
+        if work > 4_194_304 {
+            return Err(Error::new("Selection is too complex"));
+        }
+        let mut counts = [0, 0];
+        let mut start = None;
+        let mut edges = active.iter().peekable();
+        let mut spans = Vec::new();
+        while let Some((&(x, source), &delta)) = edges.next() {
+            counts[source] += delta;
+            if edges.peek().is_some_and(|(key, _)| key.0 == x) {
+                continue;
+            }
+            let inside = match mode {
+                Mode::Add => counts[0] > 0 || counts[1] > 0,
+                Mode::Remove => counts[0] > 0 && counts[1] == 0,
+            };
+            match (start, inside) {
+                (None, true) => start = Some(x),
+                (Some(left), false) => {
+                    spans.push(Rect {
+                        left,
+                        right: x,
+                        top: y,
+                        bottom,
+                    });
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        let previous: &mut [Rect] = &mut result[previous_start..];
+        if previous.len() == spans.len()
+            && previous
+                .iter()
+                .zip(&spans)
+                .all(|(a, b)| a.bottom == b.top && a.left == b.left && a.right == b.right)
+        {
+            for piece in previous {
+                piece.bottom = bottom;
+            }
+        } else {
+            previous_start = result.len();
+            result.extend(spans);
+        }
+        if result.len() > 262_144 {
+            return Err(Error::new("Selection is too complex"));
+        }
+    }
+    if let Some(b) = bounds(&result) {
+        let width = i64::from(b.right) - i64::from(b.left);
+        let height = i64::from(b.bottom) - i64::from(b.top);
+        if width.checked_mul(height).is_none_or(|n| n > 40_000_000) {
+            return Err(Error::new("Polygon selection is too large"));
+        }
+    }
+    Ok(result)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]

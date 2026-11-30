@@ -8,12 +8,18 @@ const CHARACTERS: &str = "0123456789 ×px";
 thread_local! { static ATLASES: RefCell<HashMap<u32, Arc<Atlas>>> = RefCell::new(HashMap::new()); }
 pub(crate) struct Atlas {
     glyphs: Vec<Pixmap>,
+    action_glyphs: Vec<Pixmap>,
+    decoration_labels: Vec<Pixmap>,
     advances: Vec<f32>,
     inset: f32,
     height: f32,
     radius: f32,
     gap: f32,
     background: slint::Color,
+    action_surface: slint::Color,
+    action_selected: slint::Color,
+    primary: slint::Color,
+    error: slint::Color,
 }
 #[derive(Clone)]
 pub(crate) struct Feedback {
@@ -43,7 +49,7 @@ pub(crate) fn prepare(
         window.set_render_scale(ratio);
         window
             .window()
-            .set_size(slint::LogicalSize::new(336. * ratio, 28. * ratio));
+            .set_size(slint::LogicalSize::new(888. * ratio, 28. * ratio));
         image = Some(window.window().take_snapshot()?);
     }
     let image = image.unwrap();
@@ -51,10 +57,9 @@ pub(crate) fn prepare(
     let advances = (0..14)
         .map(|i| window.get_advances().row_data(i).unwrap_or(0.) * native)
         .collect();
-    let mut glyphs = Vec::with_capacity(14);
-    for i in 0..14 {
-        let start = (i as f32 * 24. * scale).round() as u32;
-        let end = (((i + 1) as f32 * 24. * scale).round() as u32).min(image.width());
+    let read = |left: f32, right: f32| -> Result<Pixmap, slint::PlatformError> {
+        let start = (left * scale).round() as u32;
+        let end = ((right * scale).round() as u32).min(image.width());
         let mut glyph = Pixmap::new(end.saturating_sub(start).max(1), image.height())
             .ok_or_else(|| slint::PlatformError::from("size label glyph allocation failed"))?;
         for y in 0..image.height() {
@@ -70,17 +75,45 @@ pub(crate) fn prepare(
                 ]);
             }
         }
-        glyphs.push(glyph);
-    }
+        Ok(glyph)
+    };
+    let mut glyphs: Vec<_> = (0..18)
+        .map(|i| read(i as f32 * 24., (i + 1) as f32 * 24.))
+        .collect::<Result<_, _>>()?;
+    glyphs.push(read(640., 664.)?);
+    glyphs.push(read(840., 864.)?);
+    glyphs.push(read(864., 888.)?);
+    let decoration_labels = vec![read(432., 536.)?, read(536., 640.)?, read(664., 840.)?];
     let style = window.global::<crate::SizeLabelStyle>();
+    let colors = window.global::<crate::Colors>();
+    let ink = colors.get_foreground();
+    let action_glyphs = glyphs[..14]
+        .iter()
+        .cloned()
+        .map(|mut glyph| {
+            for p in glyph.data_mut().as_chunks_mut::<4>().0 {
+                let a = u16::from(p[3]);
+                p[0] = ((u16::from(ink.red()) * a + 127) / 255) as u8;
+                p[1] = ((u16::from(ink.green()) * a + 127) / 255) as u8;
+                p[2] = ((u16::from(ink.blue()) * a + 127) / 255) as u8;
+            }
+            glyph
+        })
+        .collect();
     let atlas = Arc::new(Atlas {
         glyphs,
+        action_glyphs,
+        decoration_labels,
         advances,
         inset: style.get_inset() * scale,
         height: style.get_label_height() * scale,
         radius: style.get_radius() * scale,
         gap: style.get_gap() * scale,
-        background: window.global::<crate::Colors>().get_foreground(),
+        background: colors.get_foreground(),
+        action_surface: colors.get_surface(),
+        action_selected: colors.get_primary_container(),
+        primary: colors.get_primary(),
+        error: colors.get_error(),
     });
     ATLASES.with(|a| a.borrow_mut().insert(scale.to_bits(), atlas));
     Ok(())
@@ -171,43 +204,81 @@ pub(crate) fn label_position(
 }
 
 impl Feedback {
+    pub(crate) fn action_background(&self, selected: bool) -> slint::Color {
+        if selected {
+            self.atlas.action_selected
+        } else {
+            self.atlas.action_surface
+        }
+    }
+    pub(crate) fn action_outline(&self, remove: bool) -> slint::Color {
+        if remove {
+            self.atlas.error
+        } else {
+            self.atlas.primary
+        }
+    }
+    pub(crate) fn paint_action(&self, frame: &mut Pixmap, bounds: Rect, index: usize, busy: bool) {
+        let glyph = &self.atlas.glyphs[14 + index];
+        let x =
+            bounds.left - self.host.left + (bounds.right - bounds.left - glyph.width() as i32) / 2;
+        let y =
+            bounds.top - self.host.top + (bounds.bottom - bounds.top - glyph.height() as i32) / 2;
+        let paint = PixmapPaint {
+            opacity: if busy { 0.5 } else { 1. },
+            ..Default::default()
+        };
+        frame.draw_pixmap(x, y, glyph.as_ref(), &paint, Transform::identity(), None);
+    }
+
+    pub(crate) fn paint_decoration_label(&self, frame: &mut Pixmap, bounds: Rect, index: usize) {
+        let glyph = &self.atlas.decoration_labels[index];
+        let x = bounds.left - self.host.left
+            + if index == 2 {
+                0
+            } else {
+                (bounds.right - bounds.left - glyph.width() as i32) / 2
+            };
+        let y =
+            bounds.top - self.host.top + (bounds.bottom - bounds.top - glyph.height() as i32) / 2;
+        frame.draw_pixmap(
+            x,
+            y,
+            glyph.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+
     pub(crate) fn paint(&self, frame: &mut Pixmap, monitor: Rect) {
         if self.host != monitor {
             return;
         }
+        paint_rounded(
+            frame,
+            monitor,
+            self.bounds,
+            self.atlas.radius,
+            self.atlas.background,
+        );
+        self.paint_glyphs(frame, monitor, &self.atlas.glyphs);
+    }
+
+    pub(crate) fn paint_action_text(&self, frame: &mut Pixmap, monitor: Rect) {
+        self.paint_glyphs(frame, monitor, &self.atlas.action_glyphs);
+    }
+
+    fn paint_glyphs(&self, frame: &mut Pixmap, monitor: Rect, glyphs: &[Pixmap]) {
         let x = (self.bounds.left - monitor.left) as f32;
         let y = (self.bounds.top - monitor.top) as f32;
-        let w = (self.bounds.right - self.bounds.left) as f32;
-        let h = (self.bounds.bottom - self.bounds.top) as f32;
-        let r = self.atlas.radius;
-        let mut path = tiny_skia::PathBuilder::new();
-        path.move_to(x + r, y);
-        path.line_to(x + w - r, y);
-        path.quad_to(x + w, y, x + w, y + r);
-        path.line_to(x + w, y + h - r);
-        path.quad_to(x + w, y + h, x + w - r, y + h);
-        path.line_to(x + r, y + h);
-        path.quad_to(x, y + h, x, y + h - r);
-        path.line_to(x, y + r);
-        path.quad_to(x, y, x + r, y);
-        path.close();
-        let mut paint = tiny_skia::Paint::default();
-        let c = self.atlas.background;
-        paint.set_color_rgba8(c.red(), c.green(), c.blue(), c.alpha());
-        frame.fill_path(
-            &path.finish().unwrap(),
-            &paint,
-            tiny_skia::FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
         let mut at = x + self.atlas.inset;
         for c in self.text.chars() {
             let index = CHARACTERS.chars().position(|ch| ch == c).unwrap();
             frame.draw_pixmap(
                 at.round() as i32,
                 y.round() as i32,
-                self.atlas.glyphs[index].as_ref(),
+                glyphs[index].as_ref(),
                 &PixmapPaint::default(),
                 Transform::identity(),
                 None,
@@ -215,6 +286,43 @@ impl Feedback {
             at += self.atlas.advances[index];
         }
     }
+}
+
+pub(crate) fn paint_rounded(
+    frame: &mut Pixmap,
+    monitor: Rect,
+    bounds: Rect,
+    radius: f32,
+    color: slint::Color,
+) {
+    let x = (bounds.left - monitor.left) as f32;
+    let y = (bounds.top - monitor.top) as f32;
+    let w = (bounds.right - bounds.left) as f32;
+    let h = (bounds.bottom - bounds.top) as f32;
+    if w <= 0. || h <= 0. {
+        return;
+    }
+    let r = radius.min(w / 2.).min(h / 2.);
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(x + r, y);
+    path.line_to(x + w - r, y);
+    path.quad_to(x + w, y, x + w, y + r);
+    path.line_to(x + w, y + h - r);
+    path.quad_to(x + w, y + h, x + w - r, y + h);
+    path.line_to(x + r, y + h);
+    path.quad_to(x, y + h, x, y + h - r);
+    path.line_to(x, y + r);
+    path.quad_to(x, y, x + r, y);
+    path.close();
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(color.red(), color.green(), color.blue(), color.alpha());
+    frame.fill_path(
+        &path.finish().unwrap(),
+        &paint,
+        tiny_skia::FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
 }
 
 #[cfg(test)]

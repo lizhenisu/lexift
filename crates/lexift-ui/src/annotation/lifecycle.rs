@@ -140,6 +140,9 @@ pub(super) fn escape_from(origin: focus::Origin) {
     let first = REGISTRY.with(|s| {
         let mut slot = s.borrow_mut();
         let r = slot.as_mut()?;
+        if screenshot::rounding::close(r) {
+            return Some(r.generation);
+        }
         if !r.render_state.mosaic.pending.is_empty() {
             cancel_active_gesture(r);
             mosaic::cancel_pending(r);

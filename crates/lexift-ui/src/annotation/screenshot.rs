@@ -5,7 +5,7 @@ use lexift_core::{
     AppEvent,
     domain::{
         annotation_export::ExportRequest,
-        region_selection::RegionEditor,
+        region_selection::{DisplaySelection, RegionEditor},
         screenshot::{ScreenshotEvent, ScreenshotOutput, ScreenshotPhase, ScreenshotState},
     },
     ports::screen_capture::{CapturedRegion, ScreenCaptureFrame},
@@ -21,6 +21,8 @@ pub(crate) mod recording;
 #[path = "screenshot_refresh.rs"]
 pub(crate) mod refresh;
 
+#[path = "screenshot_click.rs"]
+pub(crate) mod click;
 #[path = "screenshot_focus.rs"]
 pub(super) mod handoff;
 #[path = "screenshot_keyboard.rs"]
@@ -29,9 +31,19 @@ pub(super) mod keyboard;
 pub(crate) mod long;
 #[path = "image_editor.rs"]
 pub(in crate::annotation) mod long_editor;
+#[path = "screenshot_mask_adjust.rs"]
+pub(super) mod mask_adjust;
+#[path = "screenshot_mode_offer.rs"]
+mod mode_offer;
+#[path = "screenshot_rounding.rs"]
+pub(super) mod rounding;
 #[path = "screenshot_size_input.rs"]
 pub(super) mod size_input;
+#[path = "screenshot_style.rs"]
+mod style;
 
+#[path = "screenshot_custom.rs"]
+pub(crate) mod custom;
 #[path = "screenshot_delay.rs"]
 pub(crate) mod delay;
 
@@ -47,6 +59,8 @@ struct OcrFeedbackContext {
 }
 #[derive(Default)]
 struct Flow {
+    click: click::State,
+    display_selection: DisplaySelection,
     activation: Option<Option<lexift_core::ports::magnifier::WindowToken>>,
     shortcut_point: Option<lexift_core::domain::geometry::Point>,
     state: ScreenshotState,
@@ -54,14 +68,37 @@ struct Flow {
     frames: Option<Arc<Vec<CapturedRegion>>>,
     toast: window::Slot<crate::ScreenshotToastWindow>,
     toast_timer: slint::Timer,
-    toast_measurement: Option<(u64, slint::PhysicalSize)>,
     toast_operation: Option<u64>,
     refresh_feedback: Option<(u64, u64)>,
     ocr_context: Option<OcrFeedbackContext>,
     mask_confirmation: window::Slot<crate::LongCaptureConfirmation>,
     mask_input_screen: Option<Rect>,
+    mask_tool: Option<(u64, u64, usize, i32)>,
+    mask_draft: Option<mask_adjust::Draft>,
+    presented_mask_bar: Option<(u64, u64, mask_adjust::Bar)>,
+    rounding: rounding::State,
 }
 thread_local! { static FLOW:RefCell<Flow>=RefCell::new(Flow::default()); }
+pub(crate) fn next_display_selection(
+    session: u64,
+    displays: &[Rect],
+    point: Point,
+) -> Option<Rect> {
+    FLOW.with(|flow| {
+        let mut flow = flow.borrow_mut();
+        if flow.state.session != session
+            || !matches!(
+                flow.state.phase,
+                ScreenshotPhase::Selecting | ScreenshotPhase::Editing
+            )
+        {
+            return None;
+        }
+        let bounds = flow.display_selection.next(displays, point)?;
+        tracing::debug!(session, ?bounds, "Screenshot display selection applied");
+        Some(bounds)
+    })
+}
 pub(super) fn preview_cursor(
     id: u64,
 ) -> Option<Arc<lexift_core::domain::screenshot_cursor::Cursor>> {
@@ -101,7 +138,7 @@ pub(crate) fn active() -> bool {
         s.state.active() || s.recovery.is_some()
     })
 }
-pub(crate) fn request_multi(mode: i32) {
+pub(crate) fn request_multi() {
     let trigger = REGISTRY.with(|slot| {
         let slot = slot.borrow();
         let r = slot.as_ref()?;
@@ -115,13 +152,7 @@ pub(crate) fn request_multi(mode: i32) {
         })
     });
     if let Some(trigger) = trigger {
-        emit(match mode {
-            9 => ScreenshotEvent::FreehandRequested(trigger),
-            8 => ScreenshotEvent::CombineRequested(trigger),
-            7 => ScreenshotEvent::PolygonRequested(trigger),
-            6 => ScreenshotEvent::WindowsRequested(trigger),
-            _ => ScreenshotEvent::MultiRequested(trigger),
-        });
+        emit(ScreenshotEvent::MultiRequested(trigger));
     }
 }
 
@@ -133,6 +164,7 @@ pub(crate) fn emit(event: ScreenshotEvent) {
 }
 /// Freeze the actual desktop document without constructing a toolbar or canvas.
 pub(crate) fn freeze_shortcut(id: u64, trigger: lexift_core::domain::screenshot::ShortcutTrigger) {
+    custom::close();
     FLOW.with(|flow| {
         let mut flow = flow.borrow_mut();
         flow.activation = Some(trigger.foreground);
@@ -214,6 +246,7 @@ pub(crate) fn freeze_shortcut(id: u64, trigger: lexift_core::domain::screenshot:
     }
 }
 pub(crate) fn sync(state: &ScreenshotState) {
+    mode_offer::sync(state.mode_offer);
     selection_host::sync_multi(state);
     delay::sync(state);
     crate::screen_interaction::pixel_picker::sync(state);
@@ -230,6 +263,12 @@ pub(crate) fn sync(state: &ScreenshotState) {
             slot.toast_timer.stop();
             slot.toast.clear();
             slot.ocr_context = None;
+            slot.mask_draft = None;
+            slot.presented_mask_bar = None;
+            slot.rounding = Default::default();
+            slot.rounding.style.start(state.decoration);
+        } else if slot.state.decoration != state.decoration {
+            slot.rounding.style.load(state.decoration);
         }
         let changed = slot.state.error != state.error
             || slot.state.session != state.session
@@ -285,6 +324,7 @@ pub(crate) fn sync(state: &ScreenshotState) {
                 }
                 main.set_output_busy(
                     state.quick_directory_pending
+                        || mask_adjust::active()
                         || matches!(
                             state.phase,
                             ScreenshotPhase::Output
@@ -404,6 +444,7 @@ fn retiring_foreground(r: &Registry) -> Option<ForegroundRetirement> {
 }
 
 pub(crate) fn suspend(id: u64) {
+    mode_offer::close();
     if !FLOW.with(|s| {
         let s = s.borrow();
         s.state.session == id
@@ -519,7 +560,18 @@ pub(crate) fn show(
                 crate::pinned_screenshot::set_frozen(true);
                 let preset =
                     FLOW.with(|s| s.borrow().state.preset_region.as_ref().map(|p| p.bounds));
-                if let Some(bounds) = preset {
+                let custom_bounds = REGISTRY.with(|registry| {
+                    let registry = registry.borrow();
+                    let r = registry.as_ref()?;
+                    let cursor = (r.lifecycle.toolbar_cursor_position)().unwrap_or_default();
+                    FLOW.with(|s| {
+                        let s = s.borrow();
+                        s.state
+                            .custom_capture?
+                            .initial_bounds(&s.state.layout, cursor)
+                    })
+                });
+                if let Some(bounds) = preset.or(custom_bounds) {
                     slint::Timer::single_shot(Duration::ZERO, move || {
                         selection_host::submit_preset(id, bounds)
                     });
@@ -578,6 +630,7 @@ pub(crate) fn show(
                         presented: 0,
                         feedback_placement: None,
                         toolbar_adjustment: 0,
+                        toolbar_hidden_by_user: false,
                         keyboard: Default::default(),
                         initial_focus: focus,
                         help: Default::default(),
@@ -593,6 +646,8 @@ pub(crate) fn show(
         }
     }));
     selection_host::sync(id, selection_host::HostPhase::Capturing);
+    let state = FLOW.with(|s| s.borrow().state.clone());
+    selection_host::sync_multi(&state);
     let frames = FLOW.with(|s| s.borrow().frames.clone().unwrap());
     let origin = FLOW.with(|s| s.borrow().activation);
     let reusable = FLOW.with(|s| s.borrow().state.reusable_region().is_some());
@@ -607,11 +662,73 @@ pub(super) fn mask_confirmation_open() -> bool {
     FLOW.with(|s| s.borrow().mask_confirmation.get().is_some())
 }
 
+pub(crate) fn request_mask_tool(session: u64, version: u64, tool: i32) {
+    let Some(group) = [0, 3, 5, 8, 10, 11, 13].iter().position(|&id| id == tool) else {
+        return;
+    };
+    let accepted = FLOW.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.state.session != session
+            || f.state.mode_version != version
+            || !f.state.can_switch_mode()
+        {
+            return false;
+        }
+        f.mask_tool = Some((session, version, group, tool));
+        true
+    });
+    if accepted {
+        emit(ScreenshotEvent::AnnotateMask { session, version });
+    }
+}
+
 pub(crate) fn mask_editor_prepared(
     session: u64,
     request: u64,
     result: lexift_core::Result<Arc<ScreenCaptureFrame>>,
 ) {
+    if let Some(edit) = FLOW.with(|slot| {
+        let flow = slot.borrow();
+        (flow.state.session == session && flow.state.phase == ScreenshotPhase::Editing)
+            .then_some(flow.state.mask_revision.as_ref())
+            .flatten()
+            .filter(|r| r.edit.request == request)
+            .map(|r| r.edit.clone())
+    }) {
+        let result = result.and_then(|capture| {
+            REGISTRY.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                let r = slot
+                    .as_mut()
+                    .ok_or_else(|| lexift_core::Error::new("Screenshot unavailable"))?;
+                let e = r
+                    .screenshot
+                    .as_mut()
+                    .filter(|e| e.id == session)
+                    .ok_or_else(|| lexift_core::Error::new("Screenshot unavailable"))?;
+                e.region = RegionEditor::new(edit.bounds);
+                e.capture = capture.clone();
+                e.accepted_after = e.revision.wrapping_add(1);
+                r.document.session.image_mask = Some(edit.mask);
+                r.lifecycle.annotation_screen_capture =
+                    Some(Arc::new(crate::FrozenCapture::from_frame(capture)));
+                r.queue_render();
+                Ok(())
+            })
+        });
+        tracing::debug!(
+            session,
+            request,
+            applied = result.is_ok(),
+            "Screenshot mask revision prepared"
+        );
+        emit(ScreenshotEvent::MaskEditorPrepared {
+            session,
+            request,
+            result,
+        });
+        return;
+    }
     let Some(edit) = FLOW.with(|slot| {
         let flow = slot.borrow();
         (flow.state.session == session && flow.state.phase == ScreenshotPhase::Selecting)
@@ -622,6 +739,14 @@ pub(crate) fn mask_editor_prepared(
     }) else {
         return;
     };
+    let tool = FLOW.with(|f| {
+        let mut f = f.borrow_mut();
+        let version = f.state.mode_version;
+        f.mask_tool
+            .take()
+            .filter(|&(id, revision, _, _)| id == session && revision == version)
+            .map(|(_, _, group, tool)| (group, tool))
+    });
     let capture = match result {
         Ok(capture) => capture,
         Err(error) => {
@@ -660,6 +785,10 @@ pub(crate) fn mask_editor_prepared(
             r.document = Default::default();
             r.document.session.image_mask = Some(edit.mask);
             r.document.mode = InteractionMode::Mouse;
+            if let Some((group, tool)) = tool {
+                r.document.selected[group] = tool;
+                r.document.mode = InteractionMode::Tool(group);
+            }
             r.sync_edit_scope();
             r.lifecycle.annotation_screen_capture =
                 Some(Arc::new(crate::FrozenCapture::from_frame(capture)));
@@ -677,6 +806,9 @@ pub(super) fn masked_editing() -> bool {
 }
 
 pub(super) fn return_to_mask() -> bool {
+    if mask_adjust::active() {
+        return mask_adjust::key(0);
+    }
     let Some((session, request)) = FLOW.with(|s| {
         let s = s.borrow();
         (s.state.phase == ScreenshotPhase::Editing)
@@ -933,8 +1065,13 @@ pub(crate) fn restore(id: u64) {
             return None;
         };
         s.frames = None;
+        s.click = click::State::default();
         s.mask_confirmation.clear();
         s.mask_input_screen = None;
+        s.mask_tool = None;
+        s.mask_draft = None;
+        s.presented_mask_bar = None;
+        s.rounding = Default::default();
         s.recovery.take()
     });
     let Some(recovery) = recovery else { return };
@@ -962,8 +1099,11 @@ pub(crate) fn restore(id: u64) {
         crate::bridge::schedule_idle_memory_trim();
     }
     show_ocr_feedback(id);
+    mode_offer::show_if_ready();
 }
 pub(crate) fn shutdown() {
+    custom::close();
+    mode_offer::close();
     recording::clear();
     refresh::clear();
     delay::clear();
@@ -1013,6 +1153,9 @@ pub(crate) fn cancel_mask_recognition() -> bool {
     identity.is_some()
 }
 pub(crate) fn request_mask_recognition(view: bool, selecting: bool) {
+    if mask_adjust::active() {
+        return;
+    }
     let Some((session, version)) = FLOW.with(|s| {
         let s = s.borrow();
         (s.state.phase
@@ -1087,6 +1230,9 @@ pub(super) fn recognize_text() {
 }
 
 pub(super) fn request_recognition(view: bool) {
+    if refresh::held_active() {
+        return;
+    }
     if masked_editing() {
         request_mask_recognition(view, false);
         return;
@@ -1170,7 +1316,13 @@ pub(super) fn request_recognition(view: bool) {
     }
 }
 pub(super) fn output(kind: ScreenshotOutput) {
-    if image_resize::busy() || image_transform::busy() || editor_ocr::busy() {
+    if refresh::held_active()
+        || mask_adjust::active()
+        || rounding::style_dragging()
+        || image_resize::busy()
+        || image_transform::busy()
+        || editor_ocr::busy()
+    {
         return;
     }
     if history_editor::active() {
@@ -1186,6 +1338,7 @@ pub(super) fn output(kind: ScreenshotOutput) {
     REGISTRY.with(|s| {
         if let Some(r) = s.borrow_mut().as_mut() {
             size_input::close(r);
+            rounding::close_radius(r);
         }
     });
     keyboard::commit_current();
@@ -1220,6 +1373,8 @@ pub(super) fn output(kind: ScreenshotOutput) {
         if long::image_editing() {
             snapshot.scale = 1.;
             snapshot.monitors = vec![(editing.region.bounds()?, 1.)];
+        } else if r.document.session.image_mask.is_none() {
+            Arc::get_mut(&mut snapshot.session)?.screenshot_decoration = rounding::decoration();
         }
         Some(ExportRequest {
             session: state.session,
@@ -1237,6 +1392,9 @@ pub(super) fn output(kind: ScreenshotOutput) {
     }
 }
 pub(super) fn pointer(r: &mut Registry, index: usize, event: i32, x: f32, y: f32) -> bool {
+    if mask_adjust::pointer(r, index, event, x, y) || rounding::pointer(r, index, event, x, y) {
+        return true;
+    }
     if recording::active() {
         return !recording::can_annotate() || r.document.mode.is_mouse();
     }
@@ -1299,22 +1457,33 @@ pub(super) fn pointer(r: &mut Registry, index: usize, event: i32, x: f32, y: f32
             || r.document.mode.is_mouse()
             || event == 0 && !r.document.session.image_contains(point);
     }
-    let mut desktop = editing.frames[0].bounds;
-    for frame in editing.frames.iter() {
-        desktop.left = desktop.left.min(frame.bounds.left);
-        desktop.top = desktop.top.min(frame.bounds.top);
-        desktop.right = desktop.right.max(frame.bounds.right);
-        desktop.bottom = desktop.bottom.max(frame.bounds.bottom);
+    let body = r.document.mode.is_mouse()
+        && editing.region.hit(point, scale, true)
+            == Some(lexift_core::domain::region_selection::RegionAdjustment::Move);
+    match event {
+        0 if r.document.mode.is_mouse() => {
+            if click::press_editor(editing.id, point, scale, body) {
+                return true;
+            }
+        }
+        1 if editing.region.dragging() => click::move_pressed(editing.id, point),
+        2 => click::release(editing.id, point),
+        3 => click::clear_candidate(editing.id),
+        _ => {}
     }
+    let desktop = editing.desktop_bounds();
     if editing.region.dragging() {
+        let keys = editing.keyboard.drag_keys;
         match event {
-            1 => editing.region.update(point, desktop),
+            1 => editing.region.update_with_keys(point, desktop, keys),
             2 => {
-                editing.region.update(point, desktop);
+                editing.region.update_with_keys(point, desktop, keys);
                 editing.region.finish();
+                editing.keyboard.drag_keys.space = false;
             }
             3 => {
                 editing.region.cancel();
+                editing.keyboard.drag_keys.space = false;
             }
             _ => {}
         }
@@ -1450,6 +1619,7 @@ pub(super) fn help_feedback(
         })
     };
     let blocked = size_input::busy(r)
+        || rounding::style_open()
         || r.editor.window().is_some()
         || r.parameter_edit.dragging()
         || r.toolbar_state.watermark.get().is_some()
@@ -1480,25 +1650,26 @@ pub(super) fn refresh_help(r: &mut Registry) {
         r.queue_render();
     }
 }
+pub(super) fn picker_available(r: &Registry) -> bool {
+    r.document.session.image_mask.is_none()
+        && !rounding::style_open()
+        && !long::busy()
+        && !long::image_editing()
+        && r.screenshot.as_ref().is_some_and(|e| e.pin.is_none())
+        && r.document.mode.is_mouse()
+        && !size_input::busy(r)
+        && r.editor.window().is_none()
+        && !r.parameter_edit.dragging()
+        && r.toolbar_state.watermark.get().is_none()
+        && r.toolbar_state.panel.get().is_none()
+        && r.toolbar_state.menus.current.is_none()
+        && FLOW.with(|s| s.borrow().state.phase == ScreenshotPhase::Editing)
+}
+
 pub(super) fn picker_feedback(
     r: &Registry,
 ) -> Option<crate::screen_interaction::pixel_picker::Feedback> {
-    if r.document.session.image_mask.is_some() {
-        return None;
-    }
-    if long::busy() || long::image_editing() {
-        return None;
-    }
-    let e = r.screenshot.as_ref().filter(|e| e.pin.is_none())?;
-    if !r.document.mode.is_mouse()
-        || size_input::busy(r)
-        || r.editor.window().is_some()
-        || r.parameter_edit.dragging()
-        || r.toolbar_state.watermark.get().is_some()
-        || r.toolbar_state.panel.get().is_some()
-        || r.toolbar_state.menus.current.is_some()
-        || FLOW.with(|s| s.borrow().state.phase != ScreenshotPhase::Editing)
-    {
+    if !picker_available(r) {
         return None;
     }
     let screens = r
@@ -1508,14 +1679,34 @@ pub(super) fn picker_feedback(
         .map(|c| (c.bounds, c.scale()))
         .collect::<Vec<_>>();
     let point = crate::screen_interaction::pixel_picker::location()?;
-    let _ = e;
-    crate::screen_interaction::pixel_picker::feedback(
+    crate::screen_interaction::pixel_picker::set_origin(r.screenshot.as_ref()?.region.bounds());
+    let toolbar = r
+        .toolbar_state
+        .main
+        .get()
+        .map(ComponentHandle::window)
+        .filter(|window| window.is_visible())
+        .map(|window| {
+            let position = window.position();
+            let size = window.size();
+            Rect {
+                left: position.x,
+                top: position.y,
+                right: position.x + size.width as i32,
+                bottom: position.y + size.height as i32,
+            }
+        });
+    crate::screen_interaction::pixel_picker::editor_feedback(
         &screens,
         (r.lifecycle.popup_work_area)(point),
+        toolbar,
     )
 }
 pub(super) fn cancel_region(r: &mut Registry) -> bool {
-    let cancelled = r.screenshot.as_mut().is_some_and(|e| e.region.cancel());
+    let cancelled = r.screenshot.as_mut().is_some_and(|e| {
+        e.keyboard.drag_keys.space = false;
+        e.region.cancel()
+    });
     if cancelled {
         queue_adjustment_toolbar(r);
     }
@@ -1744,7 +1935,6 @@ fn clear_long_feedback() {
         if s.toast_operation.take().is_some() {
             s.toast_timer.stop();
             s.toast.clear();
-            s.toast_measurement = None;
         }
     });
 }
@@ -1787,7 +1977,6 @@ fn show_long_feedback(session: u64, operation: u64, message: &str, error: bool) 
         }
         s.toast_timer.stop();
         s.toast.clear();
-        s.toast_measurement = None;
         s.toast_operation = Some(operation);
         Some(s.toast.open(toast))
     });
@@ -1847,105 +2036,27 @@ fn show_toast(
                         return;
                     }
                 }
-                // Winit can begin at its 10px fallback width. Measure at the token width
-                // while hidden, rather than wrapping text against that native placeholder.
-                for _ in 0..3 {
-                    let size = slint::LogicalSize::new(
-                        toast.get_content_width(),
-                        toast.get_content_height(),
-                    );
-                    toast.window().set_size(size);
-                    let _ = toast.window().take_snapshot();
-                    if (toast.get_content_height() - size.height).abs() < 0.1 {
-                        break;
-                    }
-                }
-                toast.window().set_size(slint::LogicalSize::new(
-                    toast.get_content_width(),
-                    toast.get_content_height(),
-                ));
-                let scale = toast.window().scale_factor();
                 let area = (lifecycle.popup_work_area)(Point {
                     x: bounds.left,
                     y: bounds.top,
                 });
-                // Native WM_SIZE can still report the pre-measurement height here.
-                // Position from the same settled logical dimensions submitted above.
-                let size = slint::PhysicalSize::new(
-                    (toast.get_content_width() * scale).round().max(1.) as u32,
-                    (toast.get_content_height() * scale).round().max(1.) as u32,
-                );
-                // A cross-DPI resize reaches Slint through the next event-loop turn.
-                // Require a stable hidden layout on consecutive preparation turns.
-                if ocr && slot.toast_measurement != Some((revision, size)) {
-                    slot.toast_measurement = Some((revision, size));
-                    if attempt < 20 {
-                        slot.toast
-                            .prepare_after(Duration::from_millis(16), move || {
-                                show_toast(
-                                    id,
-                                    bounds,
-                                    prepare,
-                                    lifecycle.clone(),
-                                    ocr,
-                                    revision,
-                                    attempt + 1,
-                                )
-                            });
-                    } else {
-                        slot.toast.clear();
-                    }
+                if ocr && (area.is_none() || !(lifecycle.configure_hint_window)(toast.window())) {
+                    slot.toast.clear();
                     return;
                 }
-                let point = if ocr {
-                    let Some(area) = area else {
-                        slot.toast.clear();
-                        return;
-                    };
-                    if !(lifecycle.configure_hint_window)(toast.window()) {
-                        slot.toast.clear();
-                        return;
+                let toast = toast.as_weak();
+                slot.toast.prepare_after(Duration::ZERO, move || {
+                    if let Some(toast) = toast.upgrade() {
+                        let lifecycle = lifecycle.clone();
+                        crate::screen_interaction::toast::prepare(
+                            &toast,
+                            crate::screen_interaction::toast::Placement::ScreenshotFeedback(
+                                bounds, area, ocr,
+                            ),
+                            move |ready| finish_toast(id, revision, lifecycle.clone(), ocr, ready),
+                        );
                     }
-                    Point {
-                        x: area.left + ((area.right - area.left - size.width as i32) / 2).max(0),
-                        y: (area.bottom
-                            - size.height as i32
-                            - (toast.get_screen_margin() * scale) as i32)
-                            .max(area.top),
-                    }
-                } else {
-                    placement::place_toolbar_popup(
-                        bounds,
-                        size.width,
-                        size.height,
-                        area,
-                        (8. * scale) as i32,
-                        placement::Side::Before,
-                    )
-                };
-                toast
-                    .window()
-                    .set_position(slint::PhysicalPosition::new(point.x, point.y));
-                if slot.toast_operation.is_some() {
-                    if !hints::show_capture_feedback(&lifecycle, toast.window()) {
-                        slot.toast.clear();
-                        return;
-                    }
-                } else {
-                    let _ = toast.show();
-                }
-                slot.toast_timer.start(
-                    slint::TimerMode::SingleShot,
-                    Duration::from_secs(if ocr { 3 } else { 5 }),
-                    move || {
-                        FLOW.with(|s| {
-                            let mut s = s.borrow_mut();
-                            if s.state.session == id && s.toast.revision() == revision {
-                                s.toast.clear();
-                            }
-                        })
-                    },
-                );
+                });
             }
             PassiveWindowPreparation::Pending if attempt < 20 => {
                 slot.toast
@@ -1966,6 +2077,46 @@ fn show_toast(
     });
 }
 
+fn finish_toast(
+    id: u64,
+    revision: u64,
+    lifecycle: WindowLifecycleCallbacks,
+    passive: bool,
+    ready: bool,
+) {
+    FLOW.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.state.session != id || slot.toast.revision() != revision {
+            return;
+        }
+        let Some(toast) = slot.toast.get() else {
+            return;
+        };
+        let shown = ready
+            && if slot.toast_operation.is_some() {
+                hints::show_capture_feedback(&lifecycle, toast.window())
+            } else {
+                toast.show().is_ok()
+            };
+        if !shown {
+            slot.toast.clear();
+            return;
+        }
+        slot.toast_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_secs(if passive { 3 } else { 5 }),
+            move || {
+                FLOW.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    if slot.state.session == id && slot.toast.revision() == revision {
+                        slot.toast.clear();
+                    }
+                })
+            },
+        );
+    });
+}
+
 pub(super) fn toolbar_ready(generation: u64, revision: u64) {
     let live = REGISTRY.with(|s| {
         s.borrow().as_ref().is_some_and(|r| {
@@ -1977,6 +2128,8 @@ pub(super) fn toolbar_ready(generation: u64, revision: u64) {
     if !live {
         return;
     }
+    let session = FLOW.with(|s| s.borrow().state.session);
+    click::flush(session);
     let state = FLOW.with(|s| {
         let s = s.borrow();
         if s.state.error.is_some() && s.state.long.is_none() && s.toast.get().is_none() {
@@ -1995,6 +2148,7 @@ pub(super) fn sync_region_feedback(r: &mut Registry) {
         return;
     }
     position_region_toolbar(r, false);
+    mask_adjust::sync(r);
 }
 
 /// The sole screenshot toolbar placement path, used before show and for live crop feedback.

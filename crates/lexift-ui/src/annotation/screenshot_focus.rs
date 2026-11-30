@@ -94,6 +94,7 @@ pub(in crate::annotation) fn complete(generation: u64, session: u64, canvases: &
     if host::submission_live(focus) {
         host::finish_selection(session);
     }
+    super::click::flush(session);
 }
 
 #[cfg(test)]
@@ -234,6 +235,7 @@ mod tests {
                     presented: 0,
                     feedback_placement: None,
                     toolbar_adjustment: 0,
+                    toolbar_hidden_by_user: false,
                     keyboard: Default::default(),
                     initial_focus: Some(focus),
                     help: Default::default(),

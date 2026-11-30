@@ -1,6 +1,6 @@
 //! Session-local crop keyboard input; geometry and rollback remain in Core.
 use super::*;
-use lexift_core::domain::region_selection::RegionNudge;
+use lexift_core::domain::region_selection::{RegionDragKeys, RegionNudge};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::cell::Cell;
 
@@ -14,6 +14,8 @@ pub(in crate::annotation) struct State {
     pressed: u8,
     suppressed: u8,
     owner: Option<(Owner, u64)>,
+    wheel_delta: f32,
+    pub(super) drag_keys: RegionDragKeys,
 }
 fn current(r: &Registry, generation: u64, owner: Owner) -> bool {
     r.generation == generation
@@ -29,7 +31,13 @@ fn current(r: &Registry, generation: u64, owner: Owner) -> bool {
         }
 }
 fn allowed(r: &Registry) -> bool {
-    if r.document.session.image_mask.is_some()
+    r.document.mode.is_mouse()
+        && r.document.session.image_mask.is_none()
+        && editing_input_available(r, false)
+}
+fn editing_input_available(r: &Registry, allow_crop_drag: bool) -> bool {
+    if super::refresh::held_active()
+        || super::mask_adjust::active()
         || super::long::busy()
         || super::long::image_editing()
     {
@@ -37,22 +45,102 @@ fn allowed(r: &Registry) -> bool {
     }
     r.screenshot.as_ref().is_some_and(|e| {
         e.pin.is_none()
-            && !e.region.dragging()
+            && (allow_crop_drag || !e.region.dragging())
             && FLOW.with(|s| {
                 let s = s.borrow();
-                s.state.session == e.id && s.state.phase == ScreenshotPhase::Editing
+                s.state.session == e.id
+                    && s.state.phase == ScreenshotPhase::Editing
+                    && s.state.refresh.is_none()
             })
     }) && !super::size_input::busy(r)
-        && r.document.mode.is_mouse()
         && r.editor.window().is_none()
         && r.toolbar_state.watermark.get().is_none()
         && r.toolbar_state.panel.get().is_none()
         && r.toolbar_state.menus.current.is_none()
         && r.toolbar_state.toolbar_drag.is_none()
 }
+
+pub(in crate::annotation) fn pin_at_pointer(index: usize, x: f32, y: f32) {
+    if super::rounding::style_open()
+        || super::mask_confirmation_open()
+        || super::recording::active()
+    {
+        return;
+    }
+    let inside = REGISTRY.with(|slot| {
+        let slot = slot.borrow();
+        let Some(r) = slot.as_ref().filter(|r| {
+            r.canvas_state.annotation_ready
+                && r.gesture().is_none()
+                && !r.parameter_edit.dragging()
+                && editing_input_available(r, false)
+        }) else {
+            return false;
+        };
+        let Some(layer) = r.canvas_state.canvases.get(index) else {
+            return false;
+        };
+        let Some(bounds) = r.screenshot.as_ref().and_then(|e| e.region.bounds()) else {
+            return false;
+        };
+        let (x, y) =
+            crate::screen_interaction::screen_point(layer.bounds, (x, y), layer.input_scale());
+        let point = Point {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        };
+        point.x >= bounds.left
+            && point.x < bounds.right
+            && point.y >= bounds.top
+            && point.y < bounds.bottom
+            && r.document.session.image_contains(point)
+    });
+    if inside {
+        super::output(ScreenshotOutput::Pin);
+    }
+}
 fn selection(r: &Registry) -> Option<(u64, Rect)> {
     let e = r.screenshot.as_ref().filter(|e| e.pin.is_none())?;
     Some((e.id, e.region.bounds()?))
+}
+pub(in crate::annotation) fn scroll(index: usize, x: f32, y: f32, delta: f32) -> bool {
+    if !delta.is_finite() || delta == 0. {
+        return false;
+    }
+    REGISTRY.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(r) = slot
+            .as_mut()
+            .filter(|r| r.canvas_state.annotation_ready && allowed(r))
+        else {
+            return false;
+        };
+        let Some(canvas) = r.canvas_state.canvases.get(index) else {
+            return false;
+        };
+        let (x, y) =
+            crate::screen_interaction::screen_point(canvas.bounds, (x, y), canvas.input_scale());
+        let e = r.screenshot.as_mut().unwrap();
+        let before = e.region.bounds().unwrap();
+        if x < before.left as f32
+            || x >= before.right as f32
+            || y < before.top as f32
+            || y >= before.bottom as f32
+            || e.region.keyboard_adjusting()
+        {
+            e.keyboard.wheel_delta = 0.;
+            return false;
+        }
+        e.keyboard.wheel_delta += delta.clamp(-7680., 7680.);
+        let steps = (e.keyboard.wheel_delta / 60.).trunc() as i32;
+        e.keyboard.wheel_delta -= steps as f32 * 60.;
+        let desktop = e.desktop_bounds();
+        if e.region.scroll(steps, desktop) {
+            super::click::clear_candidate(e.id);
+            changed_later(r, Some(before));
+        }
+        true
+    })
 }
 fn publish(value: Option<(u64, Rect)>) {
     if let Some((session, bounds)) = value {
@@ -89,7 +177,10 @@ pub(in crate::annotation) fn invalidate(r: &mut Registry) {
 pub(in crate::annotation) fn finish(r: &mut Registry) {
     if let Some(e) = r.screenshot.as_mut().filter(|e| e.pin.is_none()) {
         e.region.finish_keyboard();
-        e.keyboard = State::default();
+        e.keyboard = State {
+            drag_keys: e.keyboard.drag_keys,
+            ..State::default()
+        };
     }
     position_region_toolbar(r, false);
 }
@@ -125,6 +216,198 @@ fn direction(text: &str) -> Option<usize> {
     ]
     .iter()
     .position(|k| text == char::from(*k).to_string())
+}
+
+fn screenshot_action(text: &str, control: bool, shift: bool) -> Option<(fn(), bool)> {
+    use slint::platform::Key;
+    let text = text.to_ascii_lowercase();
+    match (text.as_str(), control, shift) {
+        ("a", true, false) => Some((select_display, false)),
+        ("c", true, false) => Some((|| super::output(ScreenshotOutput::Copy), true)),
+        ("s", true, false) => Some((|| super::output(ScreenshotOutput::Save), true)),
+        ("s", true, true) => Some((|| super::output(ScreenshotOutput::QuickSave), false)),
+        ("t", true, false) => Some((|| super::output(ScreenshotOutput::Pin), true)),
+        ("c", false, true) => Some((super::recognize_text, true)),
+        (" ", false, false) => Some((toggle_toolbar, true)),
+        ("`", false, false) => Some((super::toggle_cursor, true)),
+        (_, false, false) if text == char::from(Key::Return).to_string() => {
+            Some((|| super::output(ScreenshotOutput::Copy), true))
+        }
+        (_, false, false) if text == char::from(Key::F5).to_string() => {
+            Some((super::refresh::request, false))
+        }
+        _ => None,
+    }
+}
+
+fn select_display() {
+    let updated = REGISTRY.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot.as_mut()?;
+        let editing = r.screenshot.as_ref()?;
+        let displays: Vec<_> = editing.frames.iter().map(|frame| frame.bounds).collect();
+        let point = (r.lifecycle.toolbar_cursor_position)().or_else(|| {
+            editing.region.bounds().map(|bounds| Point {
+                x: bounds.left,
+                y: bounds.top,
+            })
+        })?;
+        let bounds = super::next_display_selection(editing.id, &displays, point)?;
+        finish(r);
+        let editing = r.screenshot.as_mut()?;
+        if !editing.region.select_display(bounds) {
+            return None;
+        }
+        let session = editing.id;
+        r.queue_render();
+        Some((session, bounds))
+    });
+    publish(updated);
+}
+
+fn toggle_toolbar() {
+    if super::rounding::style_open() {
+        return;
+    }
+    let action = REGISTRY.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot.as_mut()?;
+        let bounds = r.screenshot.as_ref()?.region.bounds()?;
+        let toolbar = r.toolbar_state.main.get()?.clone_strong();
+        let toolbar_focused = r
+            .lifecycle
+            .annotation_foreground
+            .as_ref()
+            .is_some_and(|query| {
+                query().is_some_and(|token| {
+                    (r.lifecycle.annotation_window_token)(toolbar.window()) == Some(token)
+                })
+            });
+        let canvas = toolbar_focused
+            .then(|| {
+                r.canvas_state
+                    .canvases
+                    .iter()
+                    .find(|canvas| {
+                        bounds.left >= canvas.bounds.left
+                            && bounds.left < canvas.bounds.right
+                            && bounds.top >= canvas.bounds.top
+                            && bounds.top < canvas.bounds.bottom
+                    })
+                    .map(|canvas| canvas.window.clone_strong())
+            })
+            .flatten();
+        let editing = r.screenshot.as_mut()?;
+        editing.toolbar_hidden_by_user = !editing.toolbar_hidden_by_user;
+        r.hints.clear();
+        Some((
+            r.generation,
+            r.toolbar_state.main.revision(),
+            editing.toolbar_hidden_by_user,
+            toolbar,
+            canvas,
+            r.lifecycle.activate_user_requested_window,
+        ))
+    });
+    let Some((generation, revision, hide, toolbar, canvas, activate)) = action else {
+        return;
+    };
+    if hide {
+        if let Some(canvas::Surface::Canvas(canvas)) = canvas {
+            canvas.invoke_focus_input();
+            activate(canvas.window());
+        }
+        if toolbar.hide().is_err() {
+            REGISTRY.with(|slot| {
+                if let Some(r) = slot.borrow_mut().as_mut().filter(|r| {
+                    r.generation == generation && r.toolbar_state.main.revision() == revision
+                }) && let Some(editing) = r.screenshot.as_mut()
+                {
+                    editing.toolbar_hidden_by_user = false;
+                }
+            });
+        }
+    } else {
+        super::toolbar_workflow::show_main(generation, revision, 0);
+    }
+}
+
+fn action_allowed(generation: u64, owner: Owner, supports_mask: bool) -> bool {
+    REGISTRY.with(|slot| {
+        let Ok(slot) = slot.try_borrow() else {
+            return false;
+        };
+        slot.as_ref().is_some_and(|r| {
+            (supports_mask || r.document.session.image_mask.is_none())
+                && owned_input(r, generation, owner, false)
+        })
+    })
+}
+
+fn owned_input(r: &Registry, generation: u64, owner: Owner, allow_crop_drag: bool) -> bool {
+    current(r, generation, owner)
+        && editing_input_available(r, allow_crop_drag)
+        && !r.export.pending()
+        && !r.gesture.is_some()
+        && r.pending_drawing.is_none()
+        && r.lifecycle
+            .annotation_foreground
+            .as_ref()
+            .is_none_or(|query| {
+                let window = match owner {
+                    Owner::Canvas(i, _) => {
+                        r.canvas_state.canvases.get(i).map(|c| c.window.window())
+                    }
+                    Owner::Toolbar(_) => r.toolbar_state.main.get().map(|w| w.window()),
+                };
+                window
+                    .and_then(|w| (r.lifecycle.annotation_window_token)(w))
+                    .is_some_and(|token| query() == Some(token))
+            })
+}
+
+fn dispatch_action(
+    generation: u64,
+    owner: Owner,
+    (action, supports_mask): (fn(), bool),
+    down: bool,
+    repeat: bool,
+) -> bool {
+    let allowed = action_allowed(generation, owner, supports_mask);
+    if down && !repeat {
+        tracing::debug!(
+            generation,
+            ?owner,
+            allowed,
+            "Screenshot output key received"
+        );
+        if allowed {
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if action_allowed(generation, owner, supports_mask) {
+                    action();
+                }
+            });
+        }
+    }
+    allowed
+}
+
+fn move_screenshot_cursor(generation: u64, owner: Owner, step: [i32; 2]) -> bool {
+    let scope = REGISTRY.with(|slot| {
+        let slot = slot.try_borrow().ok()?;
+        let r = slot
+            .as_ref()
+            .filter(|r| owned_input(r, generation, owner, true))?;
+        let e = r.screenshot.as_ref()?;
+        Some((r.lifecycle.clone(), e.frames.clone()))
+    });
+    scope.is_some_and(|(lifecycle, frames)| {
+        crate::screen_interaction::move_cursor(
+            &lifecycle,
+            step,
+            frames.iter().map(|frame| frame.bounds),
+        )
+    })
 }
 /// Called only by an unconsumed root key event from its owning canvas/toolbar.
 fn handle(
@@ -170,6 +453,11 @@ fn handle(
         });
         return eligible && image_navigation::key(text, down, control, shift, repeat);
     }
+    if let Some(action) = screenshot_action(text, control, shift)
+        && dispatch_action(generation, owner, action, down, repeat)
+    {
+        return true;
+    }
     if text.eq_ignore_ascii_case("c") && !control && !shift {
         let eligible = REGISTRY.with(|s| {
             let slot = s.borrow();
@@ -189,20 +477,21 @@ fn handle(
                         })
                     });
                 let current = current(r, generation, owner);
-                let feedback = super::picker_feedback(r).is_some();
+                let has_sample = super::picker_available(r)
+                    && crate::screen_interaction::pixel_picker::location().is_some();
                 if down && !repeat {
                     tracing::debug!(
                         generation,
                         current,
                         foreground,
-                        feedback,
+                        has_sample,
                         mouse = r.document.mode.is_mouse(),
                         panel = r.toolbar_state.panel.get().is_some(),
                         editor = r.editor.window().is_some(),
                         "Screenshot color input guards"
                     );
                 }
-                current && foreground && feedback
+                current && foreground && has_sample
             })
         });
         if down && !repeat {
@@ -270,15 +559,9 @@ fn handle(
             2 => (0, -step),
             _ => (0, step),
         };
-        let mut desktop = e.frames[0].bounds;
-        for f in e.frames.iter().skip(1) {
-            desktop.left = desktop.left.min(f.bounds.left);
-            desktop.top = desktop.top.min(f.bounds.top);
-            desktop.right = desktop.right.max(f.bounds.right);
-            desktop.bottom = desktop.bottom.max(f.bounds.bottom);
-        }
+        let desktop = e.desktop_bounds();
         let action = if control {
-            RegionNudge::Resize { dw: dx, dh: dy }
+            RegionNudge::Expand { dx, dy }
         } else {
             RegionNudge::Move { dx, dy }
         };
@@ -302,15 +585,138 @@ pub(in crate::annotation) fn bind(
     let epoch = Rc::new(Cell::new(0u64));
     let native_repeat = repeat.clone();
     let native_epoch = epoch.clone();
+    let mut modifiers = winit::keyboard::ModifiersState::empty();
+    let mut guide_key = crate::screen_interaction::screenshot_guides::ModifierTap::default();
+    let mut picker_key = crate::screen_interaction::screenshot_guides::ModifierTap::default();
     window.on_winit_window_event(move |_, event| {
         match event {
             winit::event::WindowEvent::KeyboardInput { event, .. } => {
-                native_repeat.set(event.repeat)
+                use winit::keyboard::{Key, NamedKey};
+                native_repeat.set(event.repeat);
+                if guide_key.update(event, NamedKey::Alt, || {
+                    if modifiers.control_key() || modifiers.shift_key() || modifiers.super_key() {
+                        return None;
+                    }
+                    guide_crop(generation, owner)
+                }) && toggle_guides(generation, owner)
+                {
+                    return EventResult::PreventDefault;
+                }
+                if crate::screen_interaction::pixel_picker::handle_key(
+                    &mut picker_key,
+                    event,
+                    modifiers,
+                    || guide_crop(generation, owner),
+                ) {
+                    return EventResult::PreventDefault;
+                }
+                if modifiers.is_empty()
+                    && event.state.is_pressed()
+                    && let Key::Character(key) = &event.logical_key
+                    && let Some(step) = crate::screen_interaction::cursor_direction(key.as_str())
+                    && move_screenshot_cursor(generation, owner, step)
+                {
+                    return EventResult::PreventDefault;
+                }
+                if (event.logical_key == Key::Named(NamedKey::Space)
+                    || matches!(&event.logical_key, Key::Character(value) if value.as_str() == " "))
+                    && drag_space(generation, owner, event.state.is_pressed())
+                {
+                    return EventResult::PreventDefault;
+                }
+                use slint::platform::Key as SlintKey;
+                if let Owner::Canvas(_, revision) = owner
+                    && modifiers.is_empty()
+                    && event.state.is_pressed()
+                    && let Some(step) = match event.logical_key {
+                        Key::Named(NamedKey::ArrowLeft) => Some(-1),
+                        Key::Named(NamedKey::ArrowRight) => Some(1),
+                        _ => None,
+                    }
+                    && super::rounding::control(revision, step)
+                {
+                    return EventResult::PreventDefault;
+                }
+                let arrow = match &event.logical_key {
+                    Key::Named(NamedKey::ArrowLeft) => Some(SlintKey::LeftArrow),
+                    Key::Named(NamedKey::ArrowRight) => Some(SlintKey::RightArrow),
+                    Key::Named(NamedKey::ArrowUp) => Some(SlintKey::UpArrow),
+                    Key::Named(NamedKey::ArrowDown) => Some(SlintKey::DownArrow),
+                    _ => None,
+                };
+                // Slint can retain a modifier released after the previous canvas retired.
+                // A new owned window must use its own native state for pixel nudges.
+                if let Some(arrow) = arrow
+                    && (!event.state.is_pressed()
+                        || (!modifiers.alt_key() && !modifiers.super_key()))
+                    && handle(
+                        generation,
+                        (owner, native_epoch.get()),
+                        &char::from(arrow).to_string(),
+                        event.state.is_pressed(),
+                        modifiers.control_key(),
+                        modifiers.shift_key(),
+                        event.repeat,
+                    )
+                {
+                    return EventResult::PreventDefault;
+                }
+                let name = match &event.logical_key {
+                    Key::Named(NamedKey::Space) => Some(" ".to_string()),
+                    Key::Named(NamedKey::Enter) => {
+                        Some(char::from(slint::platform::Key::Return).to_string())
+                    }
+                    Key::Named(NamedKey::F5) => {
+                        Some(char::from(slint::platform::Key::F5).to_string())
+                    }
+                    Key::Character(value)
+                        if matches!(value.as_str(), " " | "`")
+                            || modifiers.control_key()
+                            || modifiers.shift_key() =>
+                    {
+                        Some(value.to_string())
+                    }
+                    _ => None,
+                };
+                if modifiers.is_empty()
+                    && let Key::Character(key) = &event.logical_key
+                    && key.eq_ignore_ascii_case("c")
+                    && handle(
+                        generation,
+                        (owner, native_epoch.get()),
+                        key,
+                        event.state.is_pressed(),
+                        false,
+                        false,
+                        event.repeat,
+                    )
+                {
+                    return EventResult::PreventDefault;
+                }
+                if !modifiers.alt_key()
+                    && !modifiers.super_key()
+                    && let Some(action) = name.as_deref().and_then(|name| {
+                        screenshot_action(name, modifiers.control_key(), modifiers.shift_key())
+                    })
+                    && dispatch_action(
+                        generation,
+                        owner,
+                        action,
+                        event.state.is_pressed(),
+                        event.repeat,
+                    )
+                {
+                    return EventResult::PreventDefault;
+                }
             }
             winit::event::WindowEvent::Focused(false) => {
+                guide_key = Default::default();
+                picker_key = Default::default();
                 let previous = native_epoch.get();
                 native_epoch.set(previous.wrapping_add(1));
                 native_repeat.set(false);
+                modifiers = Default::default();
+                drag_modifiers(generation, owner, modifiers);
                 slint::Timer::single_shot(Duration::ZERO, move || {
                     if REGISTRY.with(|s| {
                         s.borrow()
@@ -324,6 +730,8 @@ pub(in crate::annotation) fn bind(
             }
             winit::event::WindowEvent::ModifiersChanged(value) => {
                 let m = value.state();
+                modifiers = m;
+                drag_modifiers(generation, owner, m);
                 if REGISTRY.with(|s| {
                     s.try_borrow()
                         .is_ok_and(|s| s.as_ref().is_some_and(|r| current(r, generation, owner)))
@@ -363,6 +771,68 @@ pub(in crate::annotation) fn bind(
             repeat.get(),
         )
     }
+}
+
+fn toggle_guides(generation: u64, owner: Owner) -> bool {
+    let session = REGISTRY.with(|s| {
+        let slot = s.try_borrow().ok()?;
+        let r = slot.as_ref()?;
+        (current(r, generation, owner) && allowed(r)).then_some(r.screenshot.as_ref()?.id)
+    });
+    session.is_some_and(crate::screen_interaction::pixel_picker::toggle_guides)
+}
+
+fn guide_crop(generation: u64, owner: Owner) -> Option<Rect> {
+    REGISTRY.with(|s| {
+        let slot = s.try_borrow().ok()?;
+        let r = slot.as_ref()?;
+        if !current(r, generation, owner) || !allowed(r) || !super::picker_available(r) {
+            return None;
+        }
+        let crop = r.screenshot.as_ref()?.region.bounds();
+        crate::screen_interaction::pixel_picker::set_origin(crop);
+        crop
+    })
+}
+
+fn drag_space(generation: u64, owner: Owner, down: bool) -> bool {
+    if !matches!(owner, Owner::Canvas(..)) {
+        return false;
+    }
+    REGISTRY.with(|slot| {
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return false;
+        };
+        let Some(e) = slot
+            .as_mut()
+            .filter(|r| current(r, generation, owner))
+            .and_then(|r| r.screenshot.as_mut())
+            .filter(|e| e.pin.is_none())
+        else {
+            return false;
+        };
+        let accepted = e.region.dragging() || e.keyboard.drag_keys.space;
+        e.keyboard.drag_keys.space = down && e.region.dragging();
+        accepted
+    })
+}
+
+fn drag_modifiers(generation: u64, owner: Owner, modifiers: winit::keyboard::ModifiersState) {
+    if !matches!(owner, Owner::Canvas(..)) {
+        return;
+    }
+    REGISTRY.with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut()
+            && let Some(e) = slot
+                .as_mut()
+                .filter(|r| current(r, generation, owner))
+                .and_then(|r| r.screenshot.as_mut())
+                .filter(|e| e.pin.is_none())
+        {
+            e.keyboard.drag_keys.shift = modifiers.shift_key();
+            e.keyboard.drag_keys.alt = modifiers.alt_key();
+        }
+    });
 }
 fn lost_focus(generation: u64, owner: Owner, epoch: u64) {
     REGISTRY.with(|s| {
@@ -454,6 +924,7 @@ mod tests {
                     presented: 0,
                     feedback_placement: None,
                     toolbar_adjustment: 0,
+                    toolbar_hidden_by_user: false,
                     keyboard: Default::default(),
                     initial_focus: None,
                     help: Default::default(),
@@ -484,6 +955,55 @@ mod tests {
         }
     }
     #[test]
+    fn output_shortcuts_accept_idle_canvas_and_reject_a_stale_or_dragging_canvas() {
+        let f = Fixture::new();
+        assert!(action_allowed(42, f.owner, false));
+        assert!(!action_allowed(41, f.owner, false));
+        REGISTRY.with(|s| {
+            let mut s = s.borrow_mut();
+            let r = s.as_mut().unwrap();
+            r.document.mode = InteractionMode::Tool(0);
+        });
+        assert!(action_allowed(42, f.owner, false));
+        REGISTRY.with(|s| {
+            let mut s = s.borrow_mut();
+            s.as_mut().unwrap().document.session.image_mask = Some(Arc::new(vec![ORIGINAL]));
+        });
+        assert!(action_allowed(42, f.owner, true));
+        assert!(!action_allowed(42, f.owner, false));
+        REGISTRY.with(|s| {
+            let mut s = s.borrow_mut();
+            let region = &mut s.as_mut().unwrap().screenshot.as_mut().unwrap().region;
+            assert!(region.begin(Point { x: 100, y: 100 }, 1., true));
+        });
+        assert!(!action_allowed(42, f.owner, true));
+    }
+
+    #[test]
+    fn hiding_toolbar_keeps_selection_and_blocks_queued_toolbar_show() {
+        let fixture = Fixture::new();
+        let (window, revision) = REGISTRY.with(|slot| {
+            let slot = slot.borrow();
+            let r = slot.as_ref().unwrap();
+            (
+                r.toolbar_state.main.get().unwrap().clone_strong(),
+                r.toolbar_state.main.revision(),
+            )
+        });
+        window.show().unwrap();
+        toggle_toolbar();
+        super::super::toolbar_workflow::show_main(42, revision, 0);
+        assert!(!window.window().is_visible());
+        assert_eq!(fixture.bounds(), ORIGINAL);
+        assert!(fixture.key(Key::RightArrow, true, false, false, false));
+        assert!(fixture.key(Key::RightArrow, false, false, false, false));
+        assert_eq!(fixture.bounds().left, ORIGINAL.left + 1);
+        assert!(action_allowed(42, fixture.owner, false));
+        toggle_toolbar();
+        assert!(window.window().is_visible());
+        assert_eq!(fixture.bounds().left, ORIGINAL.left + 1);
+    }
+    #[test]
     fn color_key_uses_raw_pixels_during_crop_drag_and_rejects_repeat_tools_and_foreign_focus() {
         let f = Fixture::new();
         use crate::screen_interaction::pixel_picker as picker;
@@ -504,7 +1024,9 @@ mod tests {
         assert!(matches!(
             f.events.borrow().as_slice(),
             [ScreenshotEvent::CopyColor {
-                color: lexift_core::domain::screen_snapshot::Rgb(120, 160, 180),
+                value: lexift_core::domain::screenshot::PickerValue::Rgb(
+                    lexift_core::domain::screen_snapshot::Rgb(120, 160, 180)
+                ),
                 point: Point { x: 80, y: 80 },
                 ..
             }]
