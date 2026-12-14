@@ -21,10 +21,10 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| P-11 | 常规设置可切换划词助手，外部拖选或双击选词后出现悬浮条 | 保留为可配置的短路径，动作并入同一命令目录 | 拖选正反方向、多行、双击第二次松开、微移、超时、跨窗口和点本应用。只对有效外部手势取词，停用后无钩子动作。持续移动同时首次开标注，无输入阻塞 | `windows/selection_monitor.rs` `platform/mouse-input-isolation.md` `ui/settings.slint` | 待验 |
-| P-12 | 被动读取 UI Automation，取多段文字和物理选区矩形 | 保留纯读取，剪贴板无副作用 | 默认设置浏览器中的网页、代码、输入框、PDF 及记事本、编辑器、终端、Word 分列实测。检查空选区、密码控件、目标切换、跨权限失败。失败不模拟复制，焦点、剪贴板序号和图像格式不变 | `windows/selection.rs` `platform/windows-selection-compatibility.md` | 待验 |
-| P-13 | 工具条避让选区、随距离渐隐、离开关闭 | 保留无激活窗口，按实际选区几何定位 | 正反多行和不相连选区、负坐标、四角、双击、超过 256 矩形、矩形不可读、极小工作区，避免遮字和首帧跳屏。无完整空位不显示，焦点始终在原窗口，原生复制、剪切、撤销、全选、粘贴均生效 | `bridge/selection_toolbar.rs` `lexift-ui/src/placement.rs` `platform/selection-input-isolation.md` | 待验 |
-| P-14 | 工具条有翻译、复制和剪贴板历史入口 | 保留，无能力不暴露空操作 | 检查动作使用当前目标和同一选区，复制后关条，翻译打开独立结果，历史保留原粘贴目标。换选区、切换窗口、销毁后延迟点击不发送旧命令 | `ui/selection-toolbar.slint` `bridge/selection_toolbar.rs` `features/copy-feedback.md` | 待验 |
+| P-11 | 常规设置可切换划词助手，外部拖选或双击选词后出现悬浮条 | 保留为可配置的短路径，动作并入同一命令目录 | 拖选正反方向、多行、双击第二次松开、微移、超时、跨窗口和点本应用。只对有效外部手势取词，停用后无钩子动作。持续移动同时首次开标注，无输入阻塞 | `windows/selection_monitor.rs` `platform/mouse-input-isolation.md` `ui/settings.slint` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md) |
+| P-12 | 被动读取 UI Automation，取多段文字和物理选区矩形 | 保留纯读取，剪贴板无副作用 | 默认设置浏览器中的网页、代码、输入框、PDF 及记事本、编辑器、终端、Word 分列实测。检查空选区、密码控件、目标切换、跨权限失败。失败不模拟复制，焦点、剪贴板序号和图像格式不变 | `windows/selection.rs` `platform/windows-selection-compatibility.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
+| P-13 | 工具条避让选区、随距离渐隐、离开关闭 | 保留无激活窗口，按实际选区几何定位 | 正反多行和不相连选区、负坐标、四角、双击、超过 256 矩形、矩形不可读、极小工作区，避免遮字和首帧跳屏。无完整空位不显示，焦点始终在原窗口，原生复制、剪切、撤销、全选、粘贴均生效 | `bridge/selection_toolbar.rs` `lexift-ui/src/placement.rs` `platform/selection-input-isolation.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md) |
+| P-14 | 工具条有翻译、复制和剪贴板历史入口 | 保留，无能力不暴露空操作 | 检查动作使用当前目标和同一选区，复制后关条，翻译打开独立结果，历史保留原粘贴目标。换选区、切换窗口、销毁后延迟点击不发送旧命令 | `ui/selection-toolbar.slint` `bridge/selection_toolbar.rs` `features/copy-feedback.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md) |
 | P-15 | 旧版 Alt+X 可在 UIA 无结果后模拟复制 | 按已确认规则重做为主动“获取选中文字”，普通唤出零模拟复制 | 受控程序记录实际按键次数。只在主动请求、目标仍有效、修饰键已释放、可完整备份时允许模拟复制。模拟器超时、目标变更、跨权限或按键未释放时停止，提示手动复制，不自动提权 | `windows/clipboard_selection.rs` `windows/selection.rs` 计划 | [自动化通过](../m5-results.md)、[原生通过](../m6-results.md) |
 | P-16 | 旧版实现 OLE 多格式快照、短暂复制和恢复 | 保留内存事务和版本检查，补全备份失败验证 | 空内容、文本加富格式、文件列表、透明图片、私有格式及延时渲染源各测。备份不完整或获取失败时验证零注入、原格式都能粘贴。读取后来源进程退出仍可完整恢复。中途第三方改写则保留最新内容，临时副本不进入历史或日志 | `windows/clipboard_selection.rs` `windows/clipboard_history/transient.rs` 计划 | [自动化通过](../m6-results.md)、[原生通过](../m6-results.md)、[环境未覆盖](../m5-results.md) |
 
