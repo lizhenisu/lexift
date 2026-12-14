@@ -7,8 +7,19 @@ use std::sync::Arc;
 
 pub const DEFAULT_RADIUS: u8 = 5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
 pub struct CornerRadius(u8);
+
+impl<'de> serde::Deserialize<'de> for CornerRadius {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let radius = u8::deserialize(d)?;
+        if radius > 10 {
+            return Err(serde::de::Error::custom("invalid corner radius"));
+        }
+        Ok(Self(radius))
+    }
+}
 
 impl CornerRadius {
     pub const fn new(value: u8) -> Self {

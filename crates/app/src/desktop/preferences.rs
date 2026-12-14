@@ -197,6 +197,9 @@ impl Desktop {
             })
             .await;
         }
+        if self.folders.busy(cx) {
+            return Err(Failure::Storage);
+        }
         let reservation = match &self.shell {
             Some(shell) => {
                 let key = entry::shortcut(Hotkey::default()).map_err(|_| Failure::Registration)?;
@@ -245,11 +248,21 @@ impl Desktop {
         } else {
             return Err(Failure::Startup);
         };
-        if self.profile.apply(Change::Reset, cx).await.is_err() {
+        let previous = self.profile.capture.clone();
+        let capture_reset = self
+            .profile
+            .save_capture(Default::default(), cx)
+            .await
+            .is_ok();
+        if !capture_reset || self.profile.apply(Change::Reset, cx).await.is_err() {
             if let Some(reservation) = reservation {
                 let _ = reservation.rollback().await;
             }
-            if undo_startup && self.set_startup(true, cx).await.is_err() {
+            let capture_ok =
+                !capture_reset || self.profile.save_capture(previous, cx).await.is_ok();
+            let startup_ok = !undo_startup || self.set_startup(true, cx).await.is_ok();
+            self.capture_saved(None, cx);
+            if !capture_ok || !startup_ok {
                 return Err(Failure::Rollback);
             }
             return Err(Failure::Storage);
@@ -275,6 +288,7 @@ impl Desktop {
             );
         }
         self.publish_ocr(None, None, cx);
+        self.capture_saved(None, cx);
         if host_failed {
             self.shell = None;
         }

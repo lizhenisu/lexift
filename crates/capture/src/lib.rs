@@ -16,6 +16,7 @@ pub mod mask;
 mod outline;
 pub mod paths;
 pub mod polygon;
+pub mod preferences;
 pub mod presets;
 pub mod region;
 pub mod rounding;

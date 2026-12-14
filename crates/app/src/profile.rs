@@ -116,6 +116,7 @@ pub(super) struct Profile {
     store: Option<Store>,
     system: data::Language,
     pub(super) saved: Settings,
+    pub(super) capture: lexift_capture::preferences::Preferences,
     pub(super) translations: lexift_translation::Store,
     pub(super) ocr: lexift_ocr::LocalOcr,
     #[cfg(feature = "native-tests")]
@@ -152,6 +153,16 @@ impl Profile {
             }),
         };
         let startup_enabled = startup.as_ref().and_then(|service| service.enabled().ok());
+        let capture = store
+            .as_ref()
+            .map(|db| {
+                db.preferences::<lexift_capture::preferences::Preferences>(
+                    data::PreferenceFile::Capture,
+                )
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .and_then(|p| p.valid().then_some(p).ok_or(data::Error::InvalidConfig));
         let loaded = store.as_ref().map(Store::load).transpose();
         let saved = loaded
             .unwrap_or_default()
@@ -164,7 +175,8 @@ impl Profile {
             ocr,
             #[cfg(feature = "native-tests")]
             ocr_archives: None,
-            read_error: loaded.err(),
+            read_error: loaded.err().or_else(|| capture.as_ref().err().copied()),
+            capture: capture.unwrap_or_default(),
             recent,
             startup,
             startup_enabled,
@@ -211,6 +223,31 @@ impl Profile {
         }
         self.saved = proposed;
         self.read_error = None;
+        Ok(())
+    }
+
+    pub(super) async fn save_capture(
+        &mut self,
+        next: lexift_capture::preferences::Preferences,
+        cx: &mut AsyncApp,
+    ) -> data::Result<()> {
+        if !next.valid() {
+            return Err(data::Error::InvalidChange);
+        }
+        if let Some(mut store) = self.store.take() {
+            let previous = self.capture.clone();
+            let (store, result) = cx
+                .background_spawn(async move {
+                    let updated =
+                        store.replace_preferences(data::PreferenceFile::Capture, &previous, &next);
+                    (store, updated.map(|()| next))
+                })
+                .await;
+            self.store = Some(store);
+            self.capture = result?;
+        } else {
+            self.capture = next;
+        }
         Ok(())
     }
 

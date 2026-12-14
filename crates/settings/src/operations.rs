@@ -93,6 +93,10 @@ impl Settings {
 
     pub fn has_draft(&self, cx: &App) -> bool {
         self.shortcuts.read(cx).has_draft()
+            || self
+                .capture
+                .as_ref()
+                .is_some_and(|page| page.read(cx).has_draft(cx))
             || self.panel.read(cx).has_draft()
             || self
                 .feature_shortcuts
@@ -111,6 +115,9 @@ impl Settings {
         }
         if let Some(services) = &self.services {
             services.update(cx, |edit, cx| edit.discard(window, cx));
+        }
+        if let Some(page) = &self.capture {
+            page.update(cx, |edit, cx| edit.discard(window, cx));
         }
         self.panel.update(cx, |edit, cx| edit.discard(window, cx));
         cx.notify();

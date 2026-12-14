@@ -32,6 +32,7 @@ lexift-translate-ui.workspace = true
 lexift-service-settings.workspace = true
 lexift-ocr.workspace = true
 lexift-ocr-settings.workspace = true
+lexift-capture-settings.workspace = true
 lexift-ocr-ui.workspace = true
 lexift-screen-ui.workspace = true
 lexift-capture.workspace = true

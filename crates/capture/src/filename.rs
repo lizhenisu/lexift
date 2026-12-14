@@ -1,6 +1,14 @@
 //! Filename rules shared by screenshot settings and unattended PNG output.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
 pub struct Prefix(String);
+
+impl<'de> serde::Deserialize<'de> for Prefix {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(d)?;
+        Self::parse(&value).ok_or_else(|| serde::de::Error::custom("invalid file name prefix"))
+    }
+}
 
 impl Default for Prefix {
     fn default() -> Self {

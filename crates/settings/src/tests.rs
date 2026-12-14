@@ -33,6 +33,7 @@ fn captions_and_swatches_are_whole_click_targets_in_narrow_windows(cx: &mut Test
             SettingsEvent::Shortcut(_)
             | SettingsEvent::SelectionToolbar(_)
             | SettingsEvent::FeatureShortcut(..)
+            | SettingsEvent::Capture
             | SettingsEvent::Ocr(_) => {
                 panic!("appearance changes must not submit shortcuts")
             }

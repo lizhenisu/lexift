@@ -290,7 +290,7 @@ impl Settings {
     }
 }
 
-fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Ok(meta) if meta.is_file() => (),
@@ -307,8 +307,15 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 fn publish(path: &Path, expected: Option<&[u8]>, value: Settings) -> Result<()> {
-    let directory = path.parent().ok_or(Error::ConfigIo)?;
     let content = toml::to_string(&value.0).map_err(|_| Error::InvalidChange)?;
+    publish_text(path, expected, &content)
+}
+
+pub(super) fn publish_text(path: &Path, expected: Option<&[u8]>, content: &str) -> Result<()> {
+    if content.len() as u64 > MAX_BYTES {
+        return Err(Error::InvalidChange);
+    }
+    let directory = path.parent().ok_or(Error::ConfigIo)?;
     fs::create_dir_all(directory).map_err(|_| Error::ConfigIo)?;
     let mut pending = NamedTempFile::new_in(directory).map_err(|_| Error::ConfigIo)?;
     pending

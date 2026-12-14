@@ -23,6 +23,7 @@ pub(super) enum Target {
     Translation,
     TranslationSettings,
     OcrSettings,
+    CaptureSettings,
     Ocr,
 }
 
@@ -166,6 +167,7 @@ impl Launch {
                 "--translate" => launch.target = Target::Translation,
                 "--translation-settings" => launch.target = Target::TranslationSettings,
                 "--ocr-settings" => launch.target = Target::OcrSettings,
+                "--capture-settings" => launch.target = Target::CaptureSettings,
                 "--ocr" => launch.target = Target::Ocr,
                 #[cfg(feature = "native-tests")]
                 "--test-ocr-source" => wants_desktop = true,

@@ -8,7 +8,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]
     Rectangle,
@@ -244,6 +245,31 @@ impl Selection {
         self.cancel_draft();
         self.adjustment = Some(mode);
         self.windows.adjustment = Some(mode);
+        true
+    }
+    /// Restore geometry from an accepted in-memory capture without copying its
+    /// pixels. In particular a translated selection keeps the present source.
+    pub fn restore(&mut self, bounds: Rect, mask: Option<Arc<Mask>>, mode: Mode) -> bool {
+        if self.busy()
+            || self.dragging()
+            || !bounds.valid()
+            || !self.source.bounds().contains_rect(bounds)
+            || !self.layout.iter().any(|r| r.intersection(bounds).is_some())
+        {
+            return false;
+        }
+        let Some(mask) = mask else {
+            return mode == Mode::Rectangle && self.select(bounds);
+        };
+        if mode == Mode::Rectangle || mask.bounds() != Some(bounds) {
+            return false;
+        }
+        self.reset();
+        self.mode = mode;
+        if mode == Mode::Windows {
+            self.windows.mask = mask.parts_arc().as_ref().clone();
+        }
+        self.set_mask(mask);
         true
     }
     pub fn select(&mut self, bounds: Rect) -> bool {

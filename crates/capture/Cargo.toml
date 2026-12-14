@@ -10,4 +10,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+
+[dev-dependencies]
+toml = "1"

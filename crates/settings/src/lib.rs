@@ -7,6 +7,7 @@ pub use operations::{Operation, Resource, SystemState};
 use panel_preferences::{PanelEvent, PanelPreferences, PanelStatus};
 pub mod shortcuts;
 use gpui_kit::prelude::FluentBuilder as _;
+use lexift_capture_settings::{CaptureSettings, CaptureStatus};
 use lexift_commands::Feature;
 use lexift_ocr_settings::{OcrEvent, OcrSettings};
 use lexift_service_settings::ServiceSettings;
@@ -42,6 +43,7 @@ pub enum Page {
     Panel,
     Translation,
     Ocr,
+    Capture,
     Shortcuts,
     Privacy,
     Guide,
@@ -56,6 +58,7 @@ impl Page {
             Self::Panel => language.label(Msg::CommandPanel),
             Self::Translation => language.label(Msg::PageTranslation),
             Self::Ocr => language.label(Msg::PageOcr),
+            Self::Capture => language.text("截图", "Screenshots"),
             Self::Privacy => language.label(Msg::PagePrivacy),
             Self::Guide => language.label(Msg::PageGuide),
             Self::About => language.label(Msg::PageAbout),
@@ -71,6 +74,7 @@ pub enum SettingsEvent {
     Shortcut(ShortcutEvent),
     FeatureShortcut(Feature, ShortcutEvent),
     Ocr(OcrEvent),
+    Capture,
     SelectionToolbar(bool),
     Operation(Operation),
     Panel(PanelEvent),
@@ -83,6 +87,7 @@ pub struct Settings {
     shortcuts: Entity<Shortcuts>,
     feature_shortcuts: Vec<Entity<Shortcuts>>,
     ocr: Option<Entity<OcrSettings>>,
+    capture: Option<Entity<CaptureSettings>>,
     services: Option<Entity<ServiceSettings>>,
     panel: Entity<PanelPreferences>,
     _subscriptions: Vec<Subscription>,
@@ -217,6 +222,7 @@ impl Settings {
             shortcuts,
             feature_shortcuts,
             ocr: None,
+            capture: None,
             services: None,
             panel,
             focus,
@@ -244,6 +250,11 @@ impl Settings {
             {
                 ocr.update(cx, |editor, cx| editor.left_page(window, cx));
             }
+            if self.page == Page::Capture
+                && let Some(capture) = &self.capture
+            {
+                capture.update(cx, |editor, cx| editor.left_page(window, cx));
+            }
             if self.page == Page::Translation
                 && let Some(services) = &self.services
             {
@@ -266,6 +277,7 @@ impl Settings {
             (Page::Panel, "panel-options", IconName::PanelsTopLeft),
             (Page::Translation, "translation", IconName::Languages),
             (Page::Ocr, "ocr", IconName::ScanText),
+            (Page::Capture, "capture", IconName::SquareDashed),
             (Page::Shortcuts, "shortcuts", IconName::Keyboard),
             (Page::Privacy, "privacy", IconName::ShieldCheck),
             (Page::Guide, "guide", IconName::BookOpen),
@@ -428,6 +440,30 @@ impl Render for Settings {
                         .child(editor.clone())
                 }))
                 .into_any_element(),
+            Page::Capture => self
+                .capture
+                .get_or_insert_with(|| {
+                    let page = cx.new(|cx| CaptureSettings::new(window, cx));
+                    self._subscriptions
+                        .push(cx.subscribe(&page, |this, _, event, cx| {
+                            if this.resetting || this.page != Page::Capture {
+                                return;
+                            }
+                            if let Some(mut status) = cx.try_global::<CaptureStatus>().cloned()
+                                && status.busy.is_none()
+                            {
+                                // Only a wake-up travels through the command queue. Keep the
+                                // working copy bounded to one request in this settings view.
+                                status.busy = Some(event.clone());
+                                status.error = None;
+                                cx.set_global(status);
+                                cx.emit(SettingsEvent::Capture);
+                            }
+                        }));
+                    page
+                })
+                .clone()
+                .into_any_element(),
             Page::Ocr => self
                 .ocr
                 .get_or_insert_with(|| {
@@ -475,7 +511,10 @@ impl Render for Settings {
                                     .w_full()
                                     .max_w(PageLayout::MAX_WIDTH)
                                     .map(|body| {
-                                        if matches!(self.page, Page::Translation | Page::Ocr) {
+                                        if matches!(
+                                            self.page,
+                                            Page::Translation | Page::Ocr | Page::Capture
+                                        ) {
                                             body.flex_1().min_h_0()
                                         } else {
                                             body.flex_shrink_0()
@@ -493,7 +532,10 @@ impl Render for Settings {
                                     .child(content),
                             )
                             .map(|body| {
-                                if matches!(self.page, Page::Translation | Page::Ocr) {
+                                if matches!(
+                                    self.page,
+                                    Page::Translation | Page::Ocr | Page::Capture
+                                ) {
                                     body.into_any_element()
                                 } else {
                                     body.overflow_y_scrollbar().into_any_element()

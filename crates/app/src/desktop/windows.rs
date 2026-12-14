@@ -114,6 +114,9 @@ impl Desktop {
                                 SettingsEvent::FeatureShortcut(feature, event) => {
                                     ActionRequest::FeatureShortcut(feature, event)
                                 }
+                                SettingsEvent::Capture => {
+                                    ActionRequest::CaptureSettings(window.window_handle())
+                                }
                                 SettingsEvent::Ocr(event) => ActionRequest::Ocr(
                                     ocr::Input::Settings(window.window_handle(), event),
                                 ),
@@ -136,6 +139,11 @@ impl Desktop {
                                     new.install(cx);
                                 }
                             } else {
+                                if matches!(event, SettingsEvent::Capture) {
+                                    let state =
+                                        cx.global_mut::<lexift_capture_settings::CaptureStatus>();
+                                    state.error = state.busy.take();
+                                }
                                 if let SettingsEvent::Panel(request) = *event {
                                     let status = cx
                                         .global::<PanelStatus>()

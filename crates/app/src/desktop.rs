@@ -1,6 +1,7 @@
 //! One bounded dispatcher serializes desktop commands and preference commits.
 //! Disk work is delegated to the background executor. Native entry points are
 //! owned independently, so a missing hotkey cannot strand a usable tray.
+mod capture_settings;
 mod context;
 mod features;
 mod idle;
@@ -53,6 +54,8 @@ enum ActionRequest {
     KeysLost(u64),
     FeatureShortcut(Feature, ShortcutEvent),
     Ocr(ocr::Input),
+    CaptureSettings(AnyWindowHandle),
+    CaptureDirectory(u64),
     Closed,
     Suspend,
     ReleasePages,
@@ -71,6 +74,7 @@ struct Desktop {
     translation: translate::Hub,
     features: features::Host,
     ocr: ocr::Hub,
+    folders: capture_settings::Dialogs,
     standalone: bool,
     profile: Profile,
     idle: idle::Idle,
@@ -147,6 +151,7 @@ pub(super) fn run(
         translation: translate::Hub::new(cx),
         features: features::Host::new(&profile),
         ocr: ocr::Hub::new(&profile, cx),
+        folders: capture_settings::Dialogs::new(&profile, cx),
         standalone,
         profile,
         idle: idle::Idle::default(),
@@ -208,6 +213,7 @@ impl Desktop {
             #[cfg(feature = "native-tests")]
             Target::TestResult(sample) => self.test_ocr_result(sample, cx).await,
             Target::OcrSettings => self.open_settings(Some(Page::Ocr), cx).await,
+            Target::CaptureSettings => self.open_settings(Some(Page::Capture), cx).await,
             Target::Ocr => self.toggle_ocr(Invocation::capture(), cx).await,
             Target::TranslationSettings => self.open_settings(Some(Page::Translation), cx).await,
             Target::Translation => self.command(None, lexift_translate_ui::MANUAL, cx).await,
@@ -260,6 +266,8 @@ impl Desktop {
                 self.feature_shortcut(feature, event, cx).await
             }
             ActionRequest::Ocr(input) => self.ocr_input(input, cx).await?,
+            ActionRequest::CaptureSettings(owner) => self.capture_setting(owner, cx).await,
+            ActionRequest::CaptureDirectory(id) => self.capture_directory(id, cx).await,
             ActionRequest::Translation(input) => self.translation_input(input, cx).await?,
             ActionRequest::Disconnected => {
                 self.shell = None;
@@ -334,6 +342,7 @@ impl Desktop {
                     if self.settings.is_some_and(|w| w.read(cx).is_err()) {
                         self.settings = None;
                         self.ocr.resources_busy = false;
+                        self.folders.closed(cx);
                     }
                     if self.panel.is_some_and(|w| w.read(cx).is_err()) {
                         self.panel = None;

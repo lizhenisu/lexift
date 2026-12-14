@@ -4206,6 +4206,17 @@ name = "lexift-capture"
 version = "0.1.0-alpha.1"
 dependencies = [
  "image",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "lexift-capture-settings"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "lexift-capture",
+ "lexift-ui",
 ]
 
 [[package]]
@@ -4244,6 +4255,7 @@ dependencies = [
  "ico",
  "image",
  "lexift-capture",
+ "lexift-capture-settings",
  "lexift-commands",
  "lexift-ocr",
  "lexift-ocr-settings",
@@ -4355,6 +4367,7 @@ name = "lexift-settings"
 version = "0.1.0-alpha.1"
 dependencies = [
  "gpui-kit",
+ "lexift-capture-settings",
  "lexift-commands",
  "lexift-ocr-settings",
  "lexift-service-settings",

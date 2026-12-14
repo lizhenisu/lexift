@@ -4,6 +4,8 @@
 //! on its worker. Neither credentials nor clipboard contents belong in this API.
 use std::{fmt, path::PathBuf};
 
+mod document;
+pub use document::PreferenceFile;
 mod history;
 mod settings;
 
