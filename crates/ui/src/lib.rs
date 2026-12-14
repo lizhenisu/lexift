@@ -1,12 +1,14 @@
 //! GPUI Kit presentation shared by Lexift Next windows.
 
 mod appearance;
+mod tip;
 pub use appearance::{Accent, Appearance, Mode, Palette};
 use gpui_kit::{
     AssetSource, SharedString,
     assets::{Assets, icon_assets},
 };
 use std::borrow::Cow;
+pub use tip::Tip;
 
 icon_assets!(
     ProductIcons,
@@ -37,7 +39,11 @@ icon_assets!(
         Settings2,
         BookOpen,
         ShieldCheck,
-        Info
+        Info,
+        TriangleAlert,
+        RefreshCw,
+        CircleAlert,
+        MousePointer2
     ]
 );
 

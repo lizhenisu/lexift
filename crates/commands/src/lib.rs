@@ -2,10 +2,12 @@
 //! Feature crates register static definitions. The app owns dispatch and side effects.
 
 mod catalog;
+mod hotkey;
 mod request;
 mod search;
 
 pub use catalog::{Catalog, Command, RegistrationError};
+pub use hotkey::{Hotkey, HotkeyError};
 pub use request::{InFlight, Request};
 
 /// Stable key for a registered operation, independent of label and invocation source.
@@ -13,6 +15,16 @@ pub use request::{InFlight, Request};
 pub struct CommandId(&'static str);
 
 impl CommandId {
+    /// Shared boundary for built-in registration and persisted recent command keys.
+    /// Commands use short ASCII identifiers independent of labels and user input.
+    pub fn is_valid_key(key: &str) -> bool {
+        (1..=128).contains(&key.len())
+            && key.as_bytes()[0].is_ascii_alphanumeric()
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    }
+
     /// Registration validates the key's syntax and uniqueness.
     pub const fn new(key: &'static str) -> Self {
         Self(key)

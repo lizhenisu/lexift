@@ -1,5 +1,7 @@
 //! Settings owns navigation and edit intent. The app commits changes.
 mod appearance;
+pub mod shortcuts;
+use shortcuts::{ShortcutEvent, Shortcuts};
 #[cfg(test)]
 mod tests;
 use gpui_kit::{
@@ -27,6 +29,7 @@ pub fn init(cx: &mut App) {
 pub enum Page {
     General,
     Appearance,
+    Shortcuts,
 }
 
 impl Page {
@@ -34,6 +37,7 @@ impl Page {
         match self {
             Self::General => language.text("通用", "General"),
             Self::Appearance => language.text("外观", "Appearance"),
+            Self::Shortcuts => language.text("快捷键", "Shortcuts"),
         }
     }
 }
@@ -42,12 +46,14 @@ impl Page {
 pub enum SettingsEvent {
     OpenPanel,
     Appearance(Appearance),
+    Shortcut(ShortcutEvent),
 }
 
 pub struct Settings {
     page: Page,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    shortcuts: Entity<Shortcuts>,
+    _subscriptions: [Subscription; 3],
 }
 impl EventEmitter<SettingsEvent> for Settings {}
 impl Focusable for Settings {
@@ -117,15 +123,26 @@ impl Settings {
             cx.notify();
         });
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        let shortcuts = cx.new(Shortcuts::new);
+        let shortcut = cx.subscribe(&shortcuts, |_, _, event, cx| {
+            cx.emit(SettingsEvent::Shortcut(*event))
+        });
         Self {
             page,
+            shortcuts,
             focus,
-            _subscriptions: [appearance, activation],
+            _subscriptions: [appearance, activation, shortcut],
         }
+    }
+
+    pub fn is_recording(&self, cx: &App) -> bool {
+        self.shortcuts.read(cx).is_recording()
     }
 
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
+            self.shortcuts
+                .update(cx, |editor, cx| editor.cancel_recording(cx));
             self.page = page;
             cx.notify();
         }
@@ -140,6 +157,7 @@ impl Settings {
         let entries = [
             (Page::General, "general", IconName::SlidersHorizontal),
             (Page::Appearance, "appearance", IconName::Palette),
+            (Page::Shortcuts, "shortcuts", IconName::Keyboard),
         ];
         let menu = SidebarMenu::new().children(entries.map(|(page, id, symbol)| {
             let name = page.label(language);
@@ -236,6 +254,7 @@ impl Render for Settings {
         let layout = PageLayout::measure(window);
         let compact = layout.compact;
         let content = match self.page {
+            Page::Shortcuts => self.shortcuts.clone().into_any_element(),
             Page::General => self.general(appearance, cx).into_any_element(),
             Page::Appearance => self
                 .appearance(appearance, layout, window.is_window_active(), cx)

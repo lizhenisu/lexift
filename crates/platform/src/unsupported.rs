@@ -4,11 +4,28 @@ use std::{
     convert::Infallible,
     io::{Error, ErrorKind, Result},
     marker::PhantomData,
+    path::PathBuf,
 };
 
 use raw_window_handle::HasWindowHandle;
 
-use crate::{Monitor, Rect, WindowRole};
+use crate::{Monitor, Rect, ShellEvent, ShellStatus, TrayIcon, TrayLabels, WindowRole};
+
+pub(crate) mod credentials {
+    use crate::{CredentialError, Secret, ServiceKey};
+
+    pub(crate) fn read(_: &ServiceKey) -> Result<Option<Secret>, CredentialError> {
+        Err(CredentialError::Unavailable)
+    }
+
+    pub(crate) fn write(_: &ServiceKey, _: &Secret) -> Result<(), CredentialError> {
+        Err(CredentialError::Unavailable)
+    }
+
+    pub(crate) fn delete(_: &ServiceKey) -> Result<bool, CredentialError> {
+        Err(CredentialError::Unavailable)
+    }
+}
 
 fn unsupported<T>() -> Result<T> {
     Err(Error::new(
@@ -19,6 +36,72 @@ fn unsupported<T>() -> Result<T> {
 
 pub fn enable_per_monitor_dpi() -> Result<()> {
     unsupported()
+}
+
+pub fn data_directory() -> Result<PathBuf> {
+    unsupported()
+}
+
+pub struct Instance(Infallible);
+
+impl Instance {
+    pub fn acquire() -> Result<Option<Self>> {
+        unsupported()
+    }
+    #[cfg(feature = "native-tests")]
+    pub fn for_test(_: &str) -> Result<Option<Self>> {
+        unsupported()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Shortcut(Infallible);
+
+impl Shortcut {
+    pub fn new(_: bool, _: bool, _: bool, _: bool, _: &str) -> Result<Self> {
+        unsupported()
+    }
+}
+
+#[derive(Clone)]
+pub struct NativeShell(Infallible);
+
+impl NativeShell {
+    pub fn start(_: Shortcut, _: TrayLabels, _: TrayIcon) -> Result<Self> {
+        unsupported()
+    }
+    #[cfg(feature = "native-tests")]
+    pub fn start_for_test(_: Shortcut, _: TrayLabels, _: TrayIcon, _: bool) -> Result<Self> {
+        unsupported()
+    }
+    pub fn status(&self) -> ShellStatus {
+        match self.0 {}
+    }
+    pub fn events(&self) -> async_channel::Receiver<ShellEvent> {
+        match self.0 {}
+    }
+    pub async fn retry(&self) -> Result<ShellStatus> {
+        match self.0 {}
+    }
+    pub async fn set_labels(&self, _: TrayLabels) -> Result<ShellStatus> {
+        match self.0 {}
+    }
+    pub async fn begin_rebind(&self, _: Shortcut) -> Result<PendingHotkey> {
+        match self.0 {}
+    }
+    pub fn shutdown(&self) {
+        match self.0 {}
+    }
+}
+
+pub struct PendingHotkey(Infallible);
+impl PendingHotkey {
+    pub async fn commit(self) -> Result<ShellStatus> {
+        match self.0 {}
+    }
+    pub async fn rollback(self) -> Result<ShellStatus> {
+        match self.0 {}
+    }
 }
 
 impl Monitor {

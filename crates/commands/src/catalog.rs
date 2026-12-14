@@ -176,8 +176,7 @@ impl Catalog {
     }
 
     pub fn register(&mut self, entry: Command) -> Result<(), RegistrationError> {
-        let id = entry.id().as_str();
-        if id.is_empty() || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        if !CommandId::is_valid_key(entry.id().as_str()) {
             return Err(RegistrationError::InvalidId);
         }
         if [entry.zh(), entry.en(), entry.icon()]

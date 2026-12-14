@@ -3,6 +3,7 @@
 从仓库根目录用 64 位 PowerShell 7.4 或更高版本执行。完整测试使用 100% 与 125% 缩放的双屏 Windows 交互桌面。先退出其他测试程序，留出独占桌面时段。脚本会移动鼠标和测试窗口，使用原生键盘、指针输入。它不修改显示设置、系统主题、键盘布局或剪贴板。
 
 ```powershell
+cargo build --release --locked --features native-tests -p lexift-next --bin lexift-next
 pwsh -NoProfile -File scripts/appearance/check.ps1
 pwsh -NoProfile -File scripts/appearance/run.ps1 -Quick
 pwsh -NoProfile -File scripts/appearance/run.ps1
@@ -10,7 +11,7 @@ pwsh -NoProfile -File scripts/appearance/ime.ps1
 pwsh -NoProfile -File scripts/appearance/navigation.ps1
 ```
 
-`check.ps1` 只校验 UIA 缓存、语言和内存中的色值计算。`-Quick` 只测首种语言、主屏、首个宽度、柔紫和湖蓝，供排查问题。可用 `-Languages en`、`-Sizes narrow` 或 `-SettingsOnly` 缩小诊断范围。默认程序为 `target/release/lexift-next.exe`，可用 `-Binary` 指定仓库内的其他 Release 构建。
+M3 起使用专用 `--ui-fixture` 模式隔离配置和托盘，正式构建拒绝该参数。`check.ps1` 只校验 UIA 缓存、语言和内存中的色值计算。`-Quick` 只测首种语言、主屏、首个宽度、柔紫和湖蓝，供排查问题。可用 `-Languages en`、`-Sizes narrow` 或 `-SettingsOnly` 缩小诊断范围。默认程序为 `target/release/lexift-next.exe`，可用 `-Binary` 指定仓库内的其他 Release 构建。
 
 `ime.ps1` 复用 [M1 的窗口检测](../native/ShellProbe.cs)，在已启用中文拼音输入的环境下分别测试两块屏幕。先对同一显示器上的独立 Win32 EDIT 控件输入相同按键，确认实际 DPI，并把提交类型记录到 `native-edit.jsonl`。再核对候选框是否出现及关闭、确认后是否仍在面板内、第二次 Enter 是否进入设置、Esc 取消组词或逐级清空和关闭、内容收缩和复原时搜索框的位置。首个 Enter 应交给当前输入法，结果要与使用相同输入法的原生控件一致。部分输入法用 Enter 提交拼音，空格确认中文候选，脚本在 `ime.jsonl` 中区分两者。它不切换输入法，候选内容不截图。
 

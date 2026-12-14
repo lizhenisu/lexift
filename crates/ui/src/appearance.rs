@@ -103,6 +103,8 @@ pub struct Palette {
     pub muted_foreground: Hsla,
     pub primary: Hsla,
     pub on_primary: Hsla,
+    pub danger: Hsla,
+    pub warning: Hsla,
     pub selected: Hsla,
     pub on_selected: Hsla,
     pub hover: Hsla,
@@ -116,6 +118,8 @@ impl Palette {
         Self {
             background,
             primary,
+            danger: pair(0xb52f45, 0xff939f),
+            warning: pair(0x965100, 0xffc36a),
             foreground: pair(0x252431, 0xf1f0f7),
             surface: pair(0xf4f3f9, 0x24242f),
             border: pair(0xe3e2eb, 0x3a3a49),
@@ -152,6 +156,10 @@ impl Palette {
         c.muted_foreground = self.muted_foreground;
         c.input = self.border;
         c.caret = self.primary;
+        c.danger = self.danger;
+        c.danger_foreground = self.on_primary;
+        c.warning = self.warning;
+        c.warning_foreground = self.on_primary;
         c.primary = self.primary;
         c.primary_foreground = self.on_primary;
         c.primary_hover = self.primary.blend(self.foreground.opacity(0.08));
@@ -293,6 +301,10 @@ mod tests {
                     (p.primary, p.on_primary),
                     (p.on_selected, p.selected),
                     (p.primary, p.background),
+                    (p.danger, p.background),
+                    (p.warning, p.background),
+                    (p.danger, p.on_primary),
+                    (p.warning, p.on_primary),
                 ] {
                     assert!(
                         contrast(a, b) >= 4.5,

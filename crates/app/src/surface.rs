@@ -72,6 +72,9 @@ pub(crate) async fn open<V: Render>(
     handle.update(cx, |_, window, cx| {
         let result = (|| {
             let native = NativeWindow::prepare(window, role)?;
+            if role == WindowRole::Hint {
+                native.set_passthrough(true)?;
+            }
             native.place(bounds)?;
             window.bounds_changed(cx);
             NativeWindow::from_window(window)?.show()?;

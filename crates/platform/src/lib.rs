@@ -3,6 +3,7 @@
 //! The presentation backend owns window creation, drawing and destruction.
 //! A platform borrow exists only while its owner is available on the UI thread.
 
+mod credentials;
 mod geometry;
 #[cfg(not(windows))]
 #[path = "unsupported.rs"]
@@ -10,9 +11,15 @@ mod native;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod native;
+mod shell;
 
+pub use credentials::{CredentialError, CredentialStore, Secret, ServiceKey};
 pub use geometry::{Monitor, Rect};
-pub use native::{Foreground, NativeWindow, enable_per_monitor_dpi};
+pub use native::{
+    Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut, data_directory,
+    enable_per_monitor_dpi,
+};
+pub use shell::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels};
 
 /// A window's shell identity is independent of the content it renders.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

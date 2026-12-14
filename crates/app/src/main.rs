@@ -1,31 +1,38 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod desktop;
+mod entry;
+mod profile;
 mod surface;
 
+use entry::Launch;
 use gpui_kit::QuitMode;
-use lexift_ui::{Appearance, Language, LexiftAssets};
+use lexift_ui::LexiftAssets;
 
 fn main() -> anyhow::Result<()> {
-    let mut language = Language::from_locale(&sys_locale::get_locale().unwrap_or_default());
-    let mut settings = false;
-    for value in std::env::args().skip(1) {
-        match value.as_str() {
-            "--settings" => settings = true,
-            "--en" => language = Language::English,
-            "--zh" => language = Language::SimplifiedChinese,
-            _ => anyhow::bail!("unknown launch option"),
-        }
-    }
+    let launch = Launch::parse()?;
     lexift_platform::enable_per_monitor_dpi()?;
+    let Some(_instance) = launch.acquire()? else {
+        return Ok(());
+    };
+    let profile = launch.load()?;
+    // The UI must remain reachable even when the native message host itself
+    // cannot start. An absent shell enters recovery except in UI-only tests.
+    let shell = launch.start(&profile).unwrap_or_default();
+    let standalone = launch.standalone();
+    let mode = if !standalone {
+        QuitMode::Explicit
+    } else {
+        QuitMode::LastWindowClosed
+    };
     gpui_kit::application()
         .with_assets(LexiftAssets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_quit_mode(mode)
         .run(move |cx| {
             gpui_kit::init(cx);
             lexift_settings::init(cx);
-            Appearance::default().with_language(language).install(cx);
-            desktop::run(settings, cx);
+            profile::appearance(profile.saved).install(cx);
+            desktop::run(launch.target, profile, shell, standalone, cx);
         });
     Ok(())
 }

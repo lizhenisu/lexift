@@ -1,251 +1,461 @@
-//! The shell is the only place where feature events meet native windows.
-use crate::surface;
+//! One bounded dispatcher serializes desktop commands and preference commits.
+//! Disk work is delegated to the background executor. Native entry points are
+//! owned independently, so a missing hotkey cannot strand a usable tray.
+mod windows;
+use crate::{
+    entry::{self, Target},
+    profile::{self, Profile},
+    surface,
+};
 use gpui_kit::{
     base::Root,
-    component::{ActiveTheme, TitleBar, WindowExt, notification::Notification},
+    component::{ActiveTheme, WindowExt, notification::Notification},
     *,
 };
-use lexift_commands::{Catalog, CommandId, InFlight, OPEN_SETTINGS, QUIT, Source, TOGGLE_THEME};
-use lexift_panel::{Panel, PanelEvent};
-use lexift_platform::{Foreground, Monitor, NativeWindow, Rect, WindowRole};
-use lexift_settings::{Page, Settings, SettingsEvent};
+use lexift_commands::{
+    Catalog, CommandId, Hotkey, InFlight, OPEN_SETTINGS, QUIT, Source, TOGGLE_THEME,
+};
+use lexift_platform::{Foreground, Invocation, NativeShell, ShellEvent};
+use lexift_settings::{
+    Page,
+    shortcuts::{ShortcutError, ShortcutEvent, ShortcutStatus},
+};
+use lexift_storage::Change;
 use lexift_ui::{Appearance, Mode};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Copy)]
 enum ActionRequest {
-    OpenSettings,
-    OpenPanel,
-    Command(AnyWindowHandle, CommandId),
+    Native(ShellEvent),
+    Disconnected,
+    Panel(Invocation),
+    Command(Option<AnyWindowHandle>, CommandId),
+    Edit(profile::Edit),
+    Shortcut(ShortcutEvent),
+    Closed,
+    Suspend,
 }
 type Dispatch = async_channel::Sender<ActionRequest>;
 
 struct Desktop {
     settings: Option<WindowHandle<Root>>,
     panel: Option<WindowHandle<Root>>,
+    tip: Option<(WindowHandle<Root>, Task<()>)>,
+    previous: Option<Foreground>,
     catalog: Arc<Catalog>,
     dispatch: Dispatch,
     active: InFlight,
+    shell: Option<Connection>,
+    standalone: bool,
+    profile: Profile,
+    idle: Option<Task<()>>,
 }
 
-pub(super) fn run(settings: bool, cx: &mut App) {
-    let (dispatch, receive) = async_channel::bounded(16);
+struct Connection {
+    native: NativeShell,
+    _listener: Task<()>,
+    _shutdown: Subscription,
+}
+
+impl Connection {
+    fn attach(native: NativeShell, send: Dispatch, cx: &App) -> Self {
+        let events = native.events();
+        let stop = native.clone();
+        let shutdown = cx.on_app_quit(move |_| {
+            stop.shutdown();
+            std::future::ready(())
+        });
+        let listener = cx.spawn(async move |_| {
+            while let Ok(event) = events.recv().await {
+                if send.send(ActionRequest::Native(event)).await.is_err() {
+                    return;
+                }
+            }
+            let _ = send.send(ActionRequest::Disconnected).await;
+        });
+        Self {
+            native,
+            _listener: listener,
+            _shutdown: shutdown,
+        }
+    }
+}
+
+pub(super) fn run(
+    target: Target,
+    profile: Profile,
+    shell: Option<NativeShell>,
+    standalone: bool,
+    cx: &mut App,
+) {
+    cx.set_global(profile::Pending::default());
+    let (dispatch, receive) = async_channel::bounded(32);
+    let closed = dispatch.clone();
+    cx.on_window_closed(move |_, _| {
+        let _ = closed.try_send(ActionRequest::Closed);
+    })
+    .detach();
+    let shell = shell.map(|native| Connection::attach(native, dispatch.clone(), cx));
     let mut desktop = Desktop {
         settings: None,
         panel: None,
+        tip: None,
+        previous: None,
         catalog: Arc::new(Catalog::builtins()),
         dispatch,
         active: InFlight::default(),
+        shell,
+        standalone,
+        profile,
+        idle: None,
     };
     cx.spawn(async move |cx| {
-        let mut action = if settings {
-            ActionRequest::OpenSettings
-        } else {
-            ActionRequest::OpenPanel
-        };
-        loop {
+        if desktop.start(target, cx).await.is_err() {
+            desktop.report_failure(cx);
+        }
+        #[cfg(feature = "native-tests")]
+        if desktop.shell.as_ref().is_some_and(|s| {
+            s.native.status().hotkey_error().is_none() && s.native.status().tray_error().is_none()
+        }) {
+            desktop.profile.mark("ready", cx).await;
+        }
+        desktop.track_idle(cx);
+        while let Ok(action) = receive.recv().await {
             if desktop.perform(action, cx).await.is_err() {
-                cx.update(|cx| {
-                    let message = cx.global::<Appearance>().language().text(
-                        "无法打开窗口，请重试。",
-                        "Couldn’t open the window. Try again.",
-                    );
-                    if let Some(handle) = cx.active_window() {
-                        let _ = handle.update(cx, |_, window, cx| {
-                            window.push_notification(Notification::error(message), cx);
-                        });
-                    } else if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                });
+                desktop.report_failure(cx);
             }
-            let Ok(next) = receive.recv().await else {
-                break;
-            };
-            action = next;
+            desktop.track_idle(cx);
         }
     })
     .detach();
 }
 
 impl Desktop {
+    async fn start(&mut self, target: Target, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let status = self.publish(None, cx).await;
+        if status.needs_recovery() {
+            return self.open_settings(Some(Page::Shortcuts), cx).await;
+        }
+        match target {
+            Target::Settings => self.open_settings(None, cx).await,
+            Target::Panel => self.open_panel(Invocation::capture(), cx).await,
+            Target::Background if !self.profile.saved.first_tip_shown() => {
+                self.tip(status, cx).await
+            }
+            Target::Background => Ok(()),
+        }
+    }
+
+    fn track_idle(&mut self, cx: &mut AsyncApp) {
+        let idle = cx.update(|cx| cx.windows().is_empty() && cx.graphical_environment().is_some());
+        if !idle {
+            self.idle = None;
+        } else if self.idle.is_none() {
+            let dispatch = self.dispatch.clone();
+            self.idle = Some(cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+                let _ = dispatch.send(ActionRequest::Suspend).await;
+            }));
+        }
+    }
+
+    fn report_failure(&self, cx: &mut AsyncApp) {
+        notify(
+            cx,
+            "无法完成操作，请重试。",
+            "Couldn’t finish the action. Try again.",
+        );
+        cx.update(|cx| {
+            if cx.windows().is_empty()
+                && (self.shell.is_none() || cx.global::<ShortcutStatus>().needs_recovery())
+            {
+                cx.quit();
+            }
+        });
+    }
+
     async fn perform(&mut self, action: ActionRequest, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        if !matches!(
+            action,
+            ActionRequest::Closed
+                | ActionRequest::Suspend
+                | ActionRequest::Native(ShellEvent::StatusChanged(_))
+        ) {
+            self.hide_tip(cx);
+        }
         match action {
-            ActionRequest::OpenSettings => self.open_settings(cx).await,
-            ActionRequest::OpenPanel => self.open_panel(cx).await,
-            ActionRequest::Command(owner, id) => {
-                if self.panel.map(Into::into) != Some(owner)
-                    || !cx.update(|cx| cx.windows().contains(&owner))
-                {
-                    return Ok(());
-                }
-                let source = Source::App;
-                if !self
-                    .catalog
-                    .get(id)
-                    .is_some_and(|entry| entry.is_available(source))
-                {
-                    return Ok(());
-                }
-                let Some(request) = self.active.begin(id, source) else {
-                    return Ok(());
-                };
-                let result = match id {
-                    OPEN_SETTINGS => self.open_settings(cx).await,
-                    TOGGLE_THEME => {
-                        cx.update(|cx| {
-                            let mode = if cx.theme().is_dark() {
-                                Mode::Light
-                            } else {
-                                Mode::Dark
-                            };
-                            cx.global::<Appearance>().with_mode(mode).install(cx);
-                        });
-                        Ok(())
+            ActionRequest::Disconnected => {
+                self.shell = None;
+                self.publish(None, cx).await;
+                self.open_settings(Some(Page::Shortcuts), cx).await?;
+            }
+            ActionRequest::Native(event) => match event {
+                ShellEvent::TogglePanel(invocation) => {
+                    if !self.is_recording(cx) && !self.dismiss_panel(cx) {
+                        self.open_panel(invocation, cx).await?;
                     }
-                    QUIT => {
-                        cx.update(|cx| cx.quit());
-                        Ok(())
-                    }
-                    _ => Err(anyhow::anyhow!("command unavailable")),
-                };
-                if self.active.finish(request) && result.is_ok() && id == OPEN_SETTINGS {
-                    let _ = owner.update(cx, |_, window, _| window.remove_window());
                 }
-                result
+                ShellEvent::OpenPanel(invocation) => self.open_panel(invocation, cx).await?,
+                ShellEvent::OpenSettings => self.command(None, OPEN_SETTINGS, cx).await?,
+                ShellEvent::OpenGuide => self.open_settings(None, cx).await?,
+                ShellEvent::Quit => self.command(None, QUIT, cx).await?,
+                ShellEvent::StatusChanged(_) => {
+                    // Sample the current state. A late Explorer notification must
+                    // not overwrite a newer successful binding.
+                    if self.publish(None, cx).await.needs_recovery() {
+                        self.hide_tip(cx);
+                        self.open_settings(Some(Page::Shortcuts), cx).await?;
+                    }
+                }
+            },
+            ActionRequest::Panel(invocation) => self.open_panel(invocation, cx).await?,
+            ActionRequest::Command(owner, id) => self.command(owner, id, cx).await?,
+            ActionRequest::Shortcut(event) => self.shortcut(event, cx).await?,
+            ActionRequest::Edit(change) => {
+                self.save(change, cx).await;
+            }
+            ActionRequest::Closed => {
+                cx.update(|cx| {
+                    if self.settings.is_some_and(|w| w.read(cx).is_err()) {
+                        self.settings = None;
+                    }
+                    if self.panel.is_some_and(|w| w.read(cx).is_err()) {
+                        self.panel = None;
+                        self.previous = None;
+                    }
+                    if self.tip.as_ref().is_some_and(|(w, _)| w.read(cx).is_err()) {
+                        self.tip = None;
+                    }
+                    if cx.windows().is_empty() && cx.global::<ShortcutStatus>().needs_recovery() {
+                        // Never leave an invisible process with no way back in.
+                        cx.quit();
+                    }
+                });
+            }
+            ActionRequest::Suspend => {
+                self.idle = None;
+                if cx.update(|cx| cx.windows().is_empty()) {
+                    surface::set_rendering(cx, false).await?;
+                    #[cfg(feature = "native-tests")]
+                    self.profile.mark("headless", cx).await;
+                }
             }
         }
-    }
-
-    async fn open_settings(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
-        if show_existing(self.settings, cx)? {
-            return Ok(());
-        }
-        let dispatch = self.dispatch.clone();
-        let bounds = Monitor::at_cursor()?.position(888, 604, 0.44);
-        let title = cx.update(|cx| lexift_settings::title(cx.global::<Appearance>().language()));
-        let options = WindowOptions {
-            window_min_size: Some(size(px(664.), px(470.))),
-            ..TitleBar::window_options()
-        };
-        self.settings = Some(
-            surface::open(
-                cx,
-                WindowRole::Settings,
-                title,
-                bounds,
-                options,
-                move |window, cx| {
-                    sync_appearance(window, cx);
-                    let view = cx.new(|cx| Settings::new(Page::Appearance, window, cx));
-                    cx.subscribe(&view, move |_, event: &SettingsEvent, cx| match *event {
-                        SettingsEvent::Appearance(appearance) => appearance.install(cx),
-                        SettingsEvent::OpenPanel => {
-                            let _ = dispatch.try_send(ActionRequest::OpenPanel);
-                        }
-                    })
-                    .detach();
-                    view
-                },
-            )
-            .await?,
-        );
         Ok(())
     }
 
-    async fn open_panel(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
-        if show_existing(self.panel, cx)? {
+    async fn command(
+        &mut self,
+        owner: Option<AnyWindowHandle>,
+        id: CommandId,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        if let Some(window) = owner
+            && (self.panel.map(Into::into) != Some(window)
+                || !cx.update(|cx| cx.windows().contains(&window)))
+        {
             return Ok(());
         }
-        let source = Foreground::capture();
-        let bounds = Monitor::at_cursor()?.position(568, 280, 0.23);
-        let catalog = self.catalog.clone();
-        let dispatch = self.dispatch.clone();
-        let options = WindowOptions {
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
+        let source = Source::App;
+        if !self
+            .catalog
+            .get(id)
+            .is_some_and(|entry| entry.is_available(source))
+        {
+            return Ok(());
+        }
+        let Some(request) = self.active.begin(id, source) else {
+            return Ok(());
         };
-        self.panel = Some(
-            surface::open(
-                cx,
-                WindowRole::Panel,
-                "Lexift Next",
-                bounds,
-                options,
-                move |window, cx| {
-                    sync_appearance(window, cx);
-                    let view = cx.new(|cx| {
-                        cx.observe_window_activation(window, |_: &mut Panel, window, _| {
-                            if !window.is_window_active()
-                                && NativeWindow::from_window(window)
-                                    .is_ok_and(|w| !w.is_foreground())
-                            {
-                                window.remove_window();
-                            }
-                        })
-                        .detach();
-                        Panel::new(catalog, window, cx)
-                    });
-                    window
-                        .subscribe(
-                            &view,
-                            cx,
-                            move |_, event: &PanelEvent, window, _| match *event {
-                                PanelEvent::Dismiss => {
-                                    if let Some(previous) = source
-                                        && let Ok(native) = NativeWindow::from_window(window)
-                                    {
-                                        let _ = previous.restore_if_owned(&native);
-                                    }
-                                    window.remove_window();
-                                }
-                                PanelEvent::Run(id) => {
-                                    let _ = dispatch.try_send(ActionRequest::Command(
-                                        window.window_handle(),
-                                        id,
-                                    ));
-                                }
-                            },
-                        )
-                        .detach();
-                    window
-                        .observe(&view, cx, |panel, window, cx| {
-                            let Ok(native) = NativeWindow::from_window(window) else {
-                                return;
-                            };
-                            let Ok(current) = native.bounds() else { return };
-                            let height = (panel.read(cx).preferred_height() * window.scale_factor())
-                                .round() as i32;
-                            if current.height() != height {
-                                let rect =
-                                    Rect::new(current.x(), current.y(), current.width(), height);
-                                let _ = surface::place(window, cx, rect);
-                            }
-                        })
-                        .detach();
-                    view
-                },
+        let result = match id {
+            OPEN_SETTINGS => {
+                let page = cx.update(|cx| {
+                    let status = cx.global::<ShortcutStatus>();
+                    (status.active().is_none() || status.tray_error().is_some())
+                        .then_some(Page::Shortcuts)
+                });
+                self.open_settings(page, cx).await
+            }
+            TOGGLE_THEME => {
+                let edit = cx.update(|cx| {
+                    let next = if cx.theme().is_dark() {
+                        Mode::Light
+                    } else {
+                        Mode::Dark
+                    };
+                    cx.global::<Appearance>().with_mode(next).install(cx);
+                    let pending = cx.global_mut::<profile::Pending>();
+                    let edit = pending.prepare(Change::Theme(profile::store_theme(next)));
+                    pending.accept(edit);
+                    edit
+                });
+                if !self.save(edit, cx).await {
+                    self.active.finish(request);
+                    return Ok(());
+                }
+                Ok(())
+            }
+            QUIT => Ok(()),
+            _ => Err(anyhow::anyhow!("command unavailable")),
+        };
+        if self.active.finish(request) && result.is_ok() {
+            if id == OPEN_SETTINGS
+                && let Some(owner) = owner
+            {
+                let _ = owner.update(cx, |_, window, _| window.remove_window());
+            }
+            if self.profile.record(id, cx).await.is_err() {
+                notify(
+                    cx,
+                    "操作已完成，最近使用记录未保存。",
+                    "Action completed. Couldn’t save recent activity.",
+                );
+            }
+            if id == QUIT {
+                cx.update(|cx| cx.quit());
+            }
+        }
+        result
+    }
+
+    async fn save(&mut self, edit: profile::Edit, cx: &mut AsyncApp) -> bool {
+        let change = edit.change;
+        if let Err(reason) = self.profile.apply(change, cx).await {
+            if !cx.update(|cx| cx.global::<profile::Pending>().current(edit)) {
+                return false;
+            }
+            cx.update(|cx| {
+                let current = *cx.global::<Appearance>();
+                profile::rollback(current, self.profile.saved, change).install(cx);
+            });
+            match reason {
+                lexift_storage::Error::UnsupportedVersion => notify(
+                    cx,
+                    "设置文件来自更新版本，已保留原文件。请升级 Lexift Next。",
+                    "Newer settings detected. Update Lexift Next to edit them.",
+                ),
+                lexift_storage::Error::InvalidConfig => notify(
+                    cx,
+                    "设置文件格式有误，已保留原文件。",
+                    "The settings file is invalid and has been left unchanged.",
+                ),
+                lexift_storage::Error::ConfigChanged => notify(
+                    cx,
+                    "设置文件已更改。请重试。",
+                    "Settings changed on disk. Try again.",
+                ),
+                _ => notify(
+                    cx,
+                    "设置未能保存。请检查文件权限后重试。",
+                    "Couldn’t save this setting. Check file permissions and try again.",
+                ),
+            }
+            return false;
+        }
+        if matches!(change, Change::Language(_)) {
+            self.publish(None, cx).await;
+        }
+        true
+    }
+
+    async fn publish(&self, failure: Option<ShortcutError>, cx: &mut AsyncApp) -> ShortcutStatus {
+        let current = || {
+            if self.shell.is_none() && !self.standalone {
+                return ShortcutStatus::new(
+                    self.profile.saved.hotkey(),
+                    None,
+                    Some(ShortcutError::Unavailable),
+                    Some(ShortcutError::Tray),
+                );
+            }
+            entry::status(
+                self.profile.saved.hotkey(),
+                self.shell.as_ref().map(|shell| shell.native.status()),
+                failure,
             )
-            .await?,
-        );
+        };
+        if let Some(shell) = &self.shell {
+            let lang = profile::appearance(self.profile.saved).language();
+            let _ = shell
+                .native
+                .set_labels(entry::labels(lang, current().active()))
+                .await;
+        }
+        let status = current();
+        cx.update(|cx| cx.set_global(status));
+        status
+    }
+
+    async fn shortcut(&mut self, event: ShortcutEvent, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        cx.update(|cx| cx.set_global(cx.global::<ShortcutStatus>().with_busy(true)));
+        if self.shell.is_none() && !self.standalone && event != ShortcutEvent::Quit {
+            let saved = self.profile.saved;
+            let native = cx
+                .background_spawn(async move { entry::reconnect(saved) })
+                .await;
+            if let Ok(native) = native {
+                self.shell =
+                    Some(cx.update(|cx| Connection::attach(native, self.dispatch.clone(), cx)));
+            }
+        }
+        let failure = match event {
+            ShortcutEvent::Apply(key) => self.rebind(key, cx).await.err(),
+            ShortcutEvent::Retry => match &self.shell {
+                Some(shell) if shell.native.retry().await.is_ok() => None,
+                _ => Some(ShortcutError::Unavailable),
+            },
+            ShortcutEvent::Quit => return self.command(None, QUIT, cx).await,
+        };
+        let status = self.publish(failure, cx).await;
+        if status.needs_recovery() {
+            self.open_settings(Some(Page::Shortcuts), cx).await?;
+        }
+        Ok(())
+    }
+
+    async fn rebind(&mut self, key: Hotkey, cx: &mut AsyncApp) -> Result<(), ShortcutError> {
+        let Some(shell) = &self.shell else {
+            if !self.standalone {
+                return Err(ShortcutError::Unavailable);
+            }
+            return self
+                .profile
+                .apply(Change::Hotkey(key), cx)
+                .await
+                .map_err(|_| ShortcutError::Storage);
+        };
+        let shortcut = entry::shortcut(key).map_err(|_| ShortcutError::Registration)?;
+        let transaction = shell.native.begin_rebind(shortcut).await.map_err(|err| {
+            if err.raw_os_error() == Some(1409) {
+                ShortcutError::Conflict
+            } else {
+                ShortcutError::Registration
+            }
+        })?;
+        let prior = self.profile.saved.hotkey();
+        if self.profile.apply(Change::Hotkey(key), cx).await.is_err() {
+            let _ = transaction.rollback().await;
+            return Err(ShortcutError::Storage);
+        }
+        if transaction.commit().await.is_err() {
+            let _ = self.profile.apply(Change::Hotkey(prior), cx).await;
+            return Err(ShortcutError::Unavailable);
+        }
         Ok(())
     }
 }
 
-fn sync_appearance(window: &mut Window, cx: &mut App) {
-    Appearance::sync_system(window.appearance(), cx);
-    window
-        .observe_window_appearance(|window, cx| Appearance::sync_system(window.appearance(), cx))
-        .detach();
-}
+struct DesktopError;
 
-fn show_existing(handle: Option<WindowHandle<Root>>, cx: &mut AsyncApp) -> std::io::Result<bool> {
-    if let Some(handle) = handle
-        && let Ok(result) =
-            handle.update(cx, |_, window, _| NativeWindow::from_window(window)?.show())
-    {
-        result?;
-        return Ok(true);
-    }
-    Ok(false)
+fn notify(cx: &mut AsyncApp, zh: &'static str, en: &'static str) {
+    cx.update(|cx| {
+        let message = cx.global::<Appearance>().language().text(zh, en);
+        if let Some(handle) = cx.active_window() {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.push_notification(Notification::error(message).id::<DesktopError>(), cx);
+            });
+        }
+    });
 }

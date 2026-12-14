@@ -18,6 +18,7 @@ function Start-Lexift {
     $proc.StartInfo.UseShellExecute = $false
     $proc.StartInfo.CreateNoWindow = $true
     $proc.StartInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $proc.StartInfo.ArgumentList.Add('--ui-fixture')
     if ($Settings) { $proc.StartInfo.ArgumentList.Add('--settings') }
     $proc.StartInfo.ArgumentList.Add("--$Language")
     $launcher = [Desktop]::PrepareLaunch()
@@ -98,7 +99,8 @@ function Read-Controls {
         $id = $info.AutomationId
         if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '通用','General') { $id = 'nav-general' }
         if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '外观','Appearance') { $id = 'nav-appearance' }
-        if ($id -notmatch '^(theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-search|app\.(toggle-theme|settings)|nav-(general|appearance)|open-panel|zh-CN|en)$') {
+        if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '快捷键','Shortcuts') { $id = 'nav-shortcuts' }
+        if ($id -notmatch '^(shortcut-[a-z-]+|tray-error|tip-status|nav-shortcuts|app\.quit|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-search|app\.(toggle-theme|settings)|nav-(general|appearance)|open-panel|zh-CN|en)$') {
             continue
         }
         if ($items.ContainsKey($id)) { throw "duplicate id $id" }

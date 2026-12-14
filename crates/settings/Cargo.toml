@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 gpui-kit.workspace = true
 lexift-ui.workspace = true
+lexift-commands.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

@@ -1,0 +1,104 @@
+//! Platform-neutral desktop entry events. The OS implementation owns native
+//! handles and samples the input target before any application window opens.
+
+use crate::{Foreground, Monitor};
+
+/// The keyboard source and pointer display may belong to different monitors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Invocation {
+    source: Option<Foreground>,
+    monitor: Option<Monitor>,
+}
+
+impl Invocation {
+    pub fn capture() -> Self {
+        Self {
+            source: Foreground::capture(),
+            monitor: Monitor::at_cursor().ok(),
+        }
+    }
+
+    pub fn source(self) -> Option<Foreground> {
+        self.source
+    }
+    pub fn monitor(self) -> Option<Monitor> {
+        self.monitor
+    }
+}
+
+/// The shell sends intent, leaving command execution and history to the app.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShellEvent {
+    TogglePanel(Invocation),
+    OpenPanel(Invocation),
+    OpenSettings,
+    OpenGuide,
+    Quit,
+    StatusChanged(ShellStatus),
+}
+
+/// Independent entry points. None means the corresponding registration is live.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShellStatus {
+    pub(crate) tray: Option<u32>,
+    pub(crate) hotkey: Option<u32>,
+}
+
+impl ShellStatus {
+    pub fn tray_error(self) -> Option<u32> {
+        self.tray
+    }
+    pub fn hotkey_error(self) -> Option<u32> {
+        self.hotkey
+    }
+    pub fn hotkey_conflict(self) -> bool {
+        self.hotkey == Some(1409)
+    }
+}
+
+/// The app supplies localized labels from the same catalog as the panel.
+/// Omit the guide until it has a destination.
+#[derive(Clone)]
+pub struct TrayLabels {
+    pub(crate) panel: String,
+    pub(crate) settings: String,
+    pub(crate) guide: Option<String>,
+    pub(crate) quit: String,
+}
+
+impl TrayLabels {
+    pub fn new(panel: &str, settings: &str, quit: &str) -> Self {
+        Self {
+            panel: panel.to_owned(),
+            settings: settings.to_owned(),
+            guide: None,
+            quit: quit.to_owned(),
+        }
+    }
+
+    pub fn with_guide(mut self, guide: &str) -> Self {
+        self.guide = Some(guide.to_owned());
+        self
+    }
+}
+
+/// An embedded application resource. The shell retains one native icon while
+/// registered. Its input data is never written to a temporary file.
+pub struct TrayIcon(pub(crate) Image);
+
+pub(crate) enum Image {
+    Ico(&'static [u8]),
+    Rgba { size: u32, pixels: Vec<u8> },
+}
+
+impl TrayIcon {
+    /// A trusted multi-resolution .ico bundled with the executable.
+    pub const fn ico(bytes: &'static [u8]) -> Self {
+        Self(Image::Ico(bytes))
+    }
+
+    /// An unpremultiplied square RGBA bitmap, rows ordered top to bottom.
+    pub fn rgba(size: u32, pixels: Vec<u8>) -> Self {
+        Self(Image::Rgba { size, pixels })
+    }
+}

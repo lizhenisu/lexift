@@ -14,6 +14,7 @@ publish = false
 lexift-commands = { path = "crates/commands" }
 lexift-panel = { path = "crates/panel" }
 lexift-settings = { path = "crates/settings" }
+lexift-storage = { path = "crates/storage" }
 lexift-platform = { path = "crates/platform" }
 lexift-ui = { path = "crates/ui" }
 gpui-kit = "=0.13.0"

@@ -10,6 +10,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+native-tests = ["lexift-platform/native-tests"]
+
 [[bin]]
 name = "lexift-next-probe"
 path = "src/verify.rs"
@@ -21,6 +24,7 @@ lexift-ui.workspace = true
 lexift-panel.workspace = true
 lexift-settings.workspace = true
 lexift-commands.workspace = true
+lexift-storage.workspace = true
 sys-locale = "0.3"
 anyhow.workspace = true
 async-channel.workspace = true
@@ -29,3 +33,8 @@ image = { version = "0.25.10", default-features = false }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[build-dependencies]
+resvg = { version = "0.49", default-features = false }
+ico = "0.5"
+winresource = "0.1.31"

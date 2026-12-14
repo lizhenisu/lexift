@@ -1,0 +1,297 @@
+use crate::{Error, Result, Store};
+use lexift_commands::Hotkey;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Read, Write},
+    path::Path,
+    sync::Mutex,
+};
+use tempfile::NamedTempFile;
+
+const VERSION: u32 = 1;
+const MAX_BYTES: u64 = 64 * 1024;
+
+/// Display language, independent of the user's translation target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Language {
+    #[serde(rename = "zh-CN")]
+    SimplifiedChinese,
+    #[serde(rename = "en")]
+    English,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    Lavender,
+    Lake,
+    Teal,
+    Amber,
+    Rose,
+    Graphite,
+}
+
+mod shortcut {
+    use lexift_commands::Hotkey;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Hotkey, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hotkey, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+// Even an older binary seeing newer fields with the same version must not erase them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fields {
+    version: u32,
+    language: Language,
+    theme: Theme,
+    accent: Accent,
+    #[serde(with = "shortcut")]
+    hotkey: Hotkey,
+    first_tip_shown: bool,
+    show_recent: bool,
+    recent_limit: u8,
+}
+
+/// Validated, non-sensitive application preferences.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Settings(Fields);
+
+/// Each queued write carries only the field the user changed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Language(Language),
+    Theme(Theme),
+    Accent(Accent),
+    Hotkey(Hotkey),
+    FirstTipShown(bool),
+    ShowRecent(bool),
+    RecentLimit(u8),
+    /// Reset preferences without replaying the first-use tip or clearing history.
+    Reset,
+}
+
+impl Settings {
+    pub const MIN_RECENT: u8 = 1;
+    pub const MAX_RECENT: u8 = 20;
+
+    pub fn defaults(language: Language) -> Self {
+        Self(Fields {
+            version: VERSION,
+            language,
+            theme: Theme::System,
+            accent: Accent::Lavender,
+            hotkey: Hotkey::default(),
+            first_tip_shown: false,
+            show_recent: true,
+            recent_limit: 5,
+        })
+    }
+
+    pub const fn version(self) -> u32 {
+        self.0.version
+    }
+    pub const fn language(self) -> Language {
+        self.0.language
+    }
+    pub const fn theme(self) -> Theme {
+        self.0.theme
+    }
+    pub const fn accent(self) -> Accent {
+        self.0.accent
+    }
+    pub const fn hotkey(self) -> Hotkey {
+        self.0.hotkey
+    }
+    pub const fn first_tip_shown(self) -> bool {
+        self.0.first_tip_shown
+    }
+    pub const fn show_recent(self) -> bool {
+        self.0.show_recent
+    }
+    pub const fn recent_limit(self) -> u8 {
+        self.0.recent_limit
+    }
+
+    /// Preview a change without performing I/O. A reset uses the system language.
+    pub fn changed(mut self, change: Change, system_language: Language) -> Result<Self> {
+        match change {
+            Change::Language(value) => self.0.language = value,
+            Change::Theme(value) => self.0.theme = value,
+            Change::Accent(value) => self.0.accent = value,
+            Change::Hotkey(value) => self.0.hotkey = value,
+            Change::FirstTipShown(value) => self.0.first_tip_shown = value,
+            Change::ShowRecent(value) => self.0.show_recent = value,
+            Change::RecentLimit(value) => self.0.recent_limit = value,
+            Change::Reset => {
+                let mut defaults = Self::defaults(system_language);
+                defaults.0.first_tip_shown = self.0.first_tip_shown;
+                return Ok(defaults);
+            }
+        }
+        if !(Self::MIN_RECENT..=Self::MAX_RECENT).contains(&self.recent_limit()) {
+            return Err(Error::InvalidChange);
+        }
+        Ok(self)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let table: toml::Table = toml::from_slice(bytes).map_err(|_| Error::InvalidConfig)?;
+        let version = table
+            .get("version")
+            .and_then(toml::Value::as_integer)
+            .ok_or(Error::InvalidConfig)?;
+        if version != i64::from(VERSION) {
+            return Err(Error::UnsupportedVersion);
+        }
+        let fields: Fields = table.try_into().map_err(|_| Error::InvalidConfig)?;
+        if !(Self::MIN_RECENT..=Self::MAX_RECENT).contains(&fields.recent_limit) {
+            return Err(Error::InvalidConfig);
+        }
+        Ok(Self(fields))
+    }
+}
+
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() => (),
+        _ => return Err(Error::ConfigIo),
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| Error::ConfigIo)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(Error::InvalidConfig);
+    }
+    Ok(Some(bytes))
+}
+
+fn publish(path: &Path, expected: Option<&[u8]>, value: Settings) -> Result<()> {
+    let directory = path.parent().ok_or(Error::ConfigIo)?;
+    let content = toml::to_string(&value.0).map_err(|_| Error::InvalidChange)?;
+    fs::create_dir_all(directory).map_err(|_| Error::ConfigIo)?;
+    let mut pending = NamedTempFile::new_in(directory).map_err(|_| Error::ConfigIo)?;
+    pending
+        .write_all(content.as_bytes())
+        .and_then(|()| pending.as_file().sync_all())
+        .map_err(|_| Error::ConfigIo)?;
+    // An editor may have replaced the settings while we serialized the snapshot.
+    if read(path)?.as_deref() != expected {
+        return Err(Error::ConfigChanged);
+    }
+    if expected.is_none() {
+        pending.persist_noclobber(path).map_err(|e| {
+            if e.error.kind() == ErrorKind::AlreadyExists {
+                Error::ConfigChanged
+            } else {
+                Error::ConfigIo
+            }
+        })?;
+    } else {
+        replace_checked(pending, path, expected)?;
+    }
+    Ok(())
+}
+
+// A short-lived Windows reader (e.g. a settings editor or a file monitor)
+// may allow reads yet temporarily disallow an atomic rename. Keep the same
+// fsynced temp file and recheck the destination before each bounded retry.
+fn replace_checked(mut pending: NamedTempFile, path: &Path, expected: Option<&[u8]>) -> Result<()> {
+    let mut backoff = [8_u64, 20, 45].into_iter();
+    loop {
+        let failure = match pending.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) => error,
+        };
+        if !cfg!(windows) || !matches!(failure.error.raw_os_error(), Some(5 | 32 | 33)) {
+            return Err(Error::ConfigIo);
+        }
+        let delay = backoff.next().ok_or(Error::ConfigIo)?;
+        pending = failure.file;
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        if read(path)?.as_deref() != expected {
+            return Err(Error::ConfigChanged);
+        }
+    }
+}
+
+impl Store {
+    fn config(&self) -> Result<(Option<Vec<u8>>, Settings)> {
+        if self.directory.as_os_str().is_empty() {
+            return Err(Error::ConfigIo);
+        }
+        let bytes = read(&self.directory.join(Self::CONFIG_FILE))?;
+        let settings = match &bytes {
+            Some(content) => Settings::decode(content)?,
+            None => Settings::defaults(self.system_language),
+        };
+        Ok((bytes, settings))
+    }
+
+    /// Only a missing configuration uses defaults. Reading never creates files.
+    pub fn load(&self) -> Result<Settings> {
+        self.config().map(|(_, settings)| settings)
+    }
+
+    /// Merge into the latest validated settings and return only the committed snapshot.
+    pub fn apply(&mut self, change: Change) -> Result<Settings> {
+        // Single-instance ownership is enforced by the app. Serialize any additional
+        // in-process writers so two independently queued fields cannot clobber each other.
+        static WRITER: Mutex<()> = Mutex::new(());
+        let _guard = WRITER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (bytes, current) = self.config()?;
+        let next = current.changed(change, self.system_language)?;
+        if next != current || bytes.is_none() {
+            publish(
+                &self.directory.join(Self::CONFIG_FILE),
+                bytes.as_deref(),
+                next,
+            )?;
+        }
+        Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publication_detects_external_replacement_before_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(Store::CONFIG_FILE);
+        let value = Settings::defaults(Language::English);
+        publish(&path, None, value).unwrap();
+        let expected = fs::read(&path).unwrap();
+        let replacement = b"version = 2\n";
+        fs::write(&path, replacement).unwrap();
+        assert_eq!(
+            publish(&path, Some(&expected), value),
+            Err(Error::ConfigChanged)
+        );
+        assert_eq!(publish(&path, None, value), Err(Error::ConfigChanged));
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+}

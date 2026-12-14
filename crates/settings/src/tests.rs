@@ -1,11 +1,13 @@
+use super::shortcuts::ShortcutStatus;
 use super::{Page, Settings, SettingsEvent, init};
 use gpui_kit::{
     AppContext, TestAppContext, WindowAppearance,
     base::Root,
     component::{ActiveTheme, ThemeMode},
     point, px, size,
-    test::TestWindowExt,
+    test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
+use lexift_commands::Hotkey;
 use lexift_ui::{Accent, Appearance, Language, Mode};
 use std::{cell::Cell, rc::Rc};
 
@@ -15,6 +17,8 @@ fn captions_and_swatches_are_whole_click_targets_in_narrow_windows(cx: &mut Test
         gpui_kit::init(cx);
         init(cx);
         Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
     });
     let opened = Rc::new(Cell::new(0));
     let events = opened.clone();
@@ -23,6 +27,7 @@ fn captions_and_swatches_are_whole_click_targets_in_narrow_windows(cx: &mut Test
         gpui_kit::App::subscribe(cx, &view, move |_, event, cx| match event {
             SettingsEvent::OpenPanel => events.set(events.get() + 1),
             SettingsEvent::Appearance(pref) => pref.install(cx),
+            SettingsEvent::Shortcut(_) => panic!("appearance changes must not submit shortcuts"),
         })
         .detach();
         Root::new(view, window, cx)
@@ -89,4 +94,43 @@ fn system_events_update_only_the_automatic_choice(cx: &mut TestAppContext) {
         Appearance::sync_system(WindowAppearance::Dark, cx);
         assert_eq!(cx.theme().mode, ThemeMode::Light);
     });
+}
+
+#[gpui_kit::test]
+fn leaving_shortcuts_cancels_capture_and_restores_the_window_binding(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
+    });
+    let opened = Rc::new(Cell::new(0));
+    let calls = opened.clone();
+    let window = cx.open_window(size(px(648.), px(456.)), |window, cx| {
+        let view = cx.new(|cx| Settings::new(Page::Shortcuts, window, cx));
+        gpui_kit::App::subscribe(cx, &view, move |_, e: &SettingsEvent, _| {
+            assert!(matches!(e, SettingsEvent::OpenPanel));
+            calls.set(calls.get() + 1);
+        })
+        .detach();
+        Root::new(view, window, cx)
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("shortcut-record", cx);
+        assert!(window.find("shortcut-listening").visible());
+        let destination = window.find_by_label("General").bounds().center();
+        window.pointer_down(destination, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(destination, gpui_kit::MouseButton::Left, cx);
+        assert!(window.try_find("shortcut-listening").is_none());
+        window.press("ctrl-k", cx);
+        let destination = window.find_by_label("Shortcuts").bounds().center();
+        window.pointer_down(destination, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(destination, gpui_kit::MouseButton::Left, cx);
+        assert!(window.find("shortcut-record").visible());
+        assert!(window.try_find("shortcut-listening").is_none());
+    })
+    .unwrap();
+    assert_eq!(opened.get(), 1);
 }

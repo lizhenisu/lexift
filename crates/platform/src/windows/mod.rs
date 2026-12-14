@@ -1,10 +1,15 @@
+pub(crate) mod credentials;
 mod focus;
+mod identity;
 mod monitor;
+mod shell;
 #[cfg(test)]
 mod tests;
 
 pub use focus::Foreground;
+pub use identity::{Instance, data_directory};
 pub use monitor::enable_per_monitor_dpi;
+pub use shell::{NativeShell, PendingHotkey, Shortcut};
 
 use std::{
     io::{Error, ErrorKind, Result},

@@ -147,7 +147,16 @@ fn registration_failure_does_not_replace_a_valid_command() {
         catalog.register(command(OPEN_SETTINGS)),
         Err(RegistrationError::DuplicateId)
     );
-    for key in ["", "app.id ", "embedded\nnewline", "\0"] {
+    for key in [
+        "",
+        "app.id ",
+        "embedded\nnewline",
+        "\0",
+        "../escape",
+        ".hidden",
+        "主题",
+        r"test\file",
+    ] {
         assert_eq!(
             catalog.register(command(CommandId::new(key))),
             Err(RegistrationError::InvalidId)
@@ -172,6 +181,16 @@ fn registration_failure_does_not_replace_a_valid_command() {
         Intent::OpenWindow
     );
     assert!(catalog.get(id).is_none());
+}
+
+#[test]
+fn stable_keys_have_a_bounded_portable_representation() {
+    for key in ["app.example-id", "feature_2.Action", "8"] {
+        assert!(CommandId::is_valid_key(key));
+    }
+    assert!(CommandId::is_valid_key(&"z".repeat(128)));
+    assert!(!CommandId::is_valid_key(&"z".repeat(129)));
+    assert!(!CommandId::is_valid_key("command\0suffix"));
 }
 
 #[test]
