@@ -290,6 +290,20 @@ impl Settings {
     }
 }
 
+fn file_limit(path: &Path) -> u64 {
+    use crate::PreferenceFile::{CapturePresets, CustomPresets, SavePaths};
+    // 100 localized titles and descriptions with up to 64 monitor bounds
+    // per physical preset. Ordinary preferences keep their tighter limit.
+    if [CustomPresets, CapturePresets, SavePaths]
+        .iter()
+        .any(|key| path.file_name().is_some_and(|n| n == key.filename()))
+    {
+        1024 * 1024
+    } else {
+        MAX_BYTES
+    }
+}
+
 pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -298,9 +312,9 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     }
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .and_then(|file| file.take(file_limit(path) + 1).read_to_end(&mut bytes))
         .map_err(|_| Error::ConfigIo)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() as u64 > file_limit(path) {
         return Err(Error::InvalidConfig);
     }
     Ok(Some(bytes))
@@ -312,7 +326,7 @@ fn publish(path: &Path, expected: Option<&[u8]>, value: Settings) -> Result<()> 
 }
 
 pub(super) fn publish_text(path: &Path, expected: Option<&[u8]>, content: &str) -> Result<()> {
-    if content.len() as u64 > MAX_BYTES {
+    if content.len() as u64 > file_limit(path) {
         return Err(Error::InvalidChange);
     }
     let directory = path.parent().ok_or(Error::ConfigIo)?;

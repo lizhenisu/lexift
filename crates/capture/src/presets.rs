@@ -1,11 +1,13 @@
 use crate::{Point, Rect};
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LastRegion {
     pub bounds: Rect,
     pub layout: Vec<Rect>,
 }
 /// Last parameters confirmed in the standalone capture panel, including disabled fields.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CustomPreferences {
     pub size: (u32, u32),
     pub position: Point,
@@ -119,7 +121,8 @@ impl CustomCapture {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Preset {
     pub id: u64,
     pub name: String,
@@ -135,7 +138,8 @@ pub enum Edit {
 }
 
 /// Named parameters for a new capture, independent of the current monitor layout.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CustomPreset {
     pub id: u64,
     pub title: String,
@@ -143,7 +147,8 @@ pub struct CustomPreset {
     pub parameters: CustomPreferences,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CustomPresets {
     pub entries: Vec<CustomPreset>,
     pub last_id: u64,
@@ -167,6 +172,28 @@ pub enum CustomEdit {
 
 impl CustomPresets {
     pub const LIMIT: usize = 100;
+    /// Check externally edited files before resolving an entry by identity.
+    pub fn valid(&self) -> bool {
+        if self.entries.len() > Self::LIMIT || self.last_id > i64::MAX as u64 {
+            return false;
+        }
+        let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        self.entries.iter().all(|p| {
+            p.id > 0
+                && p.id <= self.last_id
+                && ids.insert(p.id)
+                && !p.title.is_empty()
+                && p.title.chars().count() <= 64
+                && p.title.trim() == p.title
+                && !p.title.chars().any(char::is_control)
+                && names.insert(p.title.to_lowercase())
+                && p.description.chars().count() <= 256
+                && !p.description.contains('\0')
+                && p.parameters.valid()
+                && (p.parameters.fixed_size || p.parameters.fixed_position)
+        })
+    }
     pub fn apply(&mut self, edit: &CustomEdit) -> Result<(), &'static str> {
         let index = |id| {
             self.entries
@@ -201,7 +228,7 @@ impl CustomPresets {
             }
         };
         let title = title.trim();
-        if title.is_empty() || title.chars().count() > 64 {
+        if title.is_empty() || title.chars().count() > 64 || title.chars().any(char::is_control) {
             return Err("Enter a name with 1–64 characters");
         }
         if self
@@ -216,7 +243,7 @@ impl CustomPresets {
             return Err("Set a fixed size or position");
         }
         let description = description.trim();
-        if description.chars().count() > 256 {
+        if description.chars().count() > 256 || description.contains('\0') {
             return Err("Enter a description with at most 256 characters");
         }
         if old.is_none() && self.entries.len() >= Self::LIMIT {
@@ -228,6 +255,7 @@ impl CustomPresets {
                 self.last_id = self
                     .last_id
                     .checked_add(1)
+                    .filter(|id| *id <= i64::MAX as u64)
                     .ok_or("Screenshot preset identity exhausted")?;
                 self.last_id
             }
@@ -345,9 +373,119 @@ pub fn apply(presets: &mut Vec<Preset>, edit: &Edit) -> Result<(), &'static str>
     Ok(())
 }
 
+/// A persisted region references an exact set of physical work surfaces.
+/// Never reuse a deleted id, including after deleting the latest record.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Regions {
+    pub entries: Vec<Preset>,
+    last_id: u64,
+}
+impl Regions {
+    pub fn valid(&self) -> bool {
+        if self.entries.len() > CustomPresets::LIMIT || self.last_id > i64::MAX as u64 {
+            return false;
+        }
+        let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        self.entries.iter().all(|p| {
+            p.id != 0
+                && p.id <= self.last_id
+                && ids.insert(p.id)
+                && !p.name.is_empty()
+                && p.name == p.name.trim()
+                && p.name.chars().count() <= 64
+                && !p.name.chars().any(char::is_control)
+                && names.insert(p.name.to_lowercase())
+                && (1..=64).contains(&p.region.layout.len())
+                && p.region.layout.iter().all(|r| r.valid())
+                && covers(p.region.bounds, &p.region.layout)
+        })
+    }
+
+    pub fn changed(&self, edit: &Edit) -> Result<Self, &'static str> {
+        if !self.valid() {
+            return Err("Invalid preset file");
+        }
+        let mut next = self.clone();
+        apply(&mut next.entries, edit)?;
+        if matches!(edit, Edit::Create { .. }) {
+            next.last_id = self
+                .last_id
+                .checked_add(1)
+                .ok_or("Screenshot preset identity exhausted")?;
+            next.entries.last_mut().ok_or("No selection")?.id = next.last_id;
+        }
+        if !next.valid() {
+            return Err("Invalid selection or preset limit reached");
+        }
+        Ok(next)
+    }
+    pub fn resolve(&self, id: u64, layout: &[Rect]) -> Option<Rect> {
+        let entry = self.entries.iter().find(|p| p.id == id)?;
+        (matches_layout(&entry.region.layout, layout) && covers(entry.region.bounds, layout))
+            .then_some(entry.region.bounds)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persisted_ids_layout_and_full_localized_lists_are_checked() {
+        let mut parameters = CustomPresets::default();
+        let mut regions = Regions::default();
+        let region = LastRegion {
+            bounds: Rect::new(-220, -180, 200, 12),
+            layout: vec![
+                Rect::new(-1920, -700, 0, 380),
+                Rect::new(0, -200, 1920, 880),
+            ],
+        };
+        let add = |name: String| Edit::Create {
+            name,
+            region: region.clone(),
+        };
+        for i in 0..100 {
+            let name = format!("{i:02}{}", "图".repeat(62));
+            regions = regions.changed(&add(name.clone())).unwrap();
+            parameters
+                .apply(&CustomEdit::Save {
+                    id: None,
+                    title: name,
+                    description: "屏".repeat(256),
+                    parameters: CustomPreferences {
+                        fixed_size: true,
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+        }
+        assert!(parameters.valid() && regions.valid());
+        assert_eq!(
+            toml::from_str::<CustomPresets>(&toml::to_string(&parameters).unwrap()).unwrap(),
+            parameters
+        );
+        assert_eq!(
+            toml::from_str::<Regions>(&toml::to_string(&regions).unwrap()).unwrap(),
+            regions
+        );
+        assert_eq!(regions.resolve(1, &region.layout), Some(region.bounds));
+        assert_eq!(regions.resolve(1, &region.layout[..1]), None);
+        assert!(regions.changed(&add("overflow".into())).is_err());
+        let next = regions
+            .changed(&Edit::Delete { id: 100 })
+            .unwrap()
+            .changed(&add("test".into()))
+            .unwrap();
+        assert!(next.resolve(100, &region.layout).is_none());
+        assert_eq!(next.entries.last().unwrap().id, 101);
+        parameters.entries[1].id = parameters.entries[0].id;
+        assert!(!parameters.valid());
+        regions.entries[2].name = regions.entries[1].name.clone();
+        assert!(!regions.valid());
+    }
 
     #[test]
     fn custom_presets_preserve_all_parameters_and_never_reuse_retired_ids() {

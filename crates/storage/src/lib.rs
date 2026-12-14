@@ -13,6 +13,7 @@ pub use history::Recent;
 pub use settings::{Accent, Change, Language, Settings, Theme};
 
 /// The caller must supply a dedicated Next directory. Construction performs no I/O.
+#[derive(Clone)]
 pub struct Store {
     directory: PathBuf,
     system_language: Language,

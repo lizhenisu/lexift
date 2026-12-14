@@ -8,13 +8,21 @@ use std::sync::Mutex;
 pub enum PreferenceFile {
     Capture,
     Clipboard,
+    SavePaths,
+    CustomPresets,
+    CapturePresets,
+    CustomCapture,
 }
 
 impl PreferenceFile {
-    fn filename(self) -> &'static str {
+    pub(super) fn filename(self) -> &'static str {
         match self {
             Self::Capture => "capture.toml",
             Self::Clipboard => "clipboard.toml",
+            Self::SavePaths => "save-paths.toml",
+            Self::CustomPresets => "capture-parameters.toml",
+            Self::CapturePresets => "capture-regions.toml",
+            Self::CustomCapture => "custom-capture.toml",
         }
     }
 }
@@ -114,6 +122,36 @@ mod tests {
             std::fs::write(&path, input).unwrap();
             assert!(store.replace_preferences(FILE, &first, &empty).is_err());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), input);
+        }
+    }
+
+    #[test]
+    fn extended_documents_have_their_own_budget_and_guard_cloned_writers() {
+        let base = tempfile::tempdir().unwrap();
+        let mut first = Store::new(base.path().to_owned(), Language::English);
+        let mut other = first.clone();
+        for key in [
+            PreferenceFile::CustomPresets,
+            PreferenceFile::CapturePresets,
+            PreferenceFile::SavePaths,
+        ] {
+            let previous = Data::default();
+            let many = Data {
+                value: "截图".repeat(30_000),
+            };
+            first.replace_preferences(key, &previous, &many).unwrap();
+            assert_eq!(
+                other.replace_preferences(key, &previous, &many),
+                Err(Error::ConfigChanged)
+            );
+            let huge = Data {
+                value: "x".repeat(1024 * 1024),
+            };
+            assert_eq!(
+                other.replace_preferences(key, &many, &huge),
+                Err(Error::InvalidChange)
+            );
+            assert_eq!(other.preferences::<Data>(key).unwrap(), many);
         }
     }
 
