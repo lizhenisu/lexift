@@ -4123,6 +4123,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "futures-lite",
  "gpui-kit",
  "ico",
  "image",
@@ -4131,9 +4132,11 @@ dependencies = [
  "lexift-platform",
  "lexift-settings",
  "lexift-storage",
+ "lexift-tools",
  "lexift-ui",
  "resvg",
  "serde_json",
+ "sha2 0.10.9",
  "sys-locale",
  "winresource",
 ]
@@ -4144,6 +4147,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "gpui-kit",
  "lexift-commands",
+ "lexift-tools",
  "lexift-ui",
 ]
 

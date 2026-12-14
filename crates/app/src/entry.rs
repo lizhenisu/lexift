@@ -37,6 +37,8 @@ pub(super) struct Launch {
     fail_link: bool,
     #[cfg(feature = "native-tests")]
     preview: bool,
+    #[cfg(feature = "native-tests")]
+    live_clipboard: bool,
 }
 
 impl Launch {
@@ -58,6 +60,8 @@ impl Launch {
             fail_link: false,
             #[cfg(feature = "native-tests")]
             preview: false,
+            #[cfg(feature = "native-tests")]
+            live_clipboard: false,
         };
         #[cfg(feature = "native-tests")]
         let mut wants_profile = false;
@@ -83,6 +87,8 @@ impl Launch {
                 #[cfg(feature = "native-tests")]
                 "--test-profile" => wants_profile = true,
                 #[cfg(feature = "native-tests")]
+                "--test-live-clipboard" => launch.live_clipboard = true,
+                #[cfg(feature = "native-tests")]
                 "--test-fail-tray" => launch.fail_tray = true,
                 #[cfg(feature = "native-tests")]
                 "--test-fail-host" => launch.fail_host = true,
@@ -94,6 +100,10 @@ impl Launch {
         #[cfg(feature = "native-tests")]
         {
             anyhow::ensure!(!wants_profile, "missing test profile");
+            anyhow::ensure!(
+                !launch.live_clipboard || (launch.test_profile.is_some() && !launch.preview),
+                "live testing requires an isolated profile"
+            );
             anyhow::ensure!(
                 !(launch.fail_host
                     || launch.fail_tray
@@ -149,6 +159,11 @@ impl Launch {
         if self.test_profile.is_some() {
             let mut profile = profile;
             profile.evidence = self.directory()?;
+            if self.live_clipboard {
+                lexift_platform::clipboard::authorize_live_for_test()
+                    .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+                profile.live_clipboard = true;
+            }
             profile.fail_link = self.fail_link;
             if self.fail_startup_read {
                 profile.startup_enabled = None;
@@ -218,6 +233,13 @@ pub(super) fn reconnect(saved: lexift_storage::Settings) -> io::Result<NativeShe
 
 pub(super) fn shortcut(key: Hotkey) -> io::Result<Shortcut> {
     Shortcut::new(key.ctrl(), key.alt(), key.shift(), key.win(), key.key())
+}
+
+pub(super) fn catalog() -> Catalog {
+    let mut catalog = Catalog::builtins();
+    lexift_panel::register(&mut catalog).expect("valid panel command metadata");
+    lexift_tools::register(&mut catalog).expect("valid local tool metadata");
+    catalog
 }
 
 pub(super) fn labels(language: Language, active: Option<Hotkey>) -> TrayLabels {

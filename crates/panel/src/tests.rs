@@ -9,6 +9,7 @@ use lexift_ui::{Accent, Appearance, Language, LexiftAssets, Mode};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 mod recents;
+mod sources;
 
 struct Fixture {
     window: AnyWindowHandle,
@@ -23,7 +24,9 @@ impl Fixture {
             .update(|cx| {
                 gpui_kit::init(cx);
                 Appearance::default().install(cx);
-                let catalog = Arc::new(Catalog::builtins());
+                let mut catalog = Catalog::builtins();
+                super::register(&mut catalog).unwrap();
+                let catalog = Arc::new(catalog);
                 gpui_kit::open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds::new(

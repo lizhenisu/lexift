@@ -1,6 +1,6 @@
 //! Bridge validated storage values to presentation types without coupling either crate.
 use gpui_kit::{AppContext, AsyncApp};
-use lexift_commands::{Catalog, CommandId};
+use lexift_commands::CommandId;
 use lexift_platform::Startup;
 use lexift_storage::{self as data, Change, Settings, Store};
 use lexift_ui::{Accent, Appearance, Language, Mode};
@@ -125,6 +125,8 @@ pub(super) struct Profile {
     #[cfg(feature = "native-tests")]
     pub(super) fail_link: bool,
     #[cfg(feature = "native-tests")]
+    pub(super) live_clipboard: bool,
+    #[cfg(feature = "native-tests")]
     pub(super) evidence: Option<std::path::PathBuf>,
 }
 
@@ -137,7 +139,7 @@ impl Profile {
         let recent = match &mut store {
             None => Some(Vec::new()),
             Some(store) => store.recent(Store::MAX_HISTORY).ok().map(|rows| {
-                let catalog = Catalog::builtins();
+                let catalog = crate::entry::catalog();
                 rows.iter().map(|row| catalog.resolve(row.id())).collect()
             }),
         };
@@ -157,6 +159,8 @@ impl Profile {
             #[cfg(feature = "native-tests")]
             fail_link: false,
             #[cfg(feature = "native-tests")]
+            live_clipboard: false,
+            #[cfg(feature = "native-tests")]
             evidence: None,
         }
     }
@@ -166,7 +170,13 @@ impl Profile {
         if let Some(directory) = self.evidence.clone() {
             cx.background_spawn(async move {
                 if std::fs::create_dir_all(&directory).is_ok() {
-                    let _ = std::fs::write(directory.join(name), std::process::id().to_string());
+                    // Publish only closed files. Windows readers requesting
+                    // read-only sharing must never race the in-progress write.
+                    let pid = std::process::id();
+                    let staged = directory.join(format!(".{name}-{pid}.tmp"));
+                    if std::fs::write(&staged, pid.to_string()).is_ok() {
+                        let _ = std::fs::rename(staged, directory.join(name));
+                    }
                 }
             })
             .await;
@@ -254,7 +264,7 @@ impl Profile {
             })
             .await;
         self.store = Some(store);
-        let catalog = Catalog::builtins();
+        let catalog = crate::entry::catalog();
         self.recent = Some(
             loaded?
                 .iter()

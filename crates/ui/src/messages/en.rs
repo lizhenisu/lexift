@@ -183,6 +183,53 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::PanelRun => "Run",
         Msg::PanelSearchPlaceholder => "Search commands…",
         Msg::PanelSearch => "Search commands",
+        Msg::CopySucceeded => "Plain text copied",
+        Msg::TrimSucceeded => "Trimmed text copied",
+        Msg::SaveSucceeded => "PNG image saved",
+        Msg::CopyFailed => "Couldn’t write to the clipboard. Try again.",
+        Msg::TrimEmpty => "Only whitespace was found. Nothing was copied.",
+        Msg::SavingPng => "Saving PNG image…",
+        Msg::WritingText => "Copying…",
+        Msg::SaveFailed => "Couldn’t save the image. Check the location and permissions.",
+        Msg::SaveChanged => "The file changed. Choose the location again.",
+        Msg::SaveLocked => "The file is in use. Close it and try again.",
+        Msg::PngOnly => "Use the .png extension.",
+        Msg::CountTitle => "Word count",
+        Msg::CountWords => "Words",
+        Msg::CountCharacters => "Characters",
+        Msg::CountNonspace => "No spaces",
+        Msg::CountLines => "Lines",
+        Msg::CountPending => "Counting words…",
+        Msg::CountHint => {
+            "Uses Unicode word and character boundaries. Line breaks count as characters."
+        }
+        Msg::QueryTooLong => "Search is too long. Try a shorter query.",
+        Msg::CopyUnconfirmed => "Copy was not confirmed. Check the clipboard before retrying.",
+        Msg::ClipboardTooLarge => "Clipboard content is too large to load.",
+        Msg::ClipboardUnavailable => "Couldn’t read the clipboard. Reopen the panel.",
+        Msg::SourceSelection => "Selection",
+        Msg::SourceClipboard => "Clipboard",
+        Msg::SourceApp => "App",
+        Msg::PreviewAction => "Preview",
+        Msg::CollapsePreview => "Hide preview",
+        Msg::LoadingPreview => "Preparing preview…",
+        Msg::LoadingSources => "Checking sources…",
+        Msg::ImageTooLarge => "The image is too large to preview.",
+        Msg::PreviewFailed => "Couldn’t display the preview. Try again.",
+        Msg::SourceChanged => "Content changed. Choose an action again.",
+        Msg::CopyManually => "Unable to get the selection safely. Please copy manually.",
+        Msg::SelectAgain => "The original selection changed. Select the text again.",
+        Msg::ClipboardBusy => "The clipboard is busy. Try again shortly.",
+        Msg::ClipboardRestoreFailed => {
+            "Clipboard restoration failed. Check the clipboard contents."
+        }
+        Msg::ReadSelection => "Getting your selection…",
+        Msg::SelectionProtected => "This selection can’t be read safely.",
+        Msg::ExpandText => "Text preview",
+        Msg::ExpandImage => "Image preview",
+        Msg::PreviewClipped => "Showing the beginning only",
+        Msg::SourceActions => "Actions",
+        Msg::PreviewLabel => "Preview content",
     }
 }
 

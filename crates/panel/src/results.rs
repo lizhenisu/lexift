@@ -1,72 +1,48 @@
-use lexift_commands::{Catalog, Command, CommandId, Source};
+use lexift_commands::{Catalog, Source, TargetList};
 
-/// The highlighted command is a domain identity, never a retained row offset.
-pub(super) struct Results {
-    ids: Vec<CommandId>,
-    selected: Option<CommandId>,
-}
-
-impl Results {
-    pub(super) fn search(catalog: &Catalog, query: &str) -> Self {
-        let ids: Vec<_> = catalog
-            .search(query, Source::App)
-            .into_iter()
-            .map(Command::id)
-            .collect();
-        Self {
-            selected: ids.first().copied(),
-            ids,
-        }
-    }
-
-    pub(super) fn ids(&self) -> &[CommandId] {
-        &self.ids
-    }
-
-    pub(super) fn selected(&self) -> Option<CommandId> {
-        self.selected
-    }
-
-    pub(super) fn select(&mut self, id: CommandId) -> bool {
-        if !self.ids.contains(&id) {
-            return false;
-        }
-        self.selected = Some(id);
-        true
-    }
-
-    pub(super) fn step(&mut self, offset: isize) {
-        if let Some(ix) = self.ids.iter().position(|id| Some(*id) == self.selected) {
-            let next = (ix as isize + offset).rem_euclid(self.ids.len() as isize);
-            self.selected = Some(self.ids[next as usize]);
-        }
-    }
+pub(super) fn initial(catalog: &Catalog, query: &str) -> TargetList {
+    TargetList::new(
+        catalog.search_targets(query, &[Source::App], None, &[]),
+        query,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lexift_commands::{OPEN_SETTINGS, QUIT, TOGGLE_THEME};
+    use lexift_commands::{OPEN_SETTINGS, QUIT, TOGGLE_THEME, Target};
 
     #[test]
     fn search_rejects_a_click_from_the_previous_frame() {
-        let mut results = Results::search(&Catalog::builtins(), "theme");
-        assert!(!results.select(OPEN_SETTINGS));
-        assert_eq!(results.selected(), Some(TOGGLE_THEME));
+        let mut results = initial(&Catalog::builtins(), "theme");
+        assert!(!results.select(Target::new(OPEN_SETTINGS, Source::App)));
+        assert_eq!(
+            results.selected(),
+            Some(Target::new(TOGGLE_THEME, Source::App))
+        );
         results.step(1);
-        assert_eq!(results.selected(), Some(TOGGLE_THEME));
+        assert_eq!(
+            results.selected(),
+            Some(Target::new(TOGGLE_THEME, Source::App))
+        );
     }
 
     #[test]
     fn navigation_wraps_and_handles_no_matches() {
         let catalog = Catalog::builtins();
-        let mut results = Results::search(&catalog, "");
-        assert_eq!(results.selected(), Some(OPEN_SETTINGS));
+        let mut results = initial(&catalog, "");
+        assert_eq!(
+            results.selected(),
+            Some(Target::new(OPEN_SETTINGS, Source::App))
+        );
         results.step(-1);
-        assert_eq!(results.selected(), Some(QUIT));
+        assert_eq!(results.selected(), Some(Target::new(QUIT, Source::App)));
         results.step(1);
-        assert_eq!(results.selected(), Some(OPEN_SETTINGS));
-        let mut empty = Results::search(&catalog, "unknown command");
+        assert_eq!(
+            results.selected(),
+            Some(Target::new(OPEN_SETTINGS, Source::App))
+        );
+        let mut empty = initial(&catalog, "unknown command");
         empty.step(1);
         assert_eq!(empty.selected(), None);
     }

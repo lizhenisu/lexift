@@ -6,6 +6,42 @@ use gpui_kit::{
     *,
 };
 
+/// A single non-interactive completion message. The payload is a localized
+/// status key, so neither clipboard contents nor file names can be displayed.
+pub struct Receipt(pub Msg);
+
+impl Render for Receipt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = cx.global::<Appearance>().language().label(self.0);
+        let theme = cx.theme();
+        let warning = self.0 == Msg::HistorySaveFailed;
+        let (icon, color) = if warning {
+            (IconName::TriangleAlert, theme.warning)
+        } else {
+            (IconName::CircleCheck, theme.primary)
+        };
+        div().size_full().p_2().child(
+            h_flex()
+                .id("tip-status")
+                .accessibility_id("tip-status")
+                .role(Role::Status)
+                .aria_label(title)
+                .size_full()
+                .rounded(theme.radius_lg)
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_md()
+                .gap_3()
+                .px_4()
+                .text_sm()
+                .text_color(theme.popover_foreground)
+                .child(Icon::default().path(icon.path()).size_5().text_color(color))
+                .child(div().min_w_0().flex_1().whitespace_normal().child(title)),
+        )
+    }
+}
+
 pub struct Tip {
     key: Option<String>,
     tray: bool,

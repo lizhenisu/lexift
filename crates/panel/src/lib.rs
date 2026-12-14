@@ -1,28 +1,33 @@
 //! Keyboard-first search over the application's available commands.
 
+mod context;
+mod presentation;
 mod results;
+use context::ContextState;
+pub use context::{ACQUIRE, PREVIEW, PanelRequest, Preview, SourceInfo, register};
 #[cfg(test)]
 mod tests;
 mod view;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
+    SharedString, Subscription, Window,
     component::{
         ActiveTheme as _,
         input::{InputEvent, InputState},
     },
 };
-use lexift_commands::{Catalog, CommandId, Source};
+use lexift_commands::{Catalog, CommandId, Source, Target, TargetList};
 use lexift_ui::Msg;
 use lexift_ui::{Appearance, Language};
-use results::Results;
+
 use std::sync::Arc;
 
 /// The application owns dispatch, focus restoration and the native window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PanelEvent {
     Run(CommandId),
+    Context(PanelRequest),
     Dismiss,
 }
 
@@ -31,14 +36,17 @@ pub enum PanelEvent {
 pub struct Panel {
     catalog: Arc<Catalog>,
     input: Entity<InputState>,
-    results: Results,
+    results: TargetList,
+    context: ContextState,
+    scroll: ScrollHandle,
+    max_height: f32,
     recents: Vec<CommandId>,
     applied_query: SharedString,
     enter_held: bool,
     escape_held: bool,
     language: Language,
     rem: f32,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -53,13 +61,19 @@ impl Panel {
     /// Open on the catalog's first available command, ready to type.
     pub fn new(catalog: Arc<Catalog>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let language = cx.global::<Appearance>().language();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder(language)));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder(language))
+                .validate(|query, _| query.len() <= 2048 && query.chars().count() <= 512)
+        });
         input.update(cx, |field, cx| field.focus(window, cx));
         let changes = cx.subscribe(&input, |this, _, event, cx| match event {
             InputEvent::Change => this.sync_query(cx),
             InputEvent::Blur => {
                 this.enter_held = false;
                 this.escape_held = false;
+                this.context.tab_held = false;
+                this.context.acquire_on_release = None;
             }
             _ => {}
         });
@@ -74,8 +88,35 @@ impl Panel {
             this.rem = cx.theme().font_size.as_f32();
             cx.notify();
         });
+        let release = cx.on_release(|this, cx| this.context.retire_preview(cx));
+        let owner = cx.weak_entity();
+        let handle = window.window_handle();
+        let focus = input.focus_handle(cx);
+        let tab = cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            if window.window_handle() != handle
+                || !focus.is_focused(window)
+                || key.key != "tab"
+                || key.modifiers != Default::default()
+            {
+                return;
+            }
+            let _ = owner.update(cx, |this, cx| {
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
+                cx.stop_propagation();
+                if !this.context.tab_held {
+                    this.context.tab_held = true;
+                    this.toggle_preview(cx);
+                }
+            });
+        });
         Self {
-            results: Results::search(&catalog, ""),
+            results: results::initial(&catalog, ""),
+            context: ContextState::default(),
+            scroll: ScrollHandle::new(),
+            max_height: 800.,
             recents: Vec::new(),
             catalog,
             input,
@@ -84,7 +125,7 @@ impl Panel {
             escape_held: false,
             language,
             rem: cx.theme().font_size.as_f32(),
-            _subscriptions: [changes, appearance],
+            _subscriptions: [changes, appearance, tab, release],
         }
     }
 
@@ -104,12 +145,7 @@ impl Panel {
     pub fn set_recents(&mut self, ids: Vec<CommandId>, cx: &mut Context<Self>) {
         let mut recents = Vec::new();
         for id in ids {
-            if !recents.contains(&id)
-                && self
-                    .catalog
-                    .get(id)
-                    .is_some_and(|command| command.is_available(Source::App))
-            {
+            if !recents.contains(&id) && self.catalog.get(id).is_some() {
                 recents.push(id);
             }
         }
@@ -122,7 +158,27 @@ impl Panel {
     /// Desired client height in DIPs. Anchoring the top edge keeps the search
     /// field and IME candidate position steady while the result count changes.
     pub fn preferred_height(&self) -> f32 {
-        self.rem * view::height_in_rems(self.results.ids().len())
+        self.content_height().min(self.max_height)
+    }
+
+    pub fn set_max_height(&mut self, limit: f32) {
+        self.max_height = limit.clamp(1., 800.);
+    }
+
+    fn rebuild(&mut self, preserve: bool) {
+        let preferred = self.results.selected().map(|t| t.source);
+        let sources: Vec<_> = self
+            .context
+            .sources
+            .iter()
+            .map(|s| s.source())
+            .chain([Source::App])
+            .collect();
+        let items =
+            self.catalog
+                .search_targets(&self.applied_query, &sources, preferred, &self.recents);
+        self.results.replace(items, &self.applied_query, preserve);
+        self.reveal_selection();
     }
 
     // Input change notifications can be deferred beyond the next key or click.
@@ -134,27 +190,40 @@ impl Panel {
         }
         let query = input.value();
         if self.applied_query != query {
-            self.results = Results::search(&self.catalog, &query);
+            self.context.interact();
+            self.context.feedback = None;
+            self.context.retire_preview(cx);
             self.applied_query = query;
+            self.rebuild(false);
             cx.notify();
         }
     }
 
-    fn run(&mut self, clicked: Option<CommandId>, cx: &mut Context<Self>) {
-        if self.input.read(cx).is_composing() {
+    fn run(&mut self, clicked: Option<Target>, cx: &mut Context<Self>) {
+        if self.context.busy() || self.input.read(cx).is_composing() {
             return;
         }
         self.sync_query(cx);
-        if let Some(id) = clicked.or_else(|| self.results.selected())
-            && self.results.select(id)
+        if let Some(target) = clicked.or_else(|| self.results.selected())
+            && self.results.select(target)
         {
-            cx.notify();
-            cx.emit(PanelEvent::Run(id));
+            self.context.interact();
+            self.context.feedback = None;
+            if target.source == Source::App {
+                self.context.retire_preview(cx);
+                cx.notify();
+                cx.emit(PanelEvent::Run(target.id));
+            } else {
+                self.start_context(target, cx);
+            }
         }
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).value().is_empty() {
+        if self.context.expanded.is_some() {
+            self.context.retire_preview(cx);
+            cx.notify();
+        } else if self.input.read(cx).value().is_empty() {
             cx.emit(PanelEvent::Dismiss);
         } else {
             self.input.update(cx, |field, cx| field.clean(window, cx));

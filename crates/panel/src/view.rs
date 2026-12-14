@@ -1,4 +1,8 @@
-use super::Panel;
+use super::{
+    Panel,
+    context::previewable,
+    presentation::{row_id, source_label},
+};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, KeyUpEvent, MouseButton, ParentElement as _,
     Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
@@ -10,13 +14,14 @@ use gpui_kit::{
         kbd::Kbd,
         list::ListItem,
         live_region::LiveRegion,
+        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
     rems,
 };
-use lexift_commands::Command;
+use lexift_commands::{Command, Target};
 use lexift_ui::Msg;
 
 const ROW: f32 = 3.;
@@ -37,16 +42,34 @@ impl Panel {
     fn navigate(&mut self, step: isize, cx: &mut Context<Self>) {
         if !self.input.read(cx).is_composing() {
             cx.stop_propagation();
+            if self.context.busy() {
+                return;
+            }
             self.sync_query(cx);
+            self.context.interact();
+            self.context.feedback = None;
+            self.context.retire_preview(cx);
             self.results.step(step);
+            self.reveal_selection();
             cx.notify();
         }
     }
 
-    fn row(&self, command: &Command, cx: &mut Context<Self>) -> ListItem {
+    fn accessible_name(&self, target: Target, command: &Command) -> SharedString {
+        let title = self.language.text(command.zh(), command.en());
+        if previewable(target.source) {
+            format!("{title} · {}", source_label(target.source, self.language)).into()
+        } else {
+            title.into()
+        }
+    }
+
+    fn row(&self, target: Target, command: &Command, cx: &mut Context<Self>) -> ListItem {
         let id = command.id();
         let label = self.language.text(command.zh(), command.en());
-        let selected = self.results.selected() == Some(id);
+        let selected = self.results.selected() == Some(target);
+        let key = row_id(target);
+        let short_source = !self.applied_query.trim().is_empty() && previewable(target.source);
         let recent = self.recents.contains(&id);
         let theme = cx.theme();
         let icon_color = if selected {
@@ -54,10 +77,10 @@ impl Panel {
         } else {
             theme.muted_foreground
         };
-        ListItem::new(id.as_str())
-            .accessibility_id(id.as_str())
+        ListItem::new(key.clone())
+            .accessibility_id(key.clone())
             .role(Role::ListBoxOption)
-            .accessibility_label(label)
+            .accessibility_label(self.accessible_name(target, command))
             .when(recent, |item| {
                 item.aria_description(self.language.label(Msg::PanelRecentDescription))
             })
@@ -90,8 +113,17 @@ impl Panel {
                             .truncate()
                             .child(label),
                     )
-                    .when(recent, |row| {
-                        let marker: SharedString = format!("recent-{}", id.as_str()).into();
+                    .when(short_source, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(icon_color)
+                                .child(source_label(target.source, self.language)),
+                        )
+                    })
+                    .when(recent && !short_source, |row| {
+                        let marker: SharedString = format!("recent-{key}").into();
                         let text = self.language.label(Msg::PanelRecent);
                         row.child(
                             div()
@@ -122,25 +154,32 @@ impl Panel {
             )
             // A pointer activation must leave the input ready for more typing.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(move |this, _, _, cx| this.run(Some(id), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.run(Some(target), cx)))
     }
 
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.results.ids().is_empty();
+        let empty = self.results.items().is_empty();
+        let mut rows = Vec::new();
+        for (index, &target) in self.results.items().iter().enumerate() {
+            if self.has_header(index) {
+                rows.push(self.header(target.source, cx));
+            }
+            if let Some(command) = self.catalog.get(target.id) {
+                rows.push(self.row(target, command, cx).into_any_element());
+            }
+        }
         v_flex()
             .id("panel-results")
             .role(Role::ListBox)
             .aria_label(self.language.label(Msg::PanelCommands))
-            .flex_none()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px_4()
             .pb_3()
             .gap(rems(GAP))
-            .children(
-                self.results
-                    .ids()
-                    .iter()
-                    .filter_map(|id| self.catalog.get(*id).map(|command| self.row(command, cx))),
-            )
+            .children(rows)
             .when(empty, |list| {
                 let message = self.language.label(Msg::PanelNoResultsHint);
                 list.child(
@@ -158,15 +197,19 @@ impl Panel {
                         .child(message),
                 )
             })
+            .vertical_scrollbar(&self.scroll)
     }
 
     fn announcement(&self) -> LiveRegion {
         let label = self
             .results
             .selected()
-            .and_then(|id| self.catalog.get(id))
-            .map(|command| self.language.text(command.zh(), command.en()))
-            .unwrap_or_else(|| self.language.label(Msg::PanelNoResults));
+            .and_then(|target| {
+                self.catalog
+                    .get(target.id)
+                    .map(|command| self.accessible_name(target, command))
+            })
+            .unwrap_or_else(|| self.language.label(Msg::PanelNoResults).into());
         // Keep keyboard focus on the editable field while announcing navigation.
         LiveRegion::new("panel-selection", label)
             .absolute()
@@ -177,21 +220,23 @@ impl Panel {
     fn hints(&self, cx: &Context<Self>) -> impl IntoElement {
         let language = self.language;
         let theme = cx.theme();
-        let escape = if self.input.read(cx).value().is_empty() {
+        let escape = if self.context.expanded.is_some() {
+            language.label(Msg::CollapsePreview)
+        } else if self.input.read(cx).value().is_empty() {
             language.label(Msg::PanelClose)
         } else {
             language.label(Msg::PanelClearSearch)
         };
         h_flex()
-            .flex_1()
-            .min_h_0()
+            .flex_none()
+            .h(rems(2.625))
             .px_5()
             .gap_4()
             .border_t_1()
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .when(self.results.ids().len() > 1, |hints| {
+            .when(self.results.items().len() > 1, |hints| {
                 hints.child(
                     h_flex()
                         .gap_2()
@@ -215,13 +260,28 @@ impl Panel {
                         .child(language.label(Msg::PanelRun)),
                 )
             })
+            .when(
+                self.context.expanded.is_none()
+                    && self
+                        .results
+                        .selected()
+                        .is_some_and(|t| previewable(t.source)),
+                |hints| {
+                    hints.child(
+                        h_flex()
+                            .gap_2()
+                            .child(Kbd::label("Tab"))
+                            .child(language.label(Msg::PreviewAction)),
+                    )
+                },
+            )
             .child(div().flex_1())
             .child(h_flex().gap_2().child(Kbd::label("Esc")).child(escape))
     }
 }
 
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let field = Input::new(&self.input)
             .id("panel-search")
             .accessibility_id("panel-search")
@@ -252,7 +312,16 @@ impl Render for Panel {
                     cx.stop_propagation();
                     if !this.enter_held {
                         this.enter_held = true;
-                        this.run(None, cx);
+                        this.sync_query(cx);
+                        if let Some(target) =
+                            this.results.selected().filter(|t| t.id == super::ACQUIRE)
+                        {
+                            // The native handoff requires the initiating key
+                            // to be released and rejects any later input.
+                            this.context.acquire_on_release = Some(target);
+                        } else {
+                            this.run(None, cx);
+                        }
                     }
                 }
             }))
@@ -265,15 +334,25 @@ impl Render for Panel {
                     }
                 }
             }))
-            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 match event.keystroke.key.as_str() {
-                    "enter" => this.enter_held = false,
+                    "enter" => {
+                        this.enter_held = false;
+                        if let Some(target) = this.context.acquire_on_release.take()
+                            && this.results.selected() == Some(target)
+                        {
+                            this.run(Some(target), cx);
+                        }
+                    }
                     "escape" => this.escape_held = false,
+                    "tab" => this.context.tab_held = false,
                     _ => {}
                 }
             }))
             .child(div().flex_none().p_4().pb_3().child(field))
             .child(self.list(cx))
+            .children(self.preview_view(window, cx))
+            .children(self.feedback_view(cx))
             .child(self.hints(cx))
             .child(self.announcement())
     }

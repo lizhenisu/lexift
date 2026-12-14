@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-native-tests = ["lexift-platform/native-tests"]
+native-tests = ["lexift-platform/native-tests", "image/png", "dep:sha2"]
 heap-stats = ["native-tests"]
 
 [[bin]]
@@ -26,9 +26,12 @@ lexift-panel.workspace = true
 lexift-settings.workspace = true
 lexift-commands.workspace = true
 lexift-storage.workspace = true
+lexift-tools.workspace = true
+sha2 = { version = "0.10.9", optional = true }
 sys-locale = "0.3"
 anyhow.workspace = true
 async-channel.workspace = true
+futures-lite = "2.7"
 serde_json.workspace = true
 image = { version = "0.25.10", default-features = false }
 

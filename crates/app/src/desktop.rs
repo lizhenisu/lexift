@@ -1,6 +1,7 @@
 //! One bounded dispatcher serializes desktop commands and preference commits.
 //! Disk work is delegated to the background executor. Native entry points are
 //! owned independently, so a missing hotkey cannot strand a usable tray.
+mod context;
 mod idle;
 mod preferences;
 mod windows;
@@ -36,6 +37,7 @@ enum ActionRequest {
     Disconnected,
     Panel(Invocation),
     Command(Option<AnyWindowHandle>, CommandId),
+    Completed(AnyWindowHandle, CommandId),
     Edit(profile::Edit),
     Manage(AnyWindowHandle, Operation),
     Preference(PreferenceEvent),
@@ -121,7 +123,7 @@ pub(super) fn run(
         panel: None,
         tip: None,
         previous: None,
-        catalog: Arc::new(Catalog::builtins()),
+        catalog: Arc::new(entry::catalog()),
         dispatch,
         active: InFlight::default(),
         shell,
@@ -241,6 +243,40 @@ impl Desktop {
             },
             ActionRequest::Panel(invocation) => self.open_panel(invocation, cx).await?,
             ActionRequest::Command(owner, id) => self.command(owner, id, cx).await?,
+            ActionRequest::Completed(owner, id) => {
+                let close = self
+                    .catalog
+                    .get(id)
+                    .is_some_and(|cmd| cmd.intent() == lexift_commands::Intent::CloseOnSuccess)
+                    && self.panel.map(Into::into) == Some(owner)
+                    && self.dismiss_panel(cx);
+                let result = self.profile.record(id, cx).await;
+                self.sync_system(None, cx);
+                if close {
+                    let message = if result.is_err() {
+                        Msg::HistorySaveFailed
+                    } else {
+                        match id {
+                            lexift_tools::TRIM => Msg::TrimSucceeded,
+                            lexift_tools::SAVE_PNG => Msg::SaveSucceeded,
+                            _ => Msg::CopySucceeded,
+                        }
+                    };
+                    self.receipt(message, cx).await?;
+                } else if self.panel.map(Into::into) == Some(owner) {
+                    if result.is_err() {
+                        let _ = owner.update(cx, |_, window, cx| {
+                            let copy = cx
+                                .global::<Appearance>()
+                                .language()
+                                .label(Msg::HistorySaveFailed);
+                            window.push_notification(feedback(NotificationType::Error, copy), cx);
+                        });
+                    } else {
+                        self.update_recents(cx);
+                    }
+                }
+            }
             ActionRequest::Shortcut(event) => self.shortcut(event, cx).await?,
             ActionRequest::Manage(owner, op) => self.manage(owner, op, cx).await?,
             ActionRequest::Preference(event) => self.panel_preference(event, cx).await,

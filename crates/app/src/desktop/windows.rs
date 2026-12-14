@@ -3,7 +3,20 @@ use gpui_kit::component::TitleBar;
 use lexift_panel::{Panel, PanelEvent};
 use lexift_platform::{Monitor, NativeWindow, Rect, WindowRole};
 use lexift_settings::{Settings, SettingsEvent};
-use lexift_ui::Tip;
+use lexift_ui::{Receipt, Tip};
+
+fn hint_bounds(width: i32, height: i32) -> std::io::Result<Rect> {
+    let monitor = Monitor::at_cursor()?;
+    let work = monitor.work_area();
+    let size = monitor.position(width, height, 1.);
+    let inset = (16 * monitor.dpi() as i32 + 48) / 96;
+    Ok(Rect::new(
+        work.x() + (work.width() - size.width() - inset).max(0),
+        work.y() + (work.height() - size.height() - inset).max(0),
+        size.width(),
+        size.height(),
+    ))
+}
 
 impl Desktop {
     pub(super) fn update_recents(&self, cx: &mut AsyncApp) {
@@ -28,18 +41,21 @@ impl Desktop {
     }
 
     pub(super) fn dismiss_panel(&mut self, cx: &mut AsyncApp) -> bool {
-        self.panel.take().is_some_and(|handle| {
-            handle
-                .update(cx, |_, window, _| {
-                    if let Some(previous) = self.previous.take()
-                        && let Ok(current) = NativeWindow::from_window(window)
-                    {
-                        let _ = previous.restore_if_owned(&current);
-                    }
-                    window.remove_window();
-                })
-                .is_ok()
-        })
+        let Some(handle) = self.panel else {
+            return false;
+        };
+        let result = handle.update(cx, |root, window, cx| {
+            let Ok(panel) = root.view().clone().downcast::<Panel>() else {
+                window.remove_window();
+                return false;
+            };
+            context::Dismissal(self.previous).request(&panel, window, cx)
+        });
+        if !matches!(result, Ok(true)) {
+            self.panel = None;
+            self.previous = None;
+        }
+        result.is_ok()
     }
 
     pub(super) async fn open_settings(
@@ -152,16 +168,7 @@ impl Desktop {
         status: ShortcutStatus,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
-        let monitor = Monitor::at_cursor()?;
-        let work = monitor.work_area();
-        let size = monitor.position(404, 128, 1.);
-        let inset = (16 * monitor.dpi() as i32 + 48) / 96;
-        let bounds = Rect::new(
-            work.x() + (work.width() - size.width() - inset).max(0),
-            work.y() + (work.height() - size.height() - inset).max(0),
-            size.width(),
-            size.height(),
-        );
+        let bounds = hint_bounds(404, 128)?;
         let options = WindowOptions {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
@@ -195,6 +202,42 @@ impl Desktop {
         Ok(())
     }
 
+    pub(super) async fn receipt(&mut self, message: Msg, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        self.hide_tip(cx);
+        let warning = message == Msg::HistorySaveFailed;
+        let bounds = if warning {
+            hint_bounds(352, 96)?
+        } else {
+            hint_bounds(264, 72)?
+        };
+        let options = WindowOptions {
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let handle = surface::open(
+            cx,
+            WindowRole::Hint,
+            "Lexift Next",
+            bounds,
+            options,
+            move |window, cx| {
+                sync_appearance(window, cx);
+                cx.new(|_| Receipt(message))
+            },
+        )
+        .await?;
+        self.tip = Some((
+            handle,
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(if warning { 3200 } else { 1750 }))
+                    .await;
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }),
+        ));
+        Ok(())
+    }
+
     pub(super) fn hide_tip(&mut self, cx: &mut AsyncApp) {
         if let Some((handle, _task)) = self.tip.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -218,6 +261,9 @@ impl Desktop {
         let catalog = self.catalog.clone();
         let height = cx.update(|cx| Panel::initial_height(&catalog, cx).round() as i32);
         let bounds = monitor.position(568, height, 0.23);
+        let work = monitor.work_area();
+        let available = (work.y() + work.height() - bounds.y()).max(1);
+        let backend = context::backend(invocation, &self.profile, self.standalone);
         let recents = self.profile.visible_recents();
         let dispatch = self.dispatch.clone();
         let options = WindowOptions {
@@ -234,8 +280,9 @@ impl Desktop {
                 move |window, cx| {
                     sync_appearance(window, cx);
                     let view = cx.new(|cx| {
-                        cx.observe_window_activation(window, |_: &mut Panel, window, _| {
-                            if !window.is_window_active()
+                        cx.observe_window_activation(window, |panel: &mut Panel, window, _| {
+                            if !panel.keep_on_blur()
+                                && !window.is_window_active()
                                 && NativeWindow::from_window(window)
                                     .is_ok_and(|w| !w.is_foreground())
                             {
@@ -244,21 +291,19 @@ impl Desktop {
                         })
                         .detach();
                         let mut panel = Panel::new(catalog, window, cx);
+                        panel.set_max_height(available as f32 * 96. / monitor.dpi() as f32);
                         panel.set_recents(recents, cx);
                         panel
                     });
+                    if let Some(backend) = backend {
+                        context::Session::attach(&view, backend, dispatch.clone(), window, cx);
+                    }
                     window
-                        .subscribe(
-                            &view,
-                            cx,
-                            move |_, event: &PanelEvent, window, _| match *event {
+                        .subscribe(&view, cx, move |view, event: &PanelEvent, window, cx| {
+                            match *event {
+                                PanelEvent::Context(_) => {}
                                 PanelEvent::Dismiss => {
-                                    if let Some(previous) = source
-                                        && let Ok(native) = NativeWindow::from_window(window)
-                                    {
-                                        let _ = previous.restore_if_owned(&native);
-                                    }
-                                    window.remove_window();
+                                    context::Dismissal(source).request(&view, window, cx);
                                 }
                                 PanelEvent::Run(id) => {
                                     let _ = dispatch.try_send(ActionRequest::Command(
@@ -266,17 +311,18 @@ impl Desktop {
                                         id,
                                     ));
                                 }
-                            },
-                        )
+                            }
+                        })
                         .detach();
                     window
-                        .observe(&view, cx, |panel, window, cx| {
+                        .observe(&view, cx, move |panel, window, cx| {
                             let Ok(native) = NativeWindow::from_window(window) else {
                                 return;
                             };
                             let Ok(current) = native.bounds() else { return };
                             let height = (panel.read(cx).preferred_height() * window.scale_factor())
                                 .round() as i32;
+                            let height = height.clamp(1, available);
                             if current.height() != height {
                                 let rect =
                                     Rect::new(current.x(), current.y(), current.width(), height);

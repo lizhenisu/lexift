@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 pub use messages::Msg;
 use std::borrow::Cow;
-pub use tip::Tip;
+pub use tip::{Receipt, Tip};
 
 icon_assets!(
     ProductIcons,
@@ -53,7 +53,18 @@ icon_assets!(
         ExternalLink,
         MessageSquare,
         Shield,
-        ListClock
+        ListClock,
+        Eye,
+        Clipboard,
+        ClipboardType,
+        ScanText,
+        TextCursorInput,
+        Image,
+        Loader,
+        Copy,
+        Hash,
+        Scissors,
+        ImageDown
     ]
 );
 
