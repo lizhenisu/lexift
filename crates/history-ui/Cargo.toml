@@ -1,0 +1,22 @@
+[package]
+name = "lexift-history-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+lexift-ui.workspace = true
+lexift-history.workspace = true
+image = { version = "0.25.10", default-features = false }
+time = { version = "0.3.55", features = ["local-offset"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+lexift-capture.workspace = true
+lexift-picture.workspace = true

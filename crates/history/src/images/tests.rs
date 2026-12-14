@@ -1,0 +1,184 @@
+use super::*;
+use lexift_annotation::{Extra, Object, Session};
+use lexift_capture::{Bounds, Frame, Frozen, Mask, Point, Rect};
+static LIVE: AtomicBool = AtomicBool::new(false);
+fn source(bounds: Rect, rgba: [u8; 4], dpi: u32) -> Frame {
+    Frame::new(
+        bounds,
+        dpi,
+        Arc::new(rgba.repeat(bounds.pixel_bytes().unwrap() / 4)),
+    )
+    .unwrap()
+}
+
+fn asset() -> Prepared {
+    let img = Image::new(Rect::new(-1, -2, 1, 1), [10, 50, 244, 128].repeat(6)).unwrap();
+    let document = Document::from_image(img.clone(), Source::File)
+        .unwrap()
+        .snapshot();
+    Prepared::new(Kind::Imported, document, Arc::new(img), false, &LIVE).unwrap()
+}
+
+#[test]
+fn pending_output_versions_are_bounded_and_deletion_rejects_late_results() {
+    let mut h = History::new();
+    let id = h.origin().unwrap();
+    let a = h.begin(id).unwrap();
+    let b = h.begin(id).unwrap();
+    assert_eq!(h.complete(b, asset()), Admission::Accepted);
+    assert_eq!(h.complete(a, asset()), Admission::Stale);
+    assert!(!h.delete(a));
+    let original = h.retained_bytes();
+    let c = h.begin(id).unwrap();
+    assert_eq!(h.admit(c, asset(), original - 1), Admission::TooLarge);
+    assert_eq!(h.entries()[0].ticket(), b);
+    let next = h.begin(id).unwrap();
+    assert!(h.delete(b));
+    assert_eq!(h.complete(next, asset()), Admission::Stale);
+    let old = h.begin(id).unwrap();
+    h.clear();
+    assert_eq!(h.complete(old, asset()), Admission::Stale);
+    for _ in 0..MAX_PENDING {
+        assert!(h.begin(id).is_some())
+    }
+    assert!(h.begin(id).is_none());
+    assert!(History::new().begin(id).is_none());
+}
+
+#[test]
+fn direct_output_and_editable_copy_survive_eviction_but_history_releases_its_ownership() {
+    let mut h = History::new();
+    let first = h.origin().unwrap();
+    let ticket = h.begin(first).unwrap();
+    let image = asset();
+    let weak = Arc::downgrade(image.output());
+    h.complete(ticket, image.clone());
+    let cost = h.retained_bytes();
+    assert!(
+        cost >= image.document().resident_bytes()
+            + image.output().pixels.len()
+            + image.preview.charge()
+    );
+    let duplicate = h.origin().unwrap();
+    let version = h.begin(duplicate).unwrap();
+    h.complete(version, image.clone());
+    assert_eq!(h.retained_bytes(), cost);
+    let waiting = h.begin(first).unwrap();
+    let independent = image.reopen().unwrap();
+    let view = h.snapshot();
+    for _ in 0..MAX_ENTRIES {
+        let id = h.origin().unwrap();
+        let ticket = h.begin(id).unwrap();
+        assert_eq!(h.complete(ticket, asset()), Admission::Accepted);
+    }
+    assert_eq!(h.entries().len(), MAX_ENTRIES);
+    assert_eq!(h.complete(waiting, image.clone()), Admission::Stale);
+    assert!(view.get(ticket).is_some());
+    drop(image);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(independent.size(), [2, 3]);
+}
+
+#[test]
+fn preview_does_not_discard_straight_rgb_from_original_or_bleed_through_alpha() {
+    let image = Image::new(Rect::new(0, 0, 2, 1), vec![255, 2, 2, 0, 4, 8, 255, 255]).unwrap();
+    let scaled = preview::prepare(&image, &LIVE).unwrap();
+    assert_eq!(&scaled.large_bgra().as_raw()[4..], [255, 8, 4, 255]);
+    assert_eq!(image.pixels[0], 255);
+    let canceled = AtomicBool::new(true);
+    assert!(matches!(
+        preview::prepare(&image, &canceled),
+        Err(Error::Cancelled)
+    ));
+}
+
+#[test]
+fn masked_screen_retains_only_the_published_area_at_negative_origins() {
+    let full = Rect::new(-80, -44, 20, 40);
+    let area = Rect::new(-46, -12, -8, 4);
+    let source = Frozen::new(vec![source(full, [11, 19, 201, 255], 120)]).unwrap();
+    let weak = Arc::downgrade(&source.frames()[0].shared_rgba());
+    let mut s = Session::new();
+    s.image_source = Some(area);
+    s.image_mask = Some(Arc::new(Mask::from(vec![
+        Rect::new(-46, -12, -8, -9),
+        Rect::new(-46, 1, -8, 4),
+    ])));
+    let original = DocumentSnapshot::from_session(source, s, Source::Screenshot).unwrap();
+    let pixels = Arc::new(original.render(&LIVE).unwrap());
+    let item = Prepared::new(Kind::Screenshot, original, pixels.clone(), false, &LIVE).unwrap();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(item.document().frozen().bounds(), area);
+    assert_eq!(item.document().frozen().frames()[0].dpi(), 120);
+    assert_eq!(item.document().render(&LIVE).unwrap(), *pixels);
+    assert_eq!(pixels.pixels[area.width() as usize * 6 * 4 + 3], 0);
+    let restored = item.reopen().unwrap();
+    assert_eq!(restored.full(), area);
+    assert!(restored.session().image_mask.is_some());
+}
+
+#[test]
+fn l_shaped_monitor_layout_retains_white_gaps_and_dpi() {
+    let left = Rect::new(-50, 10, 0, 90);
+    let right = Rect::new(0, -10, 75, 90);
+    let area = Rect::new(-15, -6, 25, 3);
+    let mosaic = Frozen::new(vec![
+        source(left, [19, 41, 12, 255], 96),
+        source(right, [13, 35, 73, 255], 120),
+    ])
+    .unwrap();
+    let mut s = Session::new();
+    s.image_source = Some(area);
+    let original = DocumentSnapshot::from_session(mosaic, s, Source::Screenshot).unwrap();
+    let before = original.render(&LIVE).unwrap();
+    let clipped = compact::capture(&original, &LIVE).unwrap();
+    assert_eq!(clipped.render(&LIVE).unwrap(), before);
+    assert_eq!(&before.pixels[..4], [255; 4]);
+    assert!(clipped.frozen().frames().iter().any(|f| f.dpi() == 120));
+}
+
+#[test]
+fn detached_magnifier_sample_survives_without_retaining_its_surroundings() {
+    let full = Rect::new(-64, -40, 96, 120);
+    let sample = Rect::new(-20, -10, -12, -2);
+    let area = Rect::new(0, 0, 40, 35);
+    let frames = Frozen::new(vec![
+        source(full, [0, 23, 44, 255], 96),
+        source(sample, [245, 166, 14, 255], 96),
+    ])
+    .unwrap();
+    let mut s = Session::new();
+    s.image_source = Some(area);
+    s.objects.push(Object {
+        image_basis: Default::default(),
+        erased: Vec::new(),
+        id: Default::default(),
+        kind: lexift_annotation::Kind::Magnifier,
+        bounds: Bounds::from_corners((-20., -10.), (-12., -2.)),
+        points: Vec::new(),
+        style: Default::default(),
+        extra: Extra::Magnifier {
+            output: Bounds::from_corners((4., 4.), (20., 20.)),
+            zoom: 2.,
+            ellipse: false,
+            antialias: false,
+            erase_annotations: false,
+            shadow: false,
+            connector: lexift_annotation::MagnifierConnector::None,
+        },
+    });
+    let original = DocumentSnapshot::from_session(frames, s, Source::Screenshot).unwrap();
+    let before = original.render(&LIVE).unwrap();
+    let clipped = compact::capture(&original, &LIVE).unwrap();
+    assert_eq!(clipped.render(&LIVE).unwrap(), before);
+    assert_eq!(
+        clipped.frozen().pixel(Point { x: -18, y: -8 }),
+        Some([245, 166, 14, 255])
+    );
+    assert_eq!(clipped.frozen().pixel(Point { x: -52, y: -24 }), None);
+    assert_eq!(
+        clipped.session().objects[0].id,
+        original.session().objects[0].id
+    );
+    assert_eq!(clipped.session().history_bytes(), 0);
+}

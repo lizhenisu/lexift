@@ -24,6 +24,8 @@ lexift-ocr-ui = { path = "crates/ocr-ui" }
 lexift-capture = { path = "crates/capture" }
 lexift-screen-ui = { path = "crates/screen-ui" }
 lexift-capture-settings = { path = "crates/capture-settings" }
+lexift-picture = { path = "crates/picture" }
+lexift-history = { path = "crates/history" }
 lexift-annotation = { path = "crates/annotation" }
 lexift-service-settings = { path = "crates/service-settings" }
 lexift-translate-ui = { path = "crates/translate-ui" }

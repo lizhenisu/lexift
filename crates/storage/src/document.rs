@@ -7,12 +7,14 @@ use std::sync::Mutex;
 #[derive(Clone, Copy)]
 pub enum PreferenceFile {
     Capture,
+    Clipboard,
 }
 
 impl PreferenceFile {
     fn filename(self) -> &'static str {
         match self {
             Self::Capture => "capture.toml",
+            Self::Clipboard => "clipboard.toml",
         }
     }
 }

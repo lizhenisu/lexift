@@ -1,0 +1,195 @@
+//! Coordinate clipboard notifications with Lexift's own temporary copy.
+//! The sequence number, not the text or its owner application, is the key.
+use crate::{Error, Result, service::Command};
+use async_channel::Sender;
+use lexift_history::clipboard::{MAX_ENTRY_BYTES, MAX_LIMIT, MAX_TOTAL_BYTES};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+use zeroize::Zeroizing;
+
+pub(super) struct Sample {
+    pub epoch: u64,
+    pub text: Zeroizing<String>,
+}
+
+#[derive(Default)]
+struct Pending {
+    depth: usize,
+    excluded: VecDeque<u32>,
+    buffered: VecDeque<(u32, Sample)>,
+    bytes: usize,
+    ready: VecDeque<Sample>,
+    ready_bytes: usize,
+    signalled: bool,
+}
+impl Pending {
+    fn exclude(&mut self, seq: u32) {
+        if seq != 0 && !self.excluded.contains(&seq) {
+            self.excluded.push_back(seq);
+            if self.excluded.len() > 128 {
+                self.excluded.pop_front();
+            }
+        }
+        self.buffered.retain(|(id, _)| *id != seq);
+        self.bytes = self.buffered.iter().map(|(_, s)| s.text.len()).sum();
+    }
+    fn discard_buffered(&mut self) {
+        self.buffered.clear();
+        self.bytes = 0;
+    }
+    fn enqueue(&mut self, sample: Sample) {
+        // Retain the newest admissible batch even while the writer is
+        // sealing an older one. Bound both the item and byte dimensions.
+        while self.ready.len() >= usize::from(MAX_LIMIT)
+            || self.ready_bytes + sample.text.len() > MAX_TOTAL_BYTES
+        {
+            let Some(old) = self.ready.pop_front() else {
+                break;
+            };
+            self.ready_bytes -= old.text.len();
+        }
+        self.ready_bytes += sample.text.len();
+        self.ready.push_back(sample);
+    }
+    fn signal(&mut self, queue: &Sender<Command>) -> Result<()> {
+        if !self.signalled && !self.ready.is_empty() {
+            queue.try_send(Command::Capture).map_err(|_| Error::Busy)?;
+            self.signalled = true;
+        }
+        Ok(())
+    }
+}
+pub(super) struct Gate {
+    active: AtomicBool,
+    epoch: AtomicU64,
+    pending: Mutex<Pending>,
+    queue: Sender<Command>,
+}
+impl Gate {
+    pub fn new(queue: Sender<Command>) -> Arc<Self> {
+        Arc::new(Self {
+            queue,
+            active: AtomicBool::new(false),
+            epoch: AtomicU64::new(1),
+            pending: Mutex::default(),
+        })
+    }
+    pub fn start(&self) {
+        self.active.store(true, Ordering::Release)
+    }
+    pub fn stop(&self) {
+        self.active.store(false, Ordering::Release);
+        self.barrier();
+    }
+    pub fn barrier(&self) {
+        let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        state.discard_buffered();
+        state.ready.clear();
+        state.ready_bytes = 0;
+    }
+    pub fn drain(&self) -> VecDeque<Sample> {
+        let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        state.ready_bytes = 0;
+        state.signalled = false;
+        std::mem::take(&mut state.ready)
+    }
+    pub fn discard_matching(&self, value: &str) {
+        let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        state.buffered.retain(|(_, s)| s.text.as_str() != value);
+        state.bytes = state.buffered.iter().map(|(_, s)| s.text.len()).sum();
+        state.ready.retain(|s| s.text.as_str() != value);
+        state.ready_bytes = state.ready.iter().map(|s| s.text.len()).sum();
+    }
+    pub fn epoch(&self) -> Option<u64> {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        self.active.load(Ordering::Acquire).then_some(epoch)
+    }
+    pub fn deliver(&self, epoch: u64, sequence: u32, text: String) -> Result<()> {
+        let text = Zeroizing::new(text);
+        if sequence == 0 || text.is_empty() || text.contains('\0') {
+            return Err(Error::Invalid);
+        }
+        if text.len() > MAX_ENTRY_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if self.epoch() != Some(epoch) || state.excluded.contains(&sequence) {
+            return Ok(());
+        }
+        let sample = Sample { epoch, text };
+        if state.depth > 0 {
+            if state.bytes + sample.text.len() > MAX_TOTAL_BYTES
+                || state.buffered.len() >= usize::from(MAX_LIMIT)
+            {
+                return Err(Error::Busy);
+            }
+            state.bytes += sample.text.len();
+            state.buffered.push_back((sequence, sample));
+            return Ok(());
+        }
+        state.enqueue(sample);
+        state.signal(&self.queue)
+    }
+    pub fn begin(self: &Arc<Self>) -> TempScope {
+        let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        state.depth = state.depth.saturating_add(1);
+        TempScope {
+            gate: self.clone(),
+            finished: false,
+        }
+    }
+    #[cfg(all(windows, not(any(test, feature = "native-tests"))))]
+    pub fn report(&self, epoch: u64, error: Error) {
+        let _ = self.queue.try_send(Command::MonitorError(epoch, error));
+    }
+}
+
+/// Start before requesting the temporary copy. Finish once after the guarded
+/// restoration, even if the copy failed or a user intervened.
+pub struct TempScope {
+    gate: Arc<Gate>,
+    finished: bool,
+}
+impl TempScope {
+    pub fn exclude(&self, sequence: u32) {
+        self.gate
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .exclude(sequence);
+    }
+    pub fn finish(mut self, copied: Option<u32>, restored: Option<u32>) {
+        if let Some(sequence) = copied {
+            self.exclude(sequence)
+        }
+        if let Some(sequence) = restored {
+            self.exclude(sequence)
+        }
+        self.finished = true;
+    }
+}
+impl Drop for TempScope {
+    fn drop(&mut self) {
+        let mut state = self.gate.pending.lock().unwrap_or_else(|e| e.into_inner());
+        state.depth = state.depth.saturating_sub(1);
+        // If the operation unwinds without attributing its temporary sequence,
+        // do not archive potentially private text. Normal cancellation always
+        // calls finish(None,None), preserving concurrent user notifications.
+        if !self.finished {
+            state.discard_buffered();
+        }
+        if state.depth == 0 {
+            while let Some((_, sample)) = state.buffered.pop_front() {
+                state.enqueue(sample);
+            }
+            state.bytes = 0;
+            let _ = state.signal(&self.gate.queue);
+        }
+    }
+}

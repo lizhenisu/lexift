@@ -1,0 +1,28 @@
+[package]
+name = "lexift-history-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+native-tests = ["lexift-platform/native-tests"]
+
+[dependencies]
+lexift-history.workspace = true
+lexift-platform.workspace = true
+async-channel.workspace = true
+tempfile = "3.27"
+zeroize = "1.9.2"
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography",
+    "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }

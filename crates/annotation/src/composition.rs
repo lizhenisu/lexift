@@ -149,7 +149,7 @@ fn charge(budget: &mut usize, bytes: usize) -> Result<()> {
 
 /// Deduplicate work before reading pixels. A full-screen copy would both retain
 /// unrelated content and double the cost of a small selection.
-pub(crate) fn samples(
+pub fn samples(
     session: &Session,
     source: &Frozen,
     bounds: Rect,

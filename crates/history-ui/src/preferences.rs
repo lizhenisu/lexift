@@ -1,0 +1,280 @@
+use super::*;
+use controls::{alert, button, caption, prompt};
+use gpui_kit::component::{
+    input::{Enter, Escape, Input, InputEvent, InputState},
+    switch::Switch,
+};
+
+fn parse(raw: &str) -> Option<u16> {
+    let n = raw.trim().chars().try_fold(0_u16, |n, ch| {
+        let digit = match ch {
+            '0'..='9' => u16::from(ch as u8 - b'0'),
+            '０'..='９' => (ch as u32 - '０' as u32) as u16,
+            _ => return None,
+        };
+        n.checked_mul(10)?.checked_add(digit)
+    })?;
+    (clipboard::MIN_LIMIT..=clipboard::MAX_LIMIT)
+        .contains(&n)
+        .then_some(n)
+}
+
+pub struct HistoryPreferences {
+    field: Entity<InputState>,
+    limit: u16,
+    page: u64,
+    _subscriptions: [Subscription; 3],
+}
+impl EventEmitter<PreferenceEvent> for HistoryPreferences {}
+impl HistoryPreferences {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let limit = cx
+            .try_global::<ClipboardStatus>()
+            .map(|s| s.preferences.limit)
+            .unwrap_or_default();
+        let field = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(limit.to_string())
+                .validate(|v, _| v.len() <= 64)
+        });
+        let changes = cx.subscribe(&field, |_, _, event, cx| {
+            if let InputEvent::Change = event {
+                cx.notify()
+            }
+        });
+        let appearance = cx.observe_global::<Appearance>(|_, cx| cx.notify());
+        let status = cx.observe_global_in::<ClipboardStatus>(window, |this, window, cx| {
+            if let Some(next) = cx
+                .try_global::<ClipboardStatus>()
+                .map(|s| s.preferences.limit)
+                && next != this.limit
+            {
+                let replace =
+                    !this.has_draft(cx) || parse(&this.field.read(cx).value()) == Some(next);
+                this.limit = next;
+                if replace {
+                    this.discard(window, cx)
+                }
+            }
+            cx.notify();
+        });
+        Self {
+            field,
+            limit,
+            page: 0,
+            _subscriptions: [changes, appearance, status],
+        }
+    }
+
+    pub fn has_draft(&self, cx: &App) -> bool {
+        self.field.read(cx).value().as_ref() != self.limit.to_string()
+    }
+    pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(status) = cx.try_global::<ClipboardStatus>() {
+            self.limit = status.preferences.limit;
+        }
+        self.field.update(cx, |field, cx| {
+            field.set_value(self.limit.to_string(), window, cx)
+        });
+        cx.notify();
+    }
+    pub fn left_page(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.page = self.page.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(status) = cx.try_global::<ClipboardStatus>()
+            && !status.busy
+            && !self.field.read(cx).is_composing()
+            && let Some(limit) = parse(&self.field.read(cx).value())
+        {
+            let mut prefs = status.preferences;
+            if prefs.limit == limit {
+                self.discard(window, cx);
+            } else {
+                prefs.limit = limit;
+                cx.emit(PreferenceEvent::Save(prefs));
+            }
+        }
+    }
+
+    fn request_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = cx.try_global::<ClipboardStatus>() else {
+            return;
+        };
+        if status.busy || !can_clear(status) {
+            return;
+        }
+        let epoch = self.page;
+        let revision = status.snapshot.revision();
+        let error = status.error;
+        let owner = cx.weak_entity();
+        Confirmation::open(
+            window,
+            cx,
+            |cx| prompt(true, cx),
+            move |_, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    if epoch == this.page
+                        && cx.try_global::<ClipboardStatus>().is_some_and(|s| {
+                            !s.busy
+                                && can_clear(s)
+                                && s.snapshot.revision() == revision
+                                && s.error == error
+                        })
+                    {
+                        this.page = this.page.wrapping_add(1);
+                        cx.emit(PreferenceEvent::Clear);
+                    }
+                });
+            },
+        );
+    }
+}
+
+fn can_clear(status: &ClipboardStatus) -> bool {
+    !status.snapshot.entries().is_empty() || status.error == Some(Failure::Corrupt)
+}
+
+impl Render for HistoryPreferences {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut page = v_flex().w_full().min_w_0().gap_5();
+        let Some(status) = cx.try_global::<ClipboardStatus>().cloned() else {
+            return page.child(h_flex().w_full().child(alert(
+                "history-preferences-error",
+                Label::Unavailable,
+                cx,
+            )));
+        };
+        let prefs = status.preferences;
+        let label = Label::Record.get(cx);
+        let switch = Switch::new("history-record")
+            .accessibility_label(label)
+            .checked(prefs.enabled)
+            .disabled(status.busy)
+            .on_change(cx.listener(|_, checked, _, cx| {
+                if let Some(state) = cx.try_global::<ClipboardStatus>()
+                    && !state.busy
+                    && state.preferences.enabled != *checked
+                {
+                    cx.emit(PreferenceEvent::Save(Preferences {
+                        enabled: *checked,
+                        ..state.preferences
+                    }));
+                }
+            }));
+        let hint = if prefs.enabled {
+            Label::PauseNote
+        } else {
+            Label::Consent
+        };
+        page = page.child(
+            v_flex()
+                .gap_1()
+                .w_full()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(label),
+                        )
+                        .child(switch),
+                )
+                .child(caption(hint.get(cx), cx)),
+        );
+        let label = Label::Limit.get(cx);
+        let composing = self.field.read(cx).is_composing();
+        let invalid = parse(&self.field.read(cx).value()).is_none();
+        let mut limit = v_flex().gap_2().w_full().min_w_0().child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .child(div().flex_1().min_w_0().text_sm().child(label))
+                .child(
+                    div()
+                        .w_20()
+                        .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                            if !this.field.read(cx).is_composing() && this.has_draft(cx) {
+                                cx.stop_propagation();
+                                this.discard(window, cx)
+                            }
+                        }))
+                        .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                            if !action.shift
+                                && !action.secondary
+                                && !this.field.read(cx).is_composing()
+                            {
+                                cx.stop_propagation();
+                                this.commit(window, cx);
+                            }
+                        }))
+                        .child(
+                            Input::new(&self.field)
+                                .id("history-limit")
+                                .accessibility_id("history-limit")
+                                .aria_label(label)
+                                .readonly(status.busy)
+                                .text_align(TextAlign::Center),
+                        ),
+                )
+                .child(
+                    button("history-apply", Label::Apply, cx)
+                        .disabled(composing || invalid || !self.has_draft(cx) || status.busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                ),
+        );
+        if invalid && !composing {
+            limit = limit.child(h_flex().w_full().child(alert(
+                "history-limit-error",
+                Label::Range,
+                cx,
+            )));
+        }
+        page = page.child(limit);
+        if let Some(error) = status.error {
+            let mut row = h_flex().w_full().min_w_0().gap_3().child(alert(
+                "history-preferences-error",
+                error.label(),
+                cx,
+            ));
+            if matches!(error, Failure::Monitoring | Failure::Storage) {
+                row = row.child(
+                    button("history-retry", Label::Retry, cx)
+                        .disabled(status.busy)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreferenceEvent::Retry))),
+                );
+            }
+            page = page.child(row);
+        }
+        let count = status.snapshot.entries().len().to_string();
+        page.child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_3()
+                .pt_5()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(Label::Clipboard.get(cx)),
+                )
+                .child(caption(count, cx).flex_1())
+                .child(
+                    button("history-clear", Label::ClearText, cx)
+                        .outline()
+                        .disabled(status.busy || !can_clear(&status))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.request_clear(window, cx)),
+                        ),
+                ),
+        )
+    }
+}

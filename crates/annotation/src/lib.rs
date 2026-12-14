@@ -20,7 +20,7 @@ pub use editor::{Editor, Key, TextRequest};
 pub use tools::{Settings, Tool};
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_POINTS: usize = 128 * 1024;
-pub use composition::{render, render_with_cursor};
+pub use composition::{render, render_with_cursor, samples};
 pub const MAX_OBJECTS: usize = 4096;
 pub const MAX_DOCUMENT_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_HISTORY_STEPS: usize = 128;
