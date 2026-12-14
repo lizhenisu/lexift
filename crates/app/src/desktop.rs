@@ -4,6 +4,7 @@
 mod context;
 mod idle;
 mod preferences;
+mod translate;
 mod windows;
 use crate::{
     entry::{self, Target},
@@ -42,6 +43,7 @@ enum ActionRequest {
     Manage(AnyWindowHandle, Operation),
     Preference(PreferenceEvent),
     Shortcut(ShortcutEvent),
+    Translation(translate::Input),
     Closed,
     Suspend,
     ReleasePages,
@@ -57,6 +59,7 @@ struct Desktop {
     dispatch: Dispatch,
     active: InFlight,
     shell: Option<Connection>,
+    translation: translate::Hub,
     standalone: bool,
     profile: Profile,
     idle: idle::Idle,
@@ -102,6 +105,9 @@ pub(super) fn run(
     cx: &mut App,
 ) {
     cx.set_global(profile::Pending::default());
+    cx.set_global(lexift_service_settings::TranslationServices::new(
+        profile.translations.clone(),
+    ));
     cx.set_global(SystemState {
         startup: profile.startup_enabled,
         history_count: profile.recent.as_ref().map(Vec::len),
@@ -127,6 +133,7 @@ pub(super) fn run(
         dispatch,
         active: InFlight::default(),
         shell,
+        translation: translate::Hub::new(&profile, cx),
         standalone,
         profile,
         idle: idle::Idle::default(),
@@ -176,12 +183,15 @@ pub(super) fn run(
 
 impl Desktop {
     async fn start(&mut self, target: Target, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        self.start_translations(cx).await;
         let status = self.publish(None, cx).await;
         if status.needs_recovery() {
             return self.open_settings(Some(Page::Shortcuts), cx).await;
         }
         match target {
             Target::Settings => self.open_settings(None, cx).await,
+            Target::TranslationSettings => self.open_settings(Some(Page::Translation), cx).await,
+            Target::Translation => self.command(None, lexift_translate_ui::MANUAL, cx).await,
             Target::Panel => self.open_panel(Invocation::capture(), cx).await,
             Target::Background if !self.profile.saved.first_tip_shown() => {
                 self.tip(status, cx).await
@@ -217,6 +227,7 @@ impl Desktop {
             self.hide_tip(cx);
         }
         match action {
+            ActionRequest::Translation(input) => self.translation_input(input, cx).await?,
             ActionRequest::Disconnected => {
                 self.shell = None;
                 self.publish(None, cx).await;
@@ -285,6 +296,7 @@ impl Desktop {
             }
             ActionRequest::Closed => {
                 cx.update(|cx| {
+                    self.translation.prune(cx);
                     if self.settings.is_some_and(|w| w.read(cx).is_err()) {
                         self.settings = None;
                     }
@@ -351,6 +363,7 @@ impl Desktop {
             return Ok(());
         };
         let result = match id {
+            lexift_translate_ui::MANUAL => self.manual_translation(cx).await,
             OPEN_GUIDE => self.open_settings(Some(Page::Guide), cx).await,
             OPEN_SETTINGS => {
                 let page = cx.update(|cx| {
@@ -383,7 +396,7 @@ impl Desktop {
             _ => Err(anyhow::anyhow!("command unavailable")),
         };
         if self.active.finish(request) && result.is_ok() {
-            if matches!(id, OPEN_SETTINGS | OPEN_GUIDE)
+            if matches!(id, OPEN_SETTINGS | OPEN_GUIDE | lexift_translate_ui::MANUAL)
                 && let Some(owner) = owner
             {
                 let _ = owner.update(cx, |_, window, _| window.remove_window());
@@ -484,6 +497,9 @@ impl Desktop {
     }
 
     async fn rebind(&mut self, key: Hotkey, cx: &mut AsyncApp) -> Result<(), ShortcutError> {
+        if key == self.profile.saved.translation_hotkey() {
+            return Err(ShortcutError::Conflict);
+        }
         let Some(shell) = &self.shell else {
             if !self.standalone {
                 return Err(ShortcutError::Unavailable);

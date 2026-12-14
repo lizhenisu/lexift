@@ -1,9 +1,6 @@
 //! Window-owned confirmations and operations exposed to the host.
 use super::{Settings, SettingsEvent};
-use gpui_kit::{
-    component::{WindowExt, button::ButtonVariant},
-    *,
-};
+use gpui_kit::{component::WindowExt, *};
 use lexift_ui::{Appearance, Language, Msg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,11 +92,22 @@ impl Settings {
     }
 
     pub fn has_draft(&self, cx: &App) -> bool {
-        self.shortcuts.read(cx).has_draft() || self.panel.read(cx).has_draft()
+        self.shortcuts.read(cx).has_draft()
+            || self.panel.read(cx).has_draft()
+            || self.translation_shortcut.read(cx).has_draft()
+            || self
+                .services
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).has_draft(cx))
     }
 
     pub fn reset_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts.update(cx, |edit, cx| edit.reset_editor(cx));
+        self.translation_shortcut
+            .update(cx, |edit, cx| edit.reset_editor(cx));
+        if let Some(services) = &self.services {
+            services.update(cx, |edit, cx| edit.discard(window, cx));
+        }
         self.panel.update(cx, |edit, cx| edit.discard(window, cx));
         cx.notify();
     }
@@ -109,7 +117,12 @@ impl Settings {
     }
 
     pub(super) fn allow_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.resetting {
+        if self.resetting
+            || self
+                .services
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).is_saving())
+        {
             return false;
         }
         if window.has_active_dialog(cx) {
@@ -133,33 +146,36 @@ impl Settings {
             return;
         }
         let owner = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
-            let lang = cx.global::<Appearance>().language();
-            let (title, copy, cancel, approve) = action.copy(lang);
-            let target = owner.clone();
-            dialog
-                .confirm()
-                .title(title)
-                .description(copy)
-                .width(px(422.))
-                .cancel_text(cancel)
-                .ok_text(approve)
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let _ = target.update(cx, |_, cx| {
-                        let operation = match action {
-                            Confirmation::ClearRecent => Operation::ClearRecent,
-                            Confirmation::Reset => Operation::Reset,
-                            Confirmation::Quit => Operation::QuitConfirmed,
-                            Confirmation::Close => {
-                                window.remove_window();
-                                return;
-                            }
-                        };
-                        cx.emit(SettingsEvent::Operation(operation));
-                    });
-                    true
-                })
-        });
+        lexift_ui::Confirmation::open(
+            window,
+            cx,
+            move |cx| {
+                let lang = cx.global::<Appearance>().language();
+                let (title, description, cancel, approve) = action.copy(lang);
+                lexift_ui::Confirmation {
+                    title: title.into(),
+                    description: Some(description.into()),
+                    cancel: cancel.into(),
+                    accept: approve.into(),
+                    cancel_id: "dialog-cancel",
+                    accept_id: "dialog-ok",
+                    destructive: true,
+                }
+            },
+            move |window, cx| {
+                let _ = owner.update(cx, |_, cx| {
+                    let operation = match action {
+                        Confirmation::ClearRecent => Operation::ClearRecent,
+                        Confirmation::Reset => Operation::Reset,
+                        Confirmation::Quit => Operation::QuitConfirmed,
+                        Confirmation::Close => {
+                            window.remove_window();
+                            return;
+                        }
+                    };
+                    cx.emit(SettingsEvent::Operation(operation));
+                });
+            },
+        );
     }
 }

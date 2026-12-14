@@ -98,6 +98,41 @@ impl ShortcutStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TranslationStatus {
+    pub shortcut: ShortcutStatus,
+    pub toolbar: bool,
+    pub failed: bool,
+    pub pending: Option<bool>,
+}
+impl Global for TranslationStatus {}
+impl Default for TranslationStatus {
+    fn default() -> Self {
+        let key = Hotkey::translation();
+        Self {
+            shortcut: ShortcutStatus::new(key, Some(key), None, None),
+            toolbar: false,
+            failed: false,
+            pending: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Binding {
+    Panel,
+    Translation,
+}
+
+macro_rules! scoped {
+    ($editor:expr, $id:literal) => {
+        match $editor.binding {
+            Binding::Panel => $id,
+            Binding::Translation => concat!("translate-", $id),
+        }
+    };
+}
+
 struct Recording {
     // All three subscriptions retire on success, cancellation or window close.
     _subscriptions: [Subscription; 3],
@@ -114,6 +149,7 @@ struct Candidate {
 /// One settings window owns this editor. The recording and draft never enter
 /// the host's saved state except through an explicit Apply request.
 pub struct Shortcuts {
+    binding: Binding,
     record: FocusHandle,
     apply: FocusHandle,
     recording: Option<Recording>,
@@ -126,12 +162,32 @@ impl EventEmitter<ShortcutEvent> for Shortcuts {}
 
 impl Shortcuts {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let status = cx.observe_global::<ShortcutStatus>(|this, cx| {
-            this.reconcile(*cx.global::<ShortcutStatus>());
+        Self::for_binding(Binding::Panel, cx)
+    }
+
+    pub(super) fn translation(cx: &mut Context<Self>) -> Self {
+        Self::for_binding(Binding::Translation, cx)
+    }
+
+    fn status(&self, cx: &App) -> ShortcutStatus {
+        match self.binding {
+            Binding::Panel => *cx.global::<ShortcutStatus>(),
+            Binding::Translation => cx.global::<TranslationStatus>().shortcut,
+        }
+    }
+
+    fn for_binding(binding: Binding, cx: &mut Context<Self>) -> Self {
+        let changed = |this: &mut Self, cx: &mut Context<Self>| {
+            this.reconcile(this.status(cx));
             cx.notify();
-        });
+        };
+        let status = match binding {
+            Binding::Panel => cx.observe_global::<ShortcutStatus>(changed),
+            Binding::Translation => cx.observe_global::<TranslationStatus>(changed),
+        };
         let appearance = cx.observe_global::<Appearance>(|_, cx| cx.notify());
         Self {
+            binding,
             record: cx.focus_handle().tab_stop(true),
             apply: cx.focus_handle().tab_stop(true),
             recording: None,
@@ -190,7 +246,7 @@ impl Shortcuts {
     }
 
     fn busy(&self, cx: &App) -> bool {
-        self.pending.is_some() || cx.global::<ShortcutStatus>().busy
+        self.pending.is_some() || self.status(cx).busy
     }
 
     fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -283,7 +339,7 @@ impl Shortcuts {
         }
         cx.stop_propagation();
         self.recording = None;
-        if Some(key) != cx.global::<ShortcutStatus>().active {
+        if Some(key) != self.status(cx).active {
             self.candidate = Some(Candidate { key, failure: None });
             self.apply.focus(window, cx);
         }
@@ -342,21 +398,25 @@ impl Shortcuts {
                         h_flex()
                             .gap_2()
                             .child(
-                                icon(IconName::Keyboard)
-                                    .size_5()
-                                    .text_color(cx.theme().muted_foreground),
+                                icon(match self.binding {
+                                    Binding::Panel => IconName::Keyboard,
+                                    Binding::Translation => IconName::Languages,
+                                })
+                                .size_5()
+                                .text_color(cx.theme().muted_foreground),
                             )
-                            .child(
-                                div()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(language.label(Msg::CommandPanel)),
-                            ),
+                            .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(
+                                language.label(match self.binding {
+                                    Binding::Panel => Msg::CommandPanel,
+                                    Binding::Translation => Msg::TranslateSelection,
+                                }),
+                            )),
                     )
-                    .child(key_label("shortcut-current", state, key, cx)),
+                    .child(key_label(scoped!(self, "shortcut-current"), state, key, cx)),
             )
             .child(
-                Button::new("shortcut-record")
-                    .accessibility_id("shortcut-record")
+                Button::new(scoped!(self, "shortcut-record"))
+                    .accessibility_id(scoped!(self, "shortcut-record"))
                     .track_focus(&self.record)
                     .outline()
                     .selected(self.is_recording())
@@ -378,22 +438,22 @@ impl Shortcuts {
             .w_full()
             .gap_2()
             .child(div().flex_1().min_w_0().child(key_label(
-                "shortcut-candidate",
+                scoped!(self, "shortcut-candidate"),
                 language.label(Msg::ShortcutCandidate),
                 key,
                 cx,
             )))
             .child(
-                Button::new("shortcut-cancel")
-                    .accessibility_id("shortcut-cancel")
+                Button::new(scoped!(self, "shortcut-cancel"))
+                    .accessibility_id(scoped!(self, "shortcut-cancel"))
                     .ghost()
                     .disabled(busy)
                     .label(language.label(Msg::Cancel))
                     .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
             )
             .child(
-                Button::new("shortcut-apply")
-                    .accessibility_id("shortcut-apply")
+                Button::new(scoped!(self, "shortcut-apply"))
+                    .accessibility_id(scoped!(self, "shortcut-apply"))
                     .track_focus(&self.apply)
                     .primary()
                     .disabled(busy)
@@ -418,15 +478,15 @@ impl Shortcuts {
         h_flex()
             .gap_3()
             .child(
-                Button::new("shortcut-retry")
-                    .accessibility_id("shortcut-retry")
+                Button::new(scoped!(self, "shortcut-retry"))
+                    .accessibility_id(scoped!(self, "shortcut-retry"))
                     .outline()
                     .icon(icon(IconName::RefreshCw))
                     .loading(self.pending == Some(ShortcutEvent::Retry))
                     .disabled(busy)
                     .label(language.label(Msg::Retry))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if cx.global::<ShortcutStatus>().can_retry() {
+                        if this.status(cx).can_retry() {
                             this.record.focus(window, cx);
                             this.request(ShortcutEvent::Retry, cx);
                         }
@@ -434,13 +494,13 @@ impl Shortcuts {
             )
             .when(status.needs_recovery(), |actions| {
                 actions.child(
-                    Button::new("shortcut-quit")
-                        .accessibility_id("shortcut-quit")
+                    Button::new(scoped!(self, "shortcut-quit"))
+                        .accessibility_id(scoped!(self, "shortcut-quit"))
                         .ghost()
                         .disabled(busy)
                         .label(language.label(Msg::QuitApp))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if cx.global::<ShortcutStatus>().needs_recovery() {
+                            if this.status(cx).needs_recovery() {
                                 this.request(ShortcutEvent::Quit, cx);
                             }
                         })),
@@ -452,7 +512,7 @@ impl Shortcuts {
 impl Render for Shortcuts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = cx.global::<Appearance>().language();
-        let status = *cx.global::<ShortcutStatus>();
+        let status = self.status(cx);
         let failure = self.candidate.and_then(|draft| draft.failure).or_else(|| {
             status
                 .active
@@ -480,7 +540,7 @@ impl Render for Shortcuts {
                                 .text_color(cx.theme().warning),
                         )
                         .child(div().flex_1().min_w_0().child(note(
-                            "shortcut-recovery",
+                            scoped!(self, "shortcut-recovery"),
                             message,
                             false,
                             cx,
@@ -494,7 +554,7 @@ impl Render for Shortcuts {
                     .map(|reason| invalid(reason, language))
                     .unwrap_or_else(|| language.label(Msg::ShortcutListening));
                 page.child(note(
-                    "shortcut-listening",
+                    scoped!(self, "shortcut-listening"),
                     message,
                     recording.validation.is_some(),
                     cx,
@@ -504,7 +564,12 @@ impl Render for Shortcuts {
                 page.child(self.review(draft, language, cx))
             })
             .when_some(failure, |page, error| {
-                page.child(note("shortcut-error", error.message(language), true, cx))
+                page.child(note(
+                    scoped!(self, "shortcut-error"),
+                    error.message(language),
+                    true,
+                    cx,
+                ))
             })
             .when_some(status.tray_error, |page, error| {
                 page.child(

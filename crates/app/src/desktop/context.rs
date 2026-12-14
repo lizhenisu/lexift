@@ -5,7 +5,8 @@ mod data;
 mod tools;
 
 use super::*;
-use data::{Backend, Item, Permit, Read};
+pub(super) use data::Permit;
+use data::{Backend, Item, Read};
 use lexift_panel::{ACQUIRE, PREVIEW, Panel, PanelEvent, PanelRequest, Preview, SourceInfo};
 use lexift_platform::NativeWindow;
 use lexift_tools::{COPY_PLAIN, COUNT, SAVE_PNG, TRIM};
@@ -238,6 +239,21 @@ impl Session {
         self.items().map(|item| item.meta).collect()
     }
 
+    pub(super) fn translation_text(&self, request: PanelRequest) -> Result<Arc<str>, Msg> {
+        let source = request.target.source;
+        self.backend.check_version(source)?;
+        let item = self
+            .items()
+            .find(|item| item.source() == source)
+            .ok_or(Msg::SourceChanged)?;
+        if let data::Content::Text(text) = &item.content
+            && !text.trim().is_empty()
+        {
+            return Ok(text.clone());
+        }
+        Err(Msg::SelectAgain)
+    }
+
     fn perform(
         &mut self,
         request: PanelRequest,
@@ -254,6 +270,17 @@ impl Session {
             return;
         };
         let work = match request.target.id {
+            lexift_translate_ui::TRANSLATE => {
+                let input = translate::Input::Panel(window.window_handle(), request);
+                if self
+                    .dispatch
+                    .try_send(ActionRequest::Translation(input))
+                    .is_err()
+                {
+                    panel.update(cx, |view, cx| view.fail(request, Msg::QueueFull, cx));
+                }
+                return;
+            }
             PREVIEW => Work::Preview(item),
             COUNT => Work::Count(item),
             COPY_PLAIN | TRIM => {

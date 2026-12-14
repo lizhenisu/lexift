@@ -18,6 +18,8 @@ pub(super) enum Target {
     Background,
     Panel,
     Settings,
+    Translation,
+    TranslationSettings,
 }
 
 pub(super) struct Launch {
@@ -39,6 +41,10 @@ pub(super) struct Launch {
     preview: bool,
     #[cfg(feature = "native-tests")]
     live_clipboard: bool,
+    #[cfg(feature = "native-tests")]
+    translation_port: Option<u16>,
+    #[cfg(feature = "native-tests")]
+    selection_source: Option<u32>,
 }
 
 impl Launch {
@@ -62,10 +68,30 @@ impl Launch {
             preview: false,
             #[cfg(feature = "native-tests")]
             live_clipboard: false,
+            #[cfg(feature = "native-tests")]
+            translation_port: None,
+            #[cfg(feature = "native-tests")]
+            selection_source: None,
         };
         #[cfg(feature = "native-tests")]
         let mut wants_profile = false;
+        #[cfg(feature = "native-tests")]
+        let mut wants_port = false;
+        #[cfg(feature = "native-tests")]
+        let mut wants_source = false;
         for value in std::env::args().skip(1) {
+            #[cfg(feature = "native-tests")]
+            if wants_source {
+                launch.selection_source = Some(value.parse()?);
+                wants_source = false;
+                continue;
+            }
+            #[cfg(feature = "native-tests")]
+            if wants_port {
+                launch.translation_port = Some(value.parse()?);
+                wants_port = false;
+                continue;
+            }
             #[cfg(feature = "native-tests")]
             if wants_profile {
                 launch.test_profile = Some(value);
@@ -75,6 +101,12 @@ impl Launch {
             match value.as_str() {
                 "--settings" => launch.target = Target::Settings,
                 "--panel" => launch.target = Target::Panel,
+                "--translate" => launch.target = Target::Translation,
+                "--translation-settings" => launch.target = Target::TranslationSettings,
+                #[cfg(feature = "native-tests")]
+                "--test-translation-port" => wants_port = true,
+                #[cfg(feature = "native-tests")]
+                "--test-selection-source" => wants_source = true,
                 "--background" => launch.target = Target::Background,
                 #[cfg(feature = "native-tests")]
                 "--test-fail-link" => launch.fail_link = true,
@@ -100,6 +132,24 @@ impl Launch {
         #[cfg(feature = "native-tests")]
         {
             anyhow::ensure!(!wants_profile, "missing test profile");
+            anyhow::ensure!(
+                !wants_source
+                    && launch.selection_source != Some(0)
+                    && (launch.selection_source.is_none()
+                        || (launch.test_profile.is_some()
+                            && !launch.live_clipboard
+                            && !launch.preview)),
+                "isolate test selection"
+            );
+            anyhow::ensure!(
+                !wants_port && launch.translation_port != Some(0),
+                "invalid loopback port"
+            );
+            anyhow::ensure!(
+                launch.translation_port.is_none()
+                    || (launch.test_profile.is_some() && !launch.preview && !launch.live_clipboard),
+                "use an isolated translation profile"
+            );
             anyhow::ensure!(
                 !launch.live_clipboard || (launch.test_profile.is_some() && !launch.preview),
                 "live testing requires an isolated profile"
@@ -153,12 +203,19 @@ impl Launch {
 
     pub(super) fn load(&self) -> io::Result<Profile> {
         let system = profile::store_language(self.language);
-        let store = self.directory()?.map(|path| Store::new(path, system));
-        let profile = Profile::load(store, system, self.startup().ok());
+        let directory = self.directory()?;
+        let translations = self.translations(directory.clone().unwrap_or_default())?;
+        let store = directory.map(|path| Store::new(path, system));
+        let profile = Profile::load(store, system, self.startup().ok(), translations);
         #[cfg(feature = "native-tests")]
         if self.test_profile.is_some() {
             let mut profile = profile;
             profile.evidence = self.directory()?;
+            #[cfg(windows)]
+            if let Some(process) = self.selection_source {
+                lexift_platform::restrict_selection_for_test(process)?;
+                profile.test_selection = true;
+            }
             if self.live_clipboard {
                 lexift_platform::clipboard::authorize_live_for_test()
                     .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
@@ -171,6 +228,29 @@ impl Launch {
             return Ok(profile);
         }
         Ok(profile)
+    }
+
+    fn translations(&self, directory: PathBuf) -> io::Result<lexift_translation::Store> {
+        use lexift_translation::Store;
+        #[cfg(feature = "native-tests")]
+        if self.preview || self.test_profile.is_some() {
+            let mut store = Store::isolated(directory);
+            if let Some(port) = self.translation_port {
+                use lexift_translation::{Change, Provider, Secret};
+                store = store.with_deepl_fixture(port).map_err(io::Error::other)?;
+                let sample =
+                    Secret::new(b"lexift-local-fixture:fx".to_vec()).map_err(io::Error::other)?;
+                let config = store.load().map_err(io::Error::other)?;
+                store
+                    .save(
+                        &config,
+                        &Change::SetKey(Provider::DeepL, std::sync::Arc::new(sample)),
+                    )
+                    .map_err(io::Error::other)?;
+            }
+            return Ok(store);
+        }
+        Ok(Store::system(directory))
     }
 
     fn startup(&self) -> io::Result<Startup> {
@@ -239,6 +319,7 @@ pub(super) fn catalog() -> Catalog {
     let mut catalog = Catalog::builtins();
     lexift_panel::register(&mut catalog).expect("valid panel command metadata");
     lexift_tools::register(&mut catalog).expect("valid local tool metadata");
+    lexift_translate_ui::register(&mut catalog).expect("valid translation metadata");
     catalog
 }
 

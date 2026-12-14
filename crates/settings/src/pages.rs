@@ -1,7 +1,7 @@
 use super::{
     Page, Settings, SettingsEvent, icon,
     operations::{Confirmation, Operation, Resource, SystemState},
-    shortcuts::ShortcutStatus,
+    shortcuts::{ShortcutStatus, TranslationStatus},
 };
 use gpui_kit::{
     assets::IconName,
@@ -49,6 +49,48 @@ fn separator(cx: &App) -> impl IntoElement {
 }
 
 impl Settings {
+    pub(super) fn selection_toolbar(
+        &self,
+        lang: Language,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let state = *cx.global::<TranslationStatus>();
+        let name = lang.label(Msg::SelectionToolbar);
+        let message = if state.failed {
+            Msg::SelectionToolbarFailed
+        } else {
+            Msg::SelectionToolbarHelp
+        };
+        v_flex().gap_5().pt_2().child(separator(cx)).child(
+            h_flex()
+                .items_start()
+                .gap_5()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(heading(name))
+                        .child(description(
+                            "selection-description",
+                            Role::Status,
+                            lang.label(message),
+                            cx,
+                        )),
+                )
+                .child(
+                    Switch::new("selection-toolbar")
+                        .mt_1()
+                        .accessibility_label(name)
+                        .checked(state.pending.unwrap_or(state.toolbar))
+                        .disabled(state.pending.is_some())
+                        .on_click(cx.listener(|_, enabled, _, cx| {
+                            cx.emit(SettingsEvent::SelectionToolbar(*enabled))
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn startup(&self, lang: Language, cx: &mut Context<Self>) -> impl IntoElement {
         let state = *cx.global::<SystemState>();
         let name = lang.label(Msg::StartupLabel);
@@ -224,21 +266,29 @@ impl Settings {
                             }),
                     )
                     .child(description("guide-access", Role::Status, message, cx))
+                    .when(status.tray_error().is_none(), |view| {
+                        view.child(description(
+                            "guide-tray",
+                            Role::Group,
+                            lang.label(Msg::GuideTrayMenu),
+                            cx,
+                        ))
+                    })
                     .child(
                         h_flex().child(
                             Button::new("guide-shortcuts")
                                 .outline()
                                 .accessibility_id("guide-shortcuts")
                                 .label(lang.label(Msg::GuideManageShortcuts))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.show(Page::Shortcuts, cx)),
-                                ),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show(Page::Shortcuts, window, cx)
+                                })),
                         ),
                     ),
             )
             .child(
                 v_flex()
-                    .gap_3()
+                    .gap_2()
                     .child(heading(lang.label(Msg::GuideCommands)))
                     .children(rows.map(|(id, name, spoken, keys)| {
                         h_flex()
@@ -258,14 +308,25 @@ impl Settings {
                             })
                     })),
             )
-            .when(status.tray_error().is_none(), |view| {
-                view.child(description(
-                    "guide-tray",
-                    Role::Group,
-                    lang.label(Msg::GuideTrayMenu),
-                    cx,
-                ))
-            })
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(heading(lang.label(Msg::TranslateSelection)))
+                            .when_some(
+                                cx.global::<TranslationStatus>().shortcut.active(),
+                                |row, key| row.child(Kbd::label(key.to_string())),
+                            ),
+                    )
+                    .child(description(
+                        "guide-translation",
+                        Role::Group,
+                        lang.label(Msg::GuideTranslation),
+                        cx,
+                    )),
+            )
     }
 
     pub(super) fn about(&self, lang: Language, cx: &mut Context<Self>) -> impl IntoElement {

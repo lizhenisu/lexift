@@ -27,6 +27,9 @@ lexift-settings.workspace = true
 lexift-commands.workspace = true
 lexift-storage.workspace = true
 lexift-tools.workspace = true
+lexift-translation.workspace = true
+lexift-translate-ui.workspace = true
+lexift-service-settings.workspace = true
 sha2 = { version = "0.10.9", optional = true }
 sys-locale = "0.3"
 anyhow.workspace = true

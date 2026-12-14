@@ -6,7 +6,9 @@ pub mod panel_preferences;
 pub use operations::{Operation, Resource, SystemState};
 use panel_preferences::{PanelEvent, PanelPreferences, PanelStatus};
 pub mod shortcuts;
-use shortcuts::{ShortcutEvent, Shortcuts};
+use gpui_kit::prelude::FluentBuilder as _;
+use lexift_service_settings::ServiceSettings;
+use shortcuts::{ShortcutEvent, Shortcuts, TranslationStatus};
 #[cfg(test)]
 mod tests;
 use gpui_kit::{
@@ -36,6 +38,7 @@ pub enum Page {
     General,
     Appearance,
     Panel,
+    Translation,
     Shortcuts,
     Privacy,
     Guide,
@@ -48,6 +51,7 @@ impl Page {
             Self::General => language.label(Msg::PageGeneral),
             Self::Appearance => language.label(Msg::PageAppearance),
             Self::Panel => language.label(Msg::CommandPanel),
+            Self::Translation => language.label(Msg::PageTranslation),
             Self::Privacy => language.label(Msg::PagePrivacy),
             Self::Guide => language.label(Msg::PageGuide),
             Self::About => language.label(Msg::PageAbout),
@@ -61,6 +65,8 @@ pub enum SettingsEvent {
     OpenPanel,
     Appearance(Appearance),
     Shortcut(ShortcutEvent),
+    TranslationShortcut(ShortcutEvent),
+    SelectionToolbar(bool),
     Operation(Operation),
     Panel(PanelEvent),
 }
@@ -70,8 +76,10 @@ pub struct Settings {
     resetting: bool,
     focus: FocusHandle,
     shortcuts: Entity<Shortcuts>,
+    translation_shortcut: Entity<Shortcuts>,
+    services: Option<Entity<ServiceSettings>>,
     panel: Entity<PanelPreferences>,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 9],
 }
 impl EventEmitter<SettingsEvent> for Settings {}
 impl Focusable for Settings {
@@ -140,6 +148,9 @@ impl Settings {
         if cx.try_global::<PanelStatus>().is_none() {
             cx.set_global(PanelStatus::default());
         }
+        if cx.try_global::<TranslationStatus>().is_none() {
+            cx.set_global(TranslationStatus::default());
+        }
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let appearance = cx.observe_global_in::<Appearance>(window, |_, window, cx| {
@@ -158,6 +169,11 @@ impl Settings {
         let shortcut = cx.subscribe(&shortcuts, |_, _, event, cx| {
             cx.emit(SettingsEvent::Shortcut(*event))
         });
+        let translation_shortcut = cx.new(Shortcuts::translation);
+        let translation = cx.subscribe(&translation_shortcut, |_, _, event, cx| {
+            cx.emit(SettingsEvent::TranslationShortcut(*event))
+        });
+        let translation_status = cx.observe_global::<TranslationStatus>(|_, cx| cx.notify());
         let panel = cx.new(|cx| PanelPreferences::new(window, cx));
         let panel_edit = cx.subscribe(&panel, |_, _, event, cx| {
             cx.emit(SettingsEvent::Panel(*event))
@@ -174,22 +190,39 @@ impl Settings {
             page,
             resetting: false,
             shortcuts,
+            translation_shortcut,
+            services: None,
             panel,
             focus,
             _subscriptions: [
-                appearance, activation, shortcut, panel_edit, state, guide, fallback,
+                appearance,
+                activation,
+                shortcut,
+                panel_edit,
+                state,
+                guide,
+                fallback,
+                translation,
+                translation_status,
             ],
         }
     }
 
     pub fn is_recording(&self, cx: &App) -> bool {
-        self.shortcuts.read(cx).is_recording()
+        self.shortcuts.read(cx).is_recording() || self.translation_shortcut.read(cx).is_recording()
     }
 
-    pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+    pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if !self.resetting && self.page != page {
             self.shortcuts
                 .update(cx, |editor, cx| editor.cancel_recording(cx));
+            self.translation_shortcut
+                .update(cx, |editor, cx| editor.cancel_recording(cx));
+            if self.page == Page::Translation
+                && let Some(services) = &self.services
+            {
+                services.update(cx, |editor, cx| editor.left_page(window, cx));
+            }
             self.page = page;
             cx.notify();
         }
@@ -205,6 +238,7 @@ impl Settings {
             (Page::General, "general", IconName::SlidersHorizontal),
             (Page::Appearance, "appearance", IconName::Palette),
             (Page::Panel, "panel-options", IconName::PanelsTopLeft),
+            (Page::Translation, "translation", IconName::Languages),
             (Page::Shortcuts, "shortcuts", IconName::Keyboard),
             (Page::Privacy, "privacy", IconName::ShieldCheck),
             (Page::Guide, "guide", IconName::BookOpen),
@@ -229,7 +263,7 @@ impl Settings {
                 .px_3()
                 .gap_3()
                 .active(self.page == page)
-                .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.show(page, window, cx)))
         }));
         let open_panel = language.label(Msg::OpenPanel);
         Sidebar::new("settings-navigation")
@@ -295,6 +329,7 @@ impl Settings {
                     }))
             })))
             .child(self.startup(language, cx))
+            .child(self.selection_toolbar(language, cx))
     }
 }
 
@@ -347,7 +382,23 @@ impl Render for Settings {
             Page::Privacy => self.privacy(language, cx).into_any_element(),
             Page::Guide => self.guide(language, cx).into_any_element(),
             Page::About => self.about(language, cx).into_any_element(),
-            Page::Shortcuts => self.shortcuts.clone().into_any_element(),
+            Page::Shortcuts => v_flex()
+                .w_full()
+                .gap_5()
+                .child(self.shortcuts.clone())
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .pt_5()
+                        .child(self.translation_shortcut.clone()),
+                )
+                .into_any_element(),
+            Page::Translation => self
+                .services
+                .get_or_insert_with(|| cx.new(|cx| ServiceSettings::new(window, cx)))
+                .clone()
+                .into_any_element(),
             Page::General => self.general(appearance, cx).into_any_element(),
             Page::Appearance => self
                 .appearance(appearance, layout, window.is_window_active(), cx)
@@ -378,7 +429,13 @@ impl Render for Settings {
                                 v_flex()
                                     .w_full()
                                     .max_w(PageLayout::MAX_WIDTH)
-                                    .flex_shrink_0()
+                                    .map(|body| {
+                                        if self.page == Page::Translation {
+                                            body.flex_1().min_h_0()
+                                        } else {
+                                            body.flex_shrink_0()
+                                        }
+                                    })
                                     .py(if compact { rems(1.) } else { rems(1.5) })
                                     .px(layout.inset)
                                     .gap(if compact { rems(1.) } else { rems(1.5) })
@@ -390,7 +447,13 @@ impl Render for Settings {
                                     )
                                     .child(content),
                             )
-                            .overflow_y_scrollbar(),
+                            .map(|body| {
+                                if self.page == Page::Translation {
+                                    body.into_any_element()
+                                } else {
+                                    body.overflow_y_scrollbar().into_any_element()
+                                }
+                            }),
                     ),
             )
             .into_any_element()

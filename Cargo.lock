@@ -4177,9 +4177,12 @@ dependencies = [
  "lexift-commands",
  "lexift-panel",
  "lexift-platform",
+ "lexift-service-settings",
  "lexift-settings",
  "lexift-storage",
  "lexift-tools",
+ "lexift-translate-ui",
+ "lexift-translation",
  "lexift-ui",
  "resvg",
  "serde_json",
@@ -4231,6 +4234,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "gpui-kit",
  "lexift-commands",
+ "lexift-service-settings",
  "lexift-ui",
 ]
 

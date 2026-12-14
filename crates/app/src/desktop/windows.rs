@@ -65,9 +65,9 @@ impl Desktop {
     ) -> anyhow::Result<()> {
         if show_existing(self.settings, cx)? {
             if let (Some(handle), Some(page)) = (self.settings, page) {
-                handle.update(cx, |root, _, cx| {
+                handle.update(cx, |root, window, cx| {
                     if let Ok(view) = root.view().clone().downcast::<Settings>() {
-                        view.update(cx, |view, cx| view.show(page, cx));
+                        view.update(cx, |view, cx| view.show(page, window, cx));
                     }
                 })?;
             }
@@ -111,6 +111,12 @@ impl Desktop {
                                     ActionRequest::Panel(Invocation::capture())
                                 }
                                 SettingsEvent::Shortcut(event) => ActionRequest::Shortcut(event),
+                                SettingsEvent::TranslationShortcut(event) => {
+                                    ActionRequest::Translation(translate::Input::Shortcut(event))
+                                }
+                                SettingsEvent::SelectionToolbar(value) => {
+                                    ActionRequest::Translation(translate::Input::Toolbar(value))
+                                }
                                 SettingsEvent::Operation(operation) => {
                                     ActionRequest::Manage(window.window_handle(), operation)
                                 }
@@ -133,6 +139,18 @@ impl Desktop {
                                         .with_busy(None)
                                         .with_error(Some(request));
                                     cx.set_global(status);
+                                }
+                                if matches!(event, SettingsEvent::TranslationShortcut(_)) {
+                                    use lexift_settings::shortcuts::TranslationStatus;
+                                    let mut state = *cx.global::<TranslationStatus>();
+                                    let key = state.shortcut;
+                                    state.shortcut = ShortcutStatus::new(
+                                        key.configured(),
+                                        key.active(),
+                                        Some(ShortcutError::Unavailable),
+                                        None,
+                                    );
+                                    cx.set_global(state);
                                 }
                                 if matches!(event, SettingsEvent::Shortcut(_)) {
                                     let current = *cx.global::<ShortcutStatus>();
@@ -204,7 +222,10 @@ impl Desktop {
 
     pub(super) async fn receipt(&mut self, message: Msg, cx: &mut AsyncApp) -> anyhow::Result<()> {
         self.hide_tip(cx);
-        let warning = message == Msg::HistorySaveFailed;
+        let warning = matches!(
+            message,
+            Msg::HistorySaveFailed | Msg::CopyFailed | Msg::SourceChanged
+        );
         let bounds = if warning {
             hint_bounds(352, 96)?
         } else {
@@ -339,7 +360,7 @@ impl Desktop {
     }
 }
 
-fn sync_appearance(window: &mut Window, cx: &mut App) {
+pub(super) fn sync_appearance(window: &mut Window, cx: &mut App) {
     Appearance::sync_system(window.appearance(), cx);
     window
         .observe_window_appearance(|window, cx| Appearance::sync_system(window.appearance(), cx))

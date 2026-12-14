@@ -211,6 +211,16 @@ impl Desktop {
             None if self.standalone => None,
             None => return Err(Failure::Registration),
         };
+        let translate = self
+            .reserve_translation(Hotkey::translation(), cx)
+            .await
+            .map_err(|e| {
+                if e == ShortcutError::Conflict {
+                    Failure::Occupied
+                } else {
+                    Failure::Registration
+                }
+            })?;
         // Startup is authoritative in the native service. On a rejected
         // preferences replacement, restore the confirmed startup value.
         let undo_startup = if self.profile.startup.is_some() {
@@ -245,6 +255,13 @@ impl Desktop {
         } else {
             false
         };
+        let translation_failed = if let Some(key) = translate {
+            key.commit().await.is_err()
+        } else {
+            false
+        };
+        self.stop_selection_monitor(cx);
+        self.publish_translation(translation_failed.then_some(ShortcutError::Unavailable), cx);
         if host_failed {
             self.shell = None;
         }
@@ -254,7 +271,7 @@ impl Desktop {
         });
         self.reset_editors(cx);
         self.publish(None, cx).await;
-        if host_failed {
+        if host_failed || translation_failed {
             let _ = self.open_settings(Some(Page::Shortcuts), cx).await;
             return Err(Failure::HostLost);
         }

@@ -116,6 +116,7 @@ pub(super) struct Profile {
     store: Option<Store>,
     system: data::Language,
     pub(super) saved: Settings,
+    pub(super) translations: lexift_translation::Store,
     pub(super) read_error: Option<data::Error>,
     pub(super) startup: Option<Startup>,
     pub(super) startup_enabled: Option<bool>,
@@ -127,6 +128,8 @@ pub(super) struct Profile {
     #[cfg(feature = "native-tests")]
     pub(super) live_clipboard: bool,
     #[cfg(feature = "native-tests")]
+    pub(super) test_selection: bool,
+    #[cfg(feature = "native-tests")]
     pub(super) evidence: Option<std::path::PathBuf>,
 }
 
@@ -135,6 +138,7 @@ impl Profile {
         mut store: Option<Store>,
         system: data::Language,
         startup: Option<Startup>,
+        translations: lexift_translation::Store,
     ) -> Self {
         let recent = match &mut store {
             None => Some(Vec::new()),
@@ -152,6 +156,7 @@ impl Profile {
             store,
             system,
             saved,
+            translations,
             read_error: loaded.err(),
             recent,
             startup,
@@ -160,6 +165,8 @@ impl Profile {
             fail_link: false,
             #[cfg(feature = "native-tests")]
             live_clipboard: false,
+            #[cfg(feature = "native-tests")]
+            test_selection: false,
             #[cfg(feature = "native-tests")]
             evidence: None,
         }
@@ -281,7 +288,12 @@ mod tests {
 
     #[test]
     fn retired_entries_count_for_privacy_but_do_not_consume_visible_slots() {
-        let mut profile = Profile::load(None, data::Language::English, None);
+        let mut profile = Profile::load(
+            None,
+            data::Language::English,
+            None,
+            lexift_translation::Store::isolated(Default::default()),
+        );
         let id = lexift_commands::OPEN_GUIDE;
         profile.recent = Some(vec![None, Some(id), None]);
         profile.saved = profile

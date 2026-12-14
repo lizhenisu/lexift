@@ -279,10 +279,10 @@ impl Backend {
 
 // Calls into other processes can outlive cancellation. Count those jobs
 // until the OS operation actually returns, including across rapid reopen.
-pub(super) struct Permit(&'static AtomicUsize);
+pub(in crate::desktop) struct Permit(&'static AtomicUsize);
 
 impl Permit {
-    pub(super) fn acquire(slot: &'static AtomicUsize, capacity: usize) -> Option<Self> {
+    pub(in crate::desktop) fn acquire(slot: &'static AtomicUsize, capacity: usize) -> Option<Self> {
         slot.try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
             (n < capacity).then_some(n + 1)
         })

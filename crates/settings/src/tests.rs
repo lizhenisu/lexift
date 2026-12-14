@@ -30,7 +30,11 @@ fn captions_and_swatches_are_whole_click_targets_in_narrow_windows(cx: &mut Test
             SettingsEvent::Panel(_) | SettingsEvent::Operation(_) => {
                 panic!("unexpected preference event")
             }
-            SettingsEvent::Shortcut(_) => panic!("appearance changes must not submit shortcuts"),
+            SettingsEvent::Shortcut(_)
+            | SettingsEvent::SelectionToolbar(_)
+            | SettingsEvent::TranslationShortcut(_) => {
+                panic!("appearance changes must not submit shortcuts")
+            }
         })
         .detach();
         Root::new(view, window, cx)
@@ -136,4 +140,56 @@ fn leaving_shortcuts_cancels_capture_and_restores_the_window_binding(cx: &mut Te
     })
     .unwrap();
     assert_eq!(opened.get(), 1);
+}
+
+#[gpui_kit::test]
+fn reset_requires_explicit_focus_on_the_destructive_action(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
+    });
+    let asked = Rc::new(Cell::new(0));
+    let calls = asked.clone();
+    let window = cx.open_window(size(px(856.), px(620.)), |window, cx| {
+        let view = cx.new(|cx| Settings::new(Page::Privacy, window, cx));
+        gpui_kit::App::subscribe(cx, &view, move |_, e: &SettingsEvent, _| {
+            assert!(matches!(
+                e,
+                SettingsEvent::Operation(super::Operation::Reset)
+            ));
+            calls.set(calls.get() + 1);
+        })
+        .detach();
+        Root::new(view, window, cx)
+    });
+    let frame = |cx: &mut TestAppContext, action: fn(&mut gpui_kit::Window, &mut gpui_kit::App)| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            action(window, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    frame(cx, |w, cx| w.click("preferences-reset", cx));
+    frame(cx, |w, cx| w.press("enter", cx));
+    assert_eq!(asked.get(), 0);
+    frame(cx, |w, cx| w.click("preferences-reset", cx));
+    frame(cx, |w, cx| w.press("escape", cx));
+    assert_eq!(asked.get(), 0);
+    frame(cx, |w, cx| w.click("preferences-reset", cx));
+    for _ in 0..3 {
+        frame(cx, |w, cx| {
+            if w.find("dialog-ok").focused() != Some(true) {
+                w.press("tab", cx);
+            }
+        });
+    }
+    frame(cx, |w, cx| {
+        assert_eq!(w.find("dialog-ok").focused(), Some(true));
+        w.press("enter", cx);
+    });
+    assert_eq!(asked.get(), 1);
 }
