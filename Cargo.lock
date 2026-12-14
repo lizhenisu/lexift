@@ -4213,6 +4213,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-desktop-capture"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "lexift-capture",
+ "lexift-platform",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lexift-next"
 version = "0.1.0-alpha.1"
 dependencies = [
