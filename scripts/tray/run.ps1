@@ -28,7 +28,7 @@ Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $executable = [IO.Path]::GetFullPath($Binary, $root)
 $relative = [IO.Path]::GetRelativePath($root, $executable).Replace('\','/')
-if ($relative -cnotmatch '^target/(?:release|m3|m4)/lexift-next(?:-native|-round[0-9]+)?\.exe$' -or
+if ($relative -cnotmatch '^target/(?:release|m[3-9]|m1[0-6])/lexift-next(?:-native|-round[0-9]+)?\.exe$' -or
     -not [IO.File]::Exists($executable)) { throw 'expected a workspace native-tests release executable' }
 $run = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss.fffffff'Z'")
 $evidence = Join-Path $root "target/tray/$run"

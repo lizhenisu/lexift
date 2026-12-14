@@ -108,11 +108,11 @@ function Measure-QuietInterval {
 }
 
 function Measure-ResidentIdle {
-    param([switch]$Quick)
+    param([switch]$Quick, [switch]$LongIdle)
     $result = [ordered]@{ headless_after_ms = $null; headless = $null; recovery = $null }
     # Let pending writes and UIA disconnects finish before observing idle CPU.
     [Threading.Thread]::Sleep(1000)
-    $result.warm = Measure-QuietInterval 'warm' $(if ($Quick) { 1 } else { 15 })
+    $result.warm = Measure-QuietInterval 'warm' $(if ($Quick) { 1 } elseif ($LongIdle) { 30 } else { 15 })
     if ($Quick) { return $result }
     $script:step = 'wait for automatic headless transition'
     # Any earlier transition than 60 s, allowing 1 s for the last dismissal,
@@ -142,6 +142,18 @@ function Measure-ResidentIdle {
     [Threading.Thread]::Sleep(4800)
     $result.idle_pages_offered = Test-ResidentMarker 'pages'
     $result.headless = Measure-QuietInterval 'headless' 15
+    if ($LongIdle) {
+        $script:step = 'measure settled idle after two minutes'
+        $remaining = [Math]::Max(0, 121000 - $lastClose.Elapsed.TotalMilliseconds)
+        [Threading.Thread]::Sleep([int]$remaining)
+        $result.settled_after_ms = $lastClose.Elapsed.TotalMilliseconds
+        $result.settled = Measure-QuietInterval 'settled' 15
+        $end = Get-QuietSample 'post-settle'
+        $result.settled_objects = @{
+            handles=$end.handles; threads=$end.threads; gdi=$end.gdi; user=$end.user
+            top_level_windows=$end.top_level_windows; visible_windows=$end.visible_windows
+        }
+    }
     $result.recovery = Invoke-ResidentTrial 1 0 'recovery'
     return $result
 }

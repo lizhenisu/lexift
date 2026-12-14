@@ -14,6 +14,7 @@ param(
     [ValidateRange(100, 1000)][int]$Rounds = 100,
     [switch]$Quick,
     [switch]$NoSuspend,
+    [switch]$LongIdle,
     [switch]$NoUia,
     [switch]$NoToggle,
     [switch]$CollectObserver
@@ -25,6 +26,7 @@ if (-not $IsWindows -or [IntPtr]::Size -ne 8) { throw '64-bit Windows required' 
 if ($Quick -and ($NoSuspend -or $PSBoundParameters.ContainsKey('Rounds'))) {
     throw 'Quick mode always uses four cycles without suspension'
 }
+if ($LongIdle -and ($Quick -or $NoSuspend)) { throw 'LongIdle requires suspension' }
 $preloadedUia = [AppDomain]::CurrentDomain.GetAssemblies().GetName().Name -contains 'UIAutomationClient'
 . (Join-Path $PSScriptRoot 'load.ps1') -SkipUia:$NoUia
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -80,6 +82,7 @@ try {
         rounds = $cycleCount
         quick = $Quick.IsPresent
         no_suspend = $NoSuspend.IsPresent
+        long_idle = $LongIdle.IsPresent
         no_uia = $NoUia.IsPresent
         uia_client_preloaded = $preloadedUia
         no_toggle = $NoToggle.IsPresent
@@ -117,7 +120,7 @@ try {
         }
         if ($iteration % 20 -eq 0) { Write-Host "Verified $iteration reopen cycles" }
     }
-    $idle = Measure-ResidentIdle -Quick:$short
+    $idle = Measure-ResidentIdle -Quick:$short -LongIdle:$LongIdle
     Invoke-ResidentTrial 0 1 'quit'
     Write-ObserverSample $cycleCount 'exit'
     $step = 'summarize'
@@ -137,6 +140,7 @@ try {
         review = $review.ToArray()
         quick = $Quick.IsPresent
         no_suspend = $NoSuspend.IsPresent
+        long_idle = $LongIdle.IsPresent
         no_uia = $NoUia.IsPresent
         no_toggle = $NoToggle.IsPresent
         collect_observer = $CollectObserver.IsPresent

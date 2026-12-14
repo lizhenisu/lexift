@@ -56,3 +56,5 @@ python -I -B scripts/resident-allocations.py <本次输出的时间戳目录名>
 ```
 
 分析结果写入测量目录的 `allocations.json`。解释内存时须结合 Windows 进程私有字节、工作集、GPU 分池计数器和 UIA 客户端状态。与 `-NoUia`、`-NoToggle` 等用例分开记录。用 `pwsh -NoProfile -File scripts/lifecycle/reclaim.ps1 -Pairs 20` 比较同一探针子进程有无回收驻留页的设备重建耗时。该对照不包含显示窗口和实际按键，不用于衡量面板首帧。
+
+加 `-LongIdle` 会在完整测试中测量 30 秒热待机，并在上次关闭超过 121 秒后再采集一次 15 秒空闲和对象计数，最后实测自动恢复。保留设备释放和驻留页回收前后的独立读数。用[离线复核脚本](analysis.md)检查真实常驻与四窗口探针的数据完整性、趋势和计时口径。

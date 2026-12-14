@@ -123,10 +123,16 @@ function Assert-RecentRows {
         [Threading.Thread]::Sleep(45)
     } while ($true)
     $markerName = if ($locale -eq 'zh') { '最近' } else { 'Recent' }
+    # A fresh panel applies the stored most-recent-first ranking. Unused
+    # commands retain registration order, and Quit never becomes the default.
+    $ordered = @($Expected | Where-Object { $_ -ne 'app.quit' })
+    $ordered += @($commands | Where-Object { $_ -ne 'app.quit' -and $_ -notin $Expected })
+    $ordered += 'app.quit'
+    if ($ordered.Count -ne $commands.Count) { throw 'expected ordering is incomplete' }
     $lastY = -1
-    foreach ($id in $commands) {
+    foreach ($id in $ordered) {
         $row = $tree[$id]
-        if ($row.y -le $lastY) { throw 'recents reordered or duplicated command rows' }
+        if ($row.y -le $lastY) { throw 'recent command ordering is incorrect' }
         $lastY = $row.y
         if ($Expected -notcontains $id) { continue }
         $marker = $tree["recent-$id"]
@@ -137,7 +143,7 @@ function Assert-RecentRows {
             throw 'incorrect or clipped recent marker'
         }
     }
-    Write-Record 'checks.jsonl' @{test=$Label; locale=$locale; recent=$found; dpi=[Desktop]::GetDpiForWindow($Panel)}
+    Write-Record 'checks.jsonl' @{test=$Label; locale=$locale; recent=$found; order=$ordered; dpi=[Desktop]::GetDpiForWindow($Panel)}
 }
 
 function Open-PreferencePanel {
