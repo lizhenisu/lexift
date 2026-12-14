@@ -238,9 +238,14 @@ impl ServiceSettings {
             }
             previous = Some(provider);
             let issue = match candidate {
-                Some(item) => availability(config, item, cx),
-                None if !config.enabled(provider) => Some(text(cx, Label::Inactive)),
-                None if !config.has_key(provider) => Some(text(cx, Label::Missing)),
+                _ if !config.enabled(provider) => Some(text(cx, Label::Inactive)),
+                _ if overview::missing_key(config, provider) => Some(text(cx, Label::Missing)),
+                Some(item) => availability(config, item, cx).or_else(|| {
+                    item.parameters
+                        .validate(provider, &item.model)
+                        .err()
+                        .map(|_| text(cx, Label::Unavailable))
+                }),
                 None => None,
             };
             let id = candidate.map(|item| item.model.id.clone());

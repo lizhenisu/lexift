@@ -2,27 +2,23 @@ use super::*;
 use controls::{box_group, button, field, icon_button, note};
 use gpui_kit::component::tab::{Tab, TabBar};
 
+pub(super) fn missing_key(config: &Config, p: Provider) -> bool {
+    !config.has_key(p)
+        && (p == Provider::DeepL
+            || (p == Provider::DeepSeek
+                && !config.use_deepseek_environment
+                && config.draft(p).current().authentication == Authentication::Automatic))
+}
+
 fn label(config: &Config, p: Provider, cx: &App) -> SharedString {
     if !config.enabled(p) {
         return text(cx, Label::Inactive).into();
     }
-    if p == Provider::DeepL {
-        return text(
-            cx,
-            if config.has_key(p) {
-                Label::Stored
-            } else {
-                Label::Missing
-            },
-        )
-        .into();
-    }
-    if p == Provider::DeepSeek
-        && !config.has_key(p)
-        && !config.use_deepseek_environment
-        && config.draft(p).current().authentication == Authentication::Automatic
-    {
+    if missing_key(config, p) {
         return text(cx, Label::Missing).into();
+    }
+    if p == Provider::DeepL {
+        return text(cx, Label::Stored).into();
     }
     let total = config.models(p).count();
     let enabled = config.models(p).filter(|row| row.enabled).count();

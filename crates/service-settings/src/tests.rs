@@ -328,6 +328,10 @@ fn failed_connection_save_keeps_exact_input_until_discard(cx: &mut TestAppContex
 }
 
 fn seed_models(store: &Store) {
+    seed_provider(store, Provider::LmStudio);
+}
+
+fn seed_provider(store: &Store, p: Provider) {
     use lexift_translation::{Cancel, Change, Client};
     use std::{
         io::{Read, Write},
@@ -356,12 +360,22 @@ fn seed_models(store: &Store) {
             assert!(len > 0 && request.len() < 8192);
             request.extend_from_slice(&part[..len]);
         }
-        assert!(request.starts_with(b"GET /api/v1/models "));
-        let body = r#"{"models":[{"key":"one","type":"llm"},{"key":"two","type":"llm"},{"key":"embedding","type":"embedding"}]}"#;
+        let body = if p == Provider::DeepSeek {
+            assert!(request.starts_with(b"GET /models "));
+            r#"{"data":[{"id":"one"},{"id":"two"}]}"#
+        } else {
+            assert!(request.starts_with(b"GET /api/v1/models "));
+            r#"{"models":[{"key":"one","type":"llm"},{"key":"two","type":"llm"},{"key":"embedding","type":"embedding"}]}"#
+        };
         write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
-    let p = Provider::LmStudio;
     let mut cfg = store.load().unwrap();
+    if p == Provider::DeepSeek {
+        let key = lexift_translation::Secret::new(b"controlled".to_vec()).unwrap();
+        cfg = store
+            .save(&cfg, &Change::SetKey(p, std::sync::Arc::new(key)))
+            .unwrap();
+    }
     let mut draft = cfg.draft(p);
     draft.current_mut().base_url = base;
     cfg = store
@@ -379,6 +393,38 @@ fn seed_models(store: &Store) {
             .save(&cfg, &Change::ModelEnabled(p, name.into(), true))
             .unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn model_choice_rechecks_missing_credentials_without_contacting_a_provider(
+    cx: &mut TestAppContext,
+) {
+    let f = Fixture::seed(cx, 456., Language::English, |store| {
+        seed_provider(store, Provider::DeepSeek)
+    });
+    f.click("services-select", cx);
+    f.frame(cx, |window, _| {
+        assert!(
+            !window
+                .find("services-choose-deepseek-one")
+                .disabled()
+                .unwrap_or(false)
+        )
+    });
+    f.click("services-back", cx);
+    f.click("service-deepseek", cx);
+    f.click("service-key-delete", cx);
+    f.click("service-dialog-approve", cx);
+    f.click("services-back", cx);
+    f.click("services-select", cx);
+    f.frame(cx, |window, _| {
+        assert_eq!(
+            window.find("services-choose-deepseek-one").disabled(),
+            Some(true)
+        )
+    });
+    assert_eq!(f.saved.get(), 1);
+    assert_eq!(f.saved().provider, Provider::DeepL);
 }
 
 #[gpui_kit::test]
