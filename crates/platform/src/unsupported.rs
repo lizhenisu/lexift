@@ -194,6 +194,9 @@ impl<'a> NativeWindow<'a> {
     pub fn prepare(_: &'a (impl HasWindowHandle + ?Sized), _: WindowRole) -> Result<Self> {
         unsupported()
     }
+    pub fn reveal_passive(&self) -> Result<()> {
+        match self.0 {}
+    }
     pub fn show(&self) -> Result<()> {
         match self.0 {}
     }

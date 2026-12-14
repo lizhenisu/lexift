@@ -8,7 +8,7 @@ mod search;
 mod target;
 
 pub use catalog::{Catalog, Command, RegistrationError};
-pub use hotkey::{Hotkey, HotkeyError};
+pub use hotkey::{Feature, Hotkey, HotkeyError};
 pub use request::{InFlight, Request};
 pub use target::{Target, TargetList};
 

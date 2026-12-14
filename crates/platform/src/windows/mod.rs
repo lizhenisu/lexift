@@ -127,6 +127,23 @@ impl<'a> NativeWindow<'a> {
         Ok(window)
     }
 
+    /// Reveal a prepainted member of a multi-monitor overlay. Another member
+    /// owns keyboard focus, and a click may activate this one later.
+    pub fn reveal_passive(&self) -> Result<()> {
+        // SAFETY: Only the owning UI thread shows its prepared window.
+        check(unsafe {
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        })
+    }
+
     /// Show at the prepared location. A hint or a click-through surface never
     /// requests focus. Active windows request focus once, respecting OS refusal.
     pub fn show(&self) -> Result<()> {

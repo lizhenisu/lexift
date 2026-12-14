@@ -206,6 +206,20 @@ impl LocalOcr {
         state.clear();
         state.inspect(&self.root, &NEVER)
     }
+    /// Startup only checks a prior removal intent. Never hash or load the
+    /// full model set until the user requests OCR or its resource page.
+    pub fn resume_removal(&self) -> Result<()> {
+        if !files::root_ok(&self.root)? || !files::pending(&self.root)? {
+            return Ok(());
+        }
+        let mut state = self.lock()?;
+        if self.loaded() {
+            return Err(Error::PendingRemoval);
+        }
+        state.clear();
+        files::cleanup(&self.root)
+    }
+
     pub fn cleanup_pending(&self) -> Result<Resources> {
         let mut state = self.lock()?;
         files::root_ok(&self.root)?;

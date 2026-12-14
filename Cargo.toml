@@ -18,6 +18,8 @@ lexift-settings = { path = "crates/settings" }
 lexift-storage = { path = "crates/storage" }
 lexift-tools = { path = "crates/tools" }
 lexift-translation = { path = "crates/translation" }
+lexift-ocr = { path = "crates/ocr" }
+lexift-capture = { path = "crates/capture" }
 lexift-service-settings = { path = "crates/service-settings" }
 lexift-translate-ui = { path = "crates/translate-ui" }
 lexift-platform = { path = "crates/platform" }

@@ -28,7 +28,31 @@ impl Default for Hotkey {
     }
 }
 
+/// Features offering a global user-editable binding. The launcher is a
+/// distinct recovery path and is registered with the tray host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Feature {
+    Translation,
+    Ocr,
+}
+
+impl Feature {
+    pub const ALL: [Self; 2] = [Self::Translation, Self::Ocr];
+    pub const fn hotkey(self) -> Hotkey {
+        match self {
+            Self::Translation => Hotkey::translation(),
+            Self::Ocr => Hotkey::ocr(),
+        }
+    }
+}
+
 impl Hotkey {
+    pub const fn ocr() -> Self {
+        Self {
+            modifiers: ALT,
+            key: "T",
+        }
+    }
     pub const fn translation() -> Self {
         Self {
             modifiers: ALT,

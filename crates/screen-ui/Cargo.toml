@@ -1,0 +1,20 @@
+[package]
+name = "lexift-screen-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+image = { version = "0.25.10", default-features = false }
+lexift-ui.workspace = true
+lexift-capture.workspace = true
+lexift-commands.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

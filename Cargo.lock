@@ -4257,6 +4257,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-ocr-settings"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "async-channel",
+ "gpui-kit",
+ "lexift-ocr",
+ "lexift-ui",
+ "tempfile",
+]
+
+[[package]]
+name = "lexift-ocr-ui"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "lexift-ocr",
+ "lexift-ui",
+]
+
+[[package]]
 name = "lexift-panel"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -4280,6 +4300,17 @@ dependencies = [
  "windows-future 0.3.2",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "lexift-screen-ui"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "image",
+ "lexift-capture",
+ "lexift-commands",
+ "lexift-ui",
 ]
 
 [[package]]
