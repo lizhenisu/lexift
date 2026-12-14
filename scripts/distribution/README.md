@@ -1,0 +1,38 @@
+# Windows 发行依赖审计
+
+只读核对已经构建好的 x64 Release 主程序及可选的临时安装助手。脚本不编译、不启动产品、不联网。需要 PowerShell 7.4、Python 3.11 或更高版本、匹配的 Rust 工具链及 Cargo 离线缓存。程序集、对应指纹与 rustc 的依赖记录必须仍在同一个原始构建目录中。开发机与 CI 应使用同一份锁文件。
+
+## 使用
+
+在根目录调用。传入预期的两个 SHA256 确认本次待打包文件。只核对应用时可以同时省略两个 Deploy 参数。启用安装助手的发行包必须包含两个程序的联合声明。
+
+~~~powershell
+$build = 'target/windows-static/x86_64-pc-windows-msvc/release'
+$check = @{
+    Binary = "$build/lexift-next.exe"
+    ExpectedSha256 = $expectedAppHash
+    DeployBinary = "$build/lexift-deploy.exe"
+    DeploySha256 = $expectedHelperHash
+}
+pwsh -NoProfile -File scripts/distribution/audit.ps1 @check
+if ($LASTEXITCODE -ne 0) { throw '发行依赖审计未通过' }
+python -I -B -X utf8 scripts/distribution/test_audit.py
+~~~
+
+负控脚本默认核对上面路径中的主程序。使用其他路径时通过环境变量 LEXIFT_AUDIT_BINARY 指定。负控在内存副本上修改 PE 字段和测试标记，并验证错误哈希在写文件前被拒。
+
+输出位于 target/m7/legal/，每轮完整记录均有时间和摘要前缀目录。只有本轮命令成功且 audit.json 中的两个程序 SHA256 及声明文件 SHA256 仍与待打包内容一致时，才能使用顶层 THIRD-PARTY-NOTICES.txt。审计中途失败时顶层文件可能仍属上一次成功产出。仅安装该声明和项目自身许可，其他审计结果作为验证证据保留。
+
+- audit.json 记录构建目标、依赖范围、许可例外、PE 导入、资源、路径检查和安装助手的独立包清单。助手只由安装器临时释放，无需应用的图标和版本资源。
+- dependencies.json 对应主程序的每个第三方运行时包、原始和规范化的 SPDX 表达式、已核对的许可选项、特性、来源及原文编号。旧版 Cargo 的斜杠选择写法归一为 OR。许可证的其他可选原文仍会保留。
+- THIRD-PARTY-NOTICES.txt 以 UTF-8 和 CRLF 写出，按组件索引。正文去重后用固定编号引用。清单还收录工具链随附的 Rust 标准库完整版权材料，因此会包含其他平台的通用通知。
+
+## 核验边界
+
+从与 EXE 同文件或同内容的唯一输出定位 Cargo 1.100 的编译单元。按指纹实际边关系追踪目标 rlib 排除过程宏、构建脚本与测试图。对比[带目标过滤的 Cargo 依赖树](https://doc.rust-lang.org/cargo/commands/cargo-tree.html)并验证注册表压缩包的锁定校验和，逐项比较发布包与本地编译输入、许可文件。构建图表示可能链接入程序的包集合，链接器会裁剪未使用代码。未来 Cargo 内部布局或依赖许可变化时应先复核脚本，不能自动跳过不认识的记录。
+
+- 上游缺失正文的包单独列出理由和来源。支持选择 Apache-2.0 的发布包使用工具链随附的[完整标准正文](https://www.apache.org/licenses/LICENSE-2.0)。GPUI Kit 和 rust-i18n 同仓多包严格匹配提交号。SeaHash 4.1.0 使用上游[补充缺失 MIT 文件的提交](https://gitlab.redox-os.org/redox-os/seahash/-/raw/3088c5c912b70b586d27bf553fbe964e025a2c89/LICENSE)，其正文与本地带摘要校验的 MIT 文件相同。
+- AccessKit Windows 本地补丁依据[维护说明](../../third_party/accesskit_windows/PATCH.md)和原许可。源码内引用的 [Chromium 附加许可](https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE.chromium)与 [Taffy 的 MIT 原文](https://github.com/DioxusLabs/taffy/blob/d0ab9cf7344d702d2d24774d31e5237bde989c14/LICENSE)按发布提交保存在 licenses/，执行时核对摘要。
+- 验证 Lucide 和 Feather 原始声明、可识别的嵌入 SVG、GPUI HLSL 着色器、[SQLite](https://www.sqlite.org/copyright.html) 源码标识、Unicode 与 [IANA 时区数据](https://data.iana.org/time-zones/tzdb/LICENSE)。独立检查字体文件及编译输入，测试和样例字体不应随应用分发。
+- 比较静态和延迟导入表，以及可识别的额外 DLL 字符串。核验 GUI 子系统、版本、图标、诊断特性、测试标记和构建机路径。部署时使用路径重映射与[静态 CRT](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)。对于动态版本可能缺失的[微软运行库](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)，不可直接从本机系统目录取文件入包。
+- 静态分析无法穷尽运行时加载路径，不能代替 Windows 原生和干净目标机验证。安装器本身的[压缩模块和插件许可](https://nsis.sourceforge.io/License)及其他新增文件需独立审核。发布时还需履行项目许可证中对应源码的分发要求。

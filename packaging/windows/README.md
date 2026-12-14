@@ -1,0 +1,16 @@
+# Windows 安装包
+
+以 PowerShell 7.4、Rust MSVC、Windows SDK、x64 Windows 及 NSIS 3.09 Unicode 构建。在新版根目录执行。必要时通过 `-MakeNsis` 给出编译器绝对路径。编译器应附带同目录 COPYING 和标准 MUI2、nsDialogs、System、nsExec。
+
+```powershell
+pwsh -NoProfile -File scripts/package-windows.ps1 -Previous 0.1.0-alpha.0 -LanguageProof
+```
+
+- 普通版本静态链接 VC 运行时，重映射构建机路径。只编译应用和临时安装助手。脚本核对版本、哈希、授权和诊断标志，生成应用与助手的[联合许可声明](../../scripts/distribution/README.md)。使用 zlib 压缩并附 NSIS COPYING。
+- 每轮证据在 `target/m7/packaging/<UTC>/`。current 包含安装包、单文件校验和、清单与普通程序副本。带 proof 后缀的包仅固定安装器语言，检查中英文向导。previous 为仅改变版本号的独立构建，用于同 ID 升级检查。它不是旧 Lexift 包。
+- 使用[安装验证脚本](../../scripts/installation/README.md)先核对隔离条件，再对同一份安装器实际验证。保留原字节、SHA256、版本信息和未覆盖环境。每次重新编译都要重新验证。
+- 交付时只将通过验证的普通安装包及其 .json 与 .sha256 拷贝至 `dist/`。可选参数 `-PublishLocal` 也可将新产物写入空闲名称，未完成原生验收时不能据此声明可交付。没有网络发布、仓库标签或签名操作。
+
+默认安装位置为当前用户的 `Programs/Lexift Next`。启动时按 Alt+Space 唤出，右键托盘图标可打开设置和退出。运行时拒绝升级和卸载。卸载默认保留所有设置与最近命令，可在确认步骤明确选择删除。切换目录、启动项迁移、回退和已知限制参见[部署决策](../../.agents/notes/implemented/architecture/2026-12-14-user-install-transaction.md)。
+
+安装器助手错误码 10 表示应用正在运行，11 表示路径不可用，12 表示文件或登记归属不明，13 表示禁止降级。14–17 分别表示文件写入、注册表、快捷方式或输入无效。安装器本身也可能返回 1 表示用户取消，或 2 表示安装失败。卸载器正常运行时会启动临时副本，需等真实对象退出后再检查文件与登记。

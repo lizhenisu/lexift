@@ -1,0 +1,130 @@
+use super::*;
+
+fn put(path: &Path, bytes: &[u8]) -> Result<()> {
+    File::create_new(path)?.write_all(bytes)?;
+    Ok(())
+}
+
+#[test]
+fn install_uses_an_unambiguous_local_leaf() {
+    assert!(valid_root(Path::new(r"C:\应用程序\Lexift Next")));
+    for path in [
+        r"\\server\share\Lexift Next",
+        r"\\?\C:\apps\Lexift Next",
+        r"C:\Lexift",
+        r"C:\",
+        r"Lexift Next",
+        r"C:\x\..\Lexift Next",
+        r"C:\x.\Lexift Next",
+        r"C:\x:ads\Lexift Next",
+        r"C:\Lexift Next\data",
+    ] {
+        assert!(!valid_root(Path::new(path)), "{path}");
+    }
+}
+
+#[test]
+fn registry_failure_rolls_back_removal_and_multiple_replacements() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let app = folder.path().join("app.exe");
+    let newer = folder.path().join("extra.txt");
+    let shortcut = folder.path().join("app.lnk");
+    put(&app, b"prior")?;
+    put(&shortcut, b"previous link")?;
+    let mut changes = Changes::default();
+    changes.stage(&app, Some(digest(&app)?), |p| put(p, b"new"))?;
+    changes.stage(&newer, None, |p| put(p, b"extra"))?;
+    changes.retire(&shortcut, digest(&shortcut)?)?;
+    assert_eq!(
+        changes.commit(|| {
+            assert_eq!(fs::read(&app)?, b"new");
+            assert_eq!(fs::read(&newer)?, b"extra");
+            assert!(!exists(&shortcut)?);
+            Err(Failure::Registry)
+        }),
+        Err(Failure::Registry)
+    );
+    assert_eq!(fs::read(&app)?, b"prior");
+    assert_eq!(fs::read(&shortcut)?, b"previous link");
+    assert_eq!(fs::read_dir(folder.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn replacement_does_not_clobber_changes_since_preflight() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let app = folder.path().join("app.exe");
+    let existing = folder.path().join("other.txt");
+    put(&existing, b"user")?;
+    let mut changes = Changes::default();
+    changes.stage(&app, None, |p| put(p, b"new"))?;
+    changes.stage(&existing, Some(digest(&existing)?), |p| put(p, b"upgraded"))?;
+    fs::write(&existing, b"changed after last check")?;
+    assert_eq!(
+        changes.commit(|| panic!("must not register")),
+        Err(Failure::Foreign)
+    );
+    assert!(!exists(&app)?);
+    assert_eq!(fs::read(&existing)?, b"changed after last check");
+    assert_eq!(fs::read_dir(folder.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn simultaneous_file_creation_preserves_newer_owner() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("first.lnk");
+    let mut changes = Changes::default();
+    changes.stage(&path, None, |p| put(p, b"intended"))?;
+    put(&path, b"intervening owner")?;
+    assert!(
+        changes
+            .commit(|| panic!("no registration on collision"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&path)?, b"intervening owner");
+    assert_eq!(fs::read_dir(folder.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn locked_upgrade_keeps_the_installed_program_usable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = dir.path().join("program.exe");
+    put(&app, b"prior")?;
+    let mut changes = Changes::default();
+    changes.stage(&app, Some(digest(&app)?), |p| put(p, b"attempt"))?;
+    let held = open(&app)?;
+    assert!(changes.commit(|| panic!("locked")).is_err());
+    drop(held);
+    assert_eq!(fs::read(&app)?, b"prior");
+    let mut changes = Changes::default();
+    changes.stage(&app, Some(digest(&app)?), |p| put(p, b"upgrade"))?;
+    changes.commit(|| Ok(()))?;
+    assert_eq!(fs::read(&app)?, b"upgrade");
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn unknown_files_survive_and_mismatched_hashes_stop_removal() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let mine = folder.path().join("program.exe");
+    let unknown = folder.path().join("note");
+    put(&mine, b"ours")?;
+    put(&unknown, b"keep")?;
+    let mut changes = Changes::default();
+    assert_eq!(
+        changes.retire(&mine, digest(&unknown)?),
+        Err(Failure::Foreign)
+    );
+    assert_eq!(
+        changes.stage(&unknown, None, |_| panic!("foreign file")),
+        Err(Failure::Foreign)
+    );
+    changes.retire(&mine, digest(&mine)?)?;
+    changes.commit(|| Ok(()))?;
+    assert_eq!(fs::read(&unknown)?, b"keep");
+    assert_eq!(fs::read_dir(folder.path())?.count(), 1);
+    Ok(())
+}
