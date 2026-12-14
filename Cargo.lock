@@ -4325,6 +4325,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-picture"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "image",
+ "lexift-annotation",
+ "lexift-capture",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "lexift-platform"
 version = "0.1.0-alpha.1"
 dependencies = [

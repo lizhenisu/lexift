@@ -1,0 +1,16 @@
+[package]
+name = "lexift-picture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lexift-annotation.workspace = true
+lexift-capture.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+sha2 = "0.10.9"
