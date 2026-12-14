@@ -1,17 +1,21 @@
 mod accessibility;
+mod browser;
 pub(crate) mod credentials;
 mod focus;
 mod identity;
 mod monitor;
 mod shell;
+mod startup;
 #[cfg(test)]
 mod tests;
 
 pub use accessibility::{ProviderBatch, provider_retirements, retire_accessibility};
+pub(crate) use browser::open_link;
 pub use focus::Foreground;
 pub use identity::{Instance, data_directory};
 pub use monitor::enable_per_monitor_dpi;
 pub use shell::{NativeShell, PendingHotkey, Shortcut};
+pub use startup::Startup;
 
 use std::{
     io::{Error, ErrorKind, Result},

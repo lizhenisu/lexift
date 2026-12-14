@@ -5,6 +5,7 @@
 
 mod credentials;
 mod geometry;
+mod links;
 #[cfg(not(windows))]
 #[path = "unsupported.rs"]
 mod native;
@@ -15,9 +16,10 @@ mod shell;
 
 pub use credentials::{CredentialError, CredentialStore, Secret, ServiceKey};
 pub use geometry::{Monitor, Rect};
+pub use links::ProjectLink;
 pub use native::{
-    Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut, data_directory,
-    enable_per_monitor_dpi, release_idle_pages, retire_accessibility,
+    Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut, Startup,
+    data_directory, enable_per_monitor_dpi, release_idle_pages, retire_accessibility,
 };
 #[cfg(windows)]
 pub use native::{ProviderBatch, provider_retirements};

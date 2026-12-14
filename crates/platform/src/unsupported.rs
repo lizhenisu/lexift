@@ -13,6 +13,42 @@ use crate::{Monitor, Rect, ShellEvent, ShellStatus, TrayIcon, TrayLabels, Window
 
 pub fn retire_accessibility() {}
 
+pub(crate) fn open_link(_: crate::ProjectLink) -> Result<()> {
+    Err(ErrorKind::Unsupported.into())
+}
+
+#[derive(Clone)]
+pub struct Startup(Infallible);
+
+impl Startup {
+    pub fn current() -> Result<Self> {
+        Err(ErrorKind::Unsupported.into())
+    }
+
+    pub fn enabled(&self) -> Result<bool> {
+        match self.0 {}
+    }
+
+    pub fn set_enabled(&self, _: bool) -> Result<()> {
+        match self.0 {}
+    }
+
+    #[cfg(feature = "native-tests")]
+    pub fn for_test(_: &str) -> Result<Self> {
+        Err(ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(feature = "native-tests")]
+    pub fn cleanup_test(&self) -> Result<()> {
+        match self.0 {}
+    }
+
+    #[cfg(feature = "native-tests")]
+    pub fn with_write_failure_for_test(self) -> Self {
+        match self.0 {}
+    }
+}
+
 pub fn release_idle_pages() -> Result<()> {
     Err(ErrorKind::Unsupported.into())
 }
