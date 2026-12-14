@@ -171,9 +171,8 @@ impl Store {
         }
         if p == Provider::DeepSeek && config.use_deepseek_environment && !self.isolated {
             // Explicit opt-in only. Never inspect a .env file or legacy variable.
-            let mut value = Zeroizing::new(
-                std::env::var("LEXIFT_NEXT_DEEPSEEK_API_KEY").map_err(|_| Error::MissingKey)?,
-            );
+            let mut value =
+                Zeroizing::new(std::env::var(DEEPSEEK_KEY_ENV).map_err(|_| Error::MissingKey)?);
             let secret = Secret::new(std::mem::take(&mut *value).into_bytes())
                 .map_err(|_| Error::InvalidSecret)?;
             if check_secret(&secret)?.chars().any(char::is_whitespace) {

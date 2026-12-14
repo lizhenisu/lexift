@@ -68,7 +68,7 @@ messages! {
     DeleteKey => ("删除密钥…", "Delete key…"),
     Delete => ("删除", "Delete"),
     Environment => ("未设置密钥时使用环境变量", "Use environment variable if no key is saved"),
-    EnvironmentHint => ("仅使用当前进程的 LEXIFT_DEEPSEEK_API_KEY。", "Uses LEXIFT_DEEPSEEK_API_KEY from this process only."),
+    EnvironmentHint => ("仅使用当前进程的 {variable}。", "Uses {variable} from this process only."),
     Models => ("模型", "Models"),
     ModelFilter => ("筛选模型", "Filter models"),
     Search => ("搜索模型", "Search models"),

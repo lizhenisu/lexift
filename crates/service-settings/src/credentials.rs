@@ -273,6 +273,8 @@ impl ServiceSettings {
             }
         }
         if provider == Provider::DeepSeek {
+            let hint = text(cx, Label::EnvironmentHint)
+                .replace("{variable}", lexift_translation::DEEPSEEK_KEY_ENV);
             fields = fields
                 .child(
                     Switch::new("service-environment")
@@ -284,7 +286,14 @@ impl ServiceSettings {
                             this.save(Change::Environment(*yes), window, cx)
                         })),
                 )
-                .child(note(text(cx, Label::EnvironmentHint), cx));
+                .child(
+                    note(hint.clone(), cx)
+                        .id("service-environment-hint")
+                        .test_support()
+                        .role(Role::Group)
+                        .accessibility_id("service-environment-hint")
+                        .aria_label(hint),
+                );
         }
         fields.into_any_element()
     }

@@ -19,6 +19,9 @@ pub use store::Store;
 pub use tokio_util::sync::CancellationToken as Cancel;
 pub use validation::{validate_header_name, validate_prompt};
 
+/// Explicit opt-in only. Legacy variables and .env files are never consulted.
+pub const DEEPSEEK_KEY_ENV: &str = "LEXIFT_NEXT_DEEPSEEK_API_KEY";
+
 pub struct Request {
     pub text: String,
     pub source: SourceLanguage,

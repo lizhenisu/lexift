@@ -701,6 +701,19 @@ fn explicit_environment_choice_survives_key_deletion_without_loading_system_valu
 ) {
     let f = Fixture::open(cx, 456., Language::English);
     f.click("service-deepseek", cx);
+    for locale in [Language::English, Language::SimplifiedChinese] {
+        cx.update(|cx| Appearance::default().with_language(locale).install(cx));
+        cx.run_until_parked();
+        f.frame(cx, |window, _| {
+            let hint = window.find("service-environment-hint");
+            assert!(
+                hint.label()
+                    .is_some_and(|label| label.contains(lexift_translation::DEEPSEEK_KEY_ENV)
+                        && !label.contains("{variable}"))
+            );
+            assert!(hint.bounds().right() <= px(456.));
+        });
+    }
     assert!(!f.saved().use_deepseek_environment);
     f.click("service-environment", cx);
     f.click("service-key-edit", cx);
