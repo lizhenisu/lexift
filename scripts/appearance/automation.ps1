@@ -105,7 +105,12 @@ function Read-Controls {
             if ($info.Name -in '隐私与数据','Privacy & data') { $id = 'nav-privacy' }
             if ($info.Name -in '使用指南','User guide') { $id = 'nav-guide' }
             if ($info.Name -in '翻译','Translation') { $id = 'nav-translation' }
+            if ($info.Name -in 'OCR','文字识别','Text recognition') { $id = 'nav-ocr' }
             if ($info.Name -in '关于','About') { $id = 'nav-about' }
+        }
+        if ($info.ControlType -in [ControlType]::Button,[ControlType]::CheckBox,[ControlType]::ComboBox) {
+            if ($info.Name -in '启用文字识别','Enable text recognition') { $id = 'ocr-enabled' }
+            if ($info.Name -in '识别语言','Recognition language') { $id = 'ocr-language' }
         }
         if ($info.Name -in '原文语言','Source language' -and $info.ControlType -in [ControlType]::Button,[ControlType]::ComboBox) { $id = 'services-source' }
         if ($info.Name -in '译文语言','Target language' -and $info.ControlType -in [ControlType]::Button,[ControlType]::ComboBox) { $id = 'services-target' }
@@ -113,10 +118,10 @@ function Read-Controls {
             if ($info.Name -in '登录时启动 Lexift Next','Start Lexift Next at sign-in') { $id = 'startup' }
             if ($info.Name -in '划词工具条','Selection toolbar') { $id = 'selection-toolbar' }
             if ($info.Name -in '显示最近使用的命令','Show recently used commands') { $id = 'panel-show-recent' }
-            if ($info.Name -in '取消','Cancel','继续编辑','Keep editing' -and $id -notin 'shortcut-cancel','translate-shortcut-cancel') { $id = 'dialog-cancel' }
+            if ($info.Name -in '取消','Cancel','继续编辑','Keep editing' -and $id -notin 'shortcut-cancel','translate-shortcut-cancel','ocr-shortcut-cancel','capture-shortcut-cancel','capture-keep') { $id = 'dialog-cancel' }
             if ($info.Name -in '清空记录','Clear history','恢复默认','Restore defaults','放弃更改','Discard changes','放弃并退出','Discard and quit') { $id = 'dialog-ok' }
         }
-        if ($id -notmatch '^(services-(?:source|target|select|prompt)|service-(?:deepl|ollama|lmstudio|deepseek)|translator(?:-(?:settings|pin|close))?|translation-(?:from|into|input|output|notice|error|pending|configure)|(?:copy|speak)-(?:source|output)|translate-(?:submit|shortcut-[a-z-]+)|selection-(?:toolbar|translate|copy|description)|(?:recent-)?(?:(?:selection|clipboard)-)?translate\.(?:text|open)|shortcut-[a-z-]+|tray-error|tip-status|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-(search|show-recent|recent-limit|limit-error|show-error|retry)|(?:recent-)?app\.(toggle-theme|settings|guide|quit)|nav-(general|appearance|panel|shortcuts|translation|privacy|guide|about)|open-panel|zh-CN|en|startup(?:-retry)?|history-(count|clear)|preferences-reset|app-feedback|panel-(preview|feedback)|source-(selection|clipboard|app)|context\.acquire|count-(words|characters|nonspace|lines)|(?:recent-)?(?:selection|clipboard)-(?:context\.preview|text\.(copy-plain|trim|count)|image\.save-png)|startup-description|history-description|reset-description|reset-progress|guide-(shortcuts|key|access|type|select|run|escape|tray|translation)|about-(project|feedback|license)|product-version|dialog-(ok|cancel))$') {
+        if ($id -notmatch '^(services-(?:source|target|select|prompt)|service-(?:deepl|ollama|lmstudio|deepseek)|translator(?:-(?:settings|pin|close))?|translation-(?:from|into|input|output|notice|error|pending|configure)|(?:copy|speak)-(?:source|output)|translate-(?:submit|shortcut-[a-z-]+)|ocr-(?:shortcut-[a-z-]+|enabled|language|refresh|error|retry)|region-(?:screen|hint|dimensions)|picture-[a-z0-9.-]+|pin-menu(?:-[a-z0-9.-]+)?|capture-(?:screen|rectangle|polygon|freehand|windows|size|add|remove|feedback|keep|reset)|anno-(?:copy|save|pin|ocr|pointer|pencil|rectangle|arrow|text|collapse|undo|redo|delete|long|record|back|output-more)|(?:recent-)?ocr\.translate|selection-(?:toolbar|translate|copy|history|description)|(?:recent-)?(?:(?:selection|clipboard)-)?translate\.(?:text|open)|shortcut-[a-z-]+|tray-error|tip-status|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-(search|show-recent|recent-limit|limit-error|show-error|retry)|(?:recent-)?app\.(toggle-theme|settings|guide|quit)|nav-(general|appearance|panel|shortcuts|translation|ocr|privacy|guide|about)|open-panel|zh-CN|en|startup(?:-retry)?|history-(count|clear)|preferences-reset|app-feedback|panel-(preview|feedback)|source-(selection|clipboard|app)|context\.acquire|count-(words|characters|nonspace|lines)|(?:recent-)?(?:selection|clipboard)-(?:context\.preview|text\.(copy-plain|trim|count)|image\.save-png)|startup-description|history-description|reset-description|reset-progress|guide-(shortcuts|key|access|type|select|run|escape|tray|translation)|about-(project|feedback|license)|product-version|dialog-(ok|cancel))$') {
             continue
         }
         if ($items.ContainsKey($id)) { throw "duplicate id $id" }

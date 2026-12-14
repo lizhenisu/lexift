@@ -217,6 +217,18 @@ namespace Lexift.Appearance
             ClickAt(window, x, y);
         }
 
+        public static void RightClick(int pid, IntPtr window, int x, int y)
+        {
+            Move(x, y);
+            Thread.Sleep(25);
+            CheckInput();
+            var position = Cursor();
+            if (!Owned(pid, window) || position.X != x || position.Y != y ||
+                GetAncestor(window, 2) != GetForegroundWindow() || WindowFromPoint(position) != window)
+                throw new InvalidOperationException("lost secondary target");
+            Send(new[] { new Input { MouseFlags = 8 }, new Input { MouseFlags = 16 } });
+        }
+
         public static void ActivateEdit(int pid, IntPtr root, IntPtr edit, int from, int to)
         {
             if (!Owned(pid, root) || !Owned(pid, edit) || GetAncestor(edit, 2) != root ||
@@ -233,6 +245,9 @@ namespace Lexift.Appearance
         }
 
         public static void Drag(int pid, IntPtr window, int x, int y, int dx, int dy)
+            => DragWithCheck(pid, window, x, y, dx, dy, null);
+
+        public static void DragWithCheck(int pid, IntPtr window, int x, int y, int dx, int dy, Action check)
         {
             if (!Owned(pid, window) || GetAncestor(window, 2) != GetForegroundWindow())
                 throw new InvalidOperationException("lost drag owner");
@@ -249,6 +264,11 @@ namespace Lexift.Appearance
                         throw new InvalidOperationException("lost drag focus");
                     Move(x+dx*n/10,y+dy*n/10);
                     Thread.Sleep(18);
+                }
+                if (check != null) {
+                    if (GetAncestor(window, 2) != GetForegroundWindow() || !Owned(pid, window))
+                        throw new InvalidOperationException("lost drag after motion");
+                    check();
                 }
             } finally {
                 Send(new[] { new Input { MouseFlags = 4 } });

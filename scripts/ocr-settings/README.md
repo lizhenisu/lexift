@@ -1,0 +1,45 @@
+# OCR 设置与结果窗回归
+
+两套 PowerShell 7.4 脚本在仓库根目录启动，交互用例独占 Windows 测试桌面。只接受本仓库 target 下的 native-tests 构建。脚本创建新的隔离配置，先核对快捷键和进程 PID，在自有窗口中操作，最后关闭窗口并从合成空上下文的面板退出。不要与其他桌面自动化并行运行。单组可追加 `-Languages zh -Dpi 96`。结果窗可再追加 `-Cases ready` 等选项。
+
+~~~powershell
+cargo test --locked -p lexift-ocr-settings -p lexift-ocr-ui
+cargo build --locked --release -p lexift-next --bin lexift-next --features native-tests
+$packages = 'target/m9/ocr/<本次校验标识>/packages'
+pwsh -NoProfile -File scripts/ocr-settings/run.ps1 -Check -Archives $packages
+pwsh -NoProfile -File scripts/ocr-settings/result.ps1 -Check
+pwsh -NoProfile -File scripts/ocr-settings/run.ps1 -Binary target/release/lexift-next.exe -Archives $packages
+pwsh -NoProfile -File scripts/ocr-settings/result.ps1 -Binary target/release/lexift-next.exe
+~~~
+
+## 资源与语言设置
+
+调用 `--test-profile`、`--ocr-settings` 及 `--test-ocr-archives`。安装源限定为 target/m9 下已验证的基础和韩文两个压缩包。脚本按内置清单复查大小和 SHA256，持有只读句柄直至退出。`-Check` 到此为止。交互测试只访问每轮新建、身份已核对的专属测试资源目录。测试专用的文件输入在传输首个事件处增加 1.2 秒可取消等待，便于复现切页及取消，不影响真实网络下载。
+
+- 打开和调整语言不安装资源。自动、跟随界面和手动韩语保持相互独立。默认回车不批准安装。
+- 取消下载、切换设置页、关闭正在下载的窗口分别验证临时目录回收和任务存续。
+- 每次完整安装用独立 SHA256 逐一校验 11 项文件。停用、正常退出和重新启动后检查偏好及文件保留。
+- 仅在隔离目录中检查新安装字典的无链接身份、大小和哈希，保持独占句柄不变再改动一个字节。刷新须显示损坏，修复后复查全部字节。
+- Esc 取消移除，单独移除韩文时基础包保留。重新安装扩展再移除基础包，两者都应回收。
+
+证据在 `target/m9/ocr-settings/<UTC>/`。本套件只验证受控档案安装和 UI 行为，不能证明生产下载地址可用、兼容每台机器的运行库环境，或已经覆盖推理引擎的资源占用。
+
+## OCR 结果窗
+
+调用 `--test-ocr-result ready|long|failed|busy` 启动合成窗口。默认对简中、英文和 96 / 120 DPI 的组合各跑一轮。检查初次展示不抢焦点、首次单击激活、键盘与鼠标选区、Tab 到复制全文、标题拖动和调整大小、长文末尾、空结果重试、忙碌取消、翻译仅在明确操作后进入以及关窗后仍可从后台退出。复制结果仅比较内存生成的预期 SHA256 与测试配置的摘要文件，测试进程不访问真实剪贴板。翻译使用隔离的无凭证实例，不发送文字到远程服务。
+
+证据在 `target/m9/ocr-result/<UTC>/`。结果窗夹具直接传入受控文字。识别正确率、截图与贴图输入的一致性须另用实际图像验收。
+
+## 开发期检查
+
+- `target/m9/settings-tests4.log` 中 9 项偏好页、安装与退役测试通过，另有独立文件完整性负控。检查器能够拒绝修改过一个字节的隔离字典。
+- `target/m9/ui-tests1.log` 复现最窄英文布局中的操作越界和长文本高度回调遗漏。紧凑布局缩短操作区，尺寸测量改在排版后读取。测试平台需显式模拟失去激活后才释放其保留的输入句柄，已补充 16 种对象退役组合。最新 `target/m9/ocr-suite2.log` 中偏好 9 项和结果窗 10 项均通过，含复制时效、空白选区、控制器释放和剪贴板绕行保护。`target/m9/ocr-lint2.log` 记录严格 Clippy 通过。
+
+## Windows Release 实测
+
+2026-12-15 本地时间，首轮设置四组通过，证据位于 `target/m9/ocr-settings/20261214T160758.5310015Z`。结果窗首轮出现两类问题，均保留首次现场。
+
+- `target/m9/ocr-result/20261214T160922.5062182Z` 的 Shift 加方向键未产生预期选区。夹具改为按 Windows 扩展键发送，仍限定本轮拥有焦点的合成窗口。
+- `target/m9/ocr-result/20261214T161024.8969073Z` 的长文初始高度停留在 380 DIP。隐藏阶段的预排版早于窗口可见，宿主错判用户已调整大小。现改为下一帧核对修订号与宽度，在原生窗口就绪后重新测量。长文恢复到 720 DIP，手动缩放仍保留。
+
+复测使用 `target/m9/lexift-next-round4.exe`，SHA256 为 `1B8EF756AE3EB7565C8EDAF460FEECC8457D5B573E305B11B1534DD66A653814`。中英、明暗主题、100% 与 125% 两屏全部通过。资源设置四组在 `target/m9/ocr-settings/20261214T161643.4140803Z`，结果窗 16 组在 `target/m9/ocr-result/20261214T161601.2786485Z`。查看了安装成功、受损反馈、短文选区、失败重试与长文滚动到底部等原生渲染图。范围限本页列出的窗口和受控输入。
