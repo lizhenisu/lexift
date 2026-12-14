@@ -4153,7 +4153,10 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "accesskit_windows 0.35.3",
  "async-channel",
+ "png 0.18.1",
  "raw-window-handle",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "zeroize",
 ]

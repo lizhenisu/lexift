@@ -1,20 +1,23 @@
 //! Platform-neutral desktop entry events. The OS implementation owns native
 //! handles and samples the input target before any application window opens.
 
-use crate::{Foreground, Monitor};
+use crate::{Foreground, Monitor, selection::SelectionTarget};
 
 /// The keyboard source and pointer display may belong to different monitors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Invocation {
     source: Option<Foreground>,
     monitor: Option<Monitor>,
+    selection: Option<SelectionTarget>,
 }
 
 impl Invocation {
     pub fn capture() -> Self {
+        let source = Foreground::capture();
         Self {
-            source: Foreground::capture(),
+            source,
             monitor: Monitor::at_cursor().ok(),
+            selection: source.and_then(SelectionTarget::capture),
         }
     }
 
@@ -23,6 +26,9 @@ impl Invocation {
     }
     pub fn monitor(self) -> Option<Monitor> {
         self.monitor
+    }
+    pub fn selection(self) -> Option<SelectionTarget> {
+        self.selection
     }
 }
 

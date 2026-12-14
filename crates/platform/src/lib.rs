@@ -3,6 +3,7 @@
 //! The presentation backend owns window creation, drawing and destruction.
 //! A platform borrow exists only while its owner is available on the UI thread.
 
+pub mod clipboard;
 mod credentials;
 mod geometry;
 mod links;
@@ -12,6 +13,7 @@ mod native;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod native;
+pub mod selection;
 mod shell;
 
 pub use credentials::{CredentialError, CredentialStore, Secret, ServiceKey};

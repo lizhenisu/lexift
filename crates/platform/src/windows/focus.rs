@@ -25,6 +25,11 @@ pub struct Foreground {
 }
 
 impl Foreground {
+    /// Return the captured identity, never the current foreground's contents.
+    pub(crate) fn identity(self) -> (isize, u32, u32) {
+        (self.hwnd.get(), self.process, self.thread)
+    }
+
     /// Sample before creating a transient window. Windows may briefly have no
     /// foreground window while switching applications.
     pub fn capture() -> Option<Self> {

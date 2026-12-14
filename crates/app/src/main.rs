@@ -12,6 +12,9 @@ use gpui_kit::QuitMode;
 use lexift_ui::LexiftAssets;
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--selection-worker")) {
+        return lexift_platform::selection::serve_worker().map_err(Into::into);
+    }
     let launch = Launch::parse()?;
     lexift_platform::enable_per_monitor_dpi()?;
     let Some(_instance) = launch.acquire()? else {
