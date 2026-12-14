@@ -4179,6 +4179,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-tools"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "image",
+ "lexift-commands",
+ "png 0.18.1",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "lexift-ui"
 version = "0.1.0-alpha.1"
 dependencies = [

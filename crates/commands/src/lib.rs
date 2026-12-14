@@ -59,6 +59,8 @@ pub enum Source {
 pub enum Intent {
     /// Close only after the destination is ready.
     OpenWindow,
+    /// Commit the side effect before dismissing the invoking surface.
+    CloseOnSuccess,
     KeepPanel,
     Quit,
 }
