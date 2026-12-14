@@ -1,0 +1,189 @@
+using namespace System.Windows.Automation
+using namespace Lexift.Appearance
+using namespace System.Drawing
+
+function Write-Record {
+    param([string]$File, [object]$Value)
+    $json = ConvertTo-Json -InputObject $Value -Depth 8 -Compress
+    [IO.File]::AppendAllText((Join-Path $evidence $File), $json + [Environment]::NewLine)
+}
+
+function Start-Lexift {
+    param([string]$Language, [switch]$Settings)
+    $script:stage = "launch $Language"
+    $script:settingsTitle = if ($Language -eq 'zh') { 'Lexift Next · 设置' } else { 'Lexift Next · Settings' }
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo.FileName = $executable
+    $proc.StartInfo.WorkingDirectory = $evidence
+    $proc.StartInfo.UseShellExecute = $false
+    $proc.StartInfo.CreateNoWindow = $true
+    $proc.StartInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    if ($Settings) { $proc.StartInfo.ArgumentList.Add('--settings') }
+    $proc.StartInfo.ArgumentList.Add("--$Language")
+    $launcher = [Desktop]::PrepareLaunch()
+    try {
+        if (-not $proc.Start()) { throw 'launch failed' }
+        $script:app = $proc
+        [void][Desktop]::AllowSetForegroundWindow($proc.Id)
+    } finally {
+        [Desktop]::Release($launcher)
+    }
+    if ($Settings) { return Wait-Window $settingsTitle }
+    return Wait-Window 'Lexift Next'
+}
+
+function Wait-Window {
+    param([string]$Title, [switch]$Closed)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($app.HasExited -and -not $Closed) { throw 'application exited before window appeared' }
+        $window = [Desktop]::Find($app.Id, $Title)
+        if ($Closed) {
+            if ($window -eq [IntPtr]::Zero) { return }
+        } elseif ($window -ne [IntPtr]::Zero -and [Desktop]::GetForegroundWindow() -eq $window) {
+            return $window
+        }
+        [Threading.Thread]::Sleep(30)
+    } while ($timer.ElapsedMilliseconds -lt 5000)
+    throw 'native foreground window timeout'
+}
+
+function Stop-Lexift {
+    if ($null -eq $script:app) { return }
+    try {
+        foreach ($title in 'Lexift Next', $settingsTitle) {
+            if ($app.HasExited) { break }
+            $window = [Desktop]::Find($app.Id, $title)
+            if ($window -ne [IntPtr]::Zero) {
+                [Desktop]::Close($app.Id, $window)
+                Wait-Window $title -Closed
+            }
+        }
+        if (-not $app.WaitForExit(4000)) { throw 'application did not exit on close' }
+        if ($app.ExitCode -ne 0) { throw 'abnormal process exit' }
+    } finally {
+        if (-not $app.HasExited) {
+            $app.Kill()
+            [void]$app.WaitForExit(3000)
+        }
+        $app.Dispose()
+        $script:app = $null
+    }
+}
+
+function New-Cache {
+    $cache = [CacheRequest]::new()
+    foreach ($prop in [AutomationElement]::NameProperty, [AutomationElement]::AutomationIdProperty,
+        [AutomationElement]::IsEnabledProperty, [AutomationElement]::IsOffscreenProperty,
+        [AutomationElement]::IsKeyboardFocusableProperty, [AutomationElement]::HasKeyboardFocusProperty,
+        [AutomationElement]::ControlTypeProperty, [AutomationElement]::BoundingRectangleProperty,
+        [TogglePattern]::ToggleStateProperty, [SelectionItemPattern]::IsSelectedProperty) {
+        $cache.Add($prop)
+    }
+    return $cache
+}
+
+function Read-Controls {
+    param([IntPtr]$Window)
+    if (-not [Desktop]::Owned($app.Id, $Window)) { throw 'UIA target unavailable' }
+    $client = [Desktop]::Client($app.Id, $Window)
+    $rootNode = [AutomationElement]::FromHandle($Window)
+    $request = $uiaCache.Activate()
+    try {
+        $nodes = $rootNode.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)
+    } finally { $request.Dispose() }
+    $items = @{}
+    foreach ($node in $nodes) {
+        $info = $node.Cached
+        $id = $info.AutomationId
+        if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '通用','General') { $id = 'nav-general' }
+        if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '外观','Appearance') { $id = 'nav-appearance' }
+        if ($id -notmatch '^(theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-search|app\.(toggle-theme|settings)|nav-(general|appearance)|open-panel|zh-CN|en)$') {
+            continue
+        }
+        if ($items.ContainsKey($id)) { throw "duplicate id $id" }
+        $bounds = $info.BoundingRectangle
+        if ($bounds.IsEmpty) { continue }
+        $toggle = $node.GetCachedPropertyValue([TogglePattern]::ToggleStateProperty, $true)
+        $selection = $node.GetCachedPropertyValue([SelectionItemPattern]::IsSelectedProperty, $true)
+        $selected = if ($toggle -is [ToggleState]) { $toggle -eq [ToggleState]::On }
+            elseif ($selection -is [bool]) { $selection } else { $null }
+        $items[$id] = [ordered]@{
+            name = $info.Name
+            role = $info.ControlType.ProgrammaticName
+            enabled = $info.IsEnabled
+            offscreen = $info.IsOffscreen
+            focusable = $info.IsKeyboardFocusable
+            focused = $info.HasKeyboardFocus
+            selected = $selected
+            x = [int][Math]::Round($bounds.Left) - $client.Left
+            y = [int][Math]::Round($bounds.Top) - $client.Top
+            width = [int][Math]::Round($bounds.Width)
+            height = [int][Math]::Round($bounds.Height)
+        }
+    }
+    return $items
+}
+
+function Wait-Controls {
+    param([IntPtr]$Window, [string[]]$Ids, [string[]]$Selected = @())
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try { $tree = Read-Controls $Window }
+        catch [ElementNotAvailableException] { $tree = @{} }
+        $script:lastTree = $tree
+        $found = $true
+        foreach ($id in $Ids) {
+            if (-not $tree.ContainsKey($id) -or $tree[$id].offscreen -or $tree[$id].width -lt 1) { $found = $false; break }
+        }
+        foreach ($id in $Selected) {
+            if (-not $tree.ContainsKey($id) -or $tree[$id].selected -ne $true) { $found = $false; break }
+        }
+        if ($found) { return $tree }
+        [Threading.Thread]::Sleep(30)
+    } while ($clock.ElapsedMilliseconds -lt 3500)
+    throw 'UIA controls or expected selection unavailable'
+}
+
+function Invoke-Control {
+    param([IntPtr]$Window, [string]$Id)
+    $tree = Wait-Controls $Window @($Id)
+    $button = $tree[$Id]
+    if (-not $button.enabled) { throw "disabled control $Id" }
+    $bounds = [Desktop]::Client($app.Id, $Window)
+    [Desktop]::Click($app.Id, $Window, ($bounds.Left + $button.x + $button.width / 2),
+        ($bounds.Top + $button.y + $button.height / 2))
+    # Park on the client margin so that each screenshot records the selection
+    # rather than the transient hover treatment on the last clicked control.
+    [Desktop]::Move(($bounds.Left + 16), ($bounds.Top + 40))
+}
+
+function Send-Key {
+    param([IntPtr]$Window, [int]$Key, [int]$Modifier = 0)
+    [Desktop]::Key($app.Id, $Window, $Key, $Modifier)
+    [Threading.Thread]::Sleep(45)
+}
+
+function Save-Client {
+    param([IntPtr]$Window, [string]$Stem)
+    $bounds = [Desktop]::Client($app.Id, $Window)
+    $back = [Desktop]::Backdrop($Window, $bounds)
+    try {
+        [Threading.Thread]::Sleep(80)
+        [void][Desktop]::DwmFlush()
+        [Desktop]::EnsureClear($app.Id, $Window, $bounds)
+        $bitmap = [Bitmap]::new($bounds.Width, $bounds.Height, [Imaging.PixelFormat]::Format32bppRgb)
+        try {
+            $graphics = [Graphics]::FromImage($bitmap)
+            try {
+                $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size)
+            } finally { $graphics.Dispose() }
+            [Desktop]::EnsureClear($app.Id, $Window, $bounds)
+            $bitmap.Save((Join-Path $evidence "$Stem.png"), [Imaging.ImageFormat]::Png)
+            $rect = [Rectangle]::new(0, 0, $bitmap.Width, $bitmap.Height)
+            $locked = $bitmap.LockBits($rect, [Imaging.ImageLockMode]::ReadOnly, [Imaging.PixelFormat]::Format32bppRgb)
+            try { return [Pixels]::new($locked.Scan0, $locked.Stride, $bitmap.Width, $bitmap.Height) }
+            finally { $bitmap.UnlockBits($locked) }
+        } finally { $bitmap.Dispose() }
+    } finally { [Desktop]::Release($back) }
+}
