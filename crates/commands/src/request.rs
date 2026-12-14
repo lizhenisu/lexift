@@ -1,22 +1,25 @@
 //! One in-flight action per owning window session.
-use crate::{CommandId, Source};
+use crate::{CommandId, Source, Target};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Opaque completion token, never reused even if a panel closes and reopens.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Request {
-    id: CommandId,
-    source: Source,
+    target: Target,
     serial: u64,
 }
 
 impl Request {
     pub const fn id(self) -> CommandId {
-        self.id
+        self.target.id
     }
 
     pub const fn source(self) -> Source {
-        self.source
+        self.target.source
+    }
+
+    pub const fn target(self) -> Target {
+        self.target
     }
 }
 
@@ -31,6 +34,11 @@ impl InFlight {
     /// Call after looking up the command and checking its current availability.
     /// A second action cannot replace the target of a pending action.
     pub fn begin(&mut self, id: CommandId, source: Source) -> Option<Request> {
+        self.begin_target(Target::new(id, source))
+    }
+
+    /// Preserve the exact command and source that the user confirmed.
+    pub fn begin_target(&mut self, target: Target) -> Option<Request> {
         if self.pending.is_some() {
             return None;
         }
@@ -40,7 +48,7 @@ impl InFlight {
         let serial = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .ok()?;
-        let request = Request { id, source, serial };
+        let request = Request { target, serial };
         self.pending = Some(request);
         Some(request)
     }

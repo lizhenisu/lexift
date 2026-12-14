@@ -5,10 +5,12 @@ mod catalog;
 mod hotkey;
 mod request;
 mod search;
+mod target;
 
 pub use catalog::{Catalog, Command, RegistrationError};
 pub use hotkey::{Hotkey, HotkeyError};
 pub use request::{InFlight, Request};
+pub use target::{Target, TargetList};
 
 /// Stable key for a registered operation, independent of label and invocation source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -45,6 +47,9 @@ pub const QUIT: CommandId = CommandId::new("app.quit");
 pub enum Source {
     App,
     Selection(u64),
+    /// The explicit user request offered when passive selection failed.
+    /// Carries an invocation identity, never the text or a window handle.
+    SelectionRequest(u64),
     ClipboardText(u32),
     ClipboardImage(u32),
 }
