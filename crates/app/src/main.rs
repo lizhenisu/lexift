@@ -1,29 +1,31 @@
-//! M1 native verification executable. The fixture has no access to product storage.
-mod probe;
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod desktop;
 mod surface;
 
 use gpui_kit::QuitMode;
-use lexift_ui::{Language, LexiftAssets};
+use lexift_ui::{Appearance, Language, LexiftAssets};
 
 fn main() -> anyhow::Result<()> {
-    let mut args = std::env::args().skip(1);
-    anyhow::ensure!(
-        args.next().as_deref() == Some("--probe"),
-        "expected --probe"
-    );
-    let language = if args.any(|arg| arg == "--en") {
-        Language::English
-    } else {
-        Language::SimplifiedChinese
-    };
+    let mut language = Language::from_locale(&sys_locale::get_locale().unwrap_or_default());
+    let mut settings = false;
+    for value in std::env::args().skip(1) {
+        match value.as_str() {
+            "--settings" => settings = true,
+            "--en" => language = Language::English,
+            "--zh" => language = Language::SimplifiedChinese,
+            _ => anyhow::bail!("unknown launch option"),
+        }
+    }
     lexift_platform::enable_per_monitor_dpi()?;
     gpui_kit::application()
-        .with_quit_mode(QuitMode::Explicit)
         .with_assets(LexiftAssets)
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
-            gpui_kit::component::set_locale(language.tag());
-            probe::serve(language, cx);
+            lexift_settings::init(cx);
+            Appearance::default().with_language(language).install(cx);
+            desktop::run(settings, cx);
         });
     Ok(())
 }

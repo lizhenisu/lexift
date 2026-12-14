@@ -1,0 +1,92 @@
+use super::{Page, Settings, SettingsEvent, init};
+use gpui_kit::{
+    AppContext, TestAppContext, WindowAppearance,
+    base::Root,
+    component::{ActiveTheme, ThemeMode},
+    point, px, size,
+    test::TestWindowExt,
+};
+use lexift_ui::{Accent, Appearance, Language, Mode};
+use std::{cell::Cell, rc::Rc};
+
+#[gpui_kit::test]
+fn captions_and_swatches_are_whole_click_targets_in_narrow_windows(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Appearance::default().install(cx);
+    });
+    let opened = Rc::new(Cell::new(0));
+    let events = opened.clone();
+    let window = cx.open_window(size(px(648.), px(456.)), |window, cx| {
+        let view = cx.new(|cx| Settings::new(Page::Appearance, window, cx));
+        gpui_kit::App::subscribe(cx, &view, move |_, event, cx| match event {
+            SettingsEvent::OpenPanel => events.set(events.get() + 1),
+            SettingsEvent::Appearance(pref) => pref.install(cx),
+        })
+        .detach();
+        Root::new(view, window, cx)
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let rect = window.find(Mode::Dark.id()).bounds();
+        let label = point(rect.size.width / 2., rect.size.height - px(16.));
+        window.click_at(Mode::Dark.id(), label, cx);
+    })
+    .unwrap();
+    // Subscription effects run when GPUI returns from the window update.
+    cx.update(|cx| assert!(cx.theme().is_dark()));
+    for language in [Language::English, Language::SimplifiedChinese] {
+        cx.update(|cx| {
+            cx.global::<Appearance>()
+                .with_language(language)
+                .install(cx);
+        });
+        for accent in Accent::ALL {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let row = window.find(Accent::Lavender.id()).bounds();
+                let swatch = window.find(accent.id());
+                assert_eq!(swatch.label(), Some(accent.label(language)));
+                assert_eq!(swatch.bounds().top(), row.top());
+                assert!(swatch.bounds().right() < px(648.));
+                assert!(
+                    swatch.bounds().bottom() < px(456.),
+                    "{:?} in {:?}",
+                    swatch.bounds(),
+                    window.viewport_size()
+                );
+                window.click(accent.id(), cx);
+            })
+            .unwrap();
+            cx.update(|cx| assert_eq!(cx.theme().primary, accent.color(true)));
+        }
+    }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("ctrl-k", cx);
+        window.click("open-panel", cx);
+    })
+    .unwrap();
+    assert_eq!(opened.get(), 2);
+}
+
+#[gpui_kit::test]
+fn system_events_update_only_the_automatic_choice(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let pref = Appearance::default().with_accent(Accent::Teal);
+        pref.install(cx);
+        for (system, expected) in [
+            (WindowAppearance::Dark, ThemeMode::Dark),
+            (WindowAppearance::Light, ThemeMode::Light),
+        ] {
+            Appearance::sync_system(system, cx);
+            assert_eq!(cx.theme().mode, expected);
+            assert_eq!(cx.theme().primary, Accent::Teal.color(expected.is_dark()));
+            assert_eq!(*cx.global::<Appearance>(), pref);
+        }
+        pref.with_mode(Mode::Light).install(cx);
+        Appearance::sync_system(WindowAppearance::Dark, cx);
+        assert_eq!(cx.theme().mode, ThemeMode::Light);
+    });
+}

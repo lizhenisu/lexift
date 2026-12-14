@@ -26,11 +26,13 @@ pub(crate) async fn open<V: Render>(
     role: WindowRole,
     title: &'static str,
     bounds: Rect,
+    base: WindowOptions,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> anyhow::Result<WindowHandle<Root>> {
     set_rendering(cx, true).await?;
     let auxiliary = role != WindowRole::Settings;
-    let clear = role == WindowRole::Overlay;
+    let clear = role == WindowRole::Overlay
+        || base.window_background == WindowBackgroundAppearance::Transparent;
     let options = WindowOptions {
         show: false,
         focus: false,
@@ -39,7 +41,7 @@ pub(crate) async fn open<V: Render>(
         } else {
             WindowKind::Normal
         },
-        titlebar: (!auxiliary).then(TitlebarOptions::default),
+        titlebar: if auxiliary { None } else { base.titlebar },
         is_resizable: !auxiliary,
         is_minimizable: !auxiliary,
         window_background: if clear {
@@ -48,7 +50,7 @@ pub(crate) async fn open<V: Render>(
             WindowBackgroundAppearance::Opaque
         },
         app_id: Some("LexiftNext".into()),
-        ..Default::default()
+        ..base
     };
     let handle = cx
         .update(|cx| {

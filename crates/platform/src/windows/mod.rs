@@ -115,6 +115,11 @@ impl<'a> NativeWindow<'a> {
         // SAFETY: This is a temporary borrow on the owning UI thread. Keep
         // showing separate from activation, including the process's first HWND.
         unsafe {
+            if activate && IsIconic(self.hwnd) != 0 {
+                // A visible minimized window is still iconic after SWP_SHOWWINDOW.
+                // Restore the user's saved placement before requesting activation.
+                ShowWindow(self.hwnd, SW_RESTORE);
+            }
             check(SetWindowPos(
                 self.hwnd,
                 null_mut(),

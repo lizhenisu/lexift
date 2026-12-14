@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, 500)][int]$Cycles = 60,
-    [string]$Probe = 'target/release/lexift-next.exe'
+    [string]$Probe = 'target/release/lexift-next-probe.exe'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

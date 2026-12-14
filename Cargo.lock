@@ -4070,6 +4070,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
+name = "lexift-commands"
+version = "0.1.0-alpha.1"
+
+[[package]]
 name = "lexift-next"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -4077,9 +4081,22 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "image",
+ "lexift-commands",
+ "lexift-panel",
  "lexift-platform",
+ "lexift-settings",
  "lexift-ui",
  "serde_json",
+ "sys-locale",
+]
+
+[[package]]
+name = "lexift-panel"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "lexift-commands",
+ "lexift-ui",
 ]
 
 [[package]]
@@ -4088,6 +4105,14 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "raw-window-handle",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "lexift-settings"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "lexift-ui",
 ]
 
 [[package]]

@@ -131,9 +131,16 @@ impl Session {
             let bounds = kind.position(screen)?;
             let counts = self.counts.clone();
             let language = self.language;
-            let handle = surface::open(cx, kind.role(), kind.title(), bounds, move |window, cx| {
-                cx.new(|cx| Sample::new(kind, source, counts, language, window, cx))
-            })
+            let handle = surface::open(
+                cx,
+                kind.role(),
+                kind.title(),
+                bounds,
+                WindowOptions::default(),
+                move |window, cx| {
+                    cx.new(|cx| Sample::new(kind, source, counts, language, window, cx))
+                },
+            )
             .await?;
             self.handles.push((kind, handle));
             return Ok(json!({}));

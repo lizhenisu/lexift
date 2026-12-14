@@ -10,7 +10,7 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $folder = Join-Path $root ('target/canvas/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $folder | Out-Null
 $checks = [Collections.Generic.List[object]]::new()
-$executable = Join-Path $root 'target/release/lexift-next.exe'
+$executable = Join-Path $root 'target/release/lexift-next-probe.exe'
 $report = [ordered]@{ passed=$false; checks=$checks; os=[Environment]::OSVersion.VersionString; sha256=(Get-FileHash -LiteralPath $executable).Hash }
 $originalDpi = [Desktop]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $cursor = [Desktop]::Cursor()

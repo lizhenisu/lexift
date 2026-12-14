@@ -27,7 +27,7 @@ if ($compare -and ($CheckSuspension -or $BatchSize % 2 -ne 0 -or ($Rounds - 1) %
 . (Join-Path $PSScriptRoot 'probe.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'Counters.cs')
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$executable = Join-Path $root 'target/release/lexift-next.exe'
+$executable = Join-Path $root 'target/release/lexift-next-probe.exe'
 $run = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss.fffffff'Z'")
 $output = Join-Path $root "target/lifecycle/$run"
 New-Item -ItemType Directory -Path $output | Out-Null

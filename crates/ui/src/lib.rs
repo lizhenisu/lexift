@@ -1,5 +1,7 @@
 //! GPUI Kit presentation shared by Lexift Next windows.
 
+mod appearance;
+pub use appearance::{Accent, Appearance, Mode, Palette};
 use gpui_kit::{
     AssetSource, SharedString,
     assets::{Assets, icon_assets},
@@ -8,7 +10,35 @@ use std::borrow::Cow;
 
 icon_assets!(
     ProductIcons,
-    [Search, Settings, Check, Languages, Keyboard, CircleCheck]
+    [
+        Search,
+        Settings,
+        Check,
+        Languages,
+        Keyboard,
+        CircleCheck,
+        SearchX,
+        SunMoon,
+        Power,
+        CornerDownLeft,
+        ArrowUp,
+        ArrowDown,
+        Layers,
+        Palette,
+        SlidersHorizontal,
+        Sun,
+        Moon,
+        Monitor,
+        Command,
+        PanelsTopLeft,
+        SquareTerminal,
+        PanelTop,
+        PanelLeft,
+        Settings2,
+        BookOpen,
+        ShieldCheck,
+        Info
+    ]
 );
 
 /// Keep the default controls' SVGs and embed only the additional Lucide symbols we use.

@@ -11,6 +11,9 @@ license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+lexift-commands = { path = "crates/commands" }
+lexift-panel = { path = "crates/panel" }
+lexift-settings = { path = "crates/settings" }
 lexift-platform = { path = "crates/platform" }
 lexift-ui = { path = "crates/ui" }
 gpui-kit = "=0.13.0"

@@ -249,7 +249,7 @@ $directory = New-Item -ItemType Directory -Path (Join-Path $root $out) -Force
 $binary = if ($Snapshot) {
     Join-Path $root "target/native/shell/bin/$Snapshot/lexift-next.exe"
 } else {
-    Join-Path $root 'target/release/lexift-next.exe'
+    Join-Path $root 'target/release/lexift-next-probe.exe'
 }
 $checks = [Collections.Generic.List[object]]::new()
 $report = [ordered]@{

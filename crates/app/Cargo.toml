@@ -1,5 +1,6 @@
 [package]
 name = "lexift-next"
+default-run = "lexift-next"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +10,18 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "lexift-next-probe"
+path = "src/verify.rs"
+
 [dependencies]
 gpui-kit.workspace = true
 lexift-platform.workspace = true
 lexift-ui.workspace = true
+lexift-panel.workspace = true
+lexift-settings.workspace = true
+lexift-commands.workspace = true
+sys-locale = "0.3"
 anyhow.workspace = true
 async-channel.workspace = true
 serde_json.workspace = true
