@@ -32,6 +32,7 @@ pub use native::{
 };
 #[cfg(windows)]
 pub use native::{ProviderBatch, provider_retirements};
+pub use native::{flush_compositor, pictures};
 pub use shell::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels};
 pub use speech::{Speech, SpeechError, SpeechEvent, SpeechSide, SpeechState};
 
@@ -57,4 +58,34 @@ pub enum WindowRole {
     Translation,
     /// An interactive toolbar that leaves focus in the original application.
     SelectionToolbar,
+    ImageEditor,
+    ImagePin,
+    PinMenu,
+    TextPin,
+    PinManager,
+    ClipboardHistory,
+    RecordingPreview,
+    VideoEditor,
+}
+
+impl WindowRole {
+    /// Primary documents have a taskbar entry and an independent Alt+Tab identity.
+    pub const fn taskbar(self) -> bool {
+        matches!(
+            self,
+            Self::Settings | Self::ImageEditor | Self::RecordingPreview | Self::VideoEditor
+        )
+    }
+    pub const fn passive(self) -> bool {
+        matches!(
+            self,
+            Self::Hint | Self::SelectionToolbar | Self::ImagePin | Self::ClipboardHistory
+        )
+    }
+    pub const fn resizable_popup(self) -> bool {
+        matches!(
+            self,
+            Self::Translation | Self::TextPin | Self::ClipboardHistory
+        )
+    }
 }

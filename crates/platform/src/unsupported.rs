@@ -11,6 +11,16 @@ use raw_window_handle::HasWindowHandle;
 
 use crate::{Monitor, Rect, ShellEvent, ShellStatus, TrayIcon, TrayLabels, WindowRole};
 
+pub mod pictures {
+    use super::*;
+    pub fn apply(_: &NativeWindow<'_>, _: Rect, _: bool, _: bool, _: bool, _: bool) -> Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
+}
+
+pub fn flush_compositor() -> Result<()> {
+    Err(ErrorKind::Unsupported.into())
+}
 pub fn retire_accessibility() {}
 
 pub(crate) fn open_link(_: crate::ProjectLink) -> Result<()> {
@@ -194,6 +204,12 @@ impl<'a> NativeWindow<'a> {
     pub fn prepare(_: &'a (impl HasWindowHandle + ?Sized), _: WindowRole) -> Result<Self> {
         unsupported()
     }
+    pub fn recording_token(&self) -> isize {
+        match self.0 {}
+    }
+    pub fn hide_auxiliary(&self) -> Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
     pub fn reveal_passive(&self) -> Result<()> {
         match self.0 {}
     }
@@ -201,6 +217,12 @@ impl<'a> NativeWindow<'a> {
         match self.0 {}
     }
     pub fn configure_translation(&self, _: u32, _: u32) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn configure_history(&self, _: u32, _: u32) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn set_history_pinned(&self, _: bool) -> Result<()> {
         match self.0 {}
     }
     pub fn set_topmost(&self, _: bool) -> Result<()> {
@@ -220,6 +242,9 @@ impl<'a> NativeWindow<'a> {
     }
     pub fn dpi(&self) -> Result<u32> {
         match self.0 {}
+    }
+    pub fn step_pointer(&self, _: i32, _: i32) -> Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
     pub fn is_foreground(&self) -> bool {
         match self.0 {}

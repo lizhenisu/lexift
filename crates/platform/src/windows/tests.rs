@@ -59,6 +59,14 @@ fn roles_are_assigned_before_showing_and_do_not_own_the_window() -> Result<()> {
         WindowRole::Overlay,
         WindowRole::Translation,
         WindowRole::SelectionToolbar,
+        WindowRole::ImageEditor,
+        WindowRole::ImagePin,
+        WindowRole::PinMenu,
+        WindowRole::TextPin,
+        WindowRole::PinManager,
+        WindowRole::ClipboardHistory,
+        WindowRole::RecordingPreview,
+        WindowRole::VideoEditor,
     ] {
         let owner = Hidden::new();
         let window = NativeWindow::prepare(&owner, role)?;
@@ -66,18 +74,34 @@ fn roles_are_assigned_before_showing_and_do_not_own_the_window() -> Result<()> {
         let ex = window.style(GWL_EXSTYLE)?;
         assert_eq!(style & WS_VISIBLE, 0);
         assert_ne!(ex & WS_EX_NOREDIRECTIONBITMAP, 0);
-        assert_eq!(ex & WS_EX_APPWINDOW != 0, role == WindowRole::Settings);
-        assert_eq!(ex & WS_EX_TOOLWINDOW != 0, role != WindowRole::Settings);
-        assert_eq!(ex & WS_EX_TOPMOST != 0, role != WindowRole::Settings);
+        let ordinary = matches!(
+            role,
+            WindowRole::Settings
+                | WindowRole::ImageEditor
+                | WindowRole::RecordingPreview
+                | WindowRole::VideoEditor
+        );
+        assert_eq!(ex & WS_EX_APPWINDOW != 0, ordinary);
+        assert_eq!(ex & WS_EX_TOOLWINDOW != 0, !ordinary);
+        assert_eq!(ex & WS_EX_TOPMOST != 0, !ordinary);
         assert_eq!(
             ex & WS_EX_NOACTIVATE != 0,
-            matches!(role, WindowRole::Hint | WindowRole::SelectionToolbar)
+            matches!(
+                role,
+                WindowRole::Hint
+                    | WindowRole::SelectionToolbar
+                    | WindowRole::ImagePin
+                    | WindowRole::ClipboardHistory
+            )
         );
-        if role != WindowRole::Settings {
+        if !ordinary {
             assert_ne!(style & WS_POPUP, 0);
             assert_eq!(
                 style & WS_OVERLAPPEDWINDOW,
-                if role == WindowRole::Translation {
+                if matches!(
+                    role,
+                    WindowRole::Translation | WindowRole::TextPin | WindowRole::ClipboardHistory
+                ) {
                     WS_THICKFRAME
                 } else {
                     0

@@ -19,9 +19,20 @@ const TEXT: &str = "Morning light";
 const CONTROL: u32 = WM_APP + 69;
 const CLOSE: usize = 0;
 const ACTIVATE: usize = 1;
+const PALETTE: usize = 2;
+
+thread_local! {
+    static ALT:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
+}
 
 fn background(dpi: u32) -> [u8; 3] {
-    if dpi == 120 {
+    if ALT.get() {
+        if dpi == 120 {
+            [87, 114, 79]
+        } else {
+            [194, 115, 52]
+        }
+    } else if dpi == 120 {
         [88, 70, 118]
     } else {
         [36, 70, 91]
@@ -127,6 +138,8 @@ fn command_reader(id: u32) {
             Ok(1..) => match line.trim() {
                 "activate 96" => (ACTIVATE, 96),
                 "activate 120" => (ACTIVATE, 120),
+                "palette 0" => (PALETTE, 0),
+                "palette 1" => (PALETTE, 1),
                 _ => (CLOSE, 0),
             },
             _ => (CLOSE, 0),
@@ -222,7 +235,23 @@ pub(crate) fn serve() -> Check<()> {
         if read == 0 || (msg.hwnd.is_null() && msg.message == CONTROL && msg.wParam == CLOSE) {
             return Ok(());
         }
-        if msg.hwnd.is_null() && msg.message == CONTROL && msg.wParam == ACTIVATE {
+        if msg.hwnd.is_null() && msg.message == CONTROL && msg.wParam == PALETTE {
+            ALT.set(msg.lParam == 1);
+            for screen in &screens {
+                // SAFETY: The two source cards are owned by this thread.
+                // Paint behind the frozen overlay without activating either.
+                unsafe {
+                    InvalidateRect(screen.card.0, null_mut(), 0);
+                    UpdateWindow(screen.card.0);
+                }
+            }
+            let items = screens
+                .iter()
+                .map(Screen::metadata)
+                .collect::<Vec<_>>()
+                .join(",");
+            answer(format!(r#"{{"Ok":true,"Displays":[{items}]}}"#))?;
+        } else if msg.hwnd.is_null() && msg.message == CONTROL && msg.wParam == ACTIVATE {
             match activate(&screens, msg.lParam as u32) {
                 Ok(hwnd) => answer(format!(r#"{{"Ok":true,"Foreground":{hwnd}}}"#))?,
                 Err(stage) => answer(format!(r#"{{"Ok":false,"Stage":"{stage}"}}"#))?,

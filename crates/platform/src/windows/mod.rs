@@ -7,8 +7,11 @@ pub(crate) mod fixture;
 mod focus;
 mod identity;
 mod monitor;
+pub mod pictures;
 pub(crate) mod pointer;
 mod popup;
+mod recording;
+pub use recording::flush_compositor;
 mod shell;
 mod startup;
 #[cfg(test)]
@@ -103,7 +106,7 @@ impl<'a> NativeWindow<'a> {
         let (style, extended) = role_styles(role, style, extended);
         window.set_style(GWL_STYLE, style)?;
         window.set_style(GWL_EXSTYLE, extended)?;
-        let z_order = if role == WindowRole::Settings {
+        let z_order = if role.taskbar() {
             HWND_NOTOPMOST
         } else {
             HWND_TOPMOST
@@ -227,6 +230,15 @@ impl<'a> NativeWindow<'a> {
         }
     }
 
+    pub fn step_pointer(&self, dx: i32, dy: i32) -> Result<()> {
+        if !self.is_foreground() || dx.unsigned_abs().saturating_add(dy.unsigned_abs()) != 1 {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let (x, y) = crate::Monitor::cursor_position()?;
+        // SAFETY: A single explicit WASD gesture, only in our active surface.
+        check(unsafe { SetCursorPos(x.saturating_add(dx), y.saturating_add(dy)) })
+    }
+
     pub fn is_foreground(&self) -> bool {
         // SAFETY: GetForegroundWindow does not transfer ownership.
         unsafe { GetForegroundWindow() == self.hwnd }
@@ -298,18 +310,18 @@ impl<'a> NativeWindow<'a> {
 
 fn role_styles(role: WindowRole, style: u32, extended: u32) -> (u32, u32) {
     let extended = extended & !(WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
-    if role == WindowRole::Settings {
+    if role.taskbar() {
         return (style, extended | WS_EX_APPWINDOW);
     }
     // Preserve the backend's DirectComposition (NOREDIRECTIONBITMAP) choice.
     let style = (style & !WS_OVERLAPPEDWINDOW) | WS_POPUP;
-    let style = if role == WindowRole::Translation {
+    let style = if role.resizable_popup() {
         style | WS_THICKFRAME
     } else {
         style
     };
     let mut extended = extended | WS_EX_TOOLWINDOW;
-    if matches!(role, WindowRole::Hint | WindowRole::SelectionToolbar) {
+    if role.passive() {
         extended |= WS_EX_NOACTIVATE;
     }
     (style, extended)
