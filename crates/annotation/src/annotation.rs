@@ -1016,6 +1016,8 @@ pub struct Session {
     pub image_source: Option<Rect>,
     /// Immutable source-space coverage for an editable shaped image.
     pub image_mask: Option<std::sync::Arc<super::mask::Mask>>,
+    /// A frozen pointer belongs below ink, separately from unmodified effect samples.
+    pub image_cursor: Option<std::sync::Arc<crate::cursor::Cursor>>,
     /// Physical corner radius for the visible image; zero preserves rectangular pixels.
     pub image_corner_radius: u32,
     /// Temporary rectangle decoration frozen in the screenshot output request.
@@ -1071,6 +1073,15 @@ impl Session {
                 .image_mask
                 .as_ref()
                 .map_or(0, |mask| mask.owned_bytes())
+            + self.image_cursor.as_deref().map_or(0, |cursor| {
+                size_of::<crate::cursor::Cursor>()
+                    + match &cursor.pixels {
+                        crate::cursor::Pixels::Alpha(p) => p.capacity(),
+                        crate::cursor::Pixels::Raster { and, xor } => {
+                            and.capacity() + xor.capacity()
+                        }
+                    }
+            })
             + self.objects.capacity() * size_of::<Object>()
             + self.displays.capacity() * size_of::<Rect>()
             + erased_bytes(&self.watermark_erased)
@@ -1104,6 +1115,7 @@ impl Session {
             image_crop: self.image_crop,
             image_source: self.image_source,
             image_mask: self.image_mask.clone(),
+            image_cursor: self.image_cursor.clone(),
             image_corner_radius: self.image_corner_radius,
             image_pixel_parameters: self.image_pixel_parameters,
             next_sequence: self.next_sequence,

@@ -165,13 +165,19 @@ impl Editor {
     /// Export uses the committed polyline nodes only. Handles, hover and other
     /// transient controls never enter the export document.
     pub fn snapshot(&self) -> Session {
+        self.export_snapshot(true)
+    }
+    /// Copy/save use committed marks only. Pinning also preserves the visible
+    /// stroke while the pointer is held. Both use committed polyline nodes.
+    pub fn export_snapshot(&self, include_stroke: bool) -> Session {
         let mut snapshot = self.session.restored_image();
         if let Some(line) = self.pending.polyline() {
             let confirmed = line.confirmed();
             if confirmed.points.len() >= 2 {
                 snapshot.add(confirmed);
             }
-        } else if let Some(Capture::Drawing(press)) = self.pointer.as_ref().map(|p| &p.capture)
+        } else if include_stroke
+            && let Some(Capture::Drawing(press)) = self.pointer.as_ref().map(|p| &p.capture)
             && press.info().kind != Kind::Magnifier
             && let Some(draft) = press.preview()
         {

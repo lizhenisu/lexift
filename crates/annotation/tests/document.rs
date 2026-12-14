@@ -57,6 +57,45 @@ fn read(image: &Image, x: i32, y: i32) -> [u8; 4] {
     image.pixels[index..index + 4].try_into().unwrap()
 }
 #[test]
+fn held_stroke_and_retained_pointer_follow_each_export_contract() {
+    let source = desktop();
+    let mut editor = setup(&source, Tool::Rectangle);
+    assert!(editor.begin((-30., -22.), 1.));
+    editor.update((50., 47.), false);
+    assert!(editor.export_snapshot(false).objects.is_empty());
+    let pinned = editor.export_snapshot(true);
+    assert_eq!(pinned.objects.len(), 1);
+    assert!(editor.finish((50., 47.), false));
+    assert_eq!(editor.export_snapshot(false).objects.len(), 1);
+
+    let mut session = editor.snapshot();
+    let before = pixels(&session, &source);
+    let old_charge = session.image_snapshot_bytes();
+    let pointer = Cursor {
+        bounds: Rect::new(-1, -1, 1, 1),
+        hotspot: Point { x: 0, y: 0 },
+        pixels: cursor::Pixels::Alpha([222, 4, 71, 255].repeat(4)),
+    };
+    let expected = render_with_cursor(
+        &session,
+        &source,
+        CROP,
+        Some(&pointer),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    session.image_cursor = Some(Arc::new(pointer));
+    let reopened = session.restored_image();
+    assert!(reopened.image_snapshot_bytes() >= old_charge + 16);
+    assert_ne!(before, expected);
+    assert_eq!(pixels(&reopened, &source), expected);
+    assert_eq!(
+        source.sample(Point { x: 0, y: 0 }).unwrap().color,
+        lexift_capture::Rgb(0, 182, 0)
+    );
+}
+
+#[test]
 fn all_sixteen_tools_render_real_pixels_and_round_trip_undo_on_mixed_dpi() {
     let source = desktop();
     let base = source.crop(CROP).unwrap();

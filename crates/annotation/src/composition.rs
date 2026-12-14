@@ -19,7 +19,13 @@ pub fn render(
     bounds: Rect,
     cancelled: &AtomicBool,
 ) -> Result<Image> {
-    render_with_cursor(session, source, bounds, None, cancelled)
+    render_with_cursor(
+        session,
+        source,
+        bounds,
+        session.image_cursor.as_deref(),
+        cancelled,
+    )
 }
 
 /// Render the requested source crop with the document transforms.
