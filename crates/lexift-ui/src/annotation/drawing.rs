@@ -408,6 +408,10 @@ impl Press {
         self.preview.as_ref()
     }
 
+    pub fn into_preview(self) -> Option<Object> {
+        self.preview
+    }
+
     /// Consume the capture and its displayed draft together. Mosaic sizing uses
     /// press DPI; other tools retain the existing release-viewport semantics.
     pub fn release(mut self, point: (f32, f32), viewport_scale: f32) -> Option<Release> {

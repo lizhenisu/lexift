@@ -51,10 +51,60 @@ pub(crate) use annotation::text as annotation_text;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub type NativePinProbe = std::rc::Rc<dyn Fn(&slint::Window, &str, bool) -> bool>;
+
+/// Presentation context for an original or recalled screenshot frame.
+#[derive(Clone, Copy, Default)]
+pub struct ScreenshotHistoryView {
+    pub transition: Option<u64>,
+    pub available: bool,
+}
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn start_native_pin_repro(probe: NativePinProbe) -> std::rc::Rc<std::cell::Cell<bool>> {
     annotation::native_repro::start(probe)
+}
+
+/// Data and action channel owned by one frozen screenshot output.
+pub struct ScreenshotSavePreviewRequest {
+    pub owner: (u64, u64),
+    pub frame: lexift_core::ports::screen_capture::CapturedRegion,
+    pub original: [u32; 2],
+    pub choices: lexift_core::ports::annotation_save::SaveSizeChoices,
+    pub anchor: lexift_core::domain::geometry::Point,
+    pub directory: String,
+    pub name: String,
+    pub options: lexift_core::ports::annotation_save::ImageSaveOptions,
+    pub actions: std::sync::mpsc::Sender<ScreenshotSavePreviewAction>,
+}
+
+pub enum ScreenshotSavePreviewAction {
+    Cancel,
+    Dismiss,
+    Native,
+    Browse(lexift_core::ports::annotation_save::ImageOpenRequest),
+    BrowseTag(lexift_core::ports::annotation_save::ImageOpenRequest),
+    UseDirectory(String),
+    PasteDestination(Option<String>),
+    Save {
+        size: [u32; 2],
+        name: String,
+        format: lexift_core::ports::annotation_save::ImageFormat,
+        replace: bool,
+    },
+}
+
+pub enum ScreenshotSavePreviewUpdate {
+    Directory(Option<String>),
+    TagDirectory(Option<String>),
+    DirectoryUnavailable,
+    PastedDestination {
+        directory: String,
+        name: String,
+        format: lexift_core::ports::annotation_save::ImageFormat,
+    },
+    Conflict,
+    InvalidName,
+    Failed,
 }
 
 /// Localized save-dialog data without Slint or thread-local view access.
@@ -62,6 +112,14 @@ pub fn image_save_options(
     language: lexift_core::domain::ui_language::UiLanguage,
 ) -> lexift_core::ports::annotation_save::ImageSaveOptions {
     i18n::image_save_options(language)
+}
+
+pub fn image_save_size_choices(
+    language: lexift_core::domain::ui_language::UiLanguage,
+    presets: &lexift_core::domain::screenshot_presets::CustomPresets,
+    last_size: Option<[u32; 2]>,
+) -> lexift_core::ports::annotation_save::SaveSizeChoices {
+    i18n::image_save_size_choices(language, presets, last_size)
 }
 
 pub fn quick_save_directory_title(

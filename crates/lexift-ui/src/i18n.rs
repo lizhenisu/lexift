@@ -2220,9 +2220,81 @@ pub(crate) fn image_save_options(
     )
 }
 
+pub(crate) fn image_save_size_choices(
+    language: UiLanguage,
+    presets: &lexift_core::domain::screenshot_presets::CustomPresets,
+    last_size: Option<[u32; 2]>,
+) -> lexift_core::ports::annotation_save::SaveSizeChoices {
+    use lexift_core::{domain::image_resize::MAX_PIXELS, ports::annotation_save::SaveSizeChoice};
+    let tr = |key: &'static str| lookup(language.code(), key).unwrap_or(key).to_owned();
+    let sizes = last_size
+        .into_iter()
+        .map(|size| SaveSizeChoice {
+            title: tr("Last screenshot region"),
+            size,
+            locked: true,
+        })
+        .chain(
+            presets
+                .entries
+                .iter()
+                .filter(|p| p.parameters.fixed_size)
+                .map(|p| SaveSizeChoice {
+                    title: p.title.clone(),
+                    size: [p.parameters.size.0, p.parameters.size.1],
+                    locked: p.parameters.locked,
+                }),
+        )
+        .filter(|choice| {
+            (1..=MAX_PIXELS).contains(&(u64::from(choice.size[0]) * u64::from(choice.size[1])))
+        })
+        .collect();
+    lexift_core::ports::annotation_save::SaveSizeChoices {
+        label: tr("Screenshot presets"),
+        original: tr("Original size"),
+        sizes,
+    }
+}
+
 #[cfg(test)]
 mod image_save_tests {
     use super::*;
+    #[test]
+    fn screenshot_save_projects_dimensions_and_excludes_position_only_presets() {
+        use lexift_core::domain::screenshot_presets::{CustomPreset, CustomPresets};
+        use lexift_core::domain::{geometry::Point, screenshot::CustomPreferences};
+        let preset = |id, title: &str, fixed_size, size| CustomPreset {
+            id,
+            title: title.into(),
+            description: String::new(),
+            parameters: CustomPreferences {
+                size,
+                fixed_size,
+                fixed_position: true,
+                position: Point { x: -99, y: 7 },
+                delay_ms: 500,
+                locked: false,
+            },
+        };
+        let presets = CustomPresets {
+            entries: vec![
+                preset(1, "Size and position", true, (220, 140)),
+                preset(2, "Position only", false, (500, 500)),
+                preset(3, "Oversized", true, (100_000, 100_000)),
+            ],
+            last_id: 3,
+        };
+        for language in UiLanguage::ALL {
+            let choices = image_save_size_choices(language, &presets, Some([400, 200]));
+            assert!(!choices.label.is_empty());
+            assert!(!choices.original.is_empty());
+            assert_eq!(choices.sizes[0].size, [400, 200]);
+            assert_eq!(choices.sizes[1].title, "Size and position");
+            assert_eq!(choices.sizes[1].size, [220, 140]);
+            assert!(!choices.sizes[1].locked);
+            assert_eq!(choices.sizes.len(), 2);
+        }
+    }
     #[test]
     fn save_dialog_feedback_is_localized_without_thread_local_state() {
         for language in UiLanguage::ALL {

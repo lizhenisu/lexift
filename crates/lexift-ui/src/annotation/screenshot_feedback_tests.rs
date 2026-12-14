@@ -52,7 +52,11 @@ fn fixture(scale: f32) -> Input {
         bottom: 320,
     };
     Input {
-        mask_bar: None,
+        feedback_scale: scale,
+        frozen_desktop: None,
+        moving_mask: None,
+        hidden_freehand: false,
+        mask_label: None,
         rounding_bar: None,
         mask_outline: None,
         snapshot: ExportSnapshot {
@@ -124,6 +128,34 @@ fn frozen_cursor_repaints_the_pointer_footprint_without_rebuilding_content() {
     };
     assert_eq!(pixel(&shown[0]).red(), 255);
     assert_eq!(input.capture.regions[0].pixels[0..4], [120, 160, 180, 255]);
+    input.snapshot.cursor = None;
+    let hidden = paint_frames(&input, &cancelled, &mut cache).unwrap();
+    assert_eq!(hidden[0].data(), clean[0].data());
+
+    // The same cursor can sit outside the confirmed crop in the dimmed preview.
+    input.crop = Rect {
+        left: 70,
+        ..input.crop
+    };
+    let clean = paint_frames(&input, &cancelled, &mut cache).unwrap();
+    input.snapshot.cursor = Some(Arc::new(Cursor {
+        bounds,
+        hotspot: Point { x: 41, y: 61 },
+        pixels: Pixels::Alpha([255, 0, 30, 255].repeat(4)),
+    }));
+    let dimmed = paint_frames(&input, &cancelled, &mut cache).unwrap();
+    assert_eq!(pixel(&dimmed[0]).red(), 114);
+    assert_eq!(
+        clean[0]
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dimmed[0].data().as_chunks::<4>().0)
+            .filter(|(before, after)| before != after)
+            .count(),
+        4
+    );
     input.snapshot.cursor = None;
     let hidden = paint_frames(&input, &cancelled, &mut cache).unwrap();
     assert_eq!(hidden[0].data(), clean[0].data());

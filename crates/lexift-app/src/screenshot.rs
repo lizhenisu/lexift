@@ -55,6 +55,8 @@ struct Session {
     long_source_frames: Option<Arc<Vec<CapturedRegion>>>,
     element_port: Option<Arc<dyn ScreenCapturePort>>,
     windows: Vec<lexift_core::domain::window_candidate::WindowCandidate>,
+    history_live: Option<frame_history::Capture>,
+    history_pending: Option<(u64, frame_history::Capture)>,
 }
 impl Session {
     /// Retire native preparation and accessibility ownership outside the session lock.
@@ -66,8 +68,16 @@ impl Session {
         lexift_platform::clear_screenshot_surface_pixels(self.id);
     }
 }
+#[path = "screenshot_frame_history.rs"]
+mod frame_history;
 #[path = "image_ocr.rs"]
 mod image_ocr;
+struct PendingPin {
+    base: Arc<CapturedRegion>,
+    samples: Arc<ScreenCaptureFrame>,
+    clipboard_image: Option<Arc<CapturedRegion>>,
+}
+
 pub(crate) struct ScreenshotRuntime {
     recording: Mutex<recording::Runtime>,
     imports: Mutex<BTreeMap<u64, import::Job>>,
@@ -83,14 +93,15 @@ pub(crate) struct ScreenshotRuntime {
     render: Arc<dyn AnnotationExportRenderPort>,
     clipboard: Arc<dyn ClipboardPort>,
     session: Mutex<Option<Session>>,
+    frame_archive: Mutex<frame_history::Archive>,
     color_job: Mutex<Option<(u64, u64, Arc<AtomicBool>)>>,
     color_serial: tokio::sync::Mutex<()>,
-    pin_pending: Mutex<BTreeMap<(u64, u64), Arc<CapturedRegion>>>,
+    pin_pending: Mutex<BTreeMap<(u64, u64), PendingPin>>,
+    pin_copy_shutdown: AtomicBool,
     live_job: Mutex<Option<window_pin::Job>>,
     pin_restore_job: Mutex<Option<(u64, Arc<AtomicBool>)>>,
     pin_images: Mutex<BTreeMap<u64, Arc<CapturedRegion>>>,
     pin_jobs: Mutex<BTreeMap<u64, Arc<AtomicBool>>>,
-    pin_pending_samples: Mutex<BTreeMap<(u64, u64), Arc<ScreenCaptureFrame>>>,
     pin_samples: Mutex<BTreeMap<u64, Arc<ScreenCaptureFrame>>>,
     pin_previews: Mutex<BTreeMap<u64, (u64, Arc<AtomicBool>)>>,
     image_ocr: Mutex<image_ocr::Queue>,
@@ -98,7 +109,7 @@ pub(crate) struct ScreenshotRuntime {
 fn ocr_image(
     frames: &[CapturedRegion],
     bounds: lexift_core::domain::geometry::Rect,
-    mask: Option<&[lexift_core::domain::geometry::Rect]>,
+    mask: Option<&lexift_core::domain::screenshot_mask::Mask>,
     cancel: &AtomicBool,
 ) -> Result<CapturedRegion> {
     if cancel.load(Ordering::Acquire) {
@@ -107,8 +118,7 @@ fn ocr_image(
     let Some(mask) = mask else {
         return crop_frames(frames, bounds);
     };
-    let mut image =
-        lexift_core::domain::screenshot_windows::compose_cancellable(frames, mask, cancel)?;
+    let mut image = mask.compose(frames, cancel)?;
     let stride = (image.bounds.right - image.bounds.left) as usize * 4;
     for row in image.pixels.chunks_exact_mut(stride) {
         if cancel.load(Ordering::Acquire) {
@@ -123,6 +133,247 @@ fn ocr_image(
         }
     }
     Ok(image)
+}
+
+enum PreviewSaveOutcome {
+    Saved(Arc<CapturedRegion>),
+    Cancelled,
+    Dismissed,
+}
+
+fn save_screenshot_with_preview(
+    controller: &AppController,
+    save: &dyn ImageFilePort,
+    clipboard: &dyn ClipboardPort,
+    owner: (u64, u64),
+    request: ImageSaveRequest,
+    cancelled: Arc<AtomicBool>,
+) -> Result<PreviewSaveOutcome> {
+    use lexift_core::ports::annotation_save::{DirectSaveOutcome, screenshot_save_filename};
+    use lexift_ui::{
+        ScreenshotSavePreviewAction::{
+            Browse, BrowseTag, Cancel, Dismiss, Native, PasteDestination, Save, UseDirectory,
+        },
+        ScreenshotSavePreviewRequest, ScreenshotSavePreviewUpdate as Update,
+    };
+    request.validate()?;
+    let bounds = request.image.bounds;
+    let original = [
+        (i64::from(bounds.right) - i64::from(bounds.left)) as u32,
+        (i64::from(bounds.bottom) - i64::from(bounds.top)) as u32,
+    ];
+    let thumbnail =
+        lexift_core::domain::image_history::thumbnail::create(&request.image, 1000, 800)?;
+    let mut directory = save.default_image_directory();
+    let (send, receive) = std::sync::mpsc::channel();
+    let display_directory = |directory: &Option<std::path::PathBuf>| {
+        directory
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+    };
+    controller
+        .ui
+        .choose_screenshot_save_preview(ScreenshotSavePreviewRequest {
+            owner,
+            frame: thumbnail,
+            original,
+            choices: screenshot_save_sizes(controller),
+            anchor: lexift_core::domain::geometry::Point {
+                x: bounds.left,
+                y: bounds.top,
+            },
+            directory: display_directory(&directory).unwrap_or_default(),
+            name: request.default_name.clone(),
+            options: request.options.clone(),
+            actions: send,
+        });
+
+    // Native dialogs, pixel processing and file publication share this owned
+    // output worker. UI allows only one action in flight.
+    let mut conflict = None;
+    while let Ok(action) = receive.recv() {
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(PreviewSaveOutcome::Cancelled);
+        }
+        let update = match action {
+            Cancel => return Ok(PreviewSaveOutcome::Cancelled),
+            Dismiss => return Ok(PreviewSaveOutcome::Dismissed),
+            Native => {
+                return save
+                    .save_image_with_sizes(request, screenshot_save_sizes(controller), cancelled)
+                    .map(|image| {
+                        image.map_or(PreviewSaveOutcome::Cancelled, PreviewSaveOutcome::Saved)
+                    });
+            }
+            Browse(picker) => match save.choose_directory(picker, cancelled.clone()) {
+                Ok(Some(path)) => {
+                    tracing::debug!(
+                        session = owner.0,
+                        operation = owner.1,
+                        "Screenshot save folder accepted"
+                    );
+                    conflict = None;
+                    directory = Some(path);
+                    Update::Directory(display_directory(&directory))
+                }
+                Ok(None) => Update::Directory(None),
+                Err(_) => Update::Failed,
+            },
+            BrowseTag(picker) => match save.choose_directory(picker, cancelled.clone()) {
+                Ok(path) => Update::TagDirectory(display_directory(&path)),
+                Err(_) => Update::DirectoryUnavailable,
+            },
+            UseDirectory(path) => {
+                let target = std::path::PathBuf::from(path);
+                if target.is_absolute() && target.is_dir() {
+                    conflict = None;
+                    directory = Some(target);
+                    Update::Directory(display_directory(&directory))
+                } else {
+                    Update::DirectoryUnavailable
+                }
+            }
+            PasteDestination(text) => {
+                use lexift_core::domain::screenshot_save_paths::pasted_destination;
+                let text = match text {
+                    Some(text) => Some(text),
+                    None => clipboard.read_single_file_path().ok().flatten(),
+                };
+                if text.is_none() {
+                    controller
+                        .ui
+                        .update_screenshot_save_preview(owner, Update::Directory(None));
+                    continue;
+                }
+                let candidate = text
+                    .as_deref()
+                    .and_then(pasted_destination)
+                    .and_then(|target| {
+                        let directory = std::path::PathBuf::from(target.directory);
+                        if directory.join(&target.file_name).is_dir() {
+                            return None;
+                        }
+                        let (name, format) = request.options.pasted_file_name(&target.file_name)?;
+                        Some((directory, name, format))
+                    });
+                match candidate {
+                    Some((target, name, format)) if target.is_absolute() && target.is_dir() => {
+                        conflict = None;
+                        directory = Some(target);
+                        Update::PastedDestination {
+                            directory: display_directory(&directory).unwrap_or_default(),
+                            name,
+                            format,
+                        }
+                    }
+                    Some(_) => Update::DirectoryUnavailable,
+                    None => Update::InvalidName,
+                }
+            }
+            Save {
+                size,
+                name,
+                format,
+                replace,
+            } => {
+                tracing::debug!(
+                    session = owner.0,
+                    operation = owner.1,
+                    ?size,
+                    ?format,
+                    replace,
+                    "Screenshot save preview submitted"
+                );
+                let Some(path) = directory.as_ref().and_then(|dir| {
+                    screenshot_save_filename(&name, format).map(|name| dir.join(name))
+                }) else {
+                    controller
+                        .ui
+                        .update_screenshot_save_preview(owner, Update::InvalidName);
+                    continue;
+                };
+                let replace = replace && conflict.take().as_ref() == Some(&path);
+                conflict = None;
+                // Check a usual collision before paying for resize and encoding.
+                // The publisher still detects concurrent creation atomically.
+                if !replace && path.is_file() {
+                    tracing::debug!(
+                        session = owner.0,
+                        operation = owner.1,
+                        "Screenshot save awaiting replacement confirmation"
+                    );
+                    conflict = Some(path);
+                    controller
+                        .ui
+                        .update_screenshot_save_preview(owner, Update::Conflict);
+                    continue;
+                }
+                let result = (|| {
+                    let image = if size == original {
+                        request.image.clone()
+                    } else {
+                        Arc::new(lexift_core::domain::image_resize::resize_to(
+                            &request.image,
+                            size,
+                            &cancelled,
+                        )?)
+                    };
+                    let target = ImageSaveRequest {
+                        image: image.clone(),
+                        owner: request.owner,
+                        default_name: String::new(),
+                        title: String::new(),
+                        options: request.options.clone(),
+                    };
+                    save.save_image_at(&target, &path, format, replace, &cancelled)
+                        .map(|outcome| (outcome, image))
+                })();
+                match result {
+                    Ok((DirectSaveOutcome::Finished(SaveOutcome::Saved), image)) => {
+                        return Ok(PreviewSaveOutcome::Saved(image));
+                    }
+                    Ok((DirectSaveOutcome::Finished(SaveOutcome::Cancelled), _)) => {
+                        return Ok(PreviewSaveOutcome::Cancelled);
+                    }
+                    Ok((DirectSaveOutcome::Conflict, _)) => {
+                        conflict = Some(path);
+                        Update::Conflict
+                    }
+                    Err(_) if cancelled.load(Ordering::Acquire) => {
+                        return Ok(PreviewSaveOutcome::Cancelled);
+                    }
+                    Err(_) => {
+                        tracing::debug!(
+                            session = owner.0,
+                            operation = owner.1,
+                            "Screenshot save publication failed"
+                        );
+                        Update::Failed
+                    }
+                }
+            }
+        };
+        controller.ui.update_screenshot_save_preview(owner, update);
+    }
+    Ok(PreviewSaveOutcome::Cancelled)
+}
+
+fn screenshot_save_sizes(
+    controller: &AppController,
+) -> lexift_core::ports::annotation_save::SaveSizeChoices {
+    let state = controller.state.lock().unwrap_or_else(|e| e.into_inner());
+    let last_size = state.screenshot.last_region.as_ref().and_then(|region| {
+        let bounds = region.bounds;
+        Some([
+            u32::try_from(i64::from(bounds.right) - i64::from(bounds.left)).ok()?,
+            u32::try_from(i64::from(bounds.bottom) - i64::from(bounds.top)).ok()?,
+        ])
+    });
+    lexift_ui::image_save_size_choices(
+        state.settings.ui_language,
+        &state.settings.custom_screenshot_presets,
+        last_size,
+    )
 }
 
 #[cfg(test)]
@@ -145,7 +396,11 @@ fn masked_ocr_flattens_only_visible_source_pixels_over_white() {
             pixels: vec![90, 80, 70, 255],
         },
     ];
-    let mask = [span(-3, -2), span(-1, 0), span(1, 2)];
+    let mask = lexift_core::domain::screenshot_mask::Mask::from(vec![
+        span(-3, -2),
+        span(-1, 0),
+        span(1, 2),
+    ]);
     let result = ocr_image(&frames, span(-3, 2), Some(&mask), &AtomicBool::new(false)).unwrap();
     assert_eq!(result.bounds, span(-3, 2));
     assert_eq!(
@@ -182,16 +437,17 @@ impl ScreenshotRuntime {
             render,
             clipboard,
             session: Mutex::new(None),
+            frame_archive: Default::default(),
             color_job: Mutex::new(None),
             color_serial: Default::default(),
             pin_pending: Default::default(),
+            pin_copy_shutdown: Default::default(),
             live_job: Default::default(),
             pin_restore_job: Default::default(),
             pin_images: Default::default(),
             pin_jobs: Default::default(),
             pin_previews: Default::default(),
             image_ocr: Default::default(),
-            pin_pending_samples: Default::default(),
             pin_samples: Default::default(),
         }
     }
@@ -360,9 +616,9 @@ impl ScreenshotRuntime {
             cancel.store(true, Ordering::Release);
         }
         drop(color);
-        self.pin_pending_samples.lock().unwrap().retain(|key, _| {
-            !quitting && state.active() && *key == (state.session, state.operation)
-        });
+        if quitting {
+            self.pin_copy_shutdown.store(true, Ordering::Release);
+        }
         self.pin_pending.lock().unwrap().retain(|key, _| {
             !quitting && state.active() && *key == (state.session, state.operation)
         });
@@ -389,6 +645,14 @@ impl ScreenshotRuntime {
             }
         };
         if let Some(s) = retired {
+            if !quitting
+                && let Some(frame) = state
+                    .published_capture
+                    .as_ref()
+                    .filter(|frame| frame.id == Some(s.id))
+            {
+                self.frame_archive.lock().unwrap().keep(&s, frame.clone());
+            }
             s.retire();
         }
     }
@@ -669,15 +933,21 @@ impl ScreenshotRuntime {
                 }
             }
             PinCommand::Retain { id, source } => {
-                if let Some(samples) = self.pin_pending_samples.lock().unwrap().remove(&source) {
+                let pending = self.pin_pending.lock().unwrap().remove(&source);
+                if let Some(PendingPin {
+                    base,
+                    samples,
+                    clipboard_image,
+                }) = pending
+                {
+                    let bounds = base.bounds;
+                    self.pin_images.lock().unwrap().insert(id, base);
                     self.pin_samples.lock().unwrap().insert(id, samples);
-                }
-                let image = self.pin_pending.lock().unwrap().remove(&source);
-                if let Some(image) = image {
-                    let bounds = image.bounds;
-                    self.pin_images.lock().unwrap().insert(id, image);
                     controller
                         .dispatch(AppEvent::PinnedImage(PinEvent::SourceReady { id, bounds }));
+                    if let Some(image) = clipboard_image {
+                        self.copy_presented_pin(controller, id, image);
+                    }
                 }
             }
             PinCommand::Drop { id } => {
@@ -774,6 +1044,9 @@ impl ScreenshotRuntime {
         let radius = document.map_or(0, |d| d.snapshot.session.image_corner_radius);
         let Some(document) = document.filter(|_| !hidden) else {
             let mut pixels = crop_frames(std::slice::from_ref(base.as_ref()), visible)?;
+            if let Some(mask) = document.and_then(|d| d.snapshot.session.image_mask.as_ref()) {
+                mask.clip(&mut pixels.pixels, visible, cancel)?;
+            }
             lexift_core::domain::screenshot_rounding::apply(
                 &mut pixels.pixels,
                 visible,
@@ -812,14 +1085,6 @@ impl ScreenshotRuntime {
             rendered.push(self.render.compose(&snapshot, capture.clone(), cancel)?);
         }
         let mut image = crop_frames(&rendered, visible)?;
-        if let Some(mask) = &snapshot.session.image_mask {
-            lexift_core::domain::screenshot_windows::clip_pixels(
-                &mut image.pixels,
-                visible,
-                mask,
-                cancel,
-            )?;
-        }
         lexift_core::domain::screenshot_rounding::apply(
             &mut image.pixels,
             visible,
@@ -889,6 +1154,29 @@ impl ScreenshotRuntime {
         }
         self.clipboard.write_image(image)
     }
+    /// A successfully opened pin owns this copy after the screenshot session retires.
+    fn copy_presented_pin(
+        self: &Arc<Self>,
+        controller: &Arc<AppController>,
+        id: u64,
+        image: Arc<CapturedRegion>,
+    ) {
+        let runtime = self.clone();
+        let controller = controller.clone();
+        controller.clone().runtime.spawn_blocking(move || {
+            let result = runtime.write_image(&image, &runtime.pin_copy_shutdown);
+            if result.is_err() && !runtime.pin_copy_shutdown.load(Ordering::Acquire) {
+                tracing::warn!(pin = id, "Could not copy pinned screenshot");
+                controller
+                    .ui
+                    .show_pin_copy_failure(lexift_core::domain::geometry::Point {
+                        x: image.bounds.left,
+                        y: image.bounds.top,
+                    });
+            }
+        });
+    }
+
     pub fn execute(self: &Arc<Self>, controller: &Arc<AppController>, command: ScreenshotCommand) {
         match command {
             ScreenshotCommand::PickSaveDirectory {
@@ -953,12 +1241,14 @@ impl ScreenshotRuntime {
                                 return Err(Error::new("Screenshot unavailable"));
                             }
                             let mut frame = frame.clone();
-                            lexift_core::domain::screenshot_windows::clip_pixels(
-                                &mut frame.pixels,
-                                frame.bounds,
-                                &edit.mask,
-                                &cancelled,
-                            )?;
+                            if mode != lexift_core::domain::screenshot::SelectionMode::Rectangle {
+                                lexift_core::domain::screenshot_windows::clip_pixels(
+                                    &mut frame.pixels,
+                                    frame.bounds,
+                                    &edit.mask,
+                                    &cancelled,
+                                )?;
+                            }
                             regions.push(frame);
                         }
                         Ok(Arc::new(ScreenCaptureFrame {
@@ -978,9 +1268,18 @@ impl ScreenshotRuntime {
                 mask,
                 mode,
                 target,
+                quick_save_prefix,
+                decoration,
                 cursor,
             } => {
                 let pin = matches!(target, lexift_core::domain::screenshot::MaskTarget::Pin);
+                let copy_pin = pin
+                    && controller
+                        .state
+                        .lock()
+                        .unwrap()
+                        .settings
+                        .screenshot_pin_copy;
                 let multi_window = mode == lexift_core::domain::screenshot::SelectionMode::Windows;
                 let current = self
                     .session
@@ -1002,14 +1301,25 @@ impl ScreenshotRuntime {
                 let controller = controller.clone();
                 let this = self.clone();
                 controller.clone().runtime.spawn_blocking(move || {
+                    let mut dismissed = false;
                     let result = (|| {
                         let (frames, source, cancelled) = current.ok_or_else(|| Error::new("Screenshot is unavailable"))?;
-                        let mut image = lexift_core::domain::screenshot_windows::compose(&frames, &mask)?;
-                        if let Some(cursor) = cursor {
+                        let image = if let Some(cursor) = cursor {
+                            let mut image = mask.compose_frozen_pixels(&frames, &cancelled)?;
                             cursor.paint_desktop(&mut image, &frames, Some(&mask));
-                        }
+                            mask.clip(&mut image.pixels, image.bounds, &cancelled)?;
+                            image
+                        } else {
+                            mask.compose(&frames, &cancelled)?
+                        };
+                        let image = if let Some(decoration) = decoration {
+                            decoration.compose(image, 0, &cancelled)?
+                        } else {
+                            image
+                        };
                         let image = Arc::new(image);
                         use lexift_core::domain::screenshot::MaskTarget;
+                        let mut saved_image = None;
                         let result = match target {
                             MaskTarget::Pin => {
                                 let mut document = history::retained_document(None, image.bounds);
@@ -1027,8 +1337,11 @@ impl ScreenshotRuntime {
                                     }, image.clone());
                                 let current = this.session.lock().unwrap();
                                 if current.as_ref().is_some_and(|job| job.id == session && !cancelled.load(Ordering::Acquire)) {
-                                    this.pin_pending.lock().unwrap().insert((session, operation), image.clone());
-                                    this.pin_pending_samples.lock().unwrap().insert((session, operation), samples.clone());
+                                    this.pin_pending.lock().unwrap().insert((session, operation), PendingPin {
+                                        base: image.clone(),
+                                        samples: samples.clone(),
+                                        clipboard_image: copy_pin.then(|| image.clone()),
+                                    });
                                     drop(current);
                                     controller.ui.show_editable_pinned_screenshot(session, operation,
                                         image.clone(), image, samples, document);
@@ -1039,12 +1352,38 @@ impl ScreenshotRuntime {
                                 this.write_image(&image, &cancelled)?;
                                 SaveOutcome::Saved
                             }
+                            MaskTarget::QuickSave { owner } => {
+                                let prefix = quick_save_prefix.ok_or_else(|| Error::new("Missing quick save filename"))?;
+                                quick_save_screenshot(
+                                    &controller,
+                                    this.save.as_ref(),
+                                    (session, operation),
+                                    ImageSaveRequest {
+                                        image: image.clone(),
+                                        owner,
+                                        default_name: prefix.for_snapshot(&source.snapshot.name),
+                                        title: source.snapshot.title.clone(),
+                                        options: crate::annotation_export::save_options(&controller),
+                                    },
+                                    &cancelled,
+                                )?
+                            }
                             MaskTarget::Save { owner, title } => {
                                 let mut options = crate::annotation_export::save_options(&controller);
                                 options.formats.retain(|format| *format == options.default_format);
-                                this.save.save_image(ImageSaveRequest {
+                                match save_screenshot_with_preview(&controller, this.save.as_ref(), this.clipboard.as_ref(), (session, operation), ImageSaveRequest {
                                     image: image.clone(), owner, default_name: source.snapshot.name.clone(), title, options,
-                                }, cancelled)?
+                                }, cancelled)? {
+                                    PreviewSaveOutcome::Saved(image) => {
+                                        saved_image = Some(image);
+                                        SaveOutcome::Saved
+                                    }
+                                    PreviewSaveOutcome::Cancelled => SaveOutcome::Cancelled,
+                                    PreviewSaveOutcome::Dismissed => {
+                                        dismissed = true;
+                                        SaveOutcome::Cancelled
+                                    }
+                                }
                             }
                         };
                         if result == SaveOutcome::Saved {
@@ -1055,11 +1394,13 @@ impl ScreenshotRuntime {
                                     samples: Arc::new(ScreenCaptureFrame { revision: 0, serial: 0, regions: vec![] }),
                                     document: history::retained_document(None, image.bounds),
                                     hidden: false,
-                                }, image);
+                                }, saved_image.unwrap_or(image));
                         }
                         Ok(result)
                     })();
-                    if !pin || result.is_err() {
+                    if dismissed {
+                        controller.dispatch(AppEvent::Screenshot(ScreenshotEvent::SavePreviewDismissed { session, operation }));
+                    } else if !pin || result.is_err() {
                         controller.dispatch(AppEvent::Screenshot(ScreenshotEvent::MaskedOutputFinished(session, operation, result)));
                     }
                 });
@@ -1209,32 +1550,36 @@ impl ScreenshotRuntime {
                 session,
                 operation,
                 bounds,
+                image,
                 strategy,
                 mask,
                 raw,
             } => {
-                let job = self
-                    .session
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .as_ref()
-                    .filter(|s| s.id == session)
-                    .and_then(|s| {
-                        if raw {
-                            s.raw_frames.as_ref().or(s.frames.as_ref())
-                        } else {
-                            s.frames.as_ref()
-                        }
-                    })
-                    .cloned();
-                let Some(frames) = job else {
+                let frames = if image.is_none() {
+                    self.session
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .as_ref()
+                        .filter(|s| s.id == session)
+                        .and_then(|s| {
+                            if raw {
+                                s.raw_frames.as_ref().or(s.frames.as_ref())
+                            } else {
+                                s.frames.as_ref()
+                            }
+                        })
+                        .cloned()
+                } else {
+                    None
+                };
+                if image.is_none() && frames.is_none() {
                     controller.dispatch(AppEvent::Screenshot(ScreenshotEvent::Recognized {
                         session,
                         operation,
                         outcome: lexift_core::domain::ocr::OcrOutcome::RecognitionFailed,
                     }));
                     return;
-                };
+                }
                 let cancel = Arc::new(AtomicBool::new(false));
                 {
                     let state = controller.state.lock().unwrap();
@@ -1250,19 +1595,21 @@ impl ScreenshotRuntime {
                 let this = self.clone();
                 let c = controller.clone();
                 controller.runtime.spawn_blocking(move || {
-                    let outcome = this.deliver_recognition_image(
-                        ocr_image(&frames, bounds, mask.as_deref().map(Vec::as_slice), &cancel),
-                        &cancel,
-                        output,
-                        |image| {
-                            c.ocr
+                    let image = match (image, frames) {
+                        (Some(image), _) => Ok(Arc::unwrap_or_clone(image)),
+                        (None, Some(frames)) => {
+                            ocr_image(&frames, bounds, mask.as_deref(), &cancel)
+                        }
+                        (None, None) => return,
+                    };
+                    let outcome = this.deliver_recognition_image(image, &cancel, output, |image| {
+                        c.ocr
                             .as_ref()
                             .ok_or(
                                 lexift_core::domain::screenshot::OcrOutcome::ResourcesUnavailable,
                             )
                             .and_then(|ocr| ocr.recognize_for_copy(&c, image, &strategy, &cancel))
-                        },
-                    );
+                    });
                     if let Some(outcome) = outcome {
                         c.dispatch(AppEvent::Screenshot(match outcome {
                             Ok(text) => ScreenshotEvent::RecognitionText {
@@ -1345,6 +1692,21 @@ impl ScreenshotRuntime {
                     .ui
                     .reuse_screenshot_region(session, host, request, bounds);
             }
+            ScreenshotCommand::ApplyEditedRegion { session, bounds } => {
+                controller
+                    .ui
+                    .apply_screenshot_history_region(session, bounds);
+            }
+            ScreenshotCommand::PrepareHistoryFrame {
+                session,
+                request,
+                newer,
+            } => {
+                frame_history::prepare(self, controller, session, request, newer);
+            }
+            ScreenshotCommand::PresentHistoryFrame { session, request } => {
+                frame_history::present(self, controller, session, request);
+            }
             ScreenshotCommand::UpdateElements(result) => {
                 controller.ui.update_screenshot_elements(result);
             }
@@ -1374,9 +1736,13 @@ impl ScreenshotRuntime {
                     });
                 if let Some((frames, windows, raw_frames)) = frames {
                     let capture = Arc::new(lexift_ui::FrozenCapture::new(frames.clone()));
-                    controller
-                        .ui
-                        .show_screenshot_capture(session, frames, capture, windows, raw_frames);
+                    let history = lexift_ui::ScreenshotHistoryView {
+                        transition: None,
+                        available: self.frame_archive.lock().unwrap().available(&frames),
+                    };
+                    controller.ui.show_screenshot_capture(
+                        session, frames, capture, windows, raw_frames, history,
+                    );
                 }
             }
             ScreenshotCommand::Countdown {
@@ -1427,6 +1793,8 @@ impl ScreenshotRuntime {
                         long_source_frames: None,
                         element_port,
                         windows: Vec::new(),
+                        history_live: None,
+                        history_pending: None,
                     });
                 if let Some(old) = old {
                     old.retire();
@@ -1571,6 +1939,13 @@ impl ScreenshotRuntime {
                 quick_save_name,
             } => {
                 let shaped = request.snapshot.session.image_mask.is_some();
+                let copy_pin = kind == ScreenshotOutput::Pin
+                    && controller
+                        .state
+                        .lock()
+                        .unwrap()
+                        .settings
+                        .screenshot_pin_copy;
                 let use_raw = shaped
                     && controller
                         .state
@@ -1602,6 +1977,7 @@ impl ScreenshotRuntime {
                     .name("screenshot-output".into())
                     .spawn(move || {
                         let mut copied = None;
+                        let mut dismissed = false;
                         let result = this
                             .output_image(&request, frames.clone(), &cancelled)
                             .and_then(|image| {
@@ -1609,40 +1985,42 @@ impl ScreenshotRuntime {
                                     return Ok(SaveOutcome::Cancelled);
                                 }
                                 let image = Arc::new(image);
+                                let mut saved_image = None;
                                 let outcome = match kind {
                                     ScreenshotOutput::Copy => {
                                         this.write_image(&image, &cancelled)?;
                                         copied = Some(image.clone());
                                         Ok(SaveOutcome::Saved)
                                     }
-                                    ScreenshotOutput::Save => this.save.save_image(
-                                        ImageSaveRequest {
-                                            image: image.clone(),
-                                            owner: request.snapshot.owner,
-                                            default_name: request.snapshot.name.clone(),
-                                            title: request.snapshot.title.clone(),
-                                            options: {
-                                                let mut options = crate::annotation_export::save_options(&worker_controller);
-                                                if shaped { options.formats.retain(|format| *format == options.default_format); }
-                                                options
-                                            },
-                                        },
-                                        cancelled.clone(),
-                                    ),
+                                    ScreenshotOutput::Save => {
+                                        match save_screenshot_with_preview(
+                                            &worker_controller, this.save.as_ref(), this.clipboard.as_ref(), (session, operation),
+                                            ImageSaveRequest {
+                                                image: image.clone(), owner: request.snapshot.owner,
+                                                default_name: request.snapshot.name.clone(), title: request.snapshot.title.clone(),
+                                                options: {
+                                                    let mut options = crate::annotation_export::save_options(&worker_controller);
+                                                    if shaped { options.formats.retain(|format| *format == options.default_format); }
+                                                    options
+                                                },
+                                            }, cancelled.clone(),
+                                        )? {
+                                            PreviewSaveOutcome::Saved(image) => {
+                                                saved_image = Some(image);
+                                                Ok(SaveOutcome::Saved)
+                                            }
+                                            PreviewSaveOutcome::Cancelled => Ok(SaveOutcome::Cancelled),
+                                            PreviewSaveOutcome::Dismissed => {
+                                                dismissed = true;
+                                                Ok(SaveOutcome::Cancelled)
+                                            }
+                                        }
+                                    }
                                     ScreenshotOutput::QuickSave => {
-                                        let directory = worker_controller.state.lock().unwrap().settings.quick_save_directory.clone();
-                                        let directory = if let Some(directory) = directory {
-                                            std::path::PathBuf::from(directory)
-                                        } else {
-                                            let language = worker_controller.state.lock().unwrap().settings.ui_language;
-                                            let title = lexift_ui::quick_save_directory_title(language);
-                                            let Some(directory) = select_quick_directory(
-                                                &worker_controller, this.save.as_ref(), session, operation,
-                                                request.snapshot.owner, &title, &cancelled,
-                                            )? else { return Ok(SaveOutcome::Cancelled) };
-                                            directory
-                                        };
-                                        this.save.quick_save_png(
+                                        quick_save_screenshot(
+                                            &worker_controller,
+                                            this.save.as_ref(),
+                                            (session, operation),
                                             ImageSaveRequest {
                                                 image: image.clone(),
                                                 owner: request.snapshot.owner,
@@ -1650,8 +2028,7 @@ impl ScreenshotRuntime {
                                                 title: request.snapshot.title.clone(),
                                                 options: crate::annotation_export::save_options(&worker_controller),
                                             },
-                                            &directory,
-                                            cancelled.clone(),
+                                            &cancelled,
                                         )
                                     }
                                     ScreenshotOutput::Pin => {
@@ -1663,14 +2040,11 @@ impl ScreenshotRuntime {
                                         if current.as_ref().is_some_and(|s| {
                                             s.id == session && !s.cancelled.load(Ordering::Acquire)
                                         }) {
-                                            this.pin_pending
-                                                .lock()
-                                                .unwrap()
-                                                .insert((session, operation), base.clone());
-                                            this.pin_pending_samples
-                                                .lock()
-                                                .unwrap()
-                                                .insert((session, operation), samples.clone());
+                                            this.pin_pending.lock().unwrap().insert((session, operation), PendingPin {
+                                                base: base.clone(),
+                                                samples: samples.clone(),
+                                                clipboard_image: copy_pin.then(|| image.clone()),
+                                            });
                                             drop(current);
                                             worker_controller.ui.show_editable_pinned_screenshot(
                                                 session,
@@ -1688,7 +2062,7 @@ impl ScreenshotRuntime {
                                     let key = lexift_core::domain::image_history::workflow::OutputKey::Screenshot { session, operation };
                                     match this.retained_source(&frames, &request, operation, &image) {
                                         Ok((base, samples, document)) => this.retain_history(&worker_controller,
-                                            key, lexift_core::domain::image_history::ImageSnapshot {base,samples,document,hidden:false}, image),
+                                            key, lexift_core::domain::image_history::ImageSnapshot {base,samples,document,hidden:false}, saved_image.unwrap_or(image)),
                                         Err(_) => {
                                             let ticket = worker_controller.state.lock().unwrap().image_history.ticket(key);
                                             if let Some((ticket, _)) = ticket {
@@ -1700,7 +2074,9 @@ impl ScreenshotRuntime {
                                 }
                                 outcome
                             });
-                        if let Some(image) = copied {
+                        if dismissed {
+                            worker_controller.dispatch(AppEvent::Screenshot(ScreenshotEvent::SavePreviewDismissed { session, operation }));
+                        } else if let Some(image) = copied {
                             worker_controller.dispatch(AppEvent::Screenshot(ScreenshotEvent::ImageCopied {
                                 session,
                                 operation,
@@ -1783,7 +2159,7 @@ impl ScreenshotRuntime {
                     .session
                     .image_mask
                     .as_deref()
-                    .map(Vec::as_slice),
+                    .map(|mask| mask.as_slice()),
             );
         }
         if request.snapshot.session.image_crop.is_none() {
@@ -1996,6 +2372,44 @@ impl Drop for ScreenshotRuntime {
             s.retire();
         }
     }
+}
+
+fn quick_save_screenshot(
+    controller: &Arc<AppController>,
+    port: &dyn lexift_core::ports::annotation_save::ImageFilePort,
+    (session, operation): (u64, u64),
+    request: ImageSaveRequest,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<SaveOutcome> {
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(SaveOutcome::Cancelled);
+    }
+    let (directory, language) = {
+        let state = controller.state.lock().unwrap();
+        (
+            state.settings.quick_save_directory.clone(),
+            state.settings.ui_language,
+        )
+    };
+    let directory = if let Some(directory) = directory {
+        std::path::PathBuf::from(directory)
+    } else {
+        let title = lexift_ui::quick_save_directory_title(language);
+        let Some(directory) = select_quick_directory(
+            controller,
+            port,
+            session,
+            operation,
+            request.owner,
+            &title,
+            cancelled,
+        )?
+        else {
+            return Ok(SaveOutcome::Cancelled);
+        };
+        directory
+    };
+    port.quick_save_png(request, &directory, cancelled.clone())
 }
 
 fn select_quick_directory(

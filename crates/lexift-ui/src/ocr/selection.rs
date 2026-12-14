@@ -83,6 +83,7 @@ pub(crate) fn show(generation: u64, frames: Arc<Vec<CapturedRegion>>) {
             | host::SelectionEvent::Windows(_)
             | host::SelectionEvent::Multi(..)
             | host::SelectionEvent::ReuseRegion { .. }
+            | host::SelectionEvent::BrowseFrame { .. }
             | host::SelectionEvent::QueryElements(_)
             | host::SelectionEvent::CancelElements { .. } => return,
             host::SelectionEvent::Cancelled => OcrEvent::Cancelled,

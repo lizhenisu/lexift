@@ -70,6 +70,10 @@ pub(super) fn escape_from(origin: focus::Origin) {
         screenshot::cancel();
         return;
     }
+    if let Some((session, request)) = screenshot::mask_adjust::take_pointer_move() {
+        screenshot::cancel_edited_mask_move(session, request);
+        return;
+    }
     if REGISTRY.with(|s| {
         s.borrow_mut()
             .as_mut()
@@ -77,14 +81,6 @@ pub(super) fn escape_from(origin: focus::Origin) {
     }) {
         return;
     }
-    if REGISTRY.with(|s| {
-        s.borrow_mut()
-            .as_mut()
-            .is_some_and(screenshot::keyboard::escape)
-    }) {
-        return;
-    }
-
     let crop_cancelled = REGISTRY.with(|s| {
         s.borrow_mut()
             .as_mut()
@@ -188,7 +184,9 @@ pub(super) fn escape_from(origin: focus::Origin) {
         } else if history_editor::active() {
             history_editor::close();
         } else if screenshot::active() {
-            if !screenshot::return_to_mask() {
+            if (screenshot::mask_adjust::hidden_freehand() && !screenshot::mask_adjust::active())
+                || !screenshot::return_to_mask()
+            {
                 screenshot::cancel();
             }
         } else {
@@ -208,19 +206,27 @@ pub(super) fn finish_polyline() {
     let generation = REGISTRY.with(|slot| {
         let mut slot = slot.borrow_mut();
         let r = slot.as_mut()?;
-        if let drawing::Progress::Retired(Some(object)) = r.pending_drawing.finish_polyline()? {
-            r.document.session.add(*object);
-        }
-        if matches!(r.gesture(), Some(Gesture::PlacePoint)) {
-            r.gesture = None;
-        }
-        sync_history_controls(r);
-        cursor::refresh(r);
-        Some(r.generation)
+        finish_placed_polyline(r).then_some(r.generation)
     });
     if let Some(generation) = generation {
         schedule_render(generation);
     }
+}
+
+/// Commit placed vertices and retire the pointer preview as one annotation edit.
+pub(super) fn finish_placed_polyline(r: &mut Registry) -> bool {
+    let Some(progress) = r.pending_drawing.finish_polyline() else {
+        return false;
+    };
+    if let drawing::Progress::Retired(Some(object)) = progress {
+        r.document.session.add(*object);
+    }
+    if matches!(r.gesture(), Some(Gesture::PlacePoint)) {
+        r.gesture = None;
+    }
+    sync_history_controls(r);
+    cursor::refresh(r);
+    true
 }
 
 pub(super) fn backspace_polyline() {
@@ -269,6 +275,7 @@ pub(crate) fn toggle(requested_at: Instant) {
         };
         crate::theme::apply(&main);
         main.set_screenshot_mode(r.screenshot.is_some());
+        main.set_tools(ModelRc::new(VecModel::from(toolbar_tools(r))));
         main.set_masked_screenshot(
             r.screenshot.as_ref().is_some_and(|e| e.pin.is_none())
                 && r.document.session.image_mask.is_some()
@@ -315,6 +322,12 @@ pub(crate) fn toggle(requested_at: Instant) {
         let input = r.toolbar_state.main.input();
         main.on_history_key(move |action| {
             later_main(&input, generation, revision, move || history_key(action))
+        });
+        let input = r.toolbar_state.main.input();
+        main.on_mask_adjust_requested(move |add| {
+            later_main(&input, generation, revision, move || {
+                screenshot::mask_adjust::begin(add)
+            });
         });
         let input = r.toolbar_state.main.input();
         let more_input = input.clone();

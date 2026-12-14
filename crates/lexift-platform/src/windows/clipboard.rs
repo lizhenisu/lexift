@@ -52,6 +52,38 @@ impl ClipboardPort for WindowsClipboardPort {
         read_unicode_text()
     }
 
+    fn read_single_file_path(&self) -> Result<Option<String>> {
+        use windows::Win32::{
+            System::{
+                DataExchange::{GetClipboardData, IsClipboardFormatAvailable},
+                Ole::CF_HDROP,
+            },
+            UI::Shell::{DragQueryFileW, HDROP},
+        };
+        let _clipboard = open_clipboard_with_retry()?;
+        let format = u32::from(CF_HDROP.0);
+        if unsafe { IsClipboardFormatAvailable(format) }.is_err() {
+            return Ok(None);
+        }
+        let handle = unsafe { GetClipboardData(format) }
+            .map_err(|_| Error::new("Could not read clipboard file selection"))?;
+        let drop = HDROP(handle.0);
+        if unsafe { DragQueryFileW(drop, u32::MAX, None) } != 1 {
+            return Ok(None);
+        }
+        let len = unsafe { DragQueryFileW(drop, 0, None) };
+        if len == 0 || len > 32_767 {
+            return Err(Error::new("Invalid clipboard file path"));
+        }
+        let mut path = vec![0; len as usize + 1];
+        if unsafe { DragQueryFileW(drop, 0, Some(&mut path)) } != len {
+            return Err(Error::new("Could not read clipboard file path"));
+        }
+        String::from_utf16(&path[..len as usize])
+            .map(Some)
+            .map_err(|_| Error::new("Invalid clipboard file path"))
+    }
+
     fn write_text(&self, text: &str) -> Result<()> {
         write_text(text, false)
     }

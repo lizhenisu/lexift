@@ -210,6 +210,15 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .with_clipboard_history_support(history_supported)
+        .with_modal_parent_input(|window, enabled| {
+            match lexift_platform::set_modal_parent_enabled(&window.window_handle(), enabled) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, enabled, "modal parent input could not be updated");
+                    false
+                }
+            }
+        })
         .with_screen_interaction(
             lexift_platform::with_screen_interaction_creation,
             |window, bounds, frame| {
@@ -272,6 +281,9 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_recording_preview_surface(lexift_platform::position_recording_preview_surface)
         .with_countdown_window(|window| window.with_winit_window(lexift_platform::configure_countdown_window).is_some_and(|r| r.is_ok()))
         .with_capture_view_exclusion(|window, excluded| window.with_winit_window(|native| lexift_platform::set_view_capture_exclusion(native, excluded)).is_some_and(|r| r.is_ok()))
+        .with_stroke_motion_history(|window, enabled| {
+            window.with_winit_window(|native| lexift_platform::set_stroke_motion_history(native, enabled));
+        })
         .with_hint_window(|window| window.with_winit_window(lexift_platform::configure_hint_window).is_some_and(|result| result.is_ok()))
         .with_popup_work_area(move |point| {
             screen_for_popup
@@ -328,6 +340,8 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             lexift_platform::annotation_window_token(&window.window_handle())
         })
         .with_annotation_foreground(lexift_platform::annotation_foreground_token)
+        .with_screenshot_focus_return(lexift_platform::screenshot_focus_return)
+        .with_screenshot_double_click_interval(lexift_platform::screenshot_double_click_interval)
         .with_annotation_brush_cursor(|window, diameter| {
             lexift_platform::set_annotation_brush_cursor(&window.window_handle(), diameter).is_ok()
         })
@@ -678,11 +692,13 @@ fn map_pointer_event(event: lexift_platform::PopupPointerEvent) -> lexift_ui::Po
             y,
             delta_x,
             delta_y,
+            message_ms,
         } => lexift_ui::PopupPointerInput::Scrolled {
             x,
             y,
             delta_x,
             delta_y,
+            message_ms,
         },
         lexift_platform::PopupPointerEvent::DismissRequested { cause } => {
             lexift_ui::PopupPointerInput::DismissRequested {

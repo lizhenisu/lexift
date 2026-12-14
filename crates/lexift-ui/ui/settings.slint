@@ -17,7 +17,7 @@ import { AppAssets } from "design/assets.slint";
 import { Metrics } from "design/metrics.slint";
 import { AppVerticalScrollBar } from "design/scrollbar.slint";
 import { Slider, SpinBox } from "annotation-fields.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, Slider as RangeSlider } from "std-widgets.slint";
 
 export struct ServiceProviderRow { provider-id: string, label: string, group-title: string, icon-index: int }
 
@@ -570,6 +570,13 @@ export component SettingsWindow inherits Window {
     in property <bool> history-supported: true;
     in property <string> history-error;
     in property <bool> screenshot-auto-save;
+    in property <bool> long-capture-auto-trim;
+    callback long-capture-auto-trim-changed(bool);
+    in property <bool> long-capture-shortcuts: true;
+    callback long-capture-shortcuts-changed(bool);
+    in property <int> long-capture-entry-mode: 2;
+    callback long-capture-entry-mode-changed(int);
+    in property <bool> screenshot-pin-copy;
     in property <string> screenshot-prefix-saved;
     in-out property <string> screenshot-prefix-draft: "Lexift";
     out property <string> screenshot-prefix-example: root.screenshot-prefix-preview(root.screenshot-prefix-draft);
@@ -577,9 +584,20 @@ export component SettingsWindow inherits Window {
     pure callback screenshot-prefix-preview(string) -> string;
     callback screenshot-prefix-save-requested(string);
     in property <string> quick-save-directory;
+    in property <int> polygon-radius-saved: 5;
+    private property <float> polygon-radius-slider-value: 5;
+    callback polygon-radius-changed(int);
+    function reset-polygon-radius() {
+        root.polygon-radius-slider-value = root.polygon-radius-saved;
+    }
+    changed polygon-radius-saved => { root.reset-polygon-radius(); }
+    changed screenshot-save-busy => {
+        if !root.screenshot-save-busy { root.reset-polygon-radius(); }
+    }
     in property <bool> screenshot-save-busy;
     in-out property <int> screenshot-save-picker-request;
     callback screenshot-auto-save-changed(bool);
+    callback screenshot-pin-copy-changed(bool);
     callback quick-save-directory-requested();
     in-out property <bool> history-enabled: false;
     in-out property <int> history-limit: 50;
@@ -1009,7 +1027,7 @@ export component SettingsWindow inherits Window {
         visible: root.active-category == 3;
         x: 0px; y: Metrics.settings-header-height; width: main-pane.width; height: main-pane.height - self.y;
         content-width: self.visible-width;
-        content-height: max(self.visible-height, screenshot-saving-card.y + screenshot-saving-card.height + Metrics.settings-page-padding);
+        content-height: max(self.visible-height, screenshot-long-card.y + screenshot-long-card.height + Metrics.settings-page-padding);
         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
         screenshot-saving-card := SettingsCard {
             x: Metrics.settings-page-padding; y: Metrics.settings-page-padding;
@@ -1017,6 +1035,11 @@ export component SettingsWindow inherits Window {
             title: @tr("Screenshot settings");
             VerticalLayout {
                 spacing: Spacing.small;
+                SettingsToggleRow {
+                    label: @tr("Copy screenshot to clipboard when pinning");
+                    checked: root.screenshot-pin-copy; enabled: !root.screenshot-save-busy;
+                    toggled(value) => { root.screenshot-pin-copy-changed(value); }
+                }
                 SettingsToggleRow {
                     label: @tr("Automatically save copied screenshots as PNG");
                     checked: root.screenshot-auto-save; enabled: !root.screenshot-save-busy;
@@ -1069,6 +1092,75 @@ export component SettingsWindow inherits Window {
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
+            }
+        }
+        screenshot-polygon-card := SettingsCard {
+            x: Metrics.settings-page-padding;
+            y: screenshot-saving-card.y + screenshot-saving-card.height + Spacing.medium;
+            width: parent.width - 2 * self.x;
+            title: @tr("Polygon screenshot");
+            VerticalLayout {
+                spacing: Spacing.small;
+                Text {
+                    text: @tr("Polygon corner radius");
+                    font-size: Typography.body-size;
+                    color: Colors.foreground;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Spacing.medium;
+                    RangeSlider {
+                        horizontal-stretch: 1;
+                        value <=> root.polygon-radius-slider-value;
+                        maximum: 10;
+                        step: 1;
+                        enabled: !root.screenshot-save-busy;
+                        accessible-label: @tr("Polygon corner radius");
+                        released(value) => {
+                            if round(value) != root.polygon-radius-saved { root.polygon-radius-changed(round(value)); }
+                            else { root.reset-polygon-radius(); }
+                        }
+                    }
+                    Text {
+                        min-width: 32px;
+                        text: round(root.polygon-radius-slider-value);
+                        horizontal-alignment: center; vertical-alignment: center;
+                        font-size: Typography.body-size; color: Colors.secondary-foreground;
+                    }
+                }
+            }
+        }
+        screenshot-long-card := SettingsCard {
+            x: Metrics.settings-page-padding;
+            y: screenshot-polygon-card.y + screenshot-polygon-card.height + Spacing.medium;
+            width: parent.width - 2 * self.x;
+            title: @tr("Long screenshot");
+            SettingsControlRow {
+                label: @tr("When entering long screenshot");
+                SettingsComboBox {
+                    model: [
+                        @tr("Wait before capturing"),
+                        @tr("Show start and stop button"),
+                        @tr("Start vertically"),
+                        @tr("Start horizontally"),
+                    ];
+                    current-index: root.long-capture-entry-mode;
+                    enabled: !root.screenshot-save-busy;
+                    selected(index) => { root.long-capture-entry-mode-changed(index); }
+                    changed enabled => { if self.enabled { self.current-index = root.long-capture-entry-mode; } }
+                }
+            }
+            SettingsToggleRow {
+                label: @tr("Trim automatically when reversing scroll");
+                checked: root.long-capture-auto-trim;
+                enabled: !root.screenshot-save-busy;
+                toggled(value) => { root.long-capture-auto-trim-changed(value); }
+            }
+            SettingsToggleRow {
+                label: @tr("Respond to long screenshot shortcuts");
+                checked: root.long-capture-shortcuts;
+                enabled: !root.screenshot-save-busy;
+                toggled(value) => { root.long-capture-shortcuts-changed(value); }
             }
         }
     }

@@ -277,9 +277,193 @@ impl ImageScale {
     }
 }
 
+fn raster_size(bounds: Rect) -> Result<[u32; 2]> {
+    let dimension = |end: i32, start: i32| {
+        u32::try_from(i64::from(end) - i64::from(start))
+            .ok()
+            .filter(|value| *value != 0)
+            .ok_or_else(|| Error::new("Invalid image dimensions"))
+    };
+    Ok([
+        dimension(bounds.right, bounds.left)?,
+        dimension(bounds.bottom, bounds.top)?,
+    ])
+}
+
+fn validate_source(image: &CapturedRegion, [w, h]: [u32; 2], cancel: &AtomicBool) -> Result<()> {
+    let count = u64::from(w) * u64::from(h);
+    if count > MAX_PIXELS || count * 4 != image.pixels.len() as u64 {
+        return Err(Error::new("Invalid image buffer"));
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::new("Image resize cancelled"));
+    }
+    Ok(())
+}
+
+/// One destination sample expressed in integer coverage or half-pixel weights.
+struct SampleAxis {
+    first: u64,
+    end: u64,
+    left: u64,
+    right: u64,
+    unit: u64,
+}
+
+impl SampleAxis {
+    fn new(index: u32, source: u32, target: u32) -> Self {
+        let (i, from, to) = (u64::from(index), u64::from(source), u64::from(target));
+        if from >= to {
+            let left = i * from;
+            let right = (i + 1) * from;
+            Self {
+                first: left / to,
+                end: right.div_ceil(to),
+                left,
+                right,
+                unit: to,
+            }
+        } else {
+            let unit = 2 * to;
+            let n = ((2 * i + 1) * from)
+                .saturating_sub(to)
+                .min((from - 1) * unit);
+            let first = n / unit;
+            let remainder = n % unit;
+            // This interval overlaps at most two adjacent source samples.
+            let left = first * unit + remainder;
+            let right = left + unit;
+            Self {
+                first,
+                end: right.div_ceil(unit),
+                left,
+                right,
+                unit,
+            }
+        }
+    }
+
+    fn weight(&self, index: u64) -> u64 {
+        ((index + 1) * self.unit).min(self.right) - (index * self.unit).max(self.left)
+    }
+}
+
+/// Resample premultiplied RGBA to an exact output size. Downsampling integrates coverage
+/// and upsampling uses pixel-center bilinear weights independently on each axis.
+pub fn resize_to(
+    image: &CapturedRegion,
+    [ow, oh]: [u32; 2],
+    cancel: &AtomicBool,
+) -> Result<CapturedRegion> {
+    let [w, h] = raster_size(image.bounds)?;
+    validate_source(image, [w, h], cancel)?;
+    let count = u64::from(ow) * u64::from(oh);
+    if count == 0 || count > MAX_PIXELS {
+        return Err(Error::new("Image dimensions exceed the pixel budget"));
+    }
+    let right = image
+        .bounds
+        .left
+        .checked_add(ow as i32)
+        .ok_or_else(|| Error::new("Image bounds overflow"))?;
+    let bottom = image
+        .bounds
+        .top
+        .checked_add(oh as i32)
+        .ok_or_else(|| Error::new("Image bounds overflow"))?;
+    // Reduce the shrinking axis before interpolation on the growing axis. This
+    // bounds work and storage even when a very wide image becomes very tall.
+    if (ow < w && oh > h) || (ow > w && oh < h) {
+        let smaller = resize_to(image, [ow.min(w), oh.min(h)], cancel)?;
+        return resize_to(&smaller, [ow, oh], cancel);
+    }
+    let len = (count * 4) as usize;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(len)
+        .map_err(|_| Error::new("Image allocation failed"))?;
+    pixels.resize(len, 0);
+
+    for (y, row) in pixels.chunks_exact_mut(ow as usize * 4).enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::new("Image resize cancelled"));
+        }
+        let ys = SampleAxis::new(y as u32, h, oh);
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if x % 4096 == 0 && cancel.load(Ordering::Acquire) {
+                return Err(Error::new("Image resize cancelled"));
+            }
+            let xs = SampleAxis::new(x as u32, w, ow);
+            let total = (ys.right - ys.left) * (xs.right - xs.left);
+            let mut sum = [0_u64; 4];
+            for yy in ys.first..ys.end {
+                if yy % 64 == 0 && cancel.load(Ordering::Acquire) {
+                    return Err(Error::new("Image resize cancelled"));
+                }
+                let wy = ys.weight(yy);
+                for xx in xs.first..xs.end {
+                    if xx % 4096 == 0 && cancel.load(Ordering::Acquire) {
+                        return Err(Error::new("Image resize cancelled"));
+                    }
+                    let weight = wy * xs.weight(xx);
+                    let index = (yy * u64::from(w) + xx) as usize * 4;
+                    for (offset, value) in sum.iter_mut().enumerate() {
+                        *value += u64::from(image.pixels[index + offset]) * weight;
+                    }
+                }
+            }
+            let rounded = sum.map(|c| ((c + total / 2) / total) as u8);
+            let alpha = rounded[3];
+            pixel.copy_from_slice(&rounded.map(|c| c.min(alpha)));
+        }
+    }
+    Ok(CapturedRegion {
+        bounds: Rect {
+            right,
+            bottom,
+            ..image.bounds
+        },
+        pixels,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_resize_combines_independent_axis_filters_and_preserves_alpha() {
+        let image = CapturedRegion {
+            bounds: Rect {
+                left: -2,
+                top: 3,
+                right: 0,
+                bottom: 5,
+            },
+            pixels: vec![0, 0, 0, 0, 128, 0, 0, 128, 0, 128, 0, 128, 0, 0, 128, 128],
+        };
+        let cancel = AtomicBool::new(false);
+        let resized = resize_to(&image, [1, 4], &cancel).unwrap();
+        assert_eq!(
+            resized.bounds,
+            Rect {
+                left: -2,
+                top: 3,
+                right: -1,
+                bottom: 7
+            }
+        );
+        assert_eq!(
+            resized.pixels,
+            [
+                64, 0, 0, 64, 48, 16, 16, 80, 16, 48, 48, 112, 0, 64, 64, 128
+            ]
+        );
+        assert!(resize_to(&image, [0, 1], &cancel).is_err());
+        assert!(resize_to(&image, [100_000, 100_000], &cancel).is_err());
+        cancel.store(true, Ordering::Release);
+        assert!(resize_to(&image, [1, 4], &cancel).is_err());
+    }
+
     #[test]
     fn ratios_rounding_limits_and_orientation() {
         assert_eq!(

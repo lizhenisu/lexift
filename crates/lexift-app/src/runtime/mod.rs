@@ -161,11 +161,21 @@ impl RuntimeManager {
             | SettingsField::SelectionToolbar
             | SettingsField::Theme
             | SettingsField::ScreenshotPresets
+            | SettingsField::CustomScreenshotPresets
+            | SettingsField::ScreenshotSavePaths
+            | SettingsField::CustomScreenshot
             | SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
+            | SettingsField::ScreenshotPinCopy
+            | SettingsField::SkipSmallScreenshotPinConfirmation
+            | SettingsField::LongCaptureAutoTrim
+            | SettingsField::LongCaptureShortcuts
+            | SettingsField::LongCaptureEntryMode
+            | SettingsField::SkipLongCaptureClearConfirmation
             | SettingsField::ScreenshotSavePrefix
             | SettingsField::ScreenshotDecoration
             | SettingsField::ScreenshotMode
+            | SettingsField::PolygonRadius
             | SettingsField::UiLanguage => {}
             SettingsField::RecordingPauseHotkey => self
                 .hotkey_port()
@@ -217,11 +227,21 @@ impl RuntimeManager {
             | SettingsField::SelectionToolbar
             | SettingsField::Theme
             | SettingsField::ScreenshotPresets
+            | SettingsField::CustomScreenshotPresets
+            | SettingsField::ScreenshotSavePaths
+            | SettingsField::CustomScreenshot
             | SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
+            | SettingsField::ScreenshotPinCopy
+            | SettingsField::SkipSmallScreenshotPinConfirmation
+            | SettingsField::LongCaptureAutoTrim
+            | SettingsField::LongCaptureShortcuts
+            | SettingsField::LongCaptureEntryMode
+            | SettingsField::SkipLongCaptureClearConfirmation
             | SettingsField::ScreenshotSavePrefix
             | SettingsField::ScreenshotDecoration
             | SettingsField::ScreenshotMode
+            | SettingsField::PolygonRadius
             | SettingsField::UiLanguage => {}
             SettingsField::RecordingPauseHotkey => {
                 current.recording_pause_hotkey = config.recording_pause_hotkey

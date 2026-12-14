@@ -11,6 +11,9 @@ pub(super) fn show_main(generation: u64, revision: u64, attempt: u8) {
             return;
         };
         if screenshot::rounding::style_open()
+            || screenshot::mask_adjust::freehand_adjusting()
+            || screenshot::mask_adjust::moving()
+            || screenshot::mask_adjust::hidden_freehand()
             || r.screenshot.as_ref().is_some_and(|e| {
                 e.pin.is_none() && (e.region.dragging() || e.toolbar_hidden_by_user)
             })
@@ -361,6 +364,14 @@ fn open_panel_entry(group: usize, menu: bool, object: Option<ObjectId>) {
         } else {
             r.document.selected[group]
         };
+        if object.is_none()
+            && !menu
+            && screenshot::masked_editing()
+            && r.document.mode == InteractionMode::Tool(group)
+        {
+            r.set_mode(InteractionMode::Mouse);
+            return;
+        }
         if object.is_none() && !menu && !r.set_mode(InteractionMode::Tool(group)) {
             return;
         }
@@ -621,16 +632,8 @@ pub(super) fn apply_panel_input(generation: u64, revision: u64, group: usize, ev
                     }
                     cancel_active_gesture(r);
                     r.finish_style_edit();
-                    if r.document.session.clear_all() {
-                        deselect_object(r);
-                        r.hovered = None;
-                        sync_sequence_counter(r);
-                        r.queue_render();
-                    }
-                    if let Some(panel) = r.toolbar_state.panel.get() {
-                        panel.set_can_clear(r.document.session.has_content());
-                    }
-                    sync_history_controls(r);
+                    let changed = r.document.session.clear_all();
+                    sync_after_clearing_annotations(r, changed);
                 });
             }
         }

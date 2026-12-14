@@ -17,8 +17,10 @@ export component RegionPreview inherits Rectangle {
 }
 export component ScreenInteractionHint inherits Rectangle {
     in property <string> text;
+    out property <length> natural-width: measure.preferred-width + 32px;
     width: Metrics.ocr-hint-max-width;
     height: hint.preferred-height + 20px;
     border-radius: 6px; background: #202124;
+    measure := Text { visible: false; text: root.text; font-size: hint.font-size; }
     hint := Text { x:16px; y:10px; width: parent.width - 32px; color: #fff; text: root.text; wrap:word-wrap; font-size:14px; }
 }

@@ -47,6 +47,7 @@ pub enum PopupPointerInput {
         y: f32,
         delta_x: f32,
         delta_y: f32,
+        message_ms: u32,
     },
     DismissRequested {
         cause: PopupDismissCause,
@@ -95,6 +96,7 @@ impl PopupResizeEdge {
 }
 
 pub type PopupPointerSink = Rc<dyn Fn(PopupPointerInput)>;
+type StrokeMotionHistory = Rc<dyn Fn(&slint::Window, bool)>;
 pub(super) type CompletePassiveWindowShow = Rc<dyn Fn(&slint::Window, PopupPointerSink) -> bool>;
 pub(super) type ScreenCreation = Rc<dyn Fn(&mut dyn FnMut())>;
 pub(super) type PrepareScreenWindow = Rc<
@@ -118,6 +120,7 @@ pub(super) type AnnotationCornerCursor = Rc<dyn Fn(&slint::Window, bool) -> bool
 pub(super) type AnnotationBrushCursor = Rc<dyn Fn(&slint::Window, f32) -> bool>;
 pub(crate) type ImagePanCursor = Rc<dyn Fn(&slint::Window, Option<bool>) -> bool>;
 pub(super) type AnnotationFramePresenter = Rc<dyn Fn(&slint::Window, &[u8], u32, u32) -> bool>;
+pub type ScreenshotFocusReturn = Box<dyn FnOnce(lexift_core::ports::magnifier::WindowToken)>;
 pub(super) type AnnotationForeground =
     Rc<dyn Fn() -> Option<lexift_core::ports::magnifier::WindowToken>>;
 pub(super) type AnnotationWindowToken =
@@ -175,6 +178,7 @@ pub struct WindowLifecycleCallbacks {
     pub(crate) cancel_toolbar_drag_on_escape: Rc<dyn Fn(&slint::Window) -> bool>,
     pub(crate) set_popup_dismissal: SetPopupDismissal,
     pub(crate) attach_tool_window: AttachToolWindow,
+    pub(crate) set_modal_parent_enabled: fn(&slint::Window, bool) -> bool,
     pub(crate) annotation_displays: AnnotationDisplays,
     pub(crate) screenshot_displays: Rc<dyn Fn() -> Vec<(Rect, f32)>>,
     pub(crate) configure_capture_feedback: Rc<dyn Fn(&slint::Window) -> bool>,
@@ -187,6 +191,7 @@ pub struct WindowLifecycleCallbacks {
     >,
     pub(crate) configure_countdown_window: Rc<dyn Fn(&slint::Window) -> bool>,
     pub(crate) set_view_capture_exclusion: ViewCapturePolicy,
+    pub(crate) set_stroke_motion_history: StrokeMotionHistory,
     pub(crate) configure_hint_window: Rc<dyn Fn(&slint::Window) -> bool>,
     pub(crate) annotation_click_through: AnnotationClickThrough,
     pub(crate) annotation_corner_cursor: AnnotationCornerCursor,
@@ -202,6 +207,9 @@ pub struct WindowLifecycleCallbacks {
     pub(crate) annotation_export_supported: bool,
     pub(crate) annotation_window_token: AnnotationWindowToken,
     pub(crate) annotation_foreground: Option<AnnotationForeground>,
+    pub(crate) screenshot_focus_return:
+        Option<fn(lexift_core::ports::magnifier::WindowToken) -> Option<ScreenshotFocusReturn>>,
+    pub(crate) screenshot_double_click_interval: Option<fn() -> std::time::Duration>,
     pub(crate) annotation_renderer:
         Option<std::sync::Arc<dyn lexift_core::ports::annotation_render::AnnotationRenderPort>>,
     pub(super) trim_process_working_set: fn() -> bool,
@@ -218,6 +226,11 @@ pub struct WindowLifecycleCallbacks {
 }
 
 impl WindowLifecycleCallbacks {
+    pub fn with_modal_parent_input(mut self, callback: fn(&slint::Window, bool) -> bool) -> Self {
+        self.set_modal_parent_enabled = callback;
+        self
+    }
+
     pub fn with_recording_windows(
         mut self,
         configure: impl Fn(&slint::Window, RecordingWindowRole) -> bool + 'static,
@@ -271,6 +284,7 @@ impl WindowLifecycleCallbacks {
             cancel_toolbar_drag_on_escape: Rc::new(|_| false),
             set_popup_dismissal: Rc::new(set_popup_dismissal),
             attach_tool_window: Rc::new(attach_tool_window),
+            set_modal_parent_enabled: |_, _| true,
             annotation_displays: Rc::new(Vec::new),
             screenshot_displays: Rc::new(Vec::new),
             configure_capture_feedback: Rc::new(|_| false),
@@ -278,6 +292,7 @@ impl WindowLifecycleCallbacks {
             recording_preview_surface: Rc::new(|_, _| false),
             configure_countdown_window: Rc::new(|_| false),
             set_view_capture_exclusion: Rc::new(|_, _| false),
+            set_stroke_motion_history: Rc::new(|_, _| {}),
             configure_hint_window: Rc::new(|_| false),
             annotation_click_through: Rc::new(|_, _| false),
             annotation_corner_cursor: Rc::new(|_, _| false),
@@ -293,6 +308,8 @@ impl WindowLifecycleCallbacks {
             annotation_export_supported: false,
             annotation_window_token: Rc::new(|_| None),
             annotation_foreground: None,
+            screenshot_focus_return: None,
+            screenshot_double_click_interval: None,
             annotation_renderer: None,
             trim_process_working_set,
             configure_menu_window: Rc::new(|_| true),
@@ -430,6 +447,14 @@ impl WindowLifecycleCallbacks {
         callback: impl Fn(&slint::Window, bool) -> bool + 'static,
     ) -> Self {
         self.set_view_capture_exclusion = Rc::new(callback);
+        self
+    }
+
+    pub fn with_stroke_motion_history(
+        mut self,
+        callback: impl Fn(&slint::Window, bool) + 'static,
+    ) -> Self {
+        self.set_stroke_motion_history = Rc::new(callback);
         self
     }
 
@@ -571,12 +596,29 @@ impl WindowLifecycleCallbacks {
         self
     }
 
+    /// Read current native timing when the screenshot UI pairs two clicks.
+    pub fn with_screenshot_double_click_interval(
+        mut self,
+        query: fn() -> std::time::Duration,
+    ) -> Self {
+        self.screenshot_double_click_interval = Some(query);
+        self
+    }
+
     /// Observe foreground identity without coupling UI to native window APIs.
     pub fn with_annotation_foreground(
         mut self,
         query: impl Fn() -> Option<lexift_core::ports::magnifier::WindowToken> + 'static,
     ) -> Self {
         self.annotation_foreground = Some(Rc::new(query));
+        self
+    }
+
+    pub fn with_screenshot_focus_return(
+        mut self,
+        capture: fn(lexift_core::ports::magnifier::WindowToken) -> Option<ScreenshotFocusReturn>,
+    ) -> Self {
+        self.screenshot_focus_return = Some(capture);
         self
     }
 

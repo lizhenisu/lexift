@@ -14,10 +14,12 @@ export component AnnotationChoiceWindow inherits Window {
     in property <int> disabled-index: -1;
     in property <int> secondary-disabled-index: -1;
     in property <bool> capture-trim-menu;
+    in property <bool> capture-shortcuts-enabled: true;
     in property <bool> trim-above;
     in property <bool> trim-below;
+    in property <bool> trim-auto-enabled;
     function option-enabled(index: int) -> bool {
-        return index != root.disabled-index && index != root.secondary-disabled-index && (!root.capture-trim-menu || (index == 0 ? root.trim-above : root.trim-below));
+        return index != root.disabled-index && index != root.secondary-disabled-index && (!root.capture-trim-menu || (index == 0 ? root.trim-above : index == 1 ? root.trim-below : root.trim-auto-enabled));
     }
     // Optional two independent radio groups; navigation still has four actions.
     in property <bool> two-choice-groups: false;
@@ -125,7 +127,7 @@ export component AnnotationChoiceWindow inherits Window {
             else if event.text == Key.Home { root.selected = 0; }
             else if event.text == Key.End { root.selected = root.options.length - 1; }
             else if event.text == Key.Return || event.text == " " { if root.option-enabled(root.selected) { root.chosen(root.selected); } }
-            else if root.capture-trim-menu && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta && (event.text == "j" || event.text == "k") {
+            else if root.capture-trim-menu && root.capture-shortcuts-enabled && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta && (event.text == "j" || event.text == "k") {
                 if !event.repeat {
                     if event.text == "j" && root.trim-above { root.chosen(0); }
                     if event.text == "k" && root.trim-below { root.chosen(1); }
@@ -244,7 +246,7 @@ export component AnnotationChoiceWindow inherits Window {
                 style: i; ink: root.selected == i ? Colors.on-primary : Colors.foreground;
             }
             if !root.lines && !root.connectors: Text {
-                x: root.sequence-shapes ? 44px : root.two-choice-groups ? 28px : 8px; width: parent.width - self.x - 8px; height: parent.height;
+                x: root.sequence-shapes ? 44px : root.two-choice-groups || (root.capture-trim-menu && i == 2) ? 28px : 8px; width: parent.width - self.x - 8px; height: parent.height;
                 text: label; font-size: 13px; vertical-alignment: center; overflow: elide;
                 font-family: root.font-mode ? label : "";
                 color: root.selected == i ? Colors.on-primary : Colors.foreground;

@@ -422,6 +422,15 @@ pub(super) fn apply_parameter_values(
     target: parameter_edit::Target,
     values: AnnotationValues,
 ) -> Option<u64> {
+    apply_parameter_values_from(r, target, values, parameter_edit::Source::Controls)
+}
+
+pub(super) fn apply_parameter_values_from(
+    r: &mut Registry,
+    target: parameter_edit::Target,
+    values: AnnotationValues,
+    source: parameter_edit::Source,
+) -> Option<u64> {
     let generation = r.generation;
     let tool = target.tool;
     if !r.parameter_entry_active(tool)
@@ -444,13 +453,18 @@ pub(super) fn apply_parameter_values(
     if previous_values == values {
         return None;
     }
-    let token = r.parameter_edit.touch(&mut r.document.session, target);
+    let token = r
+        .parameter_edit
+        .touch(&mut r.document.session, target, source);
     if tool == 8 {
         r.document
             .parameter_values
             .remember_creation(tool as usize, &values);
     }
     let edited = values;
+    if tool as usize == Kind::Arrow.tool() && edited.size != previous_values.size {
+        screenshot::remember_arrow_width(r, edited.size);
+    }
     if tool == 10 {
         r.document
             .parameter_values

@@ -5,13 +5,16 @@ import { AnnotationHintTarget } from "annotation-hint.slint";
 export component CaptureButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    in property <string> shortcut;
     in property <bool> enabled: true;
     in property <bool> selected: false;
     in property <bool> busy: false;
+    in property <bool> drag-handle: false;
     out property <bool> hovered: area.has-hover;
     private property <angle> busy-turn;
     Timer { interval: 80ms; running: root.busy; triggered => { root.busy-turn += 45deg; } }
     callback press-started();
+    callback drag-started(float, float);
     callback clicked();
     width: Metrics.long-capture-button-size; height: Metrics.long-capture-button-size; border-radius: 6px;
     accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
@@ -22,12 +25,18 @@ export component CaptureButton inherits Rectangle {
         transform-rotation: root.busy ? root.busy-turn : 0deg;
         colorize: root.selected ? Colors.primary : root.enabled || root.busy ? Colors.foreground : Colors.outline; image-fit: contain; }
     area := TouchArea {
+        mouse-cursor: root.drag-handle && root.enabled ? move : default;
         pointer-event(event) => {
-            if root.enabled && event.button == PointerEventButton.left && event.kind == PointerEventKind.down { root.press-started(); }
+            if root.enabled && event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.press-started();
+                if root.drag-handle {
+                    root.drag-started((self.absolute-position.x + self.mouse-x) / 1px, (self.absolute-position.y + self.mouse-y) / 1px);
+                }
+            }
         }
         clicked => { if root.enabled { root.clicked(); } }
     }
-    AnnotationHintTarget { width: parent.width; height: parent.height; text: root.label; hovered: area.has-hover; pressed: area.pressed; }
+    AnnotationHintTarget { width: parent.width; height: parent.height; text: root.shortcut == "" ? root.label : root.label + " (" + root.shortcut + ")"; hovered: area.has-hover; pressed: area.pressed; }
 }
 export component CaptureSeparator inherits Rectangle {
     width: 9px; height: Metrics.long-capture-button-size;
@@ -42,14 +51,20 @@ export component LongCaptureControl inherits Window {
     // Reserve the widest legal dimensions once, so accepted rows never move the controls.
     measure-square := Text { visible: false; text: "32768 脳 32768 px"; font-size: 12px; }
     measure-wide := Text { visible: false; text: "32000000 脳 1 px"; font-size: 12px; }
-    measure-target := Text { visible: false; text: @tr("Focus content and move pointer inside"); font-size: 12px; }
+    measure-target := Text { visible: false; text: @tr("Preparing to scroll"); font-size: 12px; }
     private property <length> status-width: max(measure-square.preferred-width, max(measure-wide.preferred-width, measure-target.preferred-width)) + 8px;
-    out property <length> content-width: root.status-width + 66px + 10 * Metrics.long-capture-button-size;
+    out property <length> content-width: root.status-width + 68px + 12 * Metrics.long-capture-button-size
+        - (root.show-start-stop ? 0px : Metrics.long-capture-button-size + 2px)
+        + (root.stopped ? Metrics.long-capture-button-size + 2px : 0px);
     out property <length> content-height: Metrics.long-capture-control-height;
     in property <bool> ready;
+    in property <bool> shortcuts-enabled: true;
+    in property <bool> show-start-stop: true;
     in property <bool> paused;
     in property <bool> finishing;
     in property <bool> frozen;
+    in property <bool> stopped;
+    in property <bool> moving-source;
     in property <string> dimensions;
     in property <bool> auto-waiting;
     in property <bool> auto-running;
@@ -63,6 +78,10 @@ export component LongCaptureControl inherits Window {
     in property <bool> trim-pending;
     in property <bool> horizontal;
     in property <bool> axis-enabled;
+    private property <bool> can-output: root.ready && !root.finishing;
+    private property <bool> can-auto-scroll: (root.ready || root.stopped || root.auto-waiting)
+        && !root.finishing && !root.paused && !root.frozen && !root.moving-source;
+    private property <bool> can-toggle-capture: !root.finishing && !root.frozen && !root.moving-source && (root.ready || root.stopped);
     callback axis-menu();
     callback auto-scroll-pressed(bool);
     callback auto-scroll();
@@ -70,15 +89,54 @@ export component LongCaptureControl inherits Window {
     callback quick-save-menu();
     callback trim(int);
     callback pause(); callback finish(); callback cancel(); callback output(int);
+    callback recognize();
+    callback toggle-capture();
     callback drag-requested(float, float);
+    callback source-drag-requested(float, float);
+    public function focus-input() { keys.focus(); }
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
-            if event.text == Key.Escape { root.cancel(); return accept; }
+            if !root.shortcuts-enabled { return reject; }
+            if event.text == Key.Escape || (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta && (event.text == "w" || event.text == "W")) {
+                if !event.repeat { root.cancel(); }
+                return accept;
+            }
             if !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta
                 && (event.text == "j" || event.text == "k") {
                 if !event.repeat { root.trim(event.text == "j" ? 0 : 1); }
                 return accept;
+            }
+            if !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta
+                && (event.text == "a" || event.text == "A") {
+                if root.can-auto-scroll && !event.repeat {
+                    root.auto-scroll-pressed(!root.auto-waiting && !root.auto-running);
+                    root.auto-scroll();
+                }
+                return accept;
+            }
+            if !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta
+                && (event.text == "l" || event.text == "L") {
+                if root.can-toggle-capture && !event.repeat { root.toggle-capture(); }
+                return accept;
+            }
+            if !event.modifiers.alt && !event.modifiers.meta {
+                if event.modifiers.control {
+                    if event.text == "s" || event.text == "S" {
+                        if root.can-output && !event.repeat { root.output(event.modifiers.shift ? 3 : 1); }
+                        return accept;
+                    }
+                    if !event.modifiers.shift && (event.text == "c" || event.text == "C" || event.text == "t" || event.text == "T") {
+                        if root.can-output && !event.repeat { root.output(event.text == "c" || event.text == "C" ? 0 : 2); }
+                        return accept;
+                    }
+                } else if event.modifiers.shift && (event.text == "c" || event.text == "C") {
+                    if root.can-output && !event.repeat { root.recognize(); }
+                    return accept;
+                } else if !event.modifiers.shift && (event.text == "e" || event.text == "E") {
+                    if root.can-output && !event.repeat { root.finish(); }
+                    return accept;
+                }
             }
             return reject;
         }
@@ -93,27 +151,43 @@ export component LongCaptureControl inherits Window {
                 }
                 Rectangle { width: root.status-width; height: Metrics.long-capture-button-size;
                     Text { x: 4px; width: parent.width - 8px; height: 100%; text: root.auto-waiting ? measure-target.text : root.dimensions; color: Colors.foreground; vertical-alignment: center; font-size: 12px; }
-                    dimensions-area := TouchArea {}
+                    dimensions-area := TouchArea { clicked => { keys.focus(); } }
                     AnnotationHintTarget { width: parent.width; height: parent.height; text: root.horizontal ? @tr("Scroll left or right to extend the image") : @tr("Scroll up or down to extend the image"); hovered: dimensions-area.has-hover; pressed: dimensions-area.pressed; }
                 }
+                if root.stopped: CaptureButton {
+                    icon: @image-url("assets/icons/capture-move-range.svg");
+                    label: @tr("Move capture area");
+                    drag-handle: true;
+                    selected: root.moving-source;
+                    enabled: !root.finishing;
+                    drag-started(x, y) => { root.source-drag-requested(x, y); }
+                }
                 CaptureSeparator {}
+                if root.show-start-stop: CaptureButton {
+                    icon: root.stopped ? @image-url("assets/icons/capture-play.svg") : @image-url("assets/icons/recording-stop.svg");
+                    label: root.stopped ? @tr("Start long capture") : @tr("Stop long capture");
+                    shortcut: root.shortcuts-enabled ? "L" : ""; enabled: root.can-toggle-capture;
+                    clicked => { keys.focus(); root.toggle-capture(); }
+                }
                 CaptureButton { icon: @image-url("assets/icons/crop.svg"); label: @tr("Crop image"); enabled: root.ready && !root.paused && !root.finishing && !root.frozen && !root.trim-pending; clicked => { keys.focus(); root.trim-menu(); } }
-                CaptureButton { icon: @image-url("assets/icons/capture-direction.svg"); label: @tr("Capture direction"); enabled: root.axis-enabled; clicked => { keys.focus(); root.axis-menu(); } }
+                CaptureButton { icon: @image-url("assets/icons/capture-direction.svg"); label: @tr("Capture direction"); enabled: root.axis-enabled && !root.moving-source; clicked => { keys.focus(); root.axis-menu(); } }
                 auto-button := CaptureButton {
                     icon: @image-url("assets/icons/capture-auto-scroll.svg");
                     label: self.selected ? @tr("Stop automatic scrolling") : @tr("Automatic scrolling");
-                    enabled: root.ready && !root.paused && !root.finishing && !root.frozen;
+                    shortcut: root.shortcuts-enabled ? "A" : "";
+                    enabled: root.can-auto-scroll;
                     selected: root.auto-waiting || root.auto-running || root.auto-stop-hover;
                     press-started => { root.auto-scroll-pressed(!self.selected); }
-                    clicked => { root.auto-stop-hover = false; root.auto-scroll(); }
+                    clicked => { keys.focus(); root.auto-stop-hover = false; root.auto-scroll(); }
                 }
                 CaptureButton { icon: root.paused ? @image-url("assets/icons/capture-play.svg") : @image-url("assets/icons/capture-pause.svg"); label: root.paused ? @tr("Continue") : @tr("Pause"); enabled: root.ready && !root.finishing && !root.frozen; selected: root.paused; busy: !root.ready || root.finishing; clicked => { root.pause(); } }
-                CaptureButton { icon: @image-url("icons/credential-edit.svg"); label: @tr("Edit"); enabled: root.ready && !root.finishing; clicked => { root.finish(); } }
+                CaptureButton { icon: @image-url("icons/credential-edit.svg"); label: @tr("Edit"); enabled: root.can-output; clicked => { root.finish(); } }
+                CaptureButton { icon: @image-url("assets/icons/recognize-text.svg"); label: @tr("Recognize and copy"); shortcut: root.shortcuts-enabled ? "Shift+C" : ""; enabled: root.can-output; clicked => { root.recognize(); } }
                 CaptureSeparator {}
-                CaptureButton { icon: @image-url("assets/icons/copy.svg"); label: @tr("Copy image"); enabled: root.ready && !root.finishing; clicked => { root.output(0); } }
-                CaptureButton { icon: @image-url("assets/icons/capture-save.svg"); label: @tr("Save image"); enabled: root.ready && !root.finishing; clicked => { root.output(1); } }
-                CaptureButton { icon: @image-url("assets/icons/chevron-down.svg"); label: @tr("Quick save options"); enabled: root.ready && !root.finishing; clicked => { root.quick-save-menu(); } }
-                CaptureButton { icon: @image-url("assets/icons/pin-screenshot.svg"); label: @tr("Pin screenshot"); enabled: root.ready && !root.finishing; clicked => { root.output(2); } }
+                CaptureButton { icon: @image-url("assets/icons/copy.svg"); label: @tr("Copy image"); enabled: root.can-output; clicked => { root.output(0); } }
+                CaptureButton { icon: @image-url("assets/icons/capture-save.svg"); label: @tr("Save image"); enabled: root.can-output; clicked => { root.output(1); } }
+                CaptureButton { icon: @image-url("assets/icons/chevron-down.svg"); label: @tr("Quick save options"); enabled: root.can-output; clicked => { root.quick-save-menu(); } }
+                CaptureButton { icon: @image-url("assets/icons/pin-screenshot.svg"); label: @tr("Pin screenshot"); enabled: root.can-output; clicked => { root.output(2); } }
                 CaptureButton { icon: @image-url("assets/icons/screenshot-close.svg"); label: @tr("Cancel"); clicked => { root.cancel(); } }
             }
         }

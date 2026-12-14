@@ -25,10 +25,20 @@ pub enum SettingsField {
     RecordingFinishHotkey,
     QuickSaveDirectory,
     ScreenshotAutoSave,
+    ScreenshotPinCopy,
+    SkipSmallScreenshotPinConfirmation,
+    SkipLongCaptureClearConfirmation,
+    LongCaptureAutoTrim,
+    LongCaptureShortcuts,
+    LongCaptureEntryMode,
     ScreenshotSavePrefix,
     ScreenshotMode,
+    PolygonRadius,
+    CustomScreenshot,
     ScreenshotDecoration,
     ScreenshotPresets,
+    CustomScreenshotPresets,
+    ScreenshotSavePaths,
     OcrLanguage,
     OcrKoreanAuto,
     Provider,
@@ -48,6 +58,14 @@ pub enum SettingsField {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsFeedback {
     SettingsSaved(SettingsField),
+    CustomScreenshotPresetCompleted {
+        request: u64,
+        saved: bool,
+    },
+    ScreenshotSavePathsCompleted {
+        request: u64,
+        saved: bool,
+    },
     ScreenshotPresetCompleted {
         request: u64,
         saved: bool,
@@ -80,6 +98,14 @@ pub enum SettingsChange {
     ScreenshotHotkey(HotkeyConfig),
     RecordingPauseHotkey(HotkeyConfig),
     RecordingFinishHotkey(HotkeyConfig),
+    CustomScreenshotPresets {
+        request: u64,
+        edit: super::screenshot_presets::CustomEdit,
+    },
+    ScreenshotSavePaths {
+        request: u64,
+        edit: super::screenshot_save_paths::Edit,
+    },
     ScreenshotPresets {
         request: u64,
         edit: super::screenshot_presets::Edit,
@@ -89,12 +115,20 @@ pub enum SettingsChange {
         session: u64,
         operation: u64,
     },
+    ScreenshotPinCopy(bool),
+    SkipSmallScreenshotPinConfirmation(bool),
+    SkipLongCaptureClearConfirmation(bool),
+    LongCaptureAutoTrim(bool),
+    LongCaptureShortcuts(bool),
+    LongCaptureEntryMode(crate::domain::long_capture::EntryMode),
     ScreenshotAutoSave {
         enabled: Option<bool>,
         directory: Option<String>,
     },
     ScreenshotSavePrefix(super::screenshot_save_name::Prefix),
     ScreenshotMode(super::screenshot::ModePreference),
+    PolygonRadius(super::screenshot_polygon::CornerRadius),
+    CustomScreenshot(super::screenshot::CustomPreferences),
     ScreenshotDecoration(super::screenshot_decoration::Preference),
     OcrLanguage(Option<String>),
     OcrKoreanAuto(bool),
@@ -138,10 +172,24 @@ impl SettingsChange {
             Self::RecordingPauseHotkey(_) => SettingsField::RecordingPauseHotkey,
             Self::RecordingFinishHotkey(_) => SettingsField::RecordingFinishHotkey,
             Self::ScreenshotPresets { .. } => SettingsField::ScreenshotPresets,
+            Self::CustomScreenshotPresets { .. } => SettingsField::CustomScreenshotPresets,
+            Self::ScreenshotSavePaths { .. } => SettingsField::ScreenshotSavePaths,
             Self::QuickSaveDirectory { .. } => SettingsField::QuickSaveDirectory,
+            Self::ScreenshotPinCopy(_) => SettingsField::ScreenshotPinCopy,
+            Self::SkipSmallScreenshotPinConfirmation(_) => {
+                SettingsField::SkipSmallScreenshotPinConfirmation
+            }
+            Self::LongCaptureAutoTrim(_) => SettingsField::LongCaptureAutoTrim,
+            Self::LongCaptureShortcuts(_) => SettingsField::LongCaptureShortcuts,
+            Self::LongCaptureEntryMode(_) => SettingsField::LongCaptureEntryMode,
+            Self::SkipLongCaptureClearConfirmation(_) => {
+                SettingsField::SkipLongCaptureClearConfirmation
+            }
             Self::ScreenshotAutoSave { .. } => SettingsField::ScreenshotAutoSave,
             Self::ScreenshotSavePrefix(_) => SettingsField::ScreenshotSavePrefix,
             Self::ScreenshotMode(_) => SettingsField::ScreenshotMode,
+            Self::PolygonRadius(_) => SettingsField::PolygonRadius,
+            Self::CustomScreenshot(_) => SettingsField::CustomScreenshot,
             Self::ScreenshotDecoration(_) => SettingsField::ScreenshotDecoration,
             Self::OcrLanguage(_) => SettingsField::OcrLanguage,
             Self::OcrKoreanAuto(_) => SettingsField::OcrKoreanAuto,
@@ -246,6 +294,18 @@ impl SettingsChange {
 
     pub fn feedback(&self, saved: bool) -> SettingsFeedback {
         match self {
+            Self::ScreenshotSavePaths { request, .. } => {
+                SettingsFeedback::ScreenshotSavePathsCompleted {
+                    request: *request,
+                    saved,
+                }
+            }
+            Self::CustomScreenshotPresets { request, .. } => {
+                SettingsFeedback::CustomScreenshotPresetCompleted {
+                    request: *request,
+                    saved,
+                }
+            }
             Self::ScreenshotPresets { request, .. } => {
                 SettingsFeedback::ScreenshotPresetCompleted {
                     request: *request,
@@ -283,6 +343,13 @@ impl SettingsChange {
             Self::ScreenshotHotkey(value) => settings.screenshot_hotkey = *value,
             Self::RecordingPauseHotkey(value) => settings.recording_pause_hotkey = *value,
             Self::RecordingFinishHotkey(value) => settings.recording_finish_hotkey = *value,
+            Self::ScreenshotSavePaths { edit, .. } => {
+                let _ =
+                    super::screenshot_save_paths::apply(&mut settings.screenshot_save_paths, edit);
+            }
+            Self::CustomScreenshotPresets { edit, .. } => {
+                let _ = settings.custom_screenshot_presets.apply(edit);
+            }
             Self::ScreenshotPresets { edit, .. } => {
                 let _ = super::screenshot_presets::apply(&mut settings.screenshot_presets, edit);
             }
@@ -291,7 +358,19 @@ impl SettingsChange {
             } => settings.quick_save_directory = Some(value.clone()),
             Self::ScreenshotSavePrefix(prefix) => settings.screenshot_save_prefix = prefix.clone(),
             Self::ScreenshotMode(preference) => settings.screenshot_mode = *preference,
+            Self::PolygonRadius(radius) => settings.polygon_radius = *radius,
+            Self::CustomScreenshot(preference) => settings.custom_screenshot = *preference,
             Self::ScreenshotDecoration(preference) => settings.screenshot_decoration = *preference,
+            Self::ScreenshotPinCopy(enabled) => settings.screenshot_pin_copy = *enabled,
+            Self::SkipSmallScreenshotPinConfirmation(skip) => {
+                settings.skip_small_screenshot_pin_confirmation = *skip
+            }
+            Self::LongCaptureAutoTrim(enabled) => settings.long_capture_auto_trim = *enabled,
+            Self::LongCaptureShortcuts(enabled) => settings.long_capture_shortcuts = *enabled,
+            Self::LongCaptureEntryMode(mode) => settings.long_capture_entry_mode = *mode,
+            Self::SkipLongCaptureClearConfirmation(skip) => {
+                settings.skip_long_capture_clear_confirmation = *skip
+            }
             Self::ScreenshotAutoSave { enabled, directory } => {
                 if let Some(enabled) = enabled {
                     settings.screenshot_auto_save = *enabled;
@@ -369,10 +448,24 @@ impl SettingsChange {
             Self::ScreenshotHotkey(value) => settings.screenshot_hotkey == *value,
             Self::RecordingPauseHotkey(value) => settings.recording_pause_hotkey == *value,
             Self::RecordingFinishHotkey(value) => settings.recording_finish_hotkey == *value,
-            Self::ScreenshotPresets { .. } => false,
+            Self::ScreenshotPresets { .. }
+            | Self::CustomScreenshotPresets { .. }
+            | Self::ScreenshotSavePaths { .. } => false,
             Self::ScreenshotSavePrefix(prefix) => settings.screenshot_save_prefix == *prefix,
             Self::ScreenshotMode(preference) => settings.screenshot_mode == *preference,
+            Self::PolygonRadius(radius) => settings.polygon_radius == *radius,
+            Self::CustomScreenshot(preference) => settings.custom_screenshot == *preference,
             Self::ScreenshotDecoration(preference) => settings.screenshot_decoration == *preference,
+            Self::ScreenshotPinCopy(enabled) => settings.screenshot_pin_copy == *enabled,
+            Self::SkipSmallScreenshotPinConfirmation(skip) => {
+                settings.skip_small_screenshot_pin_confirmation == *skip
+            }
+            Self::LongCaptureAutoTrim(enabled) => settings.long_capture_auto_trim == *enabled,
+            Self::LongCaptureShortcuts(enabled) => settings.long_capture_shortcuts == *enabled,
+            Self::LongCaptureEntryMode(mode) => settings.long_capture_entry_mode == *mode,
+            Self::SkipLongCaptureClearConfirmation(skip) => {
+                settings.skip_long_capture_clear_confirmation == *skip
+            }
             Self::ScreenshotAutoSave { enabled, directory } => {
                 enabled.is_none_or(|value| settings.screenshot_auto_save == value)
                     && directory
@@ -424,9 +517,19 @@ pub struct Settings {
     pub recording_pause_hotkey: HotkeyConfig,
     pub recording_finish_hotkey: HotkeyConfig,
     pub screenshot_presets: Vec<super::screenshot_presets::Preset>,
+    pub screenshot_save_paths: Vec<super::screenshot_save_paths::Tag>,
+    pub custom_screenshot_presets: super::screenshot_presets::CustomPresets,
     pub quick_save_directory: Option<String>,
     pub screenshot_auto_save: bool,
+    pub screenshot_pin_copy: bool,
+    pub skip_small_screenshot_pin_confirmation: bool,
+    pub skip_long_capture_clear_confirmation: bool,
+    pub long_capture_auto_trim: bool,
+    pub long_capture_shortcuts: bool,
+    pub long_capture_entry_mode: crate::domain::long_capture::EntryMode,
     pub screenshot_mode: super::screenshot::ModePreference,
+    pub polygon_radius: super::screenshot_polygon::CornerRadius,
+    pub custom_screenshot: super::screenshot::CustomPreferences,
     pub screenshot_decoration: super::screenshot_decoration::Preference,
     pub screenshot_save_prefix: super::screenshot_save_name::Prefix,
     pub ocr_language: Option<String>,
@@ -456,10 +559,20 @@ impl Default for Settings {
             recording_pause_hotkey: super::recording_hotkeys::default_pause(),
             recording_finish_hotkey: super::recording_hotkeys::default_finish(),
             screenshot_presets: vec![],
+            custom_screenshot_presets: Default::default(),
+            screenshot_save_paths: Vec::new(),
             quick_save_directory: None,
             screenshot_auto_save: false,
+            screenshot_pin_copy: false,
+            skip_small_screenshot_pin_confirmation: false,
+            skip_long_capture_clear_confirmation: false,
+            long_capture_auto_trim: false,
+            long_capture_shortcuts: true,
+            long_capture_entry_mode: Default::default(),
             screenshot_save_prefix: Default::default(),
             screenshot_mode: Default::default(),
+            polygon_radius: Default::default(),
+            custom_screenshot: Default::default(),
             screenshot_decoration: Default::default(),
             ocr_language: Some("auto".into()),
             ocr_enabled: true,

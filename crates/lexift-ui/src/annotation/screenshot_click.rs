@@ -1,5 +1,25 @@
 //! Coordinate a screenshot double-click across the selection-to-editor window handoff.
 use super::*;
+use std::cell::Cell;
+
+thread_local! {
+    static INTERVAL_QUERY: Cell<Option<fn() -> Duration>> = const { Cell::new(None) };
+}
+
+pub(crate) fn set_interval_query(query: Option<fn() -> Duration>) {
+    INTERVAL_QUERY.set(query);
+}
+
+pub(crate) fn interval() -> Duration {
+    INTERVAL_QUERY
+        .get()
+        .map_or(Duration::from_millis(500), |get| get())
+}
+
+/// Polygon closure compares the two release positions in physical pixels.
+pub(crate) fn closes_polygon(first: Point, second: Point, elapsed: Duration) -> bool {
+    first.x.abs_diff(second.x) <= 4 && first.y.abs_diff(second.y) <= 4 && elapsed <= interval()
+}
 
 #[derive(Clone, Copy)]
 struct Click {
@@ -28,7 +48,7 @@ impl State {
         if !self.first.take().is_some_and(|first| {
             first.session == session
                 && (body || first.candidate)
-                && at.saturating_duration_since(first.at) <= Duration::from_millis(500)
+                && at.saturating_duration_since(first.at) <= interval()
                 && (i64::from(first.point.x) - i64::from(point.x)).abs() as f32 <= 4. * scale
                 && (i64::from(first.point.y) - i64::from(point.y)).abs() as f32 <= 4. * scale
         }) {
@@ -196,6 +216,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn polygon_double_click_uses_independent_physical_axis_limits() {
+        let first = Point { x: -100, y: 40 };
+        let elapsed = Duration::from_millis(120);
+        assert!(closes_polygon(first, Point { x: -96, y: 44 }, elapsed));
+        assert!(!closes_polygon(first, Point { x: -95, y: 40 }, elapsed));
+        assert!(!closes_polygon(first, Point { x: -100, y: 35 }, elapsed));
+        assert!(!closes_polygon(first, first, Duration::from_secs(1)));
+    }
+
+    #[test]
     fn a_click_pair_is_owned_by_its_session_and_uses_physical_distance() {
         let at = Instant::now();
         let point = Point { x: -100, y: 40 };
@@ -223,5 +253,30 @@ mod tests {
         assert!(gesture.take_pair(8, Point { x: -95, y: 40 }, 1.25, at, false));
         assert_eq!(gesture.pending, Some(8));
         assert!(gesture.first.is_none());
+    }
+
+    #[test]
+    fn a_click_pair_reads_the_latest_system_interval() {
+        let point = Point { x: 10, y: 15 };
+        let at = Instant::now();
+        let first = Click {
+            session: 1,
+            point,
+            at,
+            candidate: false,
+        };
+        let mut gesture = State {
+            first: Some(first),
+            ..State::default()
+        };
+        let second = at + Duration::from_millis(650);
+        set_interval_query(Some(|| Duration::from_millis(300)));
+        let fast = gesture.take_pair(1, point, 1., second, true);
+        gesture.first = Some(first);
+        set_interval_query(Some(|| Duration::from_millis(900)));
+        let slow = gesture.take_pair(1, point, 1., second, true);
+        set_interval_query(None);
+        assert!(!fast);
+        assert!(slow);
     }
 }

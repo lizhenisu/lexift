@@ -284,6 +284,11 @@ mod tests {
             trim_pending: false,
             axis: Default::default(),
             axis_locked: false,
+            auto_trim: false,
+            shortcuts: true,
+            entry_mode: Default::default(),
+            pending_capture: None,
+            moved_source: None,
             axis_pending: None,
             axis_request: 0,
         });

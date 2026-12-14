@@ -159,12 +159,7 @@ pub(crate) fn compose(
 
 pub(super) fn clip(snapshot: &Snapshot, pixels: &mut [u8], cancelled: &AtomicBool) -> Result<()> {
     if let Some(mask) = &snapshot.session.image_mask {
-        lexift_core::domain::screenshot_windows::clip_pixels(
-            pixels,
-            snapshot.monitor,
-            mask,
-            cancelled,
-        )?;
+        mask.clip(pixels, snapshot.monitor, cancelled)?;
     }
     Ok(())
 }

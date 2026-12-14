@@ -33,6 +33,7 @@ pub mod screenshot_decoration;
 pub mod screenshot_presets;
 pub mod screenshot_rounding;
 pub mod screenshot_save_name;
+pub mod screenshot_save_paths;
 pub mod text_pin;
 
 pub mod image_crop;
@@ -51,8 +52,11 @@ pub mod recording_trim;
 pub mod screen_recording;
 
 pub mod recording_hotkeys;
+mod screenshot_area_raster;
 pub mod screenshot_combine;
 pub mod screenshot_freehand;
+pub mod screenshot_mask;
 pub mod screenshot_multi;
+mod screenshot_outline;
 pub mod screenshot_polygon;
 pub mod screenshot_windows;

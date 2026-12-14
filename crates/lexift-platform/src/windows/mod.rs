@@ -35,6 +35,7 @@ mod selection;
 pub(crate) mod selection_monitor;
 mod speech;
 mod tray;
+mod waitable_timer;
 
 pub(crate) use autostart::WindowsAutostartPort;
 pub(crate) use hotkey::WindowsHotkeyPort;
@@ -48,6 +49,7 @@ pub(crate) use speech::WindowsSpeechPort;
 pub(crate) use tray::WindowsTrayPort;
 
 pub(super) mod popup;
+mod popup_motion;
 pub(crate) mod recording_window;
 pub(crate) mod window_shell_policy;
 pub(crate) use clipboard::WindowsClipboardPort;

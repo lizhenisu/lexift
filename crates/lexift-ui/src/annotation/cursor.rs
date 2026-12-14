@@ -150,6 +150,27 @@ fn region_cursor(r: &Registry, index: usize) -> Option<AnnotationCursor> {
         .as_ref()
         .filter(|e| e.pin.is_none() && r.document.mode.is_mouse())?;
     let layer = &r.canvas_state.canvases[index];
+    if r.document.session.image_mask.is_some() {
+        let point = layer
+            .last_pointer
+            .map(|(x, y)| lexift_core::domain::geometry::Point {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            });
+        return Some(
+            if super::screenshot::mask_adjust::moving()
+                || editing
+                    .region
+                    .bounds()
+                    .zip(point)
+                    .is_some_and(|(bounds, p)| bounds.contains(p))
+            {
+                AnnotationCursor::Moving
+            } else {
+                AnnotationCursor::Idle
+            },
+        );
+    }
     let hit = editing.region.adjustment().or_else(|| {
         layer.last_pointer.and_then(|p| {
             editing.region.hit(
@@ -175,14 +196,16 @@ pub(super) fn refresh(r: &Registry) {
     } else {
         None
     };
+    let physical_pixels = super::image_resize::screenshot_pixel_units(r);
     for (index, layer) in r.canvas_state.canvases.iter().enumerate() {
+        let style_scale = if physical_pixels { 1. } else { layer.scale() };
         let editing_control = editing
             .as_ref()
             .filter(|_| !super::editing_sequence(r))
             .and_then(|object| {
                 layer
                     .last_pointer
-                    .and_then(|point| editing_control_cursor(object, point, layer.scale()))
+                    .and_then(|point| editing_control_cursor(object, point, style_scale))
             });
         let erase_cursor = match &r.gesture {
             Some(super::gestures::Active::Erasing(press)) => {
@@ -213,13 +236,13 @@ pub(super) fn refresh(r: &Registry) {
                     r.document.mode,
                     r.gesture(),
                     layer.last_pointer,
-                    layer.scale(),
+                    style_scale,
                 )
             };
         let hovered_text = r.editor.window().is_some()
             && r.gesture().is_none()
             && layer.last_pointer.is_some_and(|point| {
-                matches!(r.document.session.hit(point, layer.scale()),
+                matches!(r.document.session.hit(point, style_scale),
                 Some(Hit::Object(index)) if r.document.session.objects[index].kind == Kind::Text)
             });
         let desired = if editing_control.is_none()
@@ -247,7 +270,7 @@ pub(super) fn refresh(r: &Registry) {
                 if let Some(super::gestures::Active::Erasing(press)) = &r.gesture {
                     press.diameter
                 } else {
-                    r.values(13).size.clamp(1, 100) as f32 * layer.scale()
+                    r.values(13).size.clamp(1, 100) as f32 * style_scale
                 }
             } else {
                 super::gestures::display_draft(&r.gesture, &r.pending_drawing)
@@ -268,7 +291,7 @@ pub(super) fn refresh(r: &Registry) {
                         })
                         .size
                         .clamp(1, 100) as f32
-                            * layer.scale(),
+                            * style_scale,
                     )
             };
             if (r.lifecycle.annotation_brush_cursor)(

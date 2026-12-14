@@ -148,6 +148,7 @@ pub(super) fn canvas_pointer(index: usize, event: i32, x: f32, y: f32) {
             return None;
         }
         let layer = r.canvas_state.canvases.get(index)?;
+        let physical_pixels = image_resize::screenshot_pixel_units(r);
         let scale = if image_resize::pixel_units(r) {
             1.
         } else {
@@ -229,7 +230,14 @@ pub(super) fn canvas_pointer(index: usize, event: i32, x: f32, y: f32) {
                         .canvas_state
                         .canvases
                         .iter()
-                        .map(|c| (c.bounds, c.window.window().scale_factor()))
+                        .map(|c| {
+                            let dpi = if physical_pixels {
+                                1.
+                            } else {
+                                c.window.window().scale_factor()
+                            };
+                            (c.bounds, dpi)
+                        })
                         .collect::<Vec<_>>();
                     r.finish_style_edit();
                     deselect_object(r);
@@ -386,7 +394,14 @@ pub(super) fn canvas_pointer(index: usize, event: i32, x: f32, y: f32) {
                         .canvas_state
                         .canvases
                         .iter()
-                        .map(|c| (c.bounds, c.window.window().scale_factor()))
+                        .map(|c| {
+                            let dpi = if physical_pixels {
+                                1.
+                            } else {
+                                c.window.window().scale_factor()
+                            };
+                            (c.bounds, dpi)
+                        })
                         .collect::<Vec<_>>();
                     if let Some(Active::Erasing(press)) = &mut r.gesture {
                         press.update(&mut r.document.session, point, &views);
@@ -450,7 +465,14 @@ pub(super) fn canvas_pointer(index: usize, event: i32, x: f32, y: f32) {
                         .canvas_state
                         .canvases
                         .iter()
-                        .map(|c| (c.bounds, c.window.window().scale_factor()))
+                        .map(|c| {
+                            let dpi = if physical_pixels {
+                                1.
+                            } else {
+                                c.window.window().scale_factor()
+                            };
+                            (c.bounds, dpi)
+                        })
                         .collect::<Vec<_>>();
                     if let Some(Active::Erasing(mut press)) = r.gesture.take() {
                         press.update(&mut r.document.session, point, &views);
@@ -553,7 +575,7 @@ pub(super) fn canvas_pointer(index: usize, event: i32, x: f32, y: f32) {
                 if matches!(r.gesture(), Some(Gesture::FinishArrow)) {
                     r.gesture = None;
                     if let Some(object) = r.pending_drawing.release_arrow(point) {
-                        r.document.session.add(object);
+                        add_drawn_object(r, object);
                     }
                 } else if matches!(r.gesture(), Some(Gesture::PlacePoint)) {
                     r.gesture = None;
@@ -570,7 +592,7 @@ pub(super) fn canvas_pointer(index: usize, event: i32, x: f32, y: f32) {
                     let press = Active::take_drawing(&mut r.gesture)?;
                     match press.release(point, scale) {
                         Some(drawing::Release::Add(object)) => {
-                            r.document.session.add(object);
+                            add_drawn_object(r, object);
                         }
                         Some(drawing::Release::StageMosaic(object)) => {
                             r.render_state.mosaic.stage(&mut r.document.session, object);
@@ -776,6 +798,26 @@ pub(super) fn history_key(action: i32) {
     }
 }
 
+pub(super) fn sync_after_clearing_annotations(r: &mut Registry, changed: bool) {
+    if changed {
+        deselect_object(r);
+        r.hovered = None;
+        sync_sequence_counter(r);
+        r.queue_render();
+    }
+    if let Some(panel) = r.toolbar_state.panel.get() {
+        panel.set_can_clear(r.document.session.has_content());
+    }
+    sync_history_controls(r);
+}
+
+fn add_drawn_object(r: &mut Registry, object: Object) {
+    let arrow = object.kind == Kind::Arrow;
+    if r.document.session.add(object) && arrow {
+        screenshot::keyboard::arrow_created(r, Instant::now());
+    }
+}
+
 pub(super) fn undo() {
     history(false);
 }
@@ -828,6 +870,7 @@ fn history(forward: bool) {
             finish_text_edit_registry(r, true);
         }
         r.finish_style_edit();
+        screenshot::keyboard::reset_arrow_history(r);
         if screenshot::long::image_editing() {
             let mut candidate = r.document.session.clone();
             let changed = if forward {

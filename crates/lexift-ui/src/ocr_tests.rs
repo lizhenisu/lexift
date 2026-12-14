@@ -16,6 +16,104 @@ impl Platform for TestPlatform {
         Ok(w)
     }
 }
+
+#[test]
+fn live_mask_dimming_matches_full_canvas_before_and_after_clipping() {
+    use crate::screen_interaction::selection::live_mask_shade;
+    use lexift_core::domain::geometry::Rect;
+    use std::fmt::Write;
+    let slot = Rc::new(RefCell::new(None));
+    slint::platform::set_platform(Box::new(TestPlatform(slot.clone()))).unwrap();
+    let view = OcrSelectionWindow::new().unwrap();
+    view.set_screenshot_mode(true);
+    view.set_multi_mode(true);
+    view.set_mask_copy_mode(true);
+    view.set_frozen_image(slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::clone_from_slice(&[214, 131, 68, 255], 1, 1),
+    ));
+    view.show().unwrap();
+    let window = slot.borrow().as_ref().unwrap().clone();
+    let screen = Rect {
+        left: -136,
+        top: -17,
+        right: 264,
+        bottom: 283,
+    };
+    let masks = [
+        vec![],
+        vec![Rect {
+            left: 70,
+            top: 40,
+            right: 71,
+            bottom: 41,
+        }],
+        vec![
+            Rect {
+                left: -140,
+                top: 11,
+                right: 21,
+                bottom: 77,
+            },
+            Rect {
+                left: 21,
+                top: 65,
+                right: 98,
+                bottom: 204,
+            },
+            Rect {
+                left: 128,
+                top: 165,
+                right: 280,
+                bottom: 292,
+            },
+        ],
+        vec![Rect {
+            left: 500,
+            top: 40,
+            right: 545,
+            bottom: 41,
+        }],
+    ];
+    for scale in [1., 1.25] {
+        view.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        view.window().set_size(slint::PhysicalSize::new(400, 300));
+        let render = || {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 400 * 300];
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 400);
+            });
+            pixels
+        };
+        for mask in &masks {
+            let mut full = String::new();
+            for rect in mask
+                .iter()
+                .filter_map(|&rect| crate::annotation::path::intersect(screen, rect))
+            {
+                let x = (rect.left - screen.left) as f32 / scale;
+                let y = (rect.top - screen.top) as f32 / scale;
+                let right = (rect.right - screen.left) as f32 / scale;
+                let bottom = (rect.bottom - screen.top) as f32 / scale;
+                write!(full, "M{x} {y}V{bottom}H{right}V{y}Z").unwrap();
+            }
+            view.set_mask_holes(full.into());
+            view.set_stroke_shade_visible(false);
+            let reference = render();
+            view.set_stroke_shade(live_mask_shade(mask, screen, scale));
+            view.set_stroke_shade_visible(true);
+            let actual = render();
+            let first = actual.iter().zip(&reference).position(|(a, b)| a != b);
+            assert!(
+                first.is_none(),
+                "{scale} {mask:?} first different physical pixel {first:?}"
+            );
+        }
+    }
+}
 #[test]
 fn frozen_pixels_remain_clear_inside_selection_and_dim_outside_at_both_dpis() {
     let slot = Rc::new(RefCell::new(None));
@@ -50,6 +148,71 @@ fn frozen_pixels_remain_clear_inside_selection_and_dim_outside_at_both_dpis() {
         assert!(at(40., 150.).r < 150);
         assert!(at(320., 150.).r < 150);
         assert!(at(150., 250.).r < 150);
+    }
+}
+
+#[test]
+fn live_outline_preserves_stroke_pixels_with_a_local_viewport() {
+    use crate::screen_interaction::selection::live_outline;
+    use lexift_core::domain::geometry::Rect;
+    use std::fmt::Write;
+    let slot = Rc::new(RefCell::new(None));
+    slint::platform::set_platform(Box::new(TestPlatform(slot.clone()))).unwrap();
+    let view = OcrSelectionWindow::new().unwrap();
+    view.set_screenshot_mode(true);
+    view.set_multi_mode(true);
+    view.set_mask_copy_mode(true);
+    view.set_polygon_mode(true);
+    view.set_freehand_mode(true);
+    view.set_frozen_image(slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::clone_from_slice(&[214, 131, 68, 255], 1, 1),
+    ));
+    view.show().unwrap();
+    let window = slot.borrow().as_ref().unwrap().clone();
+    let screen = Rect {
+        left: -136,
+        top: -17,
+        right: 264,
+        bottom: 283,
+    };
+    let traces: &[&[(f64, f64)]] = &[
+        &[(-48., 82.), (91., 158.), (93., 155.), (42., 149.)],
+        &[(-163., 50.), (-108., 54.), (-90., 81.13), (-29.27, 44.)],
+        &[(-180., 30.), (-150., 54.)],
+    ];
+    for scale in [1., 1.25] {
+        view.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        view.window().set_size(slint::PhysicalSize::new(400, 300));
+        let render = || {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 400 * 300];
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 400);
+            });
+            pixels
+        };
+        for trace in traces {
+            let mut path = String::new();
+            for (i, &(x, y)) in trace.iter().enumerate() {
+                let x = (x - f64::from(screen.left)) / f64::from(scale);
+                let y = (y - f64::from(screen.top)) / f64::from(scale);
+                write!(path, "{}{x} {y}", if i == 0 { 'M' } else { 'L' }).unwrap();
+            }
+            view.set_live_outline(crate::LiveOutline::default());
+            view.set_polygon_path(path.into());
+            let reference = render();
+            view.set_polygon_path("".into());
+            view.set_live_outline(live_outline(trace, screen, scale));
+            let actual = render();
+            let mismatch = actual.iter().zip(&reference).position(|(a, b)| a != b);
+            assert!(
+                mismatch.is_none(),
+                "{scale} {trace:?} first different physical pixel {mismatch:?}"
+            );
+        }
     }
 }
 
@@ -93,10 +256,33 @@ fn screenshot_selection_info_and_output_toolbar_follow_confirmed_contour() {
             });
         let width = if scale == 1. { 960. } else { 640. };
         view.window().set_size(slint::LogicalSize::new(width, 320.));
-        assert!(view.invoke_controls_contain(140., 75.));
+        // The size label is read-only; the add and subtract controls live in the dock.
+        assert!(!view.invoke_controls_contain(140., 75.));
         assert!(view.invoke_controls_contain(580., 200.));
         assert!(!view.invoke_controls_contain(38., 36.));
         assert!(!view.invoke_controls_contain(150., 150.));
+
+        let hit_row = || {
+            (0..width as i32)
+                .map(|x| view.invoke_controls_contain(x as f32, 200.))
+                .collect::<Vec<_>>()
+        };
+        let polygon = hit_row();
+        view.set_freehand_mode(true);
+        assert_eq!(hit_row(), polygon);
+        view.set_freehand_mode(false);
+        view.set_polygon_mode(false);
+        view.set_window_mode(true);
+        assert_eq!(hit_row(), polygon);
+        view.set_window_mode(false);
+        view.set_polygon_mode(true);
+
+        view.set_selection_dock_anchored(false);
+        view.set_multi_feedback("Invalid contour".into());
+        assert!(!view.invoke_controls_contain(38., 36.));
+        assert!(!hit_row().into_iter().any(|hit| hit));
+        view.set_multi_feedback("".into());
+        view.set_selection_dock_anchored(true);
 
         let size = window.size();
         let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
@@ -122,6 +308,89 @@ fn screenshot_selection_info_and_output_toolbar_follow_confirmed_contour() {
     view.set_mode_picker(4);
     assert!(!view.invoke_controls_contain(140., 75.));
     assert!(!view.invoke_controls_contain(580., 200.));
+}
+
+#[test]
+fn screenshot_mode_cards_keep_equal_widths_and_click_targets_in_all_locales() {
+    use lexift_core::domain::ui_language::UiLanguage;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let slot = Rc::new(RefCell::new(None));
+    slint::platform::set_platform(Box::new(TestPlatform(slot.clone()))).unwrap();
+    let view = OcrSelectionWindow::new().unwrap();
+    view.set_mode_windows_available(true);
+    let chosen = Rc::new(std::cell::Cell::new(-1));
+    let seen = chosen.clone();
+    view.on_mode_action(move |mode| seen.set(mode));
+    view.show().unwrap();
+    let surface = slot.borrow().as_ref().unwrap().clone();
+    let evidence = std::env::var("LEXIFT_MODE_PICKER_RENDER").ok();
+
+    for language in UiLanguage::ALL {
+        crate::i18n::select(language);
+        for (width, scale) in [(720., 1.), (420., 1.25)] {
+            view.window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged {
+                    scale_factor: scale,
+                });
+            view.window().set_size(slint::LogicalSize::new(width, 320.));
+            let panel_width = 488_f32.min(width - 32.);
+            let panel_height = if width < 520. { 88. } else { 80. };
+            let left = (width - panel_width) / 2.;
+            let top = 320. - panel_height - 320. * 0.055;
+            let card_width = (panel_width - 40.) / 4.;
+            for dark in [false, true] {
+                view.global::<crate::Colors>()
+                    .set_preference(i32::from(dark));
+                let highlight = if dark { [41, 63, 96] } else { [232, 240, 254] };
+                let size = surface.size();
+                let mut pixels =
+                    vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+                for (index, action) in [0, 4, 2, 1].into_iter().enumerate() {
+                    view.set_mode_picker(action);
+                    surface.request_redraw();
+                    surface.draw_if_needed(|renderer| {
+                        renderer.render(&mut pixels, size.width as usize);
+                    });
+                    let row = ((top + 14.) * scale) as usize * size.width as usize;
+                    let scanline = &pixels[row..row + size.width as usize];
+                    let is_highlight =
+                        |pixel: &slint::Rgb8Pixel| [pixel.r, pixel.g, pixel.b] == highlight;
+                    let start = scanline.iter().position(is_highlight).unwrap();
+                    let end = scanline.iter().rposition(is_highlight).unwrap();
+                    let selected_width = end - start + 1;
+                    assert!(
+                        (selected_width as f32 - card_width * scale).abs() <= 4.,
+                        "{} / {width} / {scale} / {action}: {selected_width}",
+                        language.code()
+                    );
+                    let position = slint::LogicalPosition::new(
+                        left + 8. + index as f32 * (card_width + 8.) + card_width / 2.,
+                        top + panel_height / 2.,
+                    );
+                    chosen.set(-1);
+                    view.window().dispatch_event(WindowEvent::PointerPressed {
+                        position,
+                        button: PointerEventButton::Left,
+                    });
+                    view.window().dispatch_event(WindowEvent::PointerReleased {
+                        position,
+                        button: PointerEventButton::Left,
+                    });
+                    assert_eq!(chosen.get(), action);
+                }
+                if let Some(directory) = &evidence {
+                    crate::i18n::write_test_bitmap(
+                        directory,
+                        &format!("mode-picker-{}-{scale}-{dark}", language.code()),
+                        size.width,
+                        size.height,
+                        pixels.iter().map(|pixel| [pixel.r, pixel.g, pixel.b, 255]),
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

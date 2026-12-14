@@ -1,8 +1,13 @@
 //! Screenshot workflow identities; image ownership and native resources stay in adapters.
-use super::{annotation_export::ExportRequest, geometry::Rect};
+use super::region_selection::RegionNudge;
+use super::{annotation_export::ExportRequest, geometry::Rect, screenshot_mask::Mask};
 use super::{geometry::Point, screen_snapshot::Rgb};
 use crate::ports::annotation_save::SaveOutcome;
 use crate::{AppCommand, AppState, Result};
+use std::{collections::VecDeque, sync::Arc};
+
+const MAX_REGION_HISTORY: usize = 100;
+const MAX_REGION_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerValue {
@@ -58,12 +63,76 @@ pub struct LastRegion {
     pub bounds: Rect,
     pub layout: Vec<Rect>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionHistoryEntry {
+    region: LastRegion,
+    shape: Option<(SelectionMode, Arc<Mask>)>,
+}
+
+impl RegionHistoryEntry {
+    fn owned_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.region.layout.capacity() * size_of::<Rect>()
+            + self
+                .shape
+                .as_ref()
+                .map_or(0, |(_, mask)| mask.owned_bytes())
+    }
+}
+
+/// Metadata for a frozen desktop whose pixels are retained by the application.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryFrame {
+    pub id: Option<u64>,
+    pub region: Option<RegionHistoryEntry>,
+    pub cursor: Option<Arc<super::screenshot_cursor::Cursor>>,
+    pub include_cursor: bool,
+    pub layers: Option<Arc<Vec<super::screenshot_windows::Layer>>>,
+}
 /// Native input context captured before the request can wait in the UI queue.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShortcutTrigger {
     pub point: Option<Point>,
     pub foreground: Option<crate::ports::magnifier::WindowToken>,
 }
+/// Last parameters confirmed in the standalone capture panel, including disabled fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CustomPreferences {
+    pub size: (u32, u32),
+    pub position: Point,
+    pub fixed_size: bool,
+    pub fixed_position: bool,
+    pub locked: bool,
+    pub delay_ms: u32,
+}
+
+impl Default for CustomPreferences {
+    fn default() -> Self {
+        Self {
+            size: (500, 500),
+            position: Point::default(),
+            fixed_size: false,
+            fixed_position: false,
+            locked: false,
+            delay_ms: 0,
+        }
+    }
+}
+
+impl CustomPreferences {
+    pub fn valid(self) -> bool {
+        self.size.0 != 0 && self.size.1 != 0 && self.capture().valid()
+    }
+
+    pub fn capture(self) -> CustomCapture {
+        CustomCapture {
+            size: self.fixed_size.then_some(self.size),
+            position: self.fixed_position.then_some(self.position),
+            delay_ms: self.delay_ms,
+        }
+    }
+}
+
 /// Parameters confirmed before freezing a new desktop frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustomCapture {
@@ -181,28 +250,105 @@ pub struct ModeOffer {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaskedEdit {
-    pub mask: std::sync::Arc<Vec<Rect>>,
+    pub mask: std::sync::Arc<Mask>,
     pub bounds: Rect,
     pub request: u64,
     pub preparing: bool,
+    pub freehand_presentation: FreehandPresentation,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FreehandPresentation {
+    #[default]
+    Contour,
+    Dismissed,
+    Cleared,
+}
+
+impl FreehandPresentation {
+    pub fn hidden(self) -> bool {
+        self != Self::Contour
+    }
+
+    pub fn output_available(self) -> bool {
+        self != Self::Cleared
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MaskChange {
-    Polygon(Vec<Point>),
+    Polygon {
+        points: Vec<Point>,
+        double_click: Option<Point>,
+    },
     Freehand(super::screenshot_freehand::Stroke),
     Rectangle(Rect),
     Window(Point),
+    DismissFreehand(Point),
+    ResizeWindow {
+        pressed: Point,
+        released: Point,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaskRevision {
     pub edit: MaskedEdit,
     windows: Option<super::screenshot_windows::Selection>,
+    keyboard_target: Option<MaskKeyboardTarget>,
+    pub history: Option<(SelectionMode, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MaskKeyboardTarget {
+    bounds: Rect,
+    resized: bool,
+}
+
+impl MaskKeyboardTarget {
+    fn nudge(
+        &mut self,
+        action: RegionNudge,
+        base: Rect,
+        windows: Option<&super::screenshot_windows::Selection>,
+        layout: &[Rect],
+        desktop: Rect,
+    ) {
+        if let RegionNudge::Move { dx, dy } = action {
+            self.bounds = super::region_selection::translated(self.bounds, dx, dy, desktop);
+            return;
+        }
+        let offset = Point {
+            x: self.bounds.left - base.left,
+            y: self.bounds.top - base.top,
+        };
+        if let Some(bounds) = action.resize_edges(self.bounds, desktop)
+            && bounds != self.bounds
+            && (self.resized
+                || windows.is_some_and(|w| w.covers_rectangle(self.bounds, layout, offset)))
+        {
+            self.bounds = bounds;
+            self.resized = true;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinSizePrompt {
+    pub bounds: Rect,
+    output: Box<ScreenshotCommand>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinSizeDecision {
+    Continue { remember: bool },
+    Cancel,
+    Unavailable,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScreenshotState {
+    pub pin_size_prompt: Option<PinSizePrompt>,
     pub decoration: super::screenshot_decoration::Preference,
     pub decoration_pending: Option<u64>,
     pub cursor: Option<std::sync::Arc<super::screenshot_cursor::Cursor>>,
@@ -211,17 +357,30 @@ pub struct ScreenshotState {
     pub frame_version: u64,
     pub mode_version: u64,
     pub mode_offer: Option<ModeOffer>,
+    pub mode_offer_operation: Option<u64>,
     pub masked_edit: Option<MaskedEdit>,
     pub mask_revision: Option<MaskRevision>,
     pub frozen_layers: Option<std::sync::Arc<Vec<super::screenshot_windows::Layer>>>,
     pub quick_directory_pending: bool,
     pub save_directory_picker: Option<u64>,
     pub output_kind: Option<ScreenshotOutput>,
+    pub initial_rectangle_output: Option<Rect>,
+    pub history_output_mask: Option<Arc<Mask>>,
+    pub published_capture: Option<HistoryFrame>,
+    pub history_position: Option<u64>,
+    pub history_live_mode: SelectionMode,
+    pub history_sequence: u64,
+    pub history_request: Option<u64>,
+    pub history_presenting: Option<u64>,
+    pub save_preview_presented: bool,
     pub refresh: Option<refresh::State>,
     pub shortcut_sequence: u64,
     pub combine: Option<super::screenshot_combine::Selection>,
     pub freehand: bool,
+    /// The previous physical bounds remain available for keyboard output after dismissal.
+    pub freehand_output_bounds: Option<Rect>,
     pub polygon: Option<super::screenshot_polygon::Polygon>,
+    pub polygon_radius: super::screenshot_polygon::CornerRadius,
     pub shape_adjustment: Option<super::screenshot_polygon::Adjustment>,
     pub windows: Option<super::screenshot_windows::Selection>,
     pub multi: Option<super::screenshot_multi::Batch>,
@@ -237,7 +396,9 @@ pub struct ScreenshotState {
     pub bounds: Option<Rect>,
     pub layout: Vec<Rect>,
     pub last_region: Option<LastRegion>,
+    pub region_history: Arc<VecDeque<RegionHistoryEntry>>,
     pub reuse_sequence: u64,
+    pub reuse_history_index: Option<usize>,
     pub error: Option<String>,
     pub masked_ocr_from: Option<ScreenshotPhase>,
     pub masked_ocr_view: bool,
@@ -250,9 +411,43 @@ pub struct ScreenshotState {
     pub color_result: Option<ColorRequest>,
 }
 impl ScreenshotState {
+    /// A presented save preview replaces the capture surfaces. A separate
+    /// long-image editor can continue editing after cancelling the output.
+    pub fn save_preview_takes_over_capture(&self) -> bool {
+        self.long
+            .as_ref()
+            .is_none_or(|long| long.phase == super::long_capture::workflow::Phase::Frozen)
+    }
+
+    pub(super) fn recognize_long_capture(
+        &mut self,
+        image: Option<std::sync::Arc<crate::ports::screen_capture::CapturedRegion>>,
+        strategy: super::ocr::OcrRecognitionStrategy,
+    ) -> Option<ScreenshotCommand> {
+        let bounds = self.bounds?;
+        self.operation = self
+            .operation
+            .checked_add(1)
+            .expect("screenshot operation exhausted");
+        self.phase = ScreenshotPhase::Recognizing;
+        self.error = None;
+        self.ocr_result = None;
+        self.ocr_output = super::ocr::Output::Copy;
+        Some(ScreenshotCommand::Recognize {
+            output: self.ocr_output,
+            session: self.session,
+            operation: self.operation,
+            bounds,
+            image,
+            mask: None,
+            raw: false,
+            strategy,
+        })
+    }
     fn offer_mode(&mut self, preference: ModePreference) {
         let mode = self.selection_mode();
         if preference.ask
+            && self.mode_offer_operation != Some(self.operation)
             && mode != preference.mode
             && matches!(
                 mode,
@@ -264,6 +459,7 @@ impl ScreenshotState {
                 operation: self.operation,
                 mode,
             });
+            self.mode_offer_operation = Some(self.operation);
         }
     }
 
@@ -292,41 +488,25 @@ impl ScreenshotState {
         }
     }
 
-    pub fn cursor_available(&self) -> bool {
+    pub fn cursor_toggle_allowed(&self) -> bool {
         let Some(cursor) = &self.cursor else {
             return false;
         };
-        if self.long.is_some() || self.recording.is_some() {
-            return false;
-        }
-        if let Some(batch) = &self.multi {
-            return batch
-                .areas
-                .iter()
-                .any(|area| cursor.intersects(area.bounds));
-        }
-        if let Some(edit) = &self.masked_edit {
-            return edit.mask.iter().any(|&rect| cursor.intersects(rect));
-        }
-        if self.selection_mode() != SelectionMode::Rectangle {
-            return self
-                .confirmed_mask()
-                .is_some_and(|mask| mask.iter().any(|&rect| cursor.intersects(rect)));
-        }
-        self.bounds.is_some_and(|bounds| cursor.intersects(bounds))
-    }
-
-    pub fn cursor_toggle_allowed(&self) -> bool {
-        self.cursor_available()
+        self.long.is_none()
+            && self.recording.is_none()
             && matches!(
                 self.phase,
                 ScreenshotPhase::Selecting | ScreenshotPhase::Editing
             )
             && self.masked_edit.as_ref().is_none_or(|edit| !edit.preparing)
-            && self
-                .multi
-                .as_ref()
-                .is_none_or(|batch| !batch.running && !batch.sealed)
+            && self.multi.as_ref().is_none_or(|batch| {
+                !batch.running
+                    && !batch.sealed
+                    && batch
+                        .areas
+                        .iter()
+                        .any(|area| cursor.intersects(area.bounds))
+            })
     }
 
     pub fn output_cursor(&self) -> Option<std::sync::Arc<super::screenshot_cursor::Cursor>> {
@@ -366,24 +546,59 @@ impl ScreenshotState {
 
     pub fn has_selection_to_discard(&self) -> bool {
         self.windows.as_ref().is_some_and(|w| !w.mask.is_empty())
-            || self.polygon.as_ref().is_some_and(|p| !p.points.is_empty())
+            || self
+                .polygon
+                .as_ref()
+                .is_some_and(|p| p.mask.is_some() || !p.points.is_empty())
             || self
                 .combine
                 .as_ref()
                 .is_some_and(|c| c.can_undo() || !c.mask.is_empty())
     }
 
-    pub fn confirmed_mask(&self) -> Option<std::sync::Arc<Vec<Rect>>> {
+    pub fn confirmed_mask(&self) -> Option<std::sync::Arc<Mask>> {
         self.polygon
             .as_ref()
             .and_then(|p| p.mask.clone())
-            .or_else(|| self.combine.as_ref().map(|p| p.mask.clone()))
+            .or_else(|| {
+                self.combine
+                    .as_ref()
+                    .map(|p| std::sync::Arc::new(p.mask.clone().into()))
+            })
             .or_else(|| {
                 self.windows
                     .as_ref()
-                    .map(|p| std::sync::Arc::new(p.mask.clone()))
+                    .map(|p| std::sync::Arc::new(p.mask.clone().into()))
             })
             .filter(|mask| !mask.is_empty())
+    }
+
+    fn translate_confirmed_mask(&mut self, from: Rect, delta: Point) {
+        let Some(desktop) = super::screenshot_polygon::bounds(&self.layout) else {
+            return;
+        };
+        let to = super::region_selection::translated(from, delta.x, delta.y, desktop);
+        let offset = Point {
+            x: to.left - from.left,
+            y: to.top - from.top,
+        };
+        if offset == Point::default() {
+            return;
+        }
+        if let Some(windows) = self.windows.as_mut() {
+            windows.selected.clear();
+            for part in &mut windows.mask {
+                *part = part.offset(offset);
+            }
+        } else if let Some(polygon) = self.polygon.as_mut()
+            && let Some(mask) = polygon.mask.as_mut()
+        {
+            for point in &mut polygon.points {
+                *point = point.offset(offset);
+            }
+            std::sync::Arc::make_mut(mask).offset(offset);
+        }
+        self.error = None;
     }
 
     pub fn can_switch_mode(&self) -> bool {
@@ -399,26 +614,185 @@ impl ScreenshotState {
     pub fn editable(&self) -> bool {
         self.masked_edit.is_none()
             && self.phase == ScreenshotPhase::Editing
+            && self.history_request.is_none()
+            && self.history_presenting.is_none()
             && !self.quick_directory_pending
             && self
                 .long
                 .as_ref()
                 .is_none_or(|l| l.phase == super::long_capture::workflow::Phase::Editing)
     }
+    fn retire_masked_editor(&mut self) {
+        if self.masked_edit.take().is_some() {
+            self.windows = None;
+            self.polygon = None;
+            self.shape_adjustment = None;
+            self.freehand = false;
+            self.combine = None;
+            self.frozen_layers = None;
+        }
+    }
     /// Physical layout equality ignores enumeration order and logical DPI.
     pub fn reusable_region(&self) -> Option<Rect> {
-        let last = self.last_region.as_ref()?;
-        if self.freehand
-            || self.combine.is_some()
-            || self.polygon.is_some()
-            || self.windows.is_some()
-            || self.multi.is_some()
-            || self.phase != ScreenshotPhase::Selecting
-            || self.layout.is_empty()
-        {
+        if !self.can_switch_mode() || self.layout.is_empty() {
             return None;
         }
-        super::screenshot_presets::matches_layout(&last.layout, &self.layout).then_some(last.bounds)
+        self.region_history_at(0).map(|entry| entry.region.bounds)
+    }
+
+    fn remember_region(&mut self, bounds: Rect) -> RegionHistoryEntry {
+        let region = LastRegion {
+            bounds,
+            layout: self.layout.clone(),
+        };
+        self.last_region = Some(region.clone());
+        let entry = RegionHistoryEntry {
+            region,
+            shape: None,
+        };
+        self.remember_history_entry(entry.clone());
+        entry
+    }
+
+    fn remember_mask(&mut self, mask: Arc<Mask>) -> Option<RegionHistoryEntry> {
+        let bounds = mask.bounds()?;
+        let mode = match self.selection_mode() {
+            SelectionMode::Windows => SelectionMode::Windows,
+            SelectionMode::Freehand => SelectionMode::Freehand,
+            _ => SelectionMode::Polygon,
+        };
+        let entry = RegionHistoryEntry {
+            region: LastRegion {
+                bounds,
+                layout: self.layout.clone(),
+            },
+            shape: Some((mode, mask)),
+        };
+        self.remember_history_entry(entry.clone());
+        Some(entry)
+    }
+
+    fn publish_capture(&mut self, region: RegionHistoryEntry) {
+        if region.owned_bytes() <= MAX_REGION_HISTORY_BYTES {
+            self.published_capture = Some(HistoryFrame {
+                id: Some(self.session),
+                region: Some(region),
+                cursor: self.cursor.clone(),
+                include_cursor: self.include_cursor,
+                layers: self.frozen_layers.clone(),
+            });
+        }
+    }
+
+    fn reset_frame_history(&mut self) {
+        self.published_capture = None;
+        self.history_position = None;
+        self.history_sequence = 0;
+        self.history_request = None;
+        self.history_presenting = None;
+    }
+
+    pub fn can_browse_frames(&self) -> bool {
+        matches!(
+            self.phase,
+            ScreenshotPhase::Selecting | ScreenshotPhase::Editing
+        ) && self.multi.is_none()
+            && self.long.is_none()
+            && self.refresh.is_none()
+            && self.recording.is_none()
+            && self.color_pending.is_none()
+            && self.shape_adjustment.is_none()
+            && self.mask_revision.is_none()
+            && self
+                .windows
+                .as_ref()
+                .is_none_or(|window| window.adjustment.is_none())
+            && self.masked_edit.as_ref().is_none_or(|edit| !edit.preparing)
+            && self.preset_region.is_none()
+            && !self.quick_directory_pending
+            && !self.layout.is_empty()
+    }
+
+    fn remember_history_entry(&mut self, entry: RegionHistoryEntry) {
+        let matches = super::screenshot_presets::matches_layout;
+        if entry.owned_bytes() > MAX_REGION_HISTORY_BYTES
+            || self.region_history.front().is_some_and(|previous| {
+                previous.region.bounds == entry.region.bounds
+                    && matches(&previous.region.layout, &entry.region.layout)
+                    && previous.shape == entry.shape
+            })
+        {
+            return;
+        }
+        let history = Arc::make_mut(&mut self.region_history);
+        history.push_front(entry);
+        let mut used = 0usize;
+        let keep = history
+            .iter()
+            .take(MAX_REGION_HISTORY)
+            .take_while(|entry| {
+                used += entry.owned_bytes();
+                used <= MAX_REGION_HISTORY_BYTES
+            })
+            .count();
+        history.truncate(keep);
+    }
+
+    fn region_history_at(&self, index: usize) -> Option<RegionHistoryEntry> {
+        let matches = super::screenshot_presets::matches_layout;
+        if self.region_history.is_empty() && index == 0 {
+            let region = self
+                .last_region
+                .as_ref()
+                .filter(|entry| matches(&entry.layout, &self.layout))?;
+            return Some(RegionHistoryEntry {
+                region: region.clone(),
+                shape: None,
+            });
+        }
+        self.region_history
+            .iter()
+            .filter(|entry| matches(&entry.region.layout, &self.layout))
+            .nth(index)
+            .cloned()
+    }
+
+    fn step_region_history(&self, newer: bool) -> Option<(usize, RegionHistoryEntry)> {
+        let next = match (newer, self.reuse_history_index) {
+            (false, None) => 0,
+            (false, Some(index)) => index + 1,
+            (true, Some(index)) => index.checked_sub(1)?,
+            (true, None) => return None,
+        };
+        Some((next, self.region_history_at(next)?))
+    }
+
+    fn install_history_mode(&mut self, mode: SelectionMode, mask: Option<Arc<Mask>>) {
+        let changed = self.selection_mode() != mode;
+        self.windows =
+            (mode == SelectionMode::Windows).then(|| super::screenshot_windows::Selection {
+                layers: self
+                    .frozen_layers
+                    .as_ref()
+                    .map_or_else(Vec::new, |layers| layers.as_ref().clone()),
+                mask: mask
+                    .as_ref()
+                    .map_or_else(Vec::new, |mask| mask.as_slice().to_vec()),
+                ..Default::default()
+            });
+        self.polygon =
+            matches!(mode, SelectionMode::Polygon | SelectionMode::Freehand).then(|| {
+                super::screenshot_polygon::Polygon {
+                    mask,
+                    ..Default::default()
+                }
+            });
+        self.freehand = mode == SelectionMode::Freehand;
+        self.combine = None;
+        self.shape_adjustment = None;
+        self.freehand_output_bounds = None;
+        self.error = None;
+        self.mode_version += u64::from(changed);
     }
     pub fn active(&self) -> bool {
         self.phase != ScreenshotPhase::Idle || self.shortcut_pending.is_some()
@@ -428,6 +802,9 @@ impl ScreenshotState {
 pub enum MaskTarget {
     Copy,
     Pin,
+    QuickSave {
+        owner: Option<crate::ports::magnifier::WindowToken>,
+    },
     Save {
         owner: Option<crate::ports::magnifier::WindowToken>,
         title: String,
@@ -446,6 +823,11 @@ impl std::fmt::Debug for CopiedImage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenshotEvent {
+    PinSizeDecided {
+        session: u64,
+        operation: u64,
+        decision: PinSizeDecision,
+    },
     RememberDecoration {
         session: u64,
         preference: super::screenshot_decoration::Preference,
@@ -463,12 +845,48 @@ pub enum ScreenshotEvent {
     Recording(recording::Event),
     Refresh(refresh::Event),
     ShortcutRequested(ShortcutTrigger),
-    CustomRequested(ShortcutTrigger, CustomCapture),
+    CustomRequested(ShortcutTrigger, CustomPreferences),
     MultiRequested(ShortcutTrigger),
     WindowsRequested(ShortcutTrigger),
     PolygonRequested(ShortcutTrigger),
     FreehandRequested(ShortcutTrigger),
     FreehandStroke(u64, super::screenshot_freehand::Stroke),
+    CancelHeldFreehandAdjustment(u64),
+    ClearConfirmedMask {
+        session: u64,
+        version: u64,
+        point: Point,
+    },
+    DismissFreehandFromOutside {
+        session: u64,
+        version: u64,
+        pressed: Point,
+    },
+    ResizeWindowMaskFromOutside {
+        session: u64,
+        version: u64,
+        from: Rect,
+        pressed: Point,
+        released: Point,
+        output: Option<MaskTarget>,
+    },
+    MoveConfirmedMask {
+        session: u64,
+        version: u64,
+        from: Rect,
+        delta: Point,
+        output: Option<MaskTarget>,
+    },
+    NudgeConfirmedMask {
+        session: u64,
+        version: u64,
+        action: RegionNudge,
+    },
+    CancelMaskMove {
+        session: u64,
+        version: u64,
+    },
+    ReselectRectangle(u64),
     CombineRequested(ShortcutTrigger),
     CombineEdit(u64, super::screenshot_combine::Edit),
     PolygonEdit(u64, super::screenshot_polygon::Edit),
@@ -478,6 +896,10 @@ pub enum ScreenshotEvent {
         do_not_ask: bool,
     },
     DismissModeOffer(ModeOffer),
+    SavePreviewShown {
+        session: u64,
+        operation: u64,
+    },
     ShapeAdjustment(u64, Option<super::screenshot_combine::Mode>),
     SwitchMode {
         session: u64,
@@ -512,14 +934,52 @@ pub enum ScreenshotEvent {
         mode: super::screenshot_combine::Mode,
         change: MaskChange,
     },
+    MoveEditedMask {
+        session: u64,
+        request: u64,
+        from: Rect,
+        delta: Point,
+    },
+    NudgeEditedMask {
+        session: u64,
+        action: RegionNudge,
+    },
+    ClearEditedMaskDuringMove {
+        session: u64,
+        request: u64,
+    },
+    ClearDismissedFreehand {
+        session: u64,
+        request: u64,
+    },
+    CancelEditedMaskMove {
+        session: u64,
+        request: u64,
+    },
     CancelMaskRevision(u64, u64),
     OutputMask(u64, MaskTarget),
+    OutputInitialRegion {
+        session: u64,
+        version: u64,
+        bounds: Rect,
+        target: MaskTarget,
+    },
+    OutputWindowAdjustment {
+        session: u64,
+        version: u64,
+        target: super::screenshot_windows::DraftOutput,
+        output: MaskTarget,
+    },
     CursorFrozen(
         u64,
         Option<std::sync::Arc<super::screenshot_cursor::Cursor>>,
     ),
     ToggleCursor(u64),
     MaskedOutputFinished(u64, u64, Result<SaveOutcome>),
+    SavePreviewDismissed {
+        session: u64,
+        operation: u64,
+    },
     Multi(u64, super::screenshot_multi::Action),
     PresetRequested {
         id: u64,
@@ -546,6 +1006,24 @@ pub enum ScreenshotEvent {
     ReuseRegion {
         session: u64,
         host: u64,
+        request: u64,
+        newer: bool,
+    },
+    StepEditedRegion {
+        session: u64,
+        newer: bool,
+    },
+    BrowseFrame {
+        session: u64,
+        newer: bool,
+    },
+    HistoryFramePrepared {
+        session: u64,
+        request: u64,
+        frame: Option<HistoryFrame>,
+    },
+    HistoryFrameShown {
+        session: u64,
         request: u64,
     },
     Recognize {
@@ -606,6 +1084,12 @@ pub enum ScreenshotEvent {
         kind: ScreenshotOutput,
         request: ExportRequest,
     },
+    WindowDraftOutput {
+        edit_request: u64,
+        target: super::screenshot_windows::DraftOutput,
+        kind: ScreenshotOutput,
+        request: ExportRequest,
+    },
     SaveDirectoryRequested {
         owner: Option<crate::ports::magnifier::WindowToken>,
         request: u64,
@@ -658,9 +1142,11 @@ pub enum ScreenshotCommand {
     OutputMask {
         session: u64,
         operation: u64,
-        mask: Vec<Rect>,
+        mask: std::sync::Arc<Mask>,
         mode: SelectionMode,
         target: MaskTarget,
+        quick_save_prefix: Option<super::screenshot_save_name::Prefix>,
+        decoration: Option<super::screenshot_decoration::Decoration>,
         cursor: Option<std::sync::Arc<super::screenshot_cursor::Cursor>>,
     },
 
@@ -697,6 +1183,19 @@ pub enum ScreenshotCommand {
         request: u64,
         bounds: Option<Rect>,
     },
+    ApplyEditedRegion {
+        session: u64,
+        bounds: Rect,
+    },
+    PrepareHistoryFrame {
+        session: u64,
+        request: u64,
+        newer: bool,
+    },
+    PresentHistoryFrame {
+        session: u64,
+        request: u64,
+    },
     QueryElements(super::element_candidate::ElementQuery),
     UpdateElements(super::element_candidate::ElementQueryResult),
     CancelElements {
@@ -709,7 +1208,8 @@ pub enum ScreenshotCommand {
         session: u64,
         operation: u64,
         bounds: Rect,
-        mask: Option<std::sync::Arc<Vec<Rect>>>,
+        image: Option<std::sync::Arc<crate::ports::screen_capture::CapturedRegion>>,
+        mask: Option<std::sync::Arc<Mask>>,
         raw: bool,
         strategy: super::ocr::OcrRecognitionStrategy,
     },
@@ -764,12 +1264,19 @@ fn start_capture(
     let s = &mut state.screenshot;
     s.decoration = state.settings.screenshot_decoration;
     s.mode_offer = None;
+    s.mode_offer_operation = None;
+    s.save_preview_presented = false;
+    s.initial_rectangle_output = None;
+    s.history_output_mask = None;
+    s.reset_frame_history();
     s.origin = origin;
     s.multi = None;
     s.windows = None;
     s.polygon = None;
+    s.polygon_radius = state.settings.polygon_radius;
     s.shape_adjustment = None;
     s.freehand = false;
+    s.freehand_output_bounds = None;
     s.combine = None;
     s.preset_region = None;
     s.custom_capture = custom;
@@ -796,6 +1303,7 @@ fn start_capture(
     s.long = None;
     s.layout.clear();
     s.reuse_sequence = 0;
+    s.reuse_history_index = None;
     s.ocr_result = None;
     s.bounds = None;
     s.error = None;
@@ -823,31 +1331,72 @@ fn revise_mask(
     mode: super::screenshot_combine::Mode,
     change: MaskChange,
 ) -> Result<Option<MaskRevision>> {
-    use super::screenshot_polygon::{Edit, Polygon, bounds};
+    use super::screenshot_polygon::{Edit, Polygon};
     let current = state.masked_edit.as_ref().unwrap();
     let mut windows = state.windows.clone();
+    let freehand_hidden = matches!(change, MaskChange::DismissFreehand(_));
     let mask = match (change, windows.as_mut()) {
+        (MaskChange::ResizeWindow { pressed, released }, Some(selection)) => {
+            selection.adjustment = None;
+            selection.finish_outside_drag(
+                current.bounds,
+                pressed,
+                released,
+                &state.layout,
+                false,
+            )?;
+            Mask::from(selection.mask.clone())
+        }
+        (MaskChange::DismissFreehand(pressed), None)
+            if state.freehand
+                && !current.freehand_presentation.hidden()
+                && !current.bounds.contains(pressed) =>
+        {
+            Mask::from(
+                state
+                    .layout
+                    .iter()
+                    .filter_map(|&screen| {
+                        super::screenshot_windows::intersection(screen, current.bounds)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+        (MaskChange::Freehand(stroke), None)
+            if state.freehand && current.freehand_presentation.hidden() =>
+        {
+            (*stroke.finish(&state.layout)?.mask.unwrap()).clone()
+        }
         (MaskChange::Window(point), Some(selection)) => {
             selection.adjustment = Some(mode);
             if selection.candidate_at(point).is_none() {
                 return Ok(None);
             }
             selection.pick(point, &state.layout)?;
-            selection.mask.clone()
+            Mask::from(selection.mask.clone())
         }
         (change, _) => {
             let parts = match change {
-                MaskChange::Rectangle(rect) => state
-                    .layout
-                    .iter()
-                    .filter_map(|&b| super::screenshot_windows::intersection(b, rect))
-                    .collect(),
-                MaskChange::Polygon(points) if state.polygon.is_some() && !state.freehand => {
+                MaskChange::Rectangle(rect) => Mask::from(
+                    state
+                        .layout
+                        .iter()
+                        .filter_map(|&b| super::screenshot_windows::intersection(b, rect))
+                        .collect::<Vec<_>>(),
+                ),
+                MaskChange::Polygon {
+                    points,
+                    double_click,
+                } if state.polygon.is_some() && !state.freehand => {
                     let mut polygon = Polygon::default();
                     for point in points {
                         polygon.edit(Edit::Add(point), &state.layout)?;
                     }
-                    polygon.edit(Edit::Close, &state.layout)?;
+                    polygon.edit_rounded(
+                        double_click.map_or(Edit::Close, Edit::DoubleClick),
+                        &state.layout,
+                        state.polygon_radius.get(),
+                    )?;
                     polygon.mask.map(|mask| (*mask).clone()).unwrap_or_default()
                 }
                 MaskChange::Freehand(stroke) if state.freehand => {
@@ -855,16 +1404,18 @@ fn revise_mask(
                 }
                 _ => return Ok(None),
             };
-            super::screenshot_combine::combine_masks(&current.mask, &parts, mode)?
+            current.mask.combine(&parts, mode)?
         }
     };
-    if mask == *current.mask {
+    if mask == *current.mask && freehand_hidden == current.freehand_presentation.hidden() {
         return Ok(None);
     }
-    let bounds =
-        bounds(&mask).ok_or_else(|| crate::Error::new("Polygon contains no screen pixels"))?;
+    let bounds = mask
+        .bounds()
+        .ok_or_else(|| crate::Error::new("Polygon contains no screen pixels"))?;
     if let Some(selection) = windows.as_mut() {
-        selection.mask = mask.clone();
+        selection.mask = mask.as_slice().to_vec();
+        selection.adjustment = None;
     }
     Ok(Some(MaskRevision {
         edit: MaskedEdit {
@@ -872,14 +1423,243 @@ fn revise_mask(
             bounds,
             request: state.operation + 1,
             preparing: true,
+            freehand_presentation: if freehand_hidden {
+                FreehandPresentation::Dismissed
+            } else {
+                FreehandPresentation::Contour
+            },
         },
         windows,
+        keyboard_target: None,
+        history: None,
     }))
 }
 
+fn stage_mask_revision(state: &mut ScreenshotState, revision: MaskRevision) -> ScreenshotCommand {
+    let edit = revision.edit.clone();
+    let mode = revision
+        .history
+        .map_or_else(|| state.selection_mode(), |(mode, _)| mode);
+    state.operation = edit.request;
+    state.mask_revision = Some(revision);
+    state.error = None;
+    ScreenshotCommand::PrepareMaskEditor {
+        session: state.session,
+        mode,
+        edit,
+    }
+}
+
+fn stage_edited_mask_target(
+    state: &mut ScreenshotState,
+    mut target: MaskKeyboardTarget,
+    keyboard: bool,
+) -> Vec<AppCommand> {
+    let Some(current) = state.masked_edit.as_ref() else {
+        return vec![];
+    };
+    if target.bounds == current.bounds {
+        return vec![];
+    }
+    let mut windows = state.windows.clone();
+    let mask = if target.resized {
+        let Some(windows) = windows.as_mut() else {
+            return vec![];
+        };
+        if let Err(error) = windows.replace_with_rectangle(target.bounds, &state.layout) {
+            state.error = Some(error.to_string());
+            return vec![];
+        }
+        let mask = Mask::from(windows.mask.clone());
+        if mask == *current.mask {
+            return vec![];
+        }
+        let Some(bounds) = mask.bounds() else {
+            return vec![];
+        };
+        target.bounds = bounds;
+        mask
+    } else {
+        let delta = Point {
+            x: target.bounds.left - current.bounds.left,
+            y: target.bounds.top - current.bounds.top,
+        };
+        let mask = current.mask.translated(delta);
+        if let Some(windows) = &mut windows {
+            windows.mask = mask.as_slice().to_vec();
+            windows.selected.clear();
+        }
+        mask
+    };
+    let revision = MaskRevision {
+        edit: MaskedEdit {
+            mask: std::sync::Arc::new(mask),
+            bounds: target.bounds,
+            request: state.operation + 1,
+            preparing: true,
+            freehand_presentation: Default::default(),
+        },
+        windows,
+        keyboard_target: keyboard.then_some(target),
+        history: None,
+    };
+    vec![AppCommand::Screenshot(stage_mask_revision(state, revision))]
+}
+
+fn editable_mask(state: &ScreenshotState, session: u64, request: u64) -> Option<&MaskedEdit> {
+    (state.session == session
+        && state.phase == ScreenshotPhase::Editing
+        && state.combine.is_none()
+        && state.mask_revision.is_none())
+    .then_some(state.masked_edit.as_ref())
+    .flatten()
+    .filter(|edit| !edit.preparing && edit.request == request)
+}
+
+fn begin_mask_output(
+    s: &mut ScreenshotState,
+    target: MaskTarget,
+    mask: std::sync::Arc<Mask>,
+    warn_pin_size: bool,
+    quick_save_prefix: &super::screenshot_save_name::Prefix,
+) -> Vec<AppCommand> {
+    s.operation += 1;
+    s.error = None;
+    s.phase = ScreenshotPhase::Output;
+    s.history_output_mask = Some(mask.clone());
+    s.output_kind = match target {
+        MaskTarget::Save { .. } => Some(ScreenshotOutput::Save),
+        MaskTarget::QuickSave { .. } => Some(ScreenshotOutput::QuickSave),
+        _ => None,
+    };
+    let warning = (warn_pin_size && target == MaskTarget::Pin)
+        .then(|| mask.bounds())
+        .flatten();
+    let command = ScreenshotCommand::OutputMask {
+        session: s.session,
+        operation: s.operation,
+        mask,
+        mode: s.selection_mode(),
+        quick_save_prefix: matches!(target, MaskTarget::QuickSave { .. })
+            .then(|| quick_save_prefix.clone()),
+        target,
+        decoration: s
+            .initial_rectangle_output
+            .and(s.decoration.initial_effect()),
+        cursor: s.output_cursor(),
+    };
+    confirm_pin_size(s, command, warning)
+}
+
+/// The request stays frozen while a physical side shorter than 24 pixels is confirmed.
+fn confirm_pin_size(
+    state: &mut ScreenshotState,
+    output: ScreenshotCommand,
+    bounds: Option<Rect>,
+) -> Vec<AppCommand> {
+    if let Some(bounds) =
+        bounds.filter(|rect| (rect.right - rect.left).min(rect.bottom - rect.top) < 24)
+    {
+        state.pin_size_prompt = Some(PinSizePrompt {
+            bounds,
+            output: Box::new(output),
+        });
+        return vec![];
+    }
+    vec![AppCommand::Screenshot(output)]
+}
+
+fn begin_image_output(
+    state: &mut AppState,
+    kind: ScreenshotOutput,
+    mut request: ExportRequest,
+) -> Vec<AppCommand> {
+    let s = &mut state.screenshot;
+    s.operation = request.request;
+    s.phase = ScreenshotPhase::Output;
+    s.output_kind = Some(kind);
+    s.color_pending = None;
+    s.color_result = None;
+    s.error = None;
+    let cursor = s.output_cursor();
+    if cursor.is_some() || request.snapshot.cursor.is_some() {
+        std::sync::Arc::make_mut(&mut request.snapshot).cursor = cursor;
+    }
+    let warning = (kind == ScreenshotOutput::Pin
+        && s.long.is_none()
+        && !state.settings.skip_small_screenshot_pin_confirmation)
+        .then_some(request.snapshot.monitor);
+    let command = ScreenshotCommand::Output {
+        session: request.session,
+        operation: request.request,
+        kind,
+        quick_save_name: (kind == ScreenshotOutput::QuickSave).then(|| {
+            state
+                .settings
+                .screenshot_save_prefix
+                .for_snapshot(&request.snapshot.name)
+        }),
+        request,
+    };
+    confirm_pin_size(s, command, warning)
+}
+
 pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCommand> {
+    if (state.screenshot.history_request.is_some() || state.screenshot.history_presenting.is_some())
+        && !matches!(
+            event,
+            ScreenshotEvent::HistoryFramePrepared { .. }
+                | ScreenshotEvent::HistoryFrameShown { .. }
+                | ScreenshotEvent::CancelElements { .. }
+                | ScreenshotEvent::Cancelled { .. }
+                | ScreenshotEvent::Failed { .. }
+        )
+    {
+        return vec![];
+    }
     let command = |command| vec![AppCommand::Screenshot(command)];
     let event = match event {
+        ScreenshotEvent::PinSizeDecided {
+            session,
+            operation,
+            decision,
+        } if state.screenshot.session == session
+            && state.screenshot.operation == operation
+            && state.screenshot.phase == ScreenshotPhase::Output =>
+        {
+            let Some(prompt) = state.screenshot.pin_size_prompt.take() else {
+                return vec![];
+            };
+            return match decision {
+                PinSizeDecision::Continue { remember } => {
+                    let mut commands = command(*prompt.output);
+                    if remember {
+                        commands.extend(state.request_settings_change(
+                            super::settings::SettingsChange::SkipSmallScreenshotPinConfirmation(
+                                true,
+                            ),
+                        ));
+                    }
+                    commands
+                }
+                PinSizeDecision::Cancel => reduce(state, ScreenshotEvent::Cancelled { session }),
+                PinSizeDecision::Unavailable => {
+                    let result = Err(crate::Error::new(
+                        "Could not open the screenshot size warning.",
+                    ));
+                    let event = if matches!(*prompt.output, ScreenshotCommand::OutputMask { .. }) {
+                        ScreenshotEvent::MaskedOutputFinished(session, operation, result)
+                    } else {
+                        ScreenshotEvent::Completed {
+                            session,
+                            operation,
+                            result,
+                        }
+                    };
+                    reduce(state, event)
+                }
+            };
+        }
         ScreenshotEvent::RememberDecoration {
             session,
             mut preference,
@@ -912,7 +1692,11 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             offer,
             keep,
             do_not_ask,
-        } if !state.screenshot.active() && state.screenshot.mode_offer == Some(offer) => {
+        } if state.screenshot.mode_offer == Some(offer)
+            && (!state.screenshot.active()
+                || (state.screenshot.phase == ScreenshotPhase::Output
+                    && state.screenshot.output_kind == Some(ScreenshotOutput::Save))) =>
+        {
             state.screenshot.mode_offer = None;
             return state.request_settings_change(super::settings::SettingsChange::ScreenshotMode(
                 ModePreference {
@@ -1005,22 +1789,80 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
     };
     let delay_allowed = delay_available(state);
     let preference = state.settings.screenshot_mode;
+    let warn_pin_size = !state.settings.skip_small_screenshot_pin_confirmation;
+    let quick_save_prefix = &state.settings.screenshot_save_prefix;
     let s = &mut state.screenshot;
     let event = match event {
+        ScreenshotEvent::SavePreviewDismissed { session, operation }
+            if s.session == session
+                && s.operation == operation
+                && s.phase == ScreenshotPhase::Output
+                && s.output_kind == Some(ScreenshotOutput::Save) =>
+        {
+            if !s.save_preview_takes_over_capture() {
+                s.output_kind = None;
+                s.save_preview_presented = false;
+                s.phase = ScreenshotPhase::Editing;
+                return vec![];
+            }
+            ScreenshotEvent::Cancelled { session }
+        }
         ScreenshotEvent::Completed {
             session,
             operation,
             result,
         } if s.masked_edit.is_none()
-            && (s.windows.is_some() || s.polygon.is_some() || s.combine.is_some()) =>
+            && (s.windows.is_some()
+                || s.polygon.is_some()
+                || s.combine.is_some()
+                || (s.freehand && s.freehand_output_bounds.is_some())) =>
         {
             ScreenshotEvent::MaskedOutputFinished(session, operation, result)
+        }
+        event => event,
+    };
+    let event = match event {
+        ScreenshotEvent::Completed {
+            session,
+            operation,
+            result,
+        }
+        | ScreenshotEvent::MaskedOutputFinished(session, operation, result)
+            if s.session == session
+                && s.operation == operation
+                && s.phase == ScreenshotPhase::Output
+                && s.save_preview_presented
+                && s.save_preview_takes_over_capture()
+                && !matches!(result, Ok(SaveOutcome::Saved)) =>
+        {
+            // The capture has handed its result to the preview. A
+            // terminal worker failure cannot reopen the retired canvas.
+            if let Err(error) = result {
+                ScreenshotEvent::Failed {
+                    session,
+                    error: error.to_string(),
+                }
+            } else {
+                ScreenshotEvent::Cancelled { session }
+            }
         }
         event => event,
     };
     match event {
         ScreenshotEvent::DismissModeOffer(offer) if s.mode_offer == Some(offer) => {
             s.mode_offer = None;
+            vec![]
+        }
+        ScreenshotEvent::SavePreviewShown { session, operation }
+            if s.session == session
+                && s.operation == operation
+                && s.phase == ScreenshotPhase::Output
+                && s.output_kind == Some(ScreenshotOutput::Save) =>
+        {
+            s.save_preview_presented = true;
+            if s.long.is_none() {
+                s.offer_mode(preference);
+            }
             vec![]
         }
         ScreenshotEvent::WindowLayers(session, layers)
@@ -1052,6 +1894,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.polygon = (mode == SelectionMode::Polygon).then(Default::default);
             s.combine = (mode == SelectionMode::Combine).then(Default::default);
             s.freehand = mode == SelectionMode::Freehand;
+            s.freehand_output_bounds = None;
             s.mode_version += 1;
             s.error = None;
             if s.element_pending.take().is_some() {
@@ -1129,12 +1972,149 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                             .map(|error| error.to_string()),
                         _ => {
                             s.polygon = Some(polygon);
+                            s.freehand_output_bounds = None;
                             None
                         }
                     };
                 }
                 Err(error) => s.error = Some(error.to_string()),
             }
+            vec![]
+        }
+        ScreenshotEvent::CancelHeldFreehandAdjustment(session)
+            if s.session == session
+                && s.freehand
+                && s.phase == ScreenshotPhase::Selecting
+                && s.masked_edit.is_none()
+                && s.shape_adjustment.is_some() =>
+        {
+            s.shape_adjustment = None;
+            s.polygon = None;
+            s.error = None;
+            vec![]
+        }
+        ScreenshotEvent::MoveConfirmedMask {
+            session,
+            version,
+            from,
+            delta,
+            output,
+        } if session == s.session
+            && version == s.mode_version
+            && s.can_switch_mode()
+            && s.combine.is_none()
+            && s.confirmed_mask().and_then(|mask| mask.bounds()) == Some(from) =>
+        {
+            s.translate_confirmed_mask(from, delta);
+            if let Some((target, mask)) = output.zip(s.confirmed_mask()) {
+                begin_mask_output(s, target, mask, warn_pin_size, quick_save_prefix)
+            } else {
+                vec![]
+            }
+        }
+        ScreenshotEvent::NudgeConfirmedMask {
+            session,
+            version,
+            action,
+        } if session == s.session
+            && version == s.mode_version
+            && s.can_switch_mode()
+            && s.combine.is_none() =>
+        {
+            // Resolve the origin at reduction time so queued key repeats don't reuse stale geometry.
+            let Some(from) = s.confirmed_mask().and_then(|mask| mask.bounds()) else {
+                return vec![];
+            };
+            match action {
+                RegionNudge::Move { dx, dy } => {
+                    s.translate_confirmed_mask(from, Point { x: dx, y: dy })
+                }
+                RegionNudge::Expand { .. }
+                | RegionNudge::Contract { .. }
+                | RegionNudge::Scroll { .. } => {
+                    if let Some(windows) = &mut s.windows {
+                        s.error = windows
+                            .nudge_rectangle(from, action, &s.layout)
+                            .err()
+                            .map(|error| error.to_string());
+                    }
+                }
+                RegionNudge::Resize { .. } => {}
+            }
+            vec![]
+        }
+        ScreenshotEvent::DismissFreehandFromOutside {
+            session,
+            version,
+            pressed,
+        } if session == s.session
+            && version == s.mode_version
+            && s.can_switch_mode()
+            && s.freehand
+            && s.confirmed_mask()
+                .and_then(|mask| mask.bounds())
+                .is_some_and(|bounds| !bounds.contains(pressed)) =>
+        {
+            s.freehand_output_bounds = s
+                .polygon
+                .as_ref()
+                .and_then(|polygon| polygon.mask.as_ref())
+                .and_then(|mask| mask.bounds());
+            s.polygon = None;
+            s.error = None;
+            vec![]
+        }
+        ScreenshotEvent::ResizeWindowMaskFromOutside {
+            session,
+            version,
+            from,
+            pressed,
+            released,
+            output,
+        } if session == s.session && version == s.mode_version && s.can_switch_mode() => {
+            let Some(windows) = &mut s.windows else {
+                return vec![];
+            };
+            let accepted = match windows.finish_outside_drag(
+                from,
+                pressed,
+                released,
+                &s.layout,
+                output.is_some(),
+            ) {
+                Ok(accepted) => {
+                    s.error = None;
+                    accepted
+                }
+                Err(error) => {
+                    s.error = Some(error.to_string());
+                    false
+                }
+            };
+            if accepted && let Some((target, mask)) = output.zip(s.confirmed_mask()) {
+                return begin_mask_output(s, target, mask, warn_pin_size, quick_save_prefix);
+            }
+            vec![]
+        }
+        ScreenshotEvent::ClearConfirmedMask {
+            session,
+            version,
+            point,
+        } if session == s.session
+            && version == s.mode_version
+            && s.can_switch_mode()
+            && s.combine.is_none()
+            && s.confirmed_mask()
+                .and_then(|mask| mask.bounds())
+                .is_some_and(|bounds| bounds.contains(point)) =>
+        {
+            if let Some(windows) = s.windows.as_mut() {
+                windows.selected.clear();
+                windows.mask.clear();
+            } else {
+                s.polygon = (!s.freehand).then(Default::default);
+            }
+            s.error = None;
             vec![]
         }
         ScreenshotEvent::ShapeAdjustment(session, mode)
@@ -1160,7 +2140,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             if let Some(adjustment) = s.shape_adjustment.as_mut() {
                 s.error = adjustment
                     .draft
-                    .edit(edit, &s.layout)
+                    .edit_rounded(edit, &s.layout, s.polygon_radius.get())
                     .err()
                     .map(|error| error.to_string());
                 if let Some(mask) = adjustment.draft.mask.clone() {
@@ -1181,7 +2161,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 }
             } else if let Some(polygon) = s.polygon.as_mut() {
                 s.error = polygon
-                    .edit(edit, &s.layout)
+                    .edit_rounded(edit, &s.layout, s.polygon_radius.get())
                     .err()
                     .map(|error| error.to_string());
             }
@@ -1193,7 +2173,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             let Some(mask) = s.confirmed_mask() else {
                 return vec![];
             };
-            let Some(bounds) = super::screenshot_polygon::bounds(&mask) else {
+            let Some(bounds) = mask.bounds() else {
                 return vec![];
             };
             let width = i64::from(bounds.right) - i64::from(bounds.left);
@@ -1209,6 +2189,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 bounds,
                 request: s.operation,
                 preparing: true,
+                freehand_presentation: Default::default(),
             };
             s.masked_edit = Some(edit.clone());
             s.error = None;
@@ -1231,23 +2212,101 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 .is_some_and(|edit| edit.request == request && !edit.preparing) =>
         {
             match revise_mask(s, mode, change) {
-                Ok(Some(revision)) => {
-                    s.operation = revision.edit.request;
-                    let edit = revision.edit.clone();
-                    s.mask_revision = Some(revision);
-                    s.error = None;
-                    command(ScreenshotCommand::PrepareMaskEditor {
-                        session,
-                        mode: s.selection_mode(),
-                        edit,
-                    })
-                }
+                Ok(Some(revision)) => command(stage_mask_revision(s, revision)),
                 Ok(None) => vec![],
                 Err(error) => {
                     s.error = Some(error.to_string());
                     vec![]
                 }
             }
+        }
+        ScreenshotEvent::MoveEditedMask {
+            session,
+            request,
+            from,
+            delta,
+        } => {
+            if !editable_mask(s, session, request)
+                .is_some_and(|edit| edit.bounds == from && !edit.freehand_presentation.hidden())
+            {
+                return vec![];
+            }
+            let Some(desktop) = super::screenshot_polygon::bounds(&s.layout) else {
+                return vec![];
+            };
+            let bounds = super::region_selection::translated(from, delta.x, delta.y, desktop);
+            stage_edited_mask_target(
+                s,
+                MaskKeyboardTarget {
+                    bounds,
+                    resized: false,
+                },
+                false,
+            )
+        }
+        ScreenshotEvent::NudgeEditedMask { session, action }
+            if s.session == session
+                && s.phase == ScreenshotPhase::Editing
+                && s.combine.is_none()
+                && !s.quick_directory_pending =>
+        {
+            let Some(desktop) = super::screenshot_polygon::bounds(&s.layout) else {
+                return vec![];
+            };
+            if let Some(revision) = &mut s.mask_revision {
+                // Keep one target while the previous geometry is being prepared.
+                if let Some(target) = &mut revision.keyboard_target {
+                    target.nudge(
+                        action,
+                        revision.edit.bounds,
+                        revision.windows.as_ref(),
+                        &s.layout,
+                        desktop,
+                    );
+                }
+                return vec![];
+            }
+            let Some(current) = s
+                .masked_edit
+                .as_ref()
+                .filter(|e| !e.preparing && !e.freehand_presentation.hidden())
+            else {
+                return vec![];
+            };
+            let mut target = MaskKeyboardTarget {
+                bounds: current.bounds,
+                resized: false,
+            };
+            target.nudge(
+                action,
+                current.bounds,
+                s.windows.as_ref(),
+                &s.layout,
+                desktop,
+            );
+            stage_edited_mask_target(s, target, true)
+        }
+        ScreenshotEvent::ClearDismissedFreehand { session, request }
+            if editable_mask(s, session, request).is_some_and(|edit| {
+                edit.freehand_presentation == FreehandPresentation::Dismissed
+            }) =>
+        {
+            s.masked_edit.as_mut().unwrap().freehand_presentation = FreehandPresentation::Cleared;
+            vec![]
+        }
+        ScreenshotEvent::ClearEditedMaskDuringMove { session, request }
+            if editable_mask(s, session, request).is_some() =>
+        {
+            if let Some(windows) = &mut s.windows {
+                windows.mask.clear();
+                windows.selected.clear();
+            }
+            s.polygon = (s.polygon.is_some() && !s.freehand).then(Default::default);
+            s.masked_edit = None;
+            s.bounds = None;
+            s.error = None;
+            s.phase = ScreenshotPhase::Selecting;
+            command(ScreenshotCommand::Show { session })
         }
         ScreenshotEvent::CancelMaskRevision(session, request)
             if session == s.session
@@ -1273,6 +2332,13 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 Ok(()) => {
                     revision.edit.preparing = false;
                     let mask = &revision.edit.mask;
+                    if let Some((mode, index)) = revision.history {
+                        s.install_history_mode(mode, Some(mask.clone()));
+                        s.reuse_history_index = Some(index);
+                        s.bounds = Some(revision.edit.bounds);
+                        s.masked_edit = (mode != SelectionMode::Rectangle).then_some(revision.edit);
+                        return vec![];
+                    }
                     if let Some(window) = revision.windows {
                         s.windows = Some(window);
                     }
@@ -1281,10 +2347,13 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                         polygon.mask = Some(mask.clone());
                     }
                     if let Some(combine) = s.combine.as_mut() {
-                        combine.mask = mask.clone();
+                        combine.mask = mask.parts_arc();
                     }
                     s.bounds = Some(revision.edit.bounds);
                     s.masked_edit = Some(revision.edit);
+                    if let Some(target) = revision.keyboard_target {
+                        return stage_edited_mask_target(s, target, true);
+                    }
                 }
                 Err(error) => s.error = Some(error.to_string()),
             }
@@ -1335,6 +2404,21 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.phase = ScreenshotPhase::Selecting;
             command(ScreenshotCommand::Show { session })
         }
+        ScreenshotEvent::ReselectRectangle(session)
+            if s.session == session
+                && s.editable()
+                && s.selection_mode() == SelectionMode::Rectangle
+                && s.long.is_none()
+                && s.recording.is_none()
+                && s.color_pending.is_none() =>
+        {
+            s.bounds = None;
+            s.preset_region = None;
+            s.custom_capture = None;
+            s.error = None;
+            s.phase = ScreenshotPhase::Selecting;
+            command(ScreenshotCommand::Show { session })
+        }
         ScreenshotEvent::CursorFrozen(session, cursor)
             if s.session == session && s.phase == ScreenshotPhase::Preparing =>
         {
@@ -1347,6 +2431,71 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.include_cursor = !s.include_cursor;
             vec![]
         }
+        ScreenshotEvent::OutputWindowAdjustment {
+            session,
+            version,
+            target,
+            output,
+        } if s.session == session
+            && s.mode_version == version
+            && s.phase == ScreenshotPhase::Selecting
+            && s.masked_edit.is_none()
+            && s.color_pending.is_none() =>
+        {
+            let Some(selection) = s.windows.as_mut().filter(|w| w.adjustment.is_some()) else {
+                return vec![];
+            };
+            match selection.output_target(target, &s.layout) {
+                Ok(parts) if !parts.is_empty() => {
+                    selection.adjustment = None;
+                    begin_mask_output(
+                        s,
+                        output,
+                        std::sync::Arc::new(Mask::from(parts)),
+                        warn_pin_size,
+                        quick_save_prefix,
+                    )
+                }
+                Ok(_) => vec![],
+                Err(error) => {
+                    s.error = Some(error.to_string());
+                    vec![]
+                }
+            }
+        }
+        ScreenshotEvent::OutputInitialRegion {
+            session,
+            version,
+            bounds,
+            target,
+        } if session == s.session
+            && version == s.mode_version
+            && s.can_switch_mode()
+            && s.combine.is_none()
+            && s.polygon.is_none()
+            && !s.freehand
+            && matches!(target, MaskTarget::Copy | MaskTarget::QuickSave { .. })
+            && s.windows
+                .as_ref()
+                .is_none_or(|windows| windows.mask.is_empty()) =>
+        {
+            let parts: Vec<_> = s
+                .layout
+                .iter()
+                .filter_map(|&display| super::screenshot_windows::intersection(display, bounds))
+                .collect();
+            if parts.is_empty() {
+                return vec![];
+            }
+            s.initial_rectangle_output = s.windows.is_none().then_some(bounds);
+            begin_mask_output(
+                s,
+                target,
+                std::sync::Arc::new(parts.into()),
+                false,
+                quick_save_prefix,
+            )
+        }
         ScreenshotEvent::OutputMask(session, target)
             if s.session == session
                 && s.phase == ScreenshotPhase::Selecting
@@ -1354,47 +2503,57 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 && s.shape_adjustment.is_none()
                 && s.windows.as_ref().is_none_or(|w| w.adjustment.is_none()) =>
         {
-            let Some(mask) = s
-                .polygon
-                .as_ref()
-                .and_then(|p| p.mask.as_deref())
-                .or_else(|| s.combine.as_ref().map(|selection| selection.mask.as_ref()))
-                .or_else(|| s.windows.as_ref().map(|s| &s.mask))
-                .filter(|mask| !mask.is_empty())
-            else {
+            let mask = s.confirmed_mask().or_else(|| {
+                let bounds = s.freehand_output_bounds.filter(|_| s.freehand)?;
+                let mask: Vec<_> = s
+                    .layout
+                    .iter()
+                    .filter_map(|&display| super::screenshot_windows::intersection(display, bounds))
+                    .collect();
+                (!mask.is_empty()).then(|| std::sync::Arc::new(Mask::from(mask)))
+            });
+            let Some(mask) = mask else {
                 return vec![];
             };
-            s.operation += 1;
-            s.error = None;
-            s.phase = ScreenshotPhase::Output;
-            command(ScreenshotCommand::OutputMask {
-                session,
-                operation: s.operation,
-                mask: mask.clone(),
-                mode: s.selection_mode(),
-                target,
-                cursor: s.output_cursor(),
-            })
+            begin_mask_output(s, target, mask, warn_pin_size, quick_save_prefix)
         }
         ScreenshotEvent::MaskedOutputFinished(session, operation, result)
             if s.session == session
                 && s.operation == operation
-                && (s.windows.is_some() || s.polygon.is_some() || s.combine.is_some())
+                && s.pin_size_prompt.is_none()
+                && (s.initial_rectangle_output.is_some()
+                    || s.windows.is_some()
+                    || s.polygon.is_some()
+                    || s.combine.is_some()
+                    || (s.freehand && s.freehand_output_bounds.is_some()))
                 && s.phase == ScreenshotPhase::Output =>
         {
+            s.output_kind = None;
+            s.save_preview_presented = false;
+            let initial_rectangle = s.initial_rectangle_output.take();
+            let history_mask = s.history_output_mask.take();
             match result {
                 Ok(SaveOutcome::Saved) => {
                     s.offer_mode(preference);
+                    if let Some(bounds) = initial_rectangle {
+                        let region = s.remember_region(bounds);
+                        s.publish_capture(region);
+                    } else if let Some(region) = history_mask.and_then(|mask| s.remember_mask(mask))
+                    {
+                        s.publish_capture(region);
+                    }
                     s.windows = None;
                     s.frozen_layers = None;
                     s.polygon = None;
                     s.shape_adjustment = None;
                     s.freehand = false;
+                    s.freehand_output_bounds = None;
                     s.combine = None;
                     s.phase = ScreenshotPhase::Idle;
                     command(ScreenshotCommand::Restore { session })
                 }
                 result => {
+                    s.mode_offer = None;
                     s.error = result.err().map(|e| e.to_string());
                     s.phase = ScreenshotPhase::Selecting;
                     vec![]
@@ -1447,7 +2606,13 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             }
             vec![]
         }
+        ScreenshotEvent::Recording(_) if s.history_position.is_some() => vec![],
         ScreenshotEvent::Recording(event) => recording::reduce(s, event),
+        ScreenshotEvent::Refresh(_)
+            if s.history_position.is_some() || s.history_request.is_some() =>
+        {
+            vec![]
+        }
         ScreenshotEvent::Refresh(event) => refresh::reduce(s, event),
         event @ (ScreenshotEvent::ShortcutRequested(trigger)
         | ScreenshotEvent::CustomRequested(trigger, _)
@@ -1464,14 +2629,14 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                     .values()
                     .any(|p| p.recognition.is_some() || p.interaction.pending.is_some()) =>
         {
-            s.custom_capture = if let ScreenshotEvent::CustomRequested(_, custom) = &event {
-                if !custom.valid() {
-                    return vec![];
+            let custom = match &event {
+                ScreenshotEvent::CustomRequested(_, preferences) if preferences.valid() => {
+                    Some(*preferences)
                 }
-                Some(*custom)
-            } else {
-                None
+                ScreenshotEvent::CustomRequested(..) => return vec![],
+                _ => None,
             };
+            s.custom_capture = custom.map(CustomPreferences::capture);
             s.combine =
                 matches!(event, ScreenshotEvent::CombineRequested(_)).then(Default::default);
             s.freehand = matches!(event, ScreenshotEvent::FreehandRequested(_));
@@ -1505,7 +2670,13 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 .expect("screenshot shortcut identity exhausted");
             let id = s.shortcut_sequence;
             s.shortcut_pending = Some(id);
-            command(ScreenshotCommand::FreezeShortcut { id, trigger })
+            let mut commands = command(ScreenshotCommand::FreezeShortcut { id, trigger });
+            if let Some(preferences) = custom {
+                commands.extend(state.request_settings_change(
+                    super::settings::SettingsChange::CustomScreenshot(preferences),
+                ));
+            }
+            commands
         }
         ScreenshotEvent::ShortcutUnavailable { id } if s.shortcut_pending == Some(id) => {
             s.shortcut_pending = None;
@@ -1575,7 +2746,9 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.freehand = false;
             s.combine = None;
             s.phase = ScreenshotPhase::CountingDown;
+            s.reset_frame_history();
             s.reuse_sequence = 0;
+            s.reuse_history_index = None;
             s.element_sequence = 0;
             s.error = None;
             s.ocr_result = None;
@@ -1601,25 +2774,193 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.phase = ScreenshotPhase::Preparing;
             command(ScreenshotCommand::Prepare { session, request })
         }
-        ScreenshotEvent::Long(event) => super::long_capture::workflow::reduce(s, event)
-            .into_iter()
-            .map(AppCommand::Screenshot)
-            .collect(),
+        ScreenshotEvent::Long(super::long_capture::workflow::Event::SetAutoTrim {
+            session,
+            operation,
+            enabled,
+        }) => {
+            if s.session == session
+                && s.phase == ScreenshotPhase::Editing
+                && !s.quick_directory_pending
+                && s.long.as_ref().is_some_and(|long| {
+                    use super::long_capture::workflow::Phase;
+                    long.operation == operation
+                        && long.phase == Phase::Capturing
+                        && !long.trim_pending
+                        && long.axis_pending.is_none()
+                        && long.auto_scroll.mode == super::long_capture::auto_scroll::Mode::Manual
+                })
+            {
+                state.request_settings_change(super::settings::SettingsChange::LongCaptureAutoTrim(
+                    enabled,
+                ))
+            } else {
+                vec![]
+            }
+        }
+        ScreenshotEvent::Long(_) if s.history_position.is_some() => vec![],
+        ScreenshotEvent::Long(event) => {
+            use super::long_capture::workflow::{self, Event, Phase};
+            let skip = state.settings.skip_long_capture_clear_confirmation;
+            let starting = matches!(event, Event::Start { .. }) && s.long.is_none();
+            let remember = matches!(
+                event,
+                Event::ClearDecision {
+                    do_not_ask: true,
+                    ..
+                }
+            );
+            let confirming = |s: &ScreenshotState| {
+                s.long
+                    .as_ref()
+                    .is_some_and(|capture| matches!(capture.phase, Phase::ConfirmingClear { .. }))
+            };
+            let was_confirming = remember && confirming(s);
+            let commands = workflow::reduce(s, event, skip, || {
+                super::ocr::copy_strategy(&state.settings)
+            });
+            if starting && let Some(long) = &mut s.long {
+                long.auto_trim = state.settings.long_capture_auto_trim;
+                long.shortcuts = state.settings.long_capture_shortcuts;
+                long.entry_mode = state.settings.long_capture_entry_mode;
+                long.axis = long.entry_mode.initial_axis();
+            }
+            let resolved = was_confirming && !confirming(s);
+            let mut effects: Vec<_> = commands.into_iter().map(AppCommand::Screenshot).collect();
+            if resolved && !skip {
+                effects.extend(state.request_settings_change(
+                    super::settings::SettingsChange::SkipLongCaptureClearConfirmation(true),
+                ));
+            }
+            effects
+        }
         ScreenshotEvent::ReuseRegion {
             session,
             host,
             request,
+            newer,
         } if s.session == session
             && s.phase == ScreenshotPhase::Selecting
             && request > s.reuse_sequence =>
         {
             s.reuse_sequence = request;
+            let bounds = if let Some((index, entry)) = s
+                .reusable_region()
+                .and_then(|_| s.step_region_history(newer))
+            {
+                s.reuse_history_index = Some(index);
+                if let Some((mode, mask)) = entry.shape {
+                    s.install_history_mode(mode, Some(mask));
+                    None
+                } else {
+                    s.install_history_mode(SelectionMode::Rectangle, None);
+                    Some(entry.region.bounds)
+                }
+            } else {
+                None
+            };
             command(ScreenshotCommand::ReuseRegion {
                 session,
                 host,
                 request,
-                bounds: s.reusable_region(),
+                bounds,
             })
+        }
+        ScreenshotEvent::StepEditedRegion { session, newer }
+            if s.session == session
+                && s.phase == ScreenshotPhase::Editing
+                && !s.quick_directory_pending
+                && s.long.is_none()
+                && s.mask_revision.is_none()
+                && s.masked_edit.as_ref().is_none_or(|edit| !edit.preparing)
+                && s.recording.is_none()
+                && s.color_pending.is_none() =>
+        {
+            let Some((index, entry)) = s.step_region_history(newer) else {
+                return vec![];
+            };
+            let bounds = entry.region.bounds;
+            if entry.shape.is_none() && s.masked_edit.is_none() {
+                s.reuse_history_index = Some(index);
+                return command(ScreenshotCommand::ApplyEditedRegion { session, bounds });
+            }
+            let (mode, mask) = entry
+                .shape
+                .unwrap_or_else(|| (SelectionMode::Rectangle, Arc::new(Mask::from(vec![bounds]))));
+            let revision = MaskRevision {
+                edit: MaskedEdit {
+                    mask,
+                    bounds,
+                    request: s.operation + 1,
+                    preparing: true,
+                    freehand_presentation: Default::default(),
+                },
+                windows: None,
+                keyboard_target: None,
+                history: Some((mode, index)),
+            };
+            command(stage_mask_revision(s, revision))
+        }
+        ScreenshotEvent::BrowseFrame { session, newer }
+            if session == s.session
+                && s.history_request.is_none()
+                && s.history_presenting.is_none()
+                && s.can_browse_frames() =>
+        {
+            if newer && s.history_position.is_none() {
+                return vec![];
+            }
+            if s.history_position.is_none() {
+                s.history_live_mode = s.selection_mode();
+            }
+            s.history_sequence += 1;
+            let request = s.history_sequence;
+            s.history_request = Some(request);
+            command(ScreenshotCommand::PrepareHistoryFrame {
+                session,
+                request,
+                newer,
+            })
+        }
+        ScreenshotEvent::HistoryFramePrepared {
+            session,
+            request,
+            frame,
+        } if session == s.session && s.history_request == Some(request) => {
+            s.history_request = None;
+            let Some(frame) = frame.filter(|_| s.can_browse_frames()) else {
+                return vec![];
+            };
+            s.history_position = frame.id;
+            s.history_presenting = Some(request);
+            s.cursor = frame.cursor;
+            s.include_cursor = frame.include_cursor;
+            s.frozen_layers = frame.layers;
+            s.reuse_history_index = None;
+            s.bounds = None;
+            s.masked_edit = None;
+            s.mask_revision = None;
+            s.element_pending = None;
+            s.preset_region = None;
+            s.custom_capture = None;
+            s.phase = ScreenshotPhase::Selecting;
+            if let Some(region) = frame.region {
+                if let Some((mode, mask)) = region.shape {
+                    s.install_history_mode(mode, Some(mask));
+                } else {
+                    s.install_history_mode(SelectionMode::Rectangle, None);
+                    s.preset_region = Some(region.region);
+                }
+            } else {
+                s.install_history_mode(s.history_live_mode, None);
+            }
+            command(ScreenshotCommand::PresentHistoryFrame { session, request })
+        }
+        ScreenshotEvent::HistoryFrameShown { session, request }
+            if session == s.session && s.history_presenting == Some(request) =>
+        {
+            s.history_presenting = None;
+            vec![]
         }
         ScreenshotEvent::RecognizeMask {
             session,
@@ -1638,7 +2979,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 None => s.confirmed_mask(),
             };
             let Some(mask) = mask else { return vec![] };
-            let Some(bounds) = super::screenshot_polygon::bounds(&mask) else {
+            let Some(bounds) = mask.bounds() else {
                 return vec![];
             };
             s.masked_ocr_from = Some(s.phase);
@@ -1656,6 +2997,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 session,
                 operation: s.operation,
                 bounds,
+                image: None,
                 mask: Some(mask),
                 raw: s.windows.is_some(),
                 strategy: super::ocr::copy_strategy(&state.settings),
@@ -1696,6 +3038,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 session,
                 operation: s.operation,
                 bounds,
+                image: None,
                 mask: None,
                 raw: false,
                 strategy,
@@ -1804,6 +3147,9 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             if query.session == s.session
                 && s.phase == ScreenshotPhase::Selecting
                 && s.multi.is_none()
+                && s.history_position.is_none()
+                && s.history_request.is_none()
+                && s.history_presenting.is_none()
                 && s.selection_mode() == SelectionMode::Rectangle
                 && query.request > s.element_sequence =>
         {
@@ -1875,7 +3221,6 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.preset_region = None;
             s.custom_capture = None;
             s.bounds = Some(bounds);
-            s.frozen_layers = None;
             s.phase = ScreenshotPhase::Editing;
             s.element_pending = None;
             vec![]
@@ -1919,6 +3264,35 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.error = result.err().map(|error| error.to_string());
             vec![]
         }
+        ScreenshotEvent::WindowDraftOutput {
+            edit_request,
+            target,
+            kind,
+            mut request,
+        } if editable_mask(s, request.session, edit_request).is_some_and(|edit| {
+            request.snapshot.session.image_mask.as_ref() == Some(&edit.mask)
+        }) && !s.quick_directory_pending
+            && request.request > s.operation =>
+        {
+            let Some(selection) = s.windows.as_ref() else {
+                return vec![];
+            };
+            let parts = match selection.output_target(target, &s.layout) {
+                Ok(parts) => parts,
+                Err(error) => {
+                    s.error = Some(error.to_string());
+                    return vec![];
+                }
+            };
+            let Some(bounds) = super::screenshot_polygon::bounds(&parts) else {
+                return vec![];
+            };
+            let snapshot = std::sync::Arc::make_mut(&mut request.snapshot);
+            snapshot.monitor = bounds;
+            std::sync::Arc::make_mut(&mut snapshot.session).image_mask =
+                Some(std::sync::Arc::new(Mask::from(parts)));
+            begin_image_output(state, kind, request)
+        }
         ScreenshotEvent::Output {
             session,
             operation,
@@ -1931,10 +3305,16 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                     && s.long.as_ref().is_some_and(|l| {
                         l.phase == super::long_capture::workflow::Phase::Frozen
                     }))
-            && s.masked_edit.as_ref().is_none_or(|edit| {
-                kind != ScreenshotOutput::QuickSave
+            && (s.long.as_ref().is_some_and(|long| {
+                matches!(
+                    long.phase,
+                    super::long_capture::workflow::Phase::Frozen
+                        | super::long_capture::workflow::Phase::Editing
+                )
+            }) || s.masked_edit.as_ref().is_none_or(|edit| {
+                edit.freehand_presentation.output_available()
                     && request.snapshot.session.image_mask.as_ref() == Some(&edit.mask)
-            })
+            }))
             && !s.quick_directory_pending
             && s.mask_revision.is_none()
             && operation > s.operation
@@ -1955,29 +3335,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                             && b.bottom > b.top
                     })) =>
         {
-            s.operation = operation;
-            s.phase = ScreenshotPhase::Output;
-            s.output_kind = Some(kind);
-            s.color_pending = None;
-            s.color_result = None;
-            s.error = None;
-            let mut request = request;
-            let cursor = s.output_cursor();
-            if cursor.is_some() || request.snapshot.cursor.is_some() {
-                std::sync::Arc::make_mut(&mut request.snapshot).cursor = cursor;
-            }
-            command(ScreenshotCommand::Output {
-                session,
-                operation,
-                kind,
-                quick_save_name: (kind == ScreenshotOutput::QuickSave).then(|| {
-                    state
-                        .settings
-                        .screenshot_save_prefix
-                        .for_snapshot(&request.snapshot.name)
-                }),
-                request,
-            })
+            begin_image_output(state, kind, request)
         }
         ScreenshotEvent::Completed {
             session,
@@ -1985,37 +3343,37 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             result,
         } if s.session == session
             && s.operation == operation
+            && s.pin_size_prompt.is_none()
             && s.phase == ScreenshotPhase::Output =>
         {
             s.output_kind = None;
+            s.save_preview_presented = false;
             match result {
                 Ok(SaveOutcome::Saved) => {
                     s.offer_mode(preference);
                     if let Some(bounds) = s.bounds.filter(|_| {
                         !s.layout.is_empty() && s.long.is_none() && s.masked_edit.is_none()
                     }) {
-                        s.last_region = Some(LastRegion {
-                            bounds,
-                            layout: s.layout.clone(),
-                        });
+                        let region = s.remember_region(bounds);
+                        s.publish_capture(region);
+                    } else if s.long.is_none()
+                        && let Some(mask) = s.masked_edit.as_ref().map(|edit| edit.mask.clone())
+                        && let Some(region) = s.remember_mask(mask)
+                    {
+                        s.publish_capture(region);
                     }
-                    if s.masked_edit.take().is_some() {
-                        s.windows = None;
-                        s.polygon = None;
-                        s.shape_adjustment = None;
-                        s.freehand = false;
-                        s.combine = None;
-                        s.frozen_layers = None;
-                    }
+                    s.retire_masked_editor();
                     s.phase = ScreenshotPhase::Idle;
                     s.long = None;
                     command(ScreenshotCommand::Restore { session })
                 }
                 Ok(SaveOutcome::Cancelled) => {
+                    s.mode_offer = None;
                     s.phase = ScreenshotPhase::Editing;
                     vec![]
                 }
                 Err(error) => {
+                    s.mode_offer = None;
                     s.phase = ScreenshotPhase::Editing;
                     s.error = Some(error.to_string());
                     vec![]
@@ -2038,9 +3396,24 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 s.multi.as_ref().unwrap().request,
             ))
         }
-        ScreenshotEvent::Cancelled { session } | ScreenshotEvent::Failed { session, .. }
+        ScreenshotEvent::Cancelled { session }
+        | ScreenshotEvent::Failed { session, .. }
+        | ScreenshotEvent::CancelMaskMove { session, .. }
+        | ScreenshotEvent::CancelEditedMaskMove { session, .. }
             if s.session == session && s.active() =>
         {
+            if let ScreenshotEvent::CancelEditedMaskMove { request, .. } = &event
+                && editable_mask(s, session, *request).is_none()
+            {
+                return vec![];
+            }
+            if let ScreenshotEvent::CancelMaskMove { version, .. } = &event
+                && (*version != s.mode_version
+                    || !s.can_switch_mode()
+                    || s.confirmed_mask().is_none())
+            {
+                return vec![];
+            }
             if let Some(recording) = &s.recording {
                 return recording::reduce(
                     s,
@@ -2051,6 +3424,17 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
                 );
             }
             s.quick_directory_pending = false;
+            s.output_kind = None;
+            s.pin_size_prompt = None;
+            s.save_preview_presented = false;
+            s.mode_offer = None;
+            if matches!(
+                event,
+                ScreenshotEvent::CancelMaskMove { .. }
+                    | ScreenshotEvent::CancelEditedMaskMove { .. }
+            ) {
+                s.offer_mode(preference);
+            }
             if let ScreenshotEvent::Failed { error, .. } = event {
                 s.error = Some(error);
             }
@@ -2061,6 +3445,7 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.mask_revision = None;
             s.masked_ocr_from = None;
             s.masked_ocr_view = false;
+            s.frozen_layers = None;
             s.windows = None;
             s.polygon = None;
             s.shape_adjustment = None;
@@ -2069,6 +3454,11 @@ pub(crate) fn reduce(state: &mut AppState, event: ScreenshotEvent) -> Vec<AppCom
             s.refresh = None;
             s.phase = ScreenshotPhase::Idle;
             s.element_pending = None;
+            s.freehand_output_bounds = None;
+            s.initial_rectangle_output = None;
+            s.history_output_mask = None;
+            s.history_request = None;
+            s.history_presenting = None;
             s.long = None;
             s.color_pending = None;
             s.color_result = None;
@@ -2090,6 +3480,53 @@ mod tests {
         },
     };
     use std::sync::Arc;
+
+    #[test]
+    fn frozen_cursor_can_be_toggled_before_selection_and_outside_confirmed_bounds() {
+        use crate::domain::screenshot_cursor::{Cursor, Pixels};
+
+        let hotspot = Point { x: 120, y: 20 };
+        let cursor = Arc::new(Cursor {
+            bounds: Rect {
+                left: 120,
+                top: 20,
+                right: 121,
+                bottom: 21,
+            },
+            hotspot,
+            pixels: Pixels::Alpha(vec![255; 4]),
+        });
+        for mode in [
+            SelectionMode::Rectangle,
+            SelectionMode::Freehand,
+            SelectionMode::Polygon,
+            SelectionMode::Windows,
+        ] {
+            let mut state = begin();
+            state.reduce(AppEvent::Screenshot(ScreenshotEvent::CursorFrozen(
+                1,
+                Some(cursor.clone()),
+            )));
+            state.screenshot.frozen_layers = Some(Arc::new(Vec::new()));
+            state.screenshot.apply_preferred_mode(mode);
+            assert_eq!(state.screenshot.selection_mode(), mode);
+            state.screenshot.phase = ScreenshotPhase::Selecting;
+            state.reduce(AppEvent::Screenshot(ScreenshotEvent::ToggleCursor(1)));
+            assert_eq!(state.screenshot.output_cursor(), Some(cursor.clone()));
+
+            state.screenshot.bounds = Some(bounds());
+            state.screenshot.phase = ScreenshotPhase::Editing;
+            state.reduce(AppEvent::Screenshot(ScreenshotEvent::ToggleCursor(2)));
+            assert_eq!(state.screenshot.output_cursor(), Some(cursor.clone()));
+            state.reduce(AppEvent::Screenshot(ScreenshotEvent::ToggleCursor(1)));
+            assert!(state.screenshot.output_cursor().is_none());
+
+            state.screenshot.phase = ScreenshotPhase::Output;
+            state.reduce(AppEvent::Screenshot(ScreenshotEvent::ToggleCursor(1)));
+            assert!(state.screenshot.output_cursor().is_none());
+        }
+    }
+
     #[test]
     fn masked_recognition_restores_selection_and_rejects_late_results() {
         let mut state = begin();
@@ -2142,9 +3579,10 @@ mod tests {
         state.screenshot.phase = ScreenshotPhase::Editing;
         state.screenshot.masked_edit = Some(MaskedEdit {
             bounds: bounds(),
-            mask: Arc::new(vec![bounds()]),
+            mask: Arc::new(vec![bounds()].into()),
             request: 9,
             preparing: false,
+            freehand_presentation: Default::default(),
         });
         for outcome in [
             Some(OcrOutcome::Copied),
@@ -2178,7 +3616,7 @@ mod tests {
     #[test]
     fn masked_editor_roundtrip_preserves_shape_and_r_and_rejects_old_preparation() {
         let mut state = begin();
-        let mask = Arc::new(vec![bounds()]);
+        let mask = Arc::new(Mask::from(vec![bounds()]));
         state.screenshot.phase = ScreenshotPhase::Selecting;
         state.screenshot.layout = vec![bounds()];
         state.screenshot.freehand = true;
@@ -2243,12 +3681,256 @@ mod tests {
     }
 
     #[test]
+    fn edited_mask_move_waits_for_preparation_without_shifting_document_geometry() {
+        let mut state = begin();
+        let from = Rect {
+            left: -8,
+            top: -6,
+            right: 8,
+            bottom: 6,
+        };
+        let desktop = Rect {
+            left: -20,
+            top: -20,
+            right: 20,
+            bottom: 20,
+        };
+        let mask = Arc::new(Mask::from(vec![from]));
+        let s = &mut state.screenshot;
+        s.layout = vec![desktop];
+        s.phase = ScreenshotPhase::Editing;
+        s.bounds = Some(from);
+        s.operation = 3;
+        s.freehand = true;
+        s.masked_edit = Some(MaskedEdit {
+            mask,
+            bounds: from,
+            request: 3,
+            preparing: false,
+            freehand_presentation: Default::default(),
+        });
+        let move_event = |request| {
+            AppEvent::Screenshot(ScreenshotEvent::MoveEditedMask {
+                session: 1,
+                request,
+                from,
+                delta: Point { x: 100, y: -4 },
+            })
+        };
+        assert!(state.reduce(move_event(2)).is_empty());
+        assert_eq!(state.reduce(move_event(3)).len(), 1);
+        assert_eq!(state.screenshot.bounds, Some(from));
+        assert!(state.reduce(move_event(3)).is_empty());
+        let result = |request, result| {
+            AppEvent::Screenshot(ScreenshotEvent::MaskEditorPrepared {
+                session: 1,
+                request,
+                result,
+            })
+        };
+        state.reduce(result(3, Ok(())));
+        assert_eq!(state.screenshot.bounds, Some(from));
+        state.reduce(result(4, Err(crate::Error::new("test"))));
+        assert_eq!(state.screenshot.bounds, Some(from));
+        state.reduce(move_event(3));
+        state.reduce(result(5, Ok(())));
+        let actual = state.screenshot.masked_edit.as_ref().unwrap();
+        let expected = from.offset(Point { x: 12, y: -4 });
+        assert_eq!(actual.bounds, expected);
+        assert_eq!(actual.mask.as_slice(), &[expected]);
+        assert_eq!(actual.request, 5);
+        assert!(
+            state
+                .reduce(AppEvent::Screenshot(
+                    ScreenshotEvent::ClearEditedMaskDuringMove {
+                        session: 1,
+                        request: 3,
+                    }
+                ))
+                .is_empty()
+        );
+        state.reduce(AppEvent::Screenshot(
+            ScreenshotEvent::ClearEditedMaskDuringMove {
+                session: 1,
+                request: 5,
+            },
+        ));
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+        assert!(state.screenshot.masked_edit.is_none());
+        assert!(state.screenshot.bounds.is_none());
+    }
+
+    #[test]
+    fn edited_mask_keyboard_moves_keep_one_target_and_discard_it_on_failure() {
+        let mut app = begin();
+        let from = Rect {
+            left: -8,
+            top: -6,
+            right: 8,
+            bottom: 6,
+        };
+        let s = &mut app.screenshot;
+        s.phase = ScreenshotPhase::Editing;
+        s.layout = vec![bounds()];
+        s.bounds = Some(from);
+        s.operation = 3;
+        s.masked_edit = Some(MaskedEdit {
+            mask: Arc::new(Mask::from(vec![from])),
+            bounds: from,
+            request: 3,
+            preparing: false,
+            freehand_presentation: Default::default(),
+        });
+        let nudge = |session, x, y| {
+            AppEvent::Screenshot(ScreenshotEvent::NudgeEditedMask {
+                session,
+                action: RegionNudge::Move { dx: x, dy: y },
+            })
+        };
+        let prepared = |request, result| {
+            AppEvent::Screenshot(ScreenshotEvent::MaskEditorPrepared {
+                session: 1,
+                request,
+                result,
+            })
+        };
+        assert!(app.reduce(nudge(2, 1, 0)).is_empty());
+        assert_eq!(app.reduce(nudge(1, 1, 0)).len(), 1);
+        assert!(app.reduce(nudge(1, 1, 0)).is_empty());
+        assert!(app.reduce(nudge(1, 0, -1)).is_empty());
+        assert_eq!(app.screenshot.bounds, Some(from));
+        assert_eq!(app.reduce(prepared(4, Ok(()))).len(), 1);
+        let first = from.offset(Point { x: 1, y: 0 });
+        let queued = from.offset(Point { x: 2, y: -1 });
+        assert_eq!(app.screenshot.bounds, Some(first));
+        assert_eq!(
+            app.screenshot.mask_revision.as_ref().unwrap().edit.bounds,
+            queued
+        );
+        assert!(app.reduce(prepared(4, Ok(()))).is_empty());
+        assert!(app.reduce(nudge(1, 0, 1)).is_empty());
+        assert!(
+            app.reduce(prepared(5, Err(crate::Error::new("test"))))
+                .is_empty()
+        );
+        assert!(app.screenshot.mask_revision.is_none());
+        assert_eq!(app.screenshot.bounds, Some(first));
+        assert_eq!(app.reduce(nudge(1, -1, 0)).len(), 1);
+        assert!(app.reduce(prepared(6, Ok(()))).is_empty());
+        assert_eq!(
+            app.screenshot.masked_edit.as_ref().unwrap().mask.as_slice(),
+            &[from]
+        );
+    }
+
+    #[test]
+    fn edited_window_keyboard_resize_and_move_keep_display_gaps_and_other_masks() {
+        let mut app = begin();
+        let from = Rect {
+            left: -8,
+            top: -6,
+            right: 8,
+            bottom: 6,
+        };
+        let left_display = Rect {
+            right: -1,
+            ..bounds()
+        };
+        let right_display = Rect {
+            left: 1,
+            ..bounds()
+        };
+        let parts = vec![Rect { right: -1, ..from }, Rect { left: 1, ..from }];
+        let s = &mut app.screenshot;
+        s.phase = ScreenshotPhase::Editing;
+        s.layout = vec![left_display, right_display];
+        s.bounds = Some(from);
+        s.operation = 3;
+        s.windows = Some(super::super::screenshot_windows::Selection {
+            mask: parts.clone(),
+            ..Default::default()
+        });
+        s.masked_edit = Some(MaskedEdit {
+            mask: Arc::new(Mask::from(parts)),
+            bounds: from,
+            request: 3,
+            preparing: false,
+            freehand_presentation: Default::default(),
+        });
+        let nudge =
+            |action| AppEvent::Screenshot(ScreenshotEvent::NudgeEditedMask { session: 1, action });
+        let accept = |request| {
+            AppEvent::Screenshot(ScreenshotEvent::MaskEditorPrepared {
+                session: 1,
+                request,
+                result: Ok(()),
+            })
+        };
+        let expand = RegionNudge::Expand { dx: 1, dy: 0 };
+        assert_eq!(app.reduce(nudge(expand)).len(), 1);
+        assert!(
+            app.reduce(nudge(RegionNudge::Move { dx: -2, dy: 0 }))
+                .is_empty()
+        );
+        assert!(
+            app.reduce(nudge(RegionNudge::Contract { dx: -1, dy: 0 }))
+                .is_empty()
+        );
+        let scroll = RegionNudge::Scroll { steps: 1 };
+        assert!(app.reduce(nudge(scroll)).is_empty());
+        assert_eq!(app.screenshot.bounds, Some(from));
+        assert_eq!(app.reduce(accept(4)).len(), 1);
+        assert_eq!(app.screenshot.bounds, Some(Rect { right: 9, ..from }));
+        assert!(app.reduce(accept(5)).is_empty());
+        let result = Rect {
+            left: -10,
+            top: -7,
+            right: 8,
+            bottom: 7,
+        };
+        assert_eq!(app.screenshot.bounds, Some(result));
+        let edit = app.screenshot.masked_edit.as_ref().unwrap();
+        assert_eq!(
+            edit.mask.as_slice(),
+            &[
+                Rect {
+                    right: -1,
+                    ..result
+                },
+                Rect { left: 1, ..result }
+            ],
+        );
+
+        // A separate hole inside a monitor makes this an irregular selection.
+        let s = &mut app.screenshot;
+        let parts = vec![
+            Rect {
+                right: -3,
+                ..result
+            },
+            Rect { left: 1, ..result },
+        ];
+        s.windows.as_mut().unwrap().mask.clone_from(&parts);
+        s.masked_edit.as_mut().unwrap().mask = Arc::new(Mask::from(parts));
+        assert!(app.reduce(nudge(expand)).is_empty());
+        assert!(app.reduce(nudge(scroll)).is_empty());
+        assert!(app.screenshot.mask_revision.is_none());
+
+        // A contour cannot become a rectangle even if its bounds happen to match one.
+        app.screenshot.windows = None;
+        app.screenshot.freehand = true;
+        assert!(app.reduce(nudge(expand)).is_empty());
+        assert!(app.reduce(nudge(scroll)).is_empty());
+        assert_eq!(app.screenshot.bounds, Some(result));
+    }
+
+    #[test]
     fn annotated_mask_revision_commits_only_the_current_prepared_selection() {
         use super::super::{screenshot_combine::Mode, screenshot_polygon::Polygon};
         let mut app = begin();
         let s = &mut app.screenshot;
         let rect = bounds();
-        let original = Arc::new(vec![rect]);
+        let original = Arc::new(Mask::from(vec![rect]));
         s.phase = ScreenshotPhase::Editing;
         s.bounds = Some(rect);
         s.operation = 8;
@@ -2262,18 +3944,22 @@ mod tests {
             bounds: rect,
             request: 8,
             preparing: false,
+            freehand_presentation: Default::default(),
         });
         let change = || {
             AppEvent::Screenshot(ScreenshotEvent::ReviseMask {
                 session: 1,
                 request: 8,
                 mode: Mode::Remove,
-                change: MaskChange::Polygon(vec![
-                    Point { x: -20, y: -10 },
-                    Point { x: 20, y: -10 },
-                    Point { x: 20, y: 10 },
-                    Point { x: -20, y: 10 },
-                ]),
+                change: MaskChange::Polygon {
+                    points: vec![
+                        Point { x: -20, y: -10 },
+                        Point { x: 20, y: -10 },
+                        Point { x: 20, y: 10 },
+                        Point { x: -20, y: 10 },
+                    ],
+                    double_click: None,
+                },
             })
         };
         let prepared = |request, result| {
@@ -2307,6 +3993,721 @@ mod tests {
         assert_ne!(masked.mask, original);
         assert_eq!(app.screenshot.confirmed_mask(), Some(masked.mask.clone()));
         assert_eq!(app.screenshot.phase, ScreenshotPhase::Editing);
+    }
+
+    #[test]
+    fn window_adjustment_shortcut_outputs_only_the_draft_in_both_hosts() {
+        use super::super::{screenshot_combine::Mode, screenshot_windows::DraftOutput};
+        let current = Rect {
+            left: -70,
+            top: -20,
+            right: 40,
+            bottom: 80,
+        };
+        let draft = Rect {
+            left: 0,
+            top: 10,
+            right: 60,
+            bottom: 50,
+        };
+        let target = DraftOutput::Rectangle(draft);
+        for editing in [false, true] {
+            let mut app = begin();
+            let s = &mut app.screenshot;
+            s.phase = if editing {
+                ScreenshotPhase::Editing
+            } else {
+                ScreenshotPhase::Selecting
+            };
+            s.layout = vec![bounds()];
+            s.operation = 7;
+            s.mode_version = 5;
+            s.windows = Some(super::super::screenshot_windows::Selection {
+                mask: vec![current],
+                adjustment: (!editing).then_some(Mode::Remove),
+                ..Default::default()
+            });
+            let mask = Arc::new(Mask::from(vec![current]));
+            if editing {
+                s.bounds = Some(current);
+                s.masked_edit = Some(MaskedEdit {
+                    mask: mask.clone(),
+                    bounds: current,
+                    request: 7,
+                    preparing: false,
+                    freehand_presentation: Default::default(),
+                });
+            }
+            let event = |version| {
+                if editing {
+                    let mut output = request(1, 8, current);
+                    Arc::make_mut(&mut Arc::make_mut(&mut output.snapshot).session).image_mask =
+                        Some(mask.clone());
+                    ScreenshotEvent::WindowDraftOutput {
+                        edit_request: version,
+                        target,
+                        kind: ScreenshotOutput::Copy,
+                        request: output,
+                    }
+                } else {
+                    ScreenshotEvent::OutputWindowAdjustment {
+                        session: 1,
+                        version,
+                        target,
+                        output: MaskTarget::Copy,
+                    }
+                }
+            };
+            let version = if editing { 7 } else { 5 };
+            assert!(
+                app.reduce(AppEvent::Screenshot(event(version - 1)))
+                    .is_empty()
+            );
+            let commands = app.reduce(AppEvent::Screenshot(event(version)));
+            match commands.as_slice() {
+                [AppCommand::Screenshot(ScreenshotCommand::Output { request, .. })] if editing => {
+                    assert_eq!(request.snapshot.monitor, draft);
+                    assert_eq!(
+                        request
+                            .snapshot
+                            .session
+                            .image_mask
+                            .as_ref()
+                            .unwrap()
+                            .as_slice(),
+                        &[draft]
+                    );
+                    assert_eq!(app.screenshot.masked_edit.as_ref().unwrap().bounds, current);
+                }
+                [AppCommand::Screenshot(ScreenshotCommand::OutputMask { mask, .. })]
+                    if !editing =>
+                {
+                    assert_eq!(mask.as_slice(), &[draft]);
+                }
+                _ => panic!("expected an output for the adjustment target"),
+            }
+            assert_eq!(app.screenshot.windows.as_ref().unwrap().mask, vec![current]);
+            assert!(app.reduce(AppEvent::Screenshot(event(version))).is_empty());
+        }
+    }
+
+    #[test]
+    fn edited_window_exterior_resize_waits_for_the_same_candidate_as_output() {
+        use super::super::screenshot_combine::Mode;
+        let mut app = begin();
+        let original = Rect {
+            left: 0,
+            top: 0,
+            right: 40,
+            bottom: 40,
+        };
+        let s = &mut app.screenshot;
+        s.phase = ScreenshotPhase::Editing;
+        s.operation = 4;
+        s.layout = vec![bounds()];
+        s.bounds = Some(original);
+        s.windows = Some(super::super::screenshot_windows::Selection {
+            mask: vec![original],
+            ..Default::default()
+        });
+        s.masked_edit = Some(MaskedEdit {
+            mask: Arc::new(Mask::from(vec![original])),
+            bounds: original,
+            request: 4,
+            preparing: false,
+            freehand_presentation: Default::default(),
+        });
+        let resize = |request| {
+            AppEvent::Screenshot(ScreenshotEvent::ReviseMask {
+                session: 1,
+                request,
+                mode: Mode::Add,
+                change: MaskChange::ResizeWindow {
+                    pressed: Point { x: 70, y: 60 },
+                    released: Point { x: -15, y: 22 },
+                },
+            })
+        };
+        assert!(app.reduce(resize(3)).is_empty());
+        assert_eq!(app.reduce(resize(4)).len(), 1);
+        assert_eq!(app.screenshot.bounds, Some(original));
+        assert!(app.reduce(resize(4)).is_empty());
+        app.reduce(AppEvent::Screenshot(ScreenshotEvent::MaskEditorPrepared {
+            session: 1,
+            request: 5,
+            result: Ok(()),
+        }));
+        let expected = Rect {
+            left: -15,
+            top: 0,
+            right: 0,
+            bottom: 23,
+        };
+        assert_eq!(app.screenshot.bounds, Some(expected));
+        assert_eq!(
+            app.screenshot.confirmed_mask().unwrap().as_slice(),
+            &[expected]
+        );
+        assert_eq!(app.screenshot.windows.unwrap().mask, vec![expected]);
+    }
+
+    #[test]
+    fn dismissed_annotated_freehand_keeps_rectangular_output_and_replaces_it_on_redraw() {
+        use super::super::{screenshot_combine::Mode, screenshot_freehand::Stroke};
+        let mut app = begin();
+        let rect = bounds();
+        let old = Arc::new(Mask::from(vec![rect]));
+        let s = &mut app.screenshot;
+        s.phase = ScreenshotPhase::Editing;
+        s.operation = 8;
+        s.layout = vec![rect];
+        s.bounds = Some(rect);
+        s.freehand = true;
+        s.polygon = Some(Default::default());
+        s.masked_edit = Some(MaskedEdit {
+            mask: old,
+            bounds: rect,
+            request: 8,
+            preparing: false,
+            freehand_presentation: Default::default(),
+        });
+        let revise = |request, change| {
+            AppEvent::Screenshot(ScreenshotEvent::ReviseMask {
+                session: 1,
+                request,
+                mode: Mode::Add,
+                change,
+            })
+        };
+        let ready = |request| {
+            AppEvent::Screenshot(ScreenshotEvent::MaskEditorPrepared {
+                session: 1,
+                request,
+                result: Ok(()),
+            })
+        };
+        assert!(
+            app.reduce(revise(8, MaskChange::DismissFreehand(Point::default())))
+                .is_empty()
+        );
+        assert_eq!(
+            app.reduce(revise(
+                8,
+                MaskChange::DismissFreehand(Point {
+                    x: rect.right,
+                    y: rect.top,
+                })
+            ))
+            .len(),
+            1
+        );
+        assert!(
+            !app.screenshot
+                .masked_edit
+                .as_ref()
+                .unwrap()
+                .freehand_presentation
+                .hidden()
+        );
+        app.reduce(ready(9));
+        let hidden = app.screenshot.masked_edit.as_ref().unwrap();
+        assert!(hidden.freehand_presentation.hidden());
+        assert_eq!(hidden.mask.as_slice(), &[rect]);
+        app.reduce(AppEvent::Screenshot(
+            ScreenshotEvent::ClearDismissedFreehand {
+                session: 1,
+                request: 9,
+            },
+        ));
+        assert!(
+            !app.screenshot
+                .masked_edit
+                .as_ref()
+                .unwrap()
+                .freehand_presentation
+                .output_available()
+        );
+        let mut stroke = Stroke::default();
+        for p in [
+            Point { x: -10, y: -10 },
+            Point { x: 10, y: -10 },
+            Point { x: 10, y: 10 },
+        ] {
+            stroke.push(p);
+        }
+        let expected = stroke.clone().finish(&[rect]).unwrap().mask.unwrap();
+        assert_eq!(app.reduce(revise(9, MaskChange::Freehand(stroke))).len(), 1);
+        app.reduce(ready(10));
+        let redraw = app.screenshot.masked_edit.as_ref().unwrap();
+        assert!(!redraw.freehand_presentation.hidden());
+        assert_eq!(redraw.mask, expected);
+    }
+
+    #[test]
+    fn rectangle_reselection_reuses_the_frozen_session_without_changing_last_region() {
+        let mut state = begin();
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::WindowLayers(
+            1,
+            Vec::new(),
+        )));
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::Prepared {
+            session: 1,
+            result: Ok(vec![bounds()]),
+        }));
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::Selected {
+            session: 1,
+            bounds: bounds(),
+        }));
+        let last_region = state.screenshot.last_region.clone();
+        let stale = state.reduce(AppEvent::Screenshot(ScreenshotEvent::ReselectRectangle(2)));
+        assert!(stale.is_empty());
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Editing);
+        let commands = state.reduce(AppEvent::Screenshot(ScreenshotEvent::ReselectRectangle(1)));
+        assert!(matches!(
+            commands.as_slice(),
+            [AppCommand::Screenshot(ScreenshotCommand::Show {
+                session: 1
+            })]
+        ));
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+        assert_eq!(state.screenshot.layout, vec![bounds()]);
+        assert!(state.screenshot.bounds.is_none());
+        assert!(state.screenshot.frozen_layers.is_some());
+        assert_eq!(state.screenshot.last_region, last_region);
+    }
+
+    #[test]
+    fn confirmed_window_nudges_apply_in_order_and_do_not_flatten_holes() {
+        let mut state = begin();
+        state.screenshot.phase = ScreenshotPhase::Selecting;
+        state.screenshot.layout = vec![bounds()];
+        state.screenshot.mode_version = 3;
+        let original = Rect {
+            left: 10,
+            top: 10,
+            right: 30,
+            bottom: 30,
+        };
+        state.screenshot.windows = Some(super::super::screenshot_windows::Selection {
+            mask: vec![original],
+            ..Default::default()
+        });
+        let nudge = |version, action| {
+            AppEvent::Screenshot(ScreenshotEvent::NudgeConfirmedMask {
+                session: 1,
+                version,
+                action,
+            })
+        };
+        let right = RegionNudge::Move { dx: 1, dy: 0 };
+        state.reduce(nudge(2, right));
+        for _ in 0..2 {
+            state.reduce(nudge(3, right));
+        }
+        state.reduce(nudge(3, RegionNudge::Expand { dx: 0, dy: -1 }));
+        state.reduce(nudge(3, RegionNudge::Contract { dx: 1, dy: 0 }));
+        let scroll = RegionNudge::Scroll { steps: 1 };
+        state.reduce(nudge(3, scroll));
+        assert_eq!(
+            state.screenshot.windows.as_ref().unwrap().mask,
+            vec![Rect {
+                left: 11,
+                top: 8,
+                right: 32,
+                bottom: 31
+            }]
+        );
+        state.reduce(nudge(3, RegionNudge::Scroll { steps: -1 }));
+        assert_eq!(
+            state.screenshot.windows.as_ref().unwrap().mask,
+            vec![Rect {
+                left: 12,
+                top: 9,
+                right: 31,
+                bottom: 30,
+            }]
+        );
+
+        let hole = Rect {
+            left: 16,
+            top: 12,
+            right: 21,
+            bottom: 19,
+        };
+        let mut parts = Vec::new();
+        super::super::screenshot_windows::subtract(original, hole, &mut parts);
+        state
+            .screenshot
+            .windows
+            .as_mut()
+            .unwrap()
+            .mask
+            .clone_from(&parts);
+        state.reduce(nudge(3, RegionNudge::Expand { dx: 1, dy: 0 }));
+        state.reduce(nudge(3, scroll));
+        assert_eq!(state.screenshot.windows.as_ref().unwrap().mask, parts);
+        state.reduce(nudge(3, right));
+        assert_eq!(
+            state.screenshot.windows.as_ref().unwrap().mask,
+            parts
+                .into_iter()
+                .map(|r| r.offset(Point { x: 1, y: 0 }))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn moving_a_confirmed_outline_keeps_coverage_and_rejects_stale_moves() {
+        use super::super::screenshot_polygon::{Edit, Polygon, bounds};
+        let desktop = Rect {
+            left: -20,
+            top: -20,
+            right: 40,
+            bottom: 40,
+        };
+        let points = [
+            Point { x: -14, y: -12 },
+            Point { x: -4, y: -10 },
+            Point { x: -10, y: 0 },
+        ];
+        let mut polygon = Polygon::default();
+        for point in points {
+            polygon.edit(Edit::Add(point), &[desktop]).unwrap();
+        }
+        polygon.edit(Edit::Close, &[desktop]).unwrap();
+        let original = polygon.mask.as_ref().unwrap().clone();
+        let from = bounds(&original).unwrap();
+        let mut state = begin();
+        state.screenshot.phase = ScreenshotPhase::Selecting;
+        state.screenshot.layout = vec![desktop];
+        state.screenshot.polygon = Some(polygon);
+        state.screenshot.mode_version = 4;
+        let movement = |version, output| {
+            AppEvent::Screenshot(ScreenshotEvent::MoveConfirmedMask {
+                session: 1,
+                version,
+                from,
+                delta: Point { x: 500, y: -500 },
+                output,
+            })
+        };
+        state.reduce(movement(3, None));
+        assert_eq!(state.screenshot.confirmed_mask(), Some(original.clone()));
+        let mut saving = state.clone();
+        let save = Some(MaskTarget::Save {
+            owner: None,
+            title: "Save image".into(),
+        });
+        assert!(saving.reduce(movement(3, save.clone())).is_empty());
+        let commands = saving.reduce(movement(4, save.clone()));
+        assert_eq!(saving.screenshot.phase, ScreenshotPhase::Output);
+        assert!(saving.reduce(movement(4, save)).is_empty());
+        state.reduce(movement(4, None));
+        let moved = state.screenshot.confirmed_mask().unwrap();
+        assert!(
+            matches!(commands.as_slice(), [AppCommand::Screenshot(ScreenshotCommand::OutputMask {
+            mask, target: MaskTarget::Save { .. }, ..
+        })] if mask == &moved)
+        );
+        let offset = Point {
+            x: desktop.right - from.right,
+            y: desktop.top - from.top,
+        };
+        assert_eq!(bounds(&moved), Some(from.offset(offset)));
+        assert_eq!(
+            state.screenshot.polygon.as_ref().unwrap().points,
+            points.map(|point| point.offset(offset)),
+        );
+        assert_eq!(
+            moved.partial_coverage().collect::<Vec<_>>(),
+            original
+                .partial_coverage()
+                .map(|(rect, alpha)| (rect.offset(offset), alpha))
+                .collect::<Vec<_>>(),
+        );
+        let mut rebuilt = Polygon::default();
+        for vertex in points.map(|point| point.offset(offset)) {
+            rebuilt.edit(Edit::Add(vertex), &[desktop]).unwrap();
+        }
+        rebuilt.edit(Edit::Close, &[desktop]).unwrap();
+        let target = from.offset(offset);
+        let mut cut = Polygon::default();
+        for (x, y) in [(3, 3), (6, 3), (6, 6), (3, 6)] {
+            cut.edit(
+                Edit::Add(Point {
+                    x: target.left + x,
+                    y: target.top + y,
+                }),
+                &[desktop],
+            )
+            .unwrap();
+        }
+        cut.edit(Edit::Close, &[desktop]).unwrap();
+        let cut = cut.mask.unwrap();
+        let remove = super::super::screenshot_combine::Mode::Remove;
+        let revised = moved.combine(&cut, remove).unwrap();
+        let expected = rebuilt.mask.unwrap().combine(&cut, remove).unwrap();
+        assert_eq!(&*revised, &*expected);
+        assert_eq!(
+            revised.partial_coverage().collect::<Vec<_>>(),
+            expected.partial_coverage().collect::<Vec<_>>(),
+        );
+        state.reduce(movement(4, None));
+        assert_eq!(state.screenshot.confirmed_mask(), Some(moved));
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::CancelMaskMove {
+            session: 1,
+            version: 4,
+        }));
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Idle);
+        assert_eq!(
+            state.screenshot.mode_offer.unwrap().mode,
+            SelectionMode::Polygon
+        );
+    }
+
+    #[test]
+    fn right_click_inside_clears_only_the_confirmed_mask_in_the_active_mode() {
+        use super::super::{screenshot_polygon::Polygon, screenshot_windows::Selection};
+        let inside = Point { x: 1, y: 1 };
+        let outside = Point { x: 1000, y: 1000 };
+        let event = |version, point| {
+            AppEvent::Screenshot(ScreenshotEvent::ClearConfirmedMask {
+                session: 1,
+                version,
+                point,
+            })
+        };
+        for mode in [
+            SelectionMode::Polygon,
+            SelectionMode::Freehand,
+            SelectionMode::Windows,
+        ] {
+            let mut state = begin();
+            state.reduce(AppEvent::Screenshot(ScreenshotEvent::Prepared {
+                session: 1,
+                result: Ok(vec![bounds()]),
+            }));
+            let s = &mut state.screenshot;
+            s.mode_version = 4;
+            s.freehand = mode == SelectionMode::Freehand;
+            if mode == SelectionMode::Windows {
+                s.windows = Some(Selection {
+                    selected: vec![1],
+                    mask: vec![bounds()],
+                    ..Default::default()
+                });
+            } else {
+                s.polygon = Some(Polygon {
+                    points: vec![inside],
+                    mask: Some(std::sync::Arc::new(Mask::from(vec![bounds()]))),
+                });
+            }
+            state.reduce(event(3, inside));
+            state.reduce(event(4, outside));
+            assert!(state.screenshot.confirmed_mask().is_some());
+            state.reduce(event(4, inside));
+            assert!(state.screenshot.confirmed_mask().is_none());
+            assert!(!state.screenshot.has_selection_to_discard());
+            assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+            assert_eq!(state.screenshot.selection_mode(), mode);
+            assert_eq!(state.screenshot.layout, vec![bounds()]);
+        }
+    }
+
+    #[test]
+    fn outside_window_resize_verifies_current_selection_and_clips_to_physical_layout() {
+        let mut state = begin();
+        let area = |left, top, right, bottom| Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let left = area(-30, -20, 0, 20);
+        let right = area(3, -20, 35, 20);
+        let original = area(-10, -5, 10, 11);
+        let mask = vec![area(-10, -5, 0, 11), area(3, -5, 10, 11)];
+        state.screenshot.phase = ScreenshotPhase::Selecting;
+        state.screenshot.mode_version = 4;
+        state.screenshot.layout = vec![left, right];
+        state.screenshot.windows = Some(super::super::screenshot_windows::Selection {
+            mask: mask.clone(),
+            ..Default::default()
+        });
+        let resize = |version, from, pressed, released, output| {
+            AppEvent::Screenshot(ScreenshotEvent::ResizeWindowMaskFromOutside {
+                session: 1,
+                version,
+                from,
+                pressed,
+                released,
+                output,
+            })
+        };
+        let press = Point { x: 20, y: -12 };
+        let release = Point { x: 21, y: -13 };
+        let mut saving = state.clone();
+        let save = Some(MaskTarget::Save {
+            owner: None,
+            title: "Save image".into(),
+        });
+        assert!(
+            saving
+                .reduce(resize(3, original, press, release, save.clone()))
+                .is_empty()
+        );
+        assert!(
+            saving
+                .reduce(resize(
+                    4,
+                    area(-10, -5, 9, 11),
+                    press,
+                    release,
+                    save.clone()
+                ))
+                .is_empty()
+        );
+        let command = saving.reduce(resize(4, original, press, release, save));
+        assert_eq!(saving.screenshot.phase, ScreenshotPhase::Output);
+        assert!(
+            matches!(command.as_slice(), [AppCommand::Screenshot(ScreenshotCommand::OutputMask {
+            mask, target: MaskTarget::Save { .. }, ..
+        })] if mask.as_slice() == [area(-10, -13, 0, 11), area(3, -13, 22, 11)])
+        );
+        assert!(
+            saving
+                .reduce(resize(4, original, press, Point { x: 30, y: -18 }, None))
+                .is_empty()
+        );
+        assert_eq!(
+            saving.screenshot.windows.as_ref().unwrap().mask,
+            vec![area(-10, -13, 0, 11), area(3, -13, 22, 11)]
+        );
+        state.reduce(resize(3, original, press, release, None));
+        state.reduce(resize(4, area(-10, -5, 9, 11), press, release, None));
+        assert_eq!(state.screenshot.windows.as_ref().unwrap().mask, mask);
+        state.reduce(resize(4, original, press, release, None));
+        let resized = area(-10, -13, 22, 11);
+        let next = state.screenshot.windows.as_mut().unwrap();
+        assert_eq!(next.mask, vec![area(-10, -13, 0, 11), area(3, -13, 22, 11)]);
+        // The same outside gesture first resolves an irregular selection to its own box.
+        next.mask = vec![area(-10, -13, -1, 11), area(7, -13, 22, 11)];
+        let outside = Point { x: -17, y: 5 };
+        let mut saving = state.clone();
+        let shaped = saving.screenshot.confirmed_mask().unwrap();
+        let commands = saving.reduce(resize(
+            4,
+            resized,
+            outside,
+            Point { x: -25, y: 8 },
+            Some(MaskTarget::Save {
+                owner: None,
+                title: "Save image".into(),
+            }),
+        ));
+        assert!(
+            matches!(commands.as_slice(), [AppCommand::Screenshot(ScreenshotCommand::OutputMask {
+            mask, target: MaskTarget::Save { .. }, ..
+        })] if mask == &shaped)
+        );
+        state.reduce(resize(4, resized, outside, Point { x: -25, y: 8 }, None));
+        assert_eq!(
+            state.screenshot.windows.as_ref().unwrap().mask,
+            vec![area(-10, -13, 0, 11), area(3, -13, 22, 11)]
+        );
+        // A press along the left side adjusts x alone, even after crossing the fixed edge.
+        state.reduce(resize(4, resized, outside, Point { x: 29, y: 17 }, None));
+        assert_eq!(
+            state.screenshot.windows.as_ref().unwrap().mask,
+            vec![area(22, -13, 30, 11)]
+        );
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+    }
+
+    #[test]
+    fn outside_release_dismisses_only_current_confirmed_freehand() {
+        use super::super::screenshot_polygon::Polygon;
+
+        let mut state = begin();
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::Prepared {
+            session: 1,
+            result: Ok(vec![bounds()]),
+        }));
+        let inside = Point { x: 1, y: 1 };
+        let outside = Point { x: 1000, y: 1000 };
+        state.screenshot.mode_version = 4;
+        state.screenshot.polygon = Some(Polygon {
+            points: vec![inside],
+            mask: Some(Arc::new(Mask::from(vec![
+                Rect {
+                    right: 3,
+                    ..bounds()
+                },
+                Rect {
+                    left: 6,
+                    ..bounds()
+                },
+            ]))),
+        });
+        let release = |session, version, pressed| {
+            AppEvent::Screenshot(ScreenshotEvent::DismissFreehandFromOutside {
+                session,
+                version,
+                pressed,
+            })
+        };
+        state.reduce(release(1, 4, outside));
+        assert!(state.screenshot.confirmed_mask().is_some());
+        state.screenshot.freehand = true;
+        for event in [
+            release(2, 4, outside),
+            release(1, 3, outside),
+            release(1, 4, inside),
+            release(1, 4, Point { x: 4, y: 1 }),
+        ] {
+            state.reduce(event);
+            assert!(state.screenshot.confirmed_mask().is_some());
+        }
+        state.reduce(release(1, 4, outside));
+        assert!(state.screenshot.confirmed_mask().is_none());
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+        assert_eq!(state.screenshot.selection_mode(), SelectionMode::Freehand);
+        assert_eq!(state.screenshot.layout, vec![bounds()]);
+        assert_eq!(state.screenshot.freehand_output_bounds, Some(bounds()));
+        for target in [
+            MaskTarget::Copy,
+            MaskTarget::Pin,
+            MaskTarget::Save {
+                owner: None,
+                title: String::new(),
+            },
+        ] {
+            let commands = state.reduce(AppEvent::Screenshot(ScreenshotEvent::OutputMask(
+                1,
+                target.clone(),
+            )));
+            assert!(commands.iter().any(|command| matches!(
+                command,
+                AppCommand::Screenshot(ScreenshotCommand::OutputMask { mask, target: actual, .. })
+                    if mask.as_slice() == [bounds()] && *actual == target
+            )));
+            let operation = state.screenshot.operation;
+            state.reduce(AppEvent::Screenshot(ScreenshotEvent::Completed {
+                session: 1,
+                operation,
+                result: Ok(SaveOutcome::Cancelled),
+            }));
+            assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+        }
+        let mut stroke = super::super::screenshot_freehand::Stroke::default();
+        for (x, y) in [(2, 2), (7, 2), (7, 7), (2, 7), (2, 2)] {
+            stroke.push(Point { x, y });
+        }
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::FreehandStroke(
+            1, stroke,
+        )));
+        assert!(state.screenshot.confirmed_mask().is_some());
+        assert!(state.screenshot.freehand_output_bounds.is_none());
     }
 
     #[test]
@@ -2385,6 +4786,158 @@ mod tests {
         ));
         s
     }
+
+    #[test]
+    fn initial_region_copy_retries_and_only_rectangle_success_updates_last_region() {
+        for mode in [SelectionMode::Rectangle, SelectionMode::Windows] {
+            let mut state = begin();
+            let screen = bounds();
+            let area = Rect {
+                left: -20,
+                ..screen
+            };
+            let previous = LastRegion {
+                bounds: screen,
+                layout: vec![screen],
+            };
+            let s = &mut state.screenshot;
+            s.phase = ScreenshotPhase::Selecting;
+            s.layout = vec![screen];
+            s.last_region = Some(previous.clone());
+            if mode == SelectionMode::Windows {
+                s.windows = Some(Default::default());
+            }
+            let event = ScreenshotEvent::OutputInitialRegion {
+                session: 1,
+                version: 0,
+                bounds: area,
+                target: MaskTarget::Copy,
+            };
+            let dispatch = |state: &mut AppState, event| state.reduce(AppEvent::Screenshot(event));
+            let start = |state: &mut AppState| {
+                let commands = dispatch(state, event.clone());
+                let [
+                    AppCommand::Screenshot(ScreenshotCommand::OutputMask {
+                        operation,
+                        target: MaskTarget::Copy,
+                        mode: actual,
+                        mask,
+                        ..
+                    }),
+                ] = commands.as_slice()
+                else {
+                    panic!("expected one copy command");
+                };
+                assert_eq!(*actual, mode);
+                assert_eq!(mask.as_slice(), &[area]);
+                *operation
+            };
+            let first = start(&mut state);
+            assert!(dispatch(&mut state, event.clone()).is_empty());
+            dispatch(
+                &mut state,
+                ScreenshotEvent::MaskedOutputFinished(
+                    1,
+                    first,
+                    Err(crate::Error::new("clipboard unavailable")),
+                ),
+            );
+            assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+            assert_eq!(state.screenshot.last_region.as_ref(), Some(&previous));
+            let retry = start(&mut state);
+            assert_ne!(first, retry);
+            let success = |operation| {
+                ScreenshotEvent::MaskedOutputFinished(1, operation, Ok(SaveOutcome::Saved))
+            };
+            assert!(dispatch(&mut state, success(first)).is_empty());
+            assert_eq!(state.screenshot.phase, ScreenshotPhase::Output);
+            dispatch(&mut state, success(retry));
+            assert_eq!(state.screenshot.phase, ScreenshotPhase::Idle);
+            let expected = if mode == SelectionMode::Rectangle {
+                area
+            } else {
+                screen
+            };
+            assert_eq!(state.screenshot.last_region.unwrap().bounds, expected);
+        }
+    }
+
+    #[test]
+    fn small_pin_waits_for_its_own_confirmation_and_preserves_the_frozen_request() {
+        let bounds = Rect {
+            right: -77,
+            ..bounds()
+        };
+        let mut state = begin();
+        state.screenshot.phase = ScreenshotPhase::Editing;
+        state.screenshot.bounds = Some(bounds);
+        let request = request(1, 1, bounds);
+        let output = ScreenshotEvent::Output {
+            session: 1,
+            operation: 1,
+            kind: ScreenshotOutput::Pin,
+            request: request.clone(),
+        };
+        let dispatch = |state: &mut AppState, event| state.reduce(AppEvent::Screenshot(event));
+        assert!(dispatch(&mut state, output.clone()).is_empty());
+        assert_eq!(
+            state.screenshot.pin_size_prompt.as_ref().unwrap().bounds,
+            bounds
+        );
+        assert!(dispatch(&mut state, output).is_empty());
+        let decision = |operation| ScreenshotEvent::PinSizeDecided {
+            session: 1,
+            operation,
+            decision: PinSizeDecision::Continue { remember: false },
+        };
+        assert!(dispatch(&mut state, decision(2)).is_empty());
+        assert!(matches!(
+            dispatch(&mut state, decision(1)).as_slice(),
+            [AppCommand::Screenshot(ScreenshotCommand::Output { request: actual, .. })]
+                if actual == &request
+        ));
+        assert!(dispatch(&mut state, decision(1)).is_empty());
+        assert!(state.screenshot.pin_size_prompt.is_none());
+    }
+
+    #[test]
+    fn pin_size_boundary_and_confirmed_preference_apply_to_masked_output() {
+        for (width, skip, should_prompt) in
+            [(23, false, true), (24, false, false), (23, true, false)]
+        {
+            let mut state = begin();
+            state.settings.skip_small_screenshot_pin_confirmation = skip;
+            state.screenshot.phase = ScreenshotPhase::Selecting;
+            state.screenshot.combine = Some(Default::default());
+            state.screenshot.combine.as_mut().unwrap().mask = Arc::new(vec![Rect {
+                right: bounds().left + width,
+                ..bounds()
+            }]);
+            let commands = state.reduce(AppEvent::Screenshot(ScreenshotEvent::OutputMask(
+                1,
+                MaskTarget::Pin,
+            )));
+            assert_eq!(state.screenshot.pin_size_prompt.is_some(), should_prompt);
+            assert_eq!(commands.is_empty(), should_prompt);
+            if should_prompt {
+                let operation = state.screenshot.operation;
+                assert!(matches!(
+                    state
+                        .reduce(AppEvent::Screenshot(ScreenshotEvent::PinSizeDecided {
+                            session: 1,
+                            operation,
+                            decision: PinSizeDecision::Cancel,
+                        }))
+                        .as_slice(),
+                    [AppCommand::Screenshot(ScreenshotCommand::Restore {
+                        session: 1
+                    })]
+                ));
+                assert_eq!(state.screenshot.phase, ScreenshotPhase::Idle);
+                assert!(state.screenshot.pin_size_prompt.is_none());
+            }
+        }
+    }
     #[test]
     fn preset_rechecks_the_layout_of_the_actual_capture() {
         let mut state = begin();
@@ -2445,9 +4998,12 @@ mod tests {
     #[test]
     fn custom_capture_uses_the_new_frame_after_a_fractional_delay() {
         let mut state = AppState::default();
-        let custom = CustomCapture {
-            size: Some((40, 30)),
-            position: Some(Point { x: -50, y: -20 }),
+        let custom = CustomPreferences {
+            size: (40, 30),
+            position: Point { x: -50, y: -20 },
+            fixed_size: true,
+            fixed_position: true,
+            locked: true,
             delay_ms: 500,
         };
         let reduce = |state: &mut AppState, event| state.reduce(AppEvent::Screenshot(event));
@@ -2460,8 +5016,27 @@ mod tests {
             [AppCommand::Screenshot(ScreenshotCommand::FreezeShortcut {
                 id: 1,
                 ..
-            })]
+            }), AppCommand::PersistSettings { settings, .. }]
+            if settings.custom_screenshot == custom
         ));
+        assert!(
+            reduce(
+                &mut state,
+                ScreenshotEvent::CustomRequested(
+                    ShortcutTrigger::default(),
+                    CustomPreferences::default()
+                )
+            )
+            .is_empty()
+        );
+        state.reduce(AppEvent::SettingsSaveFailed {
+            change: super::super::settings::SettingsChange::CustomScreenshot(custom),
+            error: "fixture failure".into(),
+        });
+        assert_eq!(
+            state.settings.custom_screenshot,
+            CustomPreferences::default()
+        );
         let frozen = request(90, 1, bounds());
         assert!(matches!(
             reduce(&mut state, ScreenshotEvent::ShortcutFrozen { id: 1, origin: CaptureOrigin::Background, request: frozen.clone() }).as_slice(),
@@ -2469,7 +5044,7 @@ mod tests {
                 if delay.as_millis() == 500
         ));
         assert_eq!(state.screenshot.phase, ScreenshotPhase::CountingDown);
-        assert_eq!(state.screenshot.custom_capture, Some(custom));
+        assert_eq!(state.screenshot.custom_capture, Some(custom.capture()));
         assert!(matches!(
             reduce(
                 &mut state,
@@ -2857,6 +5432,11 @@ mod tests {
                     trim_pending: false,
                     axis: Default::default(),
                     axis_locked: false,
+                    auto_trim: false,
+                    shortcuts: true,
+                    entry_mode: Default::default(),
+                    pending_capture: None,
+                    moved_source: None,
                     axis_pending: None,
                     axis_request: 0,
                 });
@@ -2906,10 +5486,11 @@ mod tests {
             state.screenshot.layout = vec![b];
             if masked {
                 state.screenshot.masked_edit = Some(MaskedEdit {
-                    mask: Arc::new(vec![b]),
+                    mask: Arc::new(vec![b].into()),
                     bounds: b,
                     request: 1,
                     preparing: false,
+                    freehand_presentation: Default::default(),
                 });
                 state.screenshot.combine = Some(Default::default());
             }
@@ -2993,6 +5574,46 @@ mod tests {
     }
 
     #[test]
+    fn masked_quick_save_freezes_prefix_and_keeps_the_selection_on_failure() {
+        use super::super::screenshot_save_name::Prefix;
+        let mut state = begin();
+        state.settings.screenshot_save_prefix = Prefix::parse("异形").unwrap();
+        state.screenshot.phase = ScreenshotPhase::Selecting;
+        state.screenshot.combine = Some(Default::default());
+        state.screenshot.combine.as_mut().unwrap().mask = Arc::new(vec![bounds()]);
+        let mask = state.screenshot.confirmed_mask().unwrap();
+        let request = ScreenshotEvent::OutputMask(1, MaskTarget::QuickSave { owner: None });
+        let commands = state.reduce(AppEvent::Screenshot(request.clone()));
+        let [
+            AppCommand::Screenshot(ScreenshotCommand::OutputMask {
+                operation,
+                mask: frozen,
+                quick_save_prefix: Some(prefix),
+                ..
+            }),
+        ] = commands.as_slice()
+        else {
+            panic!("expected one quick-save request");
+        };
+        let operation = *operation;
+        assert_eq!(frozen, &mask);
+        assert_eq!(prefix, &Prefix::parse("异形").unwrap());
+        assert_eq!(
+            state.screenshot.output_kind,
+            Some(ScreenshotOutput::QuickSave)
+        );
+        assert!(state.reduce(AppEvent::Screenshot(request)).is_empty());
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::MaskedOutputFinished(
+            1,
+            operation,
+            Err(crate::Error::new("directory unavailable")),
+        )));
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+        assert_eq!(state.screenshot.confirmed_mask(), Some(mask));
+        assert!(state.screenshot.last_region.is_none());
+    }
+
+    #[test]
     fn automatic_decoration_is_confirmed_only_after_a_successful_save() {
         use super::super::{screenshot_decoration::Preference, settings::SettingsChange};
         let mut state = AppState::default();
@@ -3034,6 +5655,203 @@ mod tests {
         assert_eq!(state.screenshot.decoration, preference);
         assert_eq!(state.settings.screenshot_decoration, preference);
         assert!(state.screenshot.decoration_pending.is_none());
+    }
+
+    #[test]
+    fn static_save_handoff_keeps_native_fallback_retryable_and_retires_a_closed_preview() {
+        for masked in [false, true] {
+            for presented in [false, true] {
+                for failed in [false, true] {
+                    let mut state = begin();
+                    let capture = &mut state.screenshot;
+                    capture.phase = ScreenshotPhase::Output;
+                    capture.operation = 2;
+                    capture.output_kind = Some(ScreenshotOutput::Save);
+                    if masked {
+                        capture.polygon = Some(Default::default());
+                    }
+                    let shown = |op| {
+                        AppEvent::Screenshot(ScreenshotEvent::SavePreviewShown {
+                            session: 1,
+                            operation: op,
+                        })
+                    };
+                    state.reduce(shown(1));
+                    assert!(!state.screenshot.save_preview_presented);
+                    if presented {
+                        state.reduce(shown(2));
+                        state.reduce(shown(2));
+                        assert!(state.screenshot.save_preview_presented);
+                    }
+                    let finish = |operation| {
+                        AppEvent::Screenshot(ScreenshotEvent::Completed {
+                            session: 1,
+                            operation,
+                            result: if failed {
+                                Err(crate::Error::new("save worker retired"))
+                            } else {
+                                Ok(SaveOutcome::Cancelled)
+                            },
+                        })
+                    };
+                    assert!(state.reduce(finish(1)).is_empty());
+                    assert_eq!(state.screenshot.phase, ScreenshotPhase::Output);
+                    let commands = state.reduce(finish(2));
+                    assert_eq!(
+                        state.screenshot.phase,
+                        if presented {
+                            ScreenshotPhase::Idle
+                        } else if masked {
+                            ScreenshotPhase::Selecting
+                        } else {
+                            ScreenshotPhase::Editing
+                        }
+                    );
+                    assert_eq!(commands.len(), usize::from(presented));
+                    assert!(!state.screenshot.save_preview_presented);
+                    assert!(state.image_history.cache.entries().is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_save_preview_retires_a_capture_but_preserves_the_separate_editor() {
+        use super::super::long_capture::{Feedback, workflow};
+
+        for (phase, presented, dismiss, restore) in [
+            (workflow::Phase::Frozen, true, true, true),
+            (workflow::Phase::Frozen, true, false, true),
+            (workflow::Phase::Frozen, false, false, false),
+            (workflow::Phase::Editing, true, true, false),
+            (workflow::Phase::Editing, true, false, false),
+        ] {
+            let mut app = AppState::default();
+            let capture = &mut app.screenshot;
+            capture.session = 10;
+            capture.operation = 3;
+            capture.phase = ScreenshotPhase::Output;
+            capture.output_kind = Some(ScreenshotOutput::Save);
+            capture.long = Some(workflow::State {
+                operation: 2,
+                source: bounds(),
+                phase,
+                sequence: 2,
+                width: 400,
+                height: 600,
+                feedback: Feedback::Accepted,
+                target: None,
+                auto_scroll: Default::default(),
+                trim_pending: false,
+                axis: Default::default(),
+                axis_locked: true,
+                auto_trim: false,
+                shortcuts: true,
+                entry_mode: Default::default(),
+                pending_capture: None,
+                moved_source: None,
+                axis_pending: None,
+                axis_request: 0,
+            });
+            let shown = |operation| {
+                AppEvent::Screenshot(ScreenshotEvent::SavePreviewShown {
+                    session: 10,
+                    operation,
+                })
+            };
+            assert!(app.reduce(shown(2)).is_empty());
+            assert!(!app.screenshot.save_preview_presented);
+            if presented {
+                assert!(app.reduce(shown(3)).is_empty());
+                assert!(app.screenshot.save_preview_presented);
+            }
+            assert!(app.screenshot.mode_offer.is_none());
+
+            let event = if dismiss {
+                ScreenshotEvent::SavePreviewDismissed {
+                    session: 10,
+                    operation: 3,
+                }
+            } else {
+                ScreenshotEvent::Completed {
+                    session: 10,
+                    operation: 3,
+                    result: Err(crate::Error::new("Save failed")),
+                }
+            };
+            let commands = app.reduce(AppEvent::Screenshot(event));
+            assert!(!app.screenshot.save_preview_presented);
+            if restore {
+                assert!(matches!(
+                    commands.as_slice(),
+                    [AppCommand::Screenshot(ScreenshotCommand::Restore {
+                        session: 10
+                    })]
+                ));
+                assert_eq!(app.screenshot.phase, ScreenshotPhase::Idle);
+                assert!(app.screenshot.long.is_none());
+            } else {
+                assert!(commands.is_empty());
+                assert_eq!(app.screenshot.phase, ScreenshotPhase::Editing);
+                assert_eq!(app.screenshot.long.unwrap().phase, phase);
+            }
+        }
+    }
+
+    #[test]
+    fn shown_shape_save_preview_offers_mode_once_and_can_resolve_during_output() {
+        use super::super::settings::SettingsChange;
+        let mut state = AppState::default();
+        state.screenshot.session = 8;
+        state.screenshot.operation = 3;
+        state.screenshot.phase = ScreenshotPhase::Output;
+        state.screenshot.output_kind = Some(ScreenshotOutput::Save);
+        state.screenshot.polygon = Some(Default::default());
+        let shown = |session, operation| {
+            AppEvent::Screenshot(ScreenshotEvent::SavePreviewShown { session, operation })
+        };
+        state.reduce(shown(7, 3));
+        state.reduce(shown(8, 2));
+        assert!(state.screenshot.mode_offer.is_none());
+        state.reduce(shown(8, 3));
+        let offer = state.screenshot.mode_offer.unwrap();
+        assert_eq!(offer.mode, SelectionMode::Polygon);
+        assert!(
+            state
+                .reduce(AppEvent::Screenshot(ScreenshotEvent::DismissModeOffer(
+                    offer
+                )))
+                .is_empty()
+        );
+        state.reduce(shown(8, 3));
+        assert!(state.screenshot.mode_offer.is_none());
+        assert_eq!(state.settings.screenshot_mode, ModePreference::default());
+
+        state.screenshot.operation = 4;
+        state.reduce(shown(8, 4));
+        let offer = state.screenshot.mode_offer.unwrap();
+        assert!(matches!(
+            state
+                .reduce(AppEvent::Screenshot(ScreenshotEvent::ResolveModeOffer {
+                    offer,
+                    keep: true,
+                    do_not_ask: false,
+                }))
+                .as_slice(),
+            [AppCommand::PersistSettings {
+                change: SettingsChange::ScreenshotMode(_),
+                ..
+            }]
+        ));
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Output);
+        state.reduce(shown(8, 4));
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::MaskedOutputFinished(
+            8,
+            4,
+            Ok(SaveOutcome::Saved),
+        )));
+        assert!(state.screenshot.mode_offer.is_none());
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Idle);
     }
 
     #[test]
@@ -3103,6 +5921,229 @@ mod tests {
             result: Ok(vec![]),
         }));
         assert_eq!(state.screenshot.selection_mode(), SelectionMode::Rectangle);
+    }
+
+    #[test]
+    fn long_capture_shortcuts_inherit_and_follow_confirmed_settings() {
+        use super::super::{
+            long_capture::workflow::Event,
+            settings::{Settings, SettingsChange},
+        };
+
+        let bounds = Rect {
+            left: 0,
+            top: 0,
+            right: 300,
+            bottom: 200,
+        };
+        let mut state = AppState::new(Settings {
+            long_capture_shortcuts: false,
+            ..Settings::default()
+        });
+        state.screenshot.session = 9;
+        state.screenshot.phase = ScreenshotPhase::Editing;
+        state.screenshot.bounds = Some(bounds);
+        state.screenshot.layout = vec![bounds];
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::Long(Event::Start {
+            session: 9,
+            bounds,
+        })));
+        assert!(!state.screenshot.long.as_ref().unwrap().shortcuts);
+
+        let change = SettingsChange::LongCaptureShortcuts(true);
+        let commands = state.reduce(AppEvent::SettingsChangeRequested {
+            change: change.clone(),
+        });
+        let [AppCommand::PersistSettings { settings, .. }] = commands.as_slice() else {
+            panic!("long capture shortcut preference should be persisted");
+        };
+        assert!(!state.screenshot.long.as_ref().unwrap().shortcuts);
+        state.reduce(AppEvent::RuntimeConfigUpdated {
+            settings: settings.clone(),
+            config: state.runtime_config.clone(),
+            change,
+        });
+        assert!(state.screenshot.long.as_ref().unwrap().shortcuts);
+    }
+
+    #[test]
+    fn long_capture_auto_trim_uses_only_persisted_settings_and_current_session() {
+        use super::super::long_capture::workflow::{Event, Phase};
+        use super::super::settings::SettingsChange;
+
+        let bounds = Rect {
+            left: 0,
+            top: 0,
+            right: 300,
+            bottom: 200,
+        };
+        let mut state = AppState::default();
+        state.screenshot.session = 9;
+        state.screenshot.phase = ScreenshotPhase::Editing;
+        state.screenshot.bounds = Some(bounds);
+        state.screenshot.layout = vec![bounds];
+        let long = |event| AppEvent::Screenshot(ScreenshotEvent::Long(event));
+        state.reduce(long(Event::Start { session: 9, bounds }));
+        let capture = state.screenshot.long.as_mut().unwrap();
+        capture.phase = Phase::Capturing;
+        let operation = capture.operation;
+        let toggle = |session, operation| {
+            long(Event::SetAutoTrim {
+                session,
+                operation,
+                enabled: true,
+            })
+        };
+        assert!(state.reduce(toggle(8, operation)).is_empty());
+        assert!(state.reduce(toggle(9, operation + 1)).is_empty());
+        let commands = state.reduce(toggle(9, operation));
+        assert!(matches!(
+            commands.as_slice(),
+            [AppCommand::PersistSettings { settings, .. }] if settings.long_capture_auto_trim
+        ));
+        assert!(!state.screenshot.long.as_ref().unwrap().auto_trim);
+        let change = SettingsChange::LongCaptureAutoTrim(true);
+        state.reduce(AppEvent::SettingsSaveFailed {
+            change: change.clone(),
+            error: "fixture failure".into(),
+        });
+        assert!(!state.screenshot.long.as_ref().unwrap().auto_trim);
+        let commands = state.reduce(toggle(9, operation));
+        let [AppCommand::PersistSettings { settings, .. }] = commands.as_slice() else {
+            panic!("auto trim should be retryable");
+        };
+        state.reduce(AppEvent::RuntimeConfigUpdated {
+            settings: settings.clone(),
+            config: state.runtime_config.clone(),
+            change,
+        });
+        assert!(state.screenshot.long.as_ref().unwrap().auto_trim);
+    }
+
+    #[test]
+    fn long_capture_clear_uses_only_the_confirmed_preference() {
+        use super::super::{
+            long_capture::workflow::{Command, Event, Phase},
+            settings::SettingsChange,
+        };
+        let mut state = AppState::default();
+        let bounds = Rect {
+            left: 0,
+            top: 0,
+            right: 300,
+            bottom: 200,
+        };
+        state.screenshot.session = 9;
+        state.screenshot.phase = ScreenshotPhase::Editing;
+        state.screenshot.bounds = Some(bounds);
+        state.screenshot.layout = vec![bounds];
+        let long = |event| AppEvent::Screenshot(ScreenshotEvent::Long(event));
+        state.reduce(long(Event::Start { session: 9, bounds }));
+        let capture = state.screenshot.long.as_mut().unwrap();
+        let operation = capture.operation;
+        capture.phase = Phase::Capturing;
+        let toggle = || {
+            long(Event::ToggleCapture {
+                session: 9,
+                operation,
+            })
+        };
+        let decide = |session, confirmed, do_not_ask| {
+            long(Event::ClearDecision {
+                session,
+                operation,
+                confirmed,
+                do_not_ask,
+            })
+        };
+
+        state.reduce(toggle());
+        assert!(state.reduce(decide(8, true, true)).is_empty());
+        assert!(matches!(
+            &state.reduce(decide(9, false, false))[..],
+            [AppCommand::Screenshot(ScreenshotCommand::Long(
+                Command::Pause { paused: false, .. }
+            ))]
+        ));
+        state.reduce(toggle());
+        let commands = state.reduce(decide(9, false, true));
+        assert!(matches!(commands.as_slice(), [
+            AppCommand::Screenshot(ScreenshotCommand::Long(Command::Pause { paused: false, .. })),
+            AppCommand::PersistSettings { settings, .. },
+        ] if settings.skip_long_capture_clear_confirmation));
+        assert_eq!(
+            state.screenshot.long.as_ref().unwrap().phase,
+            Phase::Capturing
+        );
+        assert!(!state.settings.skip_long_capture_clear_confirmation);
+        assert!(state.reduce(decide(9, true, true)).is_empty());
+
+        let change = SettingsChange::SkipLongCaptureClearConfirmation(true);
+        state.reduce(AppEvent::SettingsSaveFailed {
+            change: change.clone(),
+            error: "fixture failure".into(),
+        });
+        assert!(matches!(
+            &state.reduce(toggle())[..],
+            [
+                _,
+                AppCommand::Screenshot(ScreenshotCommand::Long(Command::ConfirmClear { .. }))
+            ]
+        ));
+        let commands = state.reduce(decide(9, true, true));
+        let [
+            AppCommand::Screenshot(ScreenshotCommand::Long(Command::Clear { .. })),
+            AppCommand::PersistSettings { settings, .. },
+        ] = commands.as_slice()
+        else {
+            panic!("confirmation setting should be retried");
+        };
+        state.reduce(AppEvent::RuntimeConfigUpdated {
+            settings: settings.clone(),
+            config: state.runtime_config.clone(),
+            change,
+        });
+        state.screenshot.long.as_mut().unwrap().phase = Phase::Capturing;
+        assert!(matches!(
+            &state.reduce(toggle())[..],
+            [AppCommand::Screenshot(ScreenshotCommand::Long(
+                Command::Clear { .. }
+            ))]
+        ));
+    }
+
+    #[test]
+    fn pin_copy_uses_the_confirmed_setting() {
+        use super::super::settings::{SettingsChange, SettingsField};
+        let mut state = AppState::default();
+        let change = SettingsChange::ScreenshotPinCopy(true);
+        let request = || AppEvent::SettingsChangeRequested {
+            change: change.clone(),
+        };
+        let commands = state.reduce(request());
+        assert!(matches!(
+            commands.as_slice(),
+            [AppCommand::PersistSettings { settings, .. }] if settings.screenshot_pin_copy
+        ));
+        assert!(!state.settings.screenshot_pin_copy);
+        state.reduce(AppEvent::SettingsSaveFailed {
+            change: change.clone(),
+            error: "fixture failure".into(),
+        });
+        assert!(!state.settings.screenshot_pin_copy);
+        let commands = state.reduce(request());
+        let [AppCommand::PersistSettings { settings, .. }] = commands.as_slice() else {
+            panic!("pin copy setting was not retried");
+        };
+        state.reduce(AppEvent::RuntimeConfigUpdated {
+            settings: settings.clone(),
+            config: state.runtime_config.clone(),
+            change: SettingsChange::ScreenshotPinCopy(true),
+        });
+        assert!(state.settings.screenshot_pin_copy);
+        assert!(state.desired_settings.screenshot_pin_copy);
+        assert_eq!(change.field(), SettingsField::ScreenshotPinCopy);
+        assert!(state.reduce(request()).is_empty());
     }
 
     #[test]
@@ -3293,6 +6334,233 @@ mod tests {
         }
     }
     #[test]
+    fn screenshot_frame_history_admits_one_transition_and_restores_the_unselected_live_frame() {
+        let mut state = begin();
+        let s = &mut state.screenshot;
+        s.layout = vec![bounds()];
+        s.phase = ScreenshotPhase::Selecting;
+        let region = s.remember_region(bounds());
+        let step = |newer| AppEvent::Screenshot(ScreenshotEvent::BrowseFrame { session: 1, newer });
+        let prepared = |request, frame| {
+            AppEvent::Screenshot(ScreenshotEvent::HistoryFramePrepared {
+                session: 1,
+                request,
+                frame: Some(frame),
+            })
+        };
+        let shown = |request| {
+            AppEvent::Screenshot(ScreenshotEvent::HistoryFrameShown {
+                session: 1,
+                request,
+            })
+        };
+        assert!(state.reduce(step(true)).is_empty());
+        assert!(matches!(
+            state.reduce(step(false)).as_slice(),
+            [AppCommand::Screenshot(
+                ScreenshotCommand::PrepareHistoryFrame { request: 1, .. }
+            )]
+        ));
+        assert!(state.reduce(step(false)).is_empty());
+        assert!(
+            state
+                .reduce(prepared(2, HistoryFrame::default()))
+                .is_empty()
+        );
+        assert!(matches!(
+            state
+                .reduce(prepared(
+                    1,
+                    HistoryFrame {
+                        id: Some(9),
+                        region: Some(region),
+                        ..Default::default()
+                    }
+                ))
+                .as_slice(),
+            [AppCommand::Screenshot(
+                ScreenshotCommand::PresentHistoryFrame { request: 1, .. }
+            )]
+        ));
+        assert_eq!(state.screenshot.history_position, Some(9));
+        let select = AppEvent::Screenshot(ScreenshotEvent::Selected {
+            session: 1,
+            bounds: bounds(),
+        });
+        assert!(state.reduce(select.clone()).is_empty());
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+        state.reduce(shown(1));
+        state.reduce(select);
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Editing);
+        assert!(!state.reduce(step(true)).is_empty());
+        state.reduce(prepared(2, HistoryFrame::default()));
+        state.reduce(shown(2));
+        assert_eq!(state.screenshot.history_position, None);
+        assert_eq!(state.screenshot.bounds, None);
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+    }
+
+    #[test]
+    fn screenshot_history_carries_the_successful_mask_across_modes_and_atomic_editor_changes() {
+        let mut state = begin();
+        let screen = bounds();
+        let first = Rect {
+            right: screen.right - 30,
+            ..screen
+        };
+        let second = Rect {
+            left: screen.left + 20,
+            top: screen.top + 30,
+            ..screen
+        };
+        let outline = Arc::new(Mask::from(vec![first, second]));
+        let s = &mut state.screenshot;
+        s.layout = vec![screen];
+        s.remember_region(screen);
+        s.freehand = true;
+        s.polygon = Some(super::super::screenshot_polygon::Polygon {
+            mask: Some(outline.clone()),
+            ..Default::default()
+        });
+        s.phase = ScreenshotPhase::Selecting;
+        let output = AppEvent::Screenshot(ScreenshotEvent::OutputMask(1, MaskTarget::Copy));
+        state.reduce(output.clone());
+        let operation = state.screenshot.operation;
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::MaskedOutputFinished(
+            1,
+            operation,
+            Ok(SaveOutcome::Cancelled),
+        )));
+        assert_eq!(state.screenshot.region_history.len(), 1);
+        state.reduce(output);
+        let operation = state.screenshot.operation;
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::MaskedOutputFinished(
+            1,
+            operation,
+            Ok(SaveOutcome::Saved),
+        )));
+        assert_eq!(state.screenshot.region_history.len(), 2);
+        assert_eq!(
+            state.screenshot.last_region.as_ref().unwrap().bounds,
+            screen
+        );
+
+        state.screenshot.phase = ScreenshotPhase::Selecting;
+        let reuse = |request, newer| {
+            AppEvent::Screenshot(ScreenshotEvent::ReuseRegion {
+                session: 1,
+                host: 1,
+                request,
+                newer,
+            })
+        };
+        state.reduce(reuse(1, false));
+        assert_eq!(state.screenshot.selection_mode(), SelectionMode::Freehand);
+        assert!(state.screenshot.has_selection_to_discard());
+        assert!(Arc::ptr_eq(
+            &state.screenshot.confirmed_mask().unwrap(),
+            &outline
+        ));
+        state.reduce(reuse(2, false));
+        assert_eq!(state.screenshot.selection_mode(), SelectionMode::Rectangle);
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::Selected {
+            session: 1,
+            bounds: screen,
+        }));
+        let step =
+            |newer| AppEvent::Screenshot(ScreenshotEvent::StepEditedRegion { session: 1, newer });
+        let prepared = |request, result| {
+            AppEvent::Screenshot(ScreenshotEvent::MaskEditorPrepared {
+                session: 1,
+                request,
+                result,
+            })
+        };
+        let result = state.reduce(step(true));
+        let [AppCommand::Screenshot(ScreenshotCommand::PrepareMaskEditor { edit, mode, .. })] =
+            result.as_slice()
+        else {
+            panic!("expected mask staging");
+        };
+        assert_eq!(*mode, SelectionMode::Freehand);
+        assert!(Arc::ptr_eq(&edit.mask, &outline));
+        assert_eq!(state.screenshot.selection_mode(), SelectionMode::Rectangle);
+        state.reduce(prepared(edit.request, Err(crate::Error::new("failed"))));
+        assert_eq!(state.screenshot.reuse_history_index, Some(1));
+        state.reduce(step(true));
+        state.reduce(prepared(edit.request, Ok(())));
+        assert!(state.screenshot.masked_edit.is_none());
+        let request = state.screenshot.operation;
+        state.reduce(prepared(request, Ok(())));
+        assert!(Arc::ptr_eq(
+            &state.screenshot.masked_edit.as_ref().unwrap().mask,
+            &outline
+        ));
+        state.reduce(step(false));
+        let request = state.screenshot.operation;
+        state.reduce(prepared(request, Ok(())));
+        assert!(state.screenshot.masked_edit.is_none());
+        assert_eq!(state.screenshot.bounds, Some(screen));
+    }
+
+    #[test]
+    fn region_history_steps_in_both_directions_and_preserves_physical_layout() {
+        let mut state = begin();
+        let screen = bounds();
+        let older = Rect {
+            right: screen.right - 10,
+            ..screen
+        };
+        let newer = Rect {
+            bottom: screen.bottom - 10,
+            ..screen
+        };
+        let unrelated = Rect {
+            left: screen.left - 200,
+            ..screen
+        };
+        let s = &mut state.screenshot;
+        s.layout = vec![screen];
+        s.remember_region(older);
+        s.layout = vec![unrelated];
+        s.remember_region(unrelated);
+        s.layout = vec![screen];
+        s.remember_region(newer);
+        s.remember_region(newer);
+        s.phase = ScreenshotPhase::Selecting;
+        assert_eq!(s.reusable_region(), Some(newer));
+        let reuse = ScreenshotEvent::ReuseRegion {
+            session: 1,
+            host: 9,
+            request: 1,
+            newer: false,
+        };
+        assert!(matches!(
+            state.reduce(AppEvent::Screenshot(reuse)).as_slice(),
+            [AppCommand::Screenshot(ScreenshotCommand::ReuseRegion { bounds: Some(b), .. })] if *b == newer
+        ));
+        state.reduce(AppEvent::Screenshot(ScreenshotEvent::Selected {
+            session: 1,
+            bounds: newer,
+        }));
+        let step = |session, newer| {
+            AppEvent::Screenshot(ScreenshotEvent::StepEditedRegion { session, newer })
+        };
+        assert!(state.reduce(step(2, false)).is_empty());
+        assert!(state.reduce(step(1, true)).is_empty());
+        assert_eq!(state.reduce(step(1, false)), command_for_region(older));
+        assert!(state.reduce(step(1, false)).is_empty());
+        assert_eq!(state.reduce(step(1, true)), command_for_region(newer));
+        assert!(state.reduce(step(1, true)).is_empty());
+
+        fn command_for_region(bounds: Rect) -> Vec<AppCommand> {
+            vec![AppCommand::Screenshot(
+                ScreenshotCommand::ApplyEditedRegion { session: 1, bounds },
+            )]
+        }
+    }
+
+    #[test]
     fn reuse_layout_is_physical_order_independent_and_requests_are_scoped() {
         let mut s = begin();
         let left = Rect {
@@ -3316,6 +6584,7 @@ mod tests {
             session: 1,
             host: 12,
             request: 1,
+            newer: false,
         };
         assert!(
             matches!(s.reduce(AppEvent::Screenshot(event.clone())).as_slice(),
@@ -3326,7 +6595,8 @@ mod tests {
             s.reduce(AppEvent::Screenshot(ScreenshotEvent::ReuseRegion {
                 session: 0,
                 host: 12,
-                request: 2
+                request: 2,
+                newer: false,
             }))
             .is_empty()
         );
@@ -3336,7 +6606,8 @@ mod tests {
             s.reduce(AppEvent::Screenshot(ScreenshotEvent::ReuseRegion {
                 session: 1,
                 host: 12,
-                request: 2
+                request: 2,
+                newer: false,
             }))
             .as_slice(),
             [AppCommand::Screenshot(ScreenshotCommand::ReuseRegion {
@@ -3354,7 +6625,8 @@ mod tests {
             s.reduce(AppEvent::Screenshot(ScreenshotEvent::ReuseRegion {
                 session: 1,
                 host: 12,
-                request: 3
+                request: 3,
+                newer: false,
             }))
             .is_empty()
         );
@@ -3687,6 +6959,76 @@ mod tests {
         );
         assert!(s.screenshot.active());
     }
+    #[test]
+    fn dismissing_owned_static_save_preview_retires_capture_without_updating_last_region() {
+        for masked in [false, true] {
+            let mut state = begin();
+            state.screenshot.phase = if masked {
+                ScreenshotPhase::Selecting
+            } else {
+                ScreenshotPhase::Editing
+            };
+            state.screenshot.layout = vec![bounds()];
+            state.screenshot.bounds = Some(bounds());
+            state.screenshot.last_region = Some(LastRegion {
+                bounds: Rect {
+                    right: bounds().right - 1,
+                    ..bounds()
+                },
+                layout: vec![bounds()],
+            });
+            let previous_region = state.screenshot.last_region.clone();
+            let output = if masked {
+                let mut selection = super::super::screenshot_combine::Selection::default();
+                selection.mask = Arc::new(vec![bounds()]);
+                state.screenshot.combine = Some(selection);
+                ScreenshotEvent::OutputMask(
+                    1,
+                    MaskTarget::Save {
+                        owner: None,
+                        title: String::new(),
+                    },
+                )
+            } else {
+                ScreenshotEvent::Output {
+                    session: 1,
+                    operation: 1,
+                    kind: ScreenshotOutput::Save,
+                    request: request(1, 1, bounds()),
+                }
+            };
+            assert!(!state.reduce(AppEvent::Screenshot(output)).is_empty());
+            let operation = state.screenshot.operation;
+            let dismiss = |session, operation| {
+                AppEvent::Screenshot(ScreenshotEvent::SavePreviewDismissed { session, operation })
+            };
+            assert!(state.reduce(dismiss(2, operation)).is_empty());
+            assert!(state.reduce(dismiss(1, operation + 1)).is_empty());
+            assert_eq!(state.screenshot.phase, ScreenshotPhase::Output);
+            assert!(matches!(
+                state.reduce(dismiss(1, operation)).as_slice(),
+                [AppCommand::Screenshot(ScreenshotCommand::Restore {
+                    session: 1
+                })]
+            ));
+            assert!(state.reduce(dismiss(1, operation)).is_empty());
+            assert_eq!(state.screenshot.phase, ScreenshotPhase::Idle);
+            assert_eq!(state.screenshot.last_region, previous_region);
+            assert!(state.image_history.cache.entries().is_empty());
+            assert!(
+                state
+                    .image_history
+                    .ticket(
+                        super::super::image_history::workflow::OutputKey::Screenshot {
+                            session: 1,
+                            operation,
+                        }
+                    )
+                    .is_none()
+            );
+        }
+    }
+
     #[test]
     fn output_failure_cancel_and_success_have_distinct_restoration() {
         let mut s = begin();

@@ -201,6 +201,8 @@ pub enum PopupPointerEvent {
         y: f32,
         delta_x: f32,
         delta_y: f32,
+        /// Message queue time in milliseconds, with a wrapping counter.
+        message_ms: u32,
     },
     /// The user continued working outside an unpinned popup.
     DismissRequested {
@@ -534,6 +536,22 @@ pub fn annotation_foreground_token() -> Option<lexift_core::ports::magnifier::Wi
     }
 }
 
+/// Capture a one-shot return to the current external window. The returned
+/// action only runs while the supplied replacement window is still foreground.
+pub fn screenshot_focus_return(
+    source: lexift_core::ports::magnifier::WindowToken,
+) -> Option<Box<dyn FnOnce(lexift_core::ports::magnifier::WindowToken)>> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::popup::screenshot_focus_return(source)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = source;
+        None
+    }
+}
+
 /// Windows magnification is kept behind the Core capability interface.
 pub fn annotation_magnifier_port()
 -> Option<std::sync::Arc<dyn lexift_core::ports::magnifier::MagnifierPort>> {
@@ -658,6 +676,14 @@ pub fn cancel_toolbar_drag_on_escape(window: &impl raw_window_handle::HasWindowH
     }
 }
 
+/// Enable Windows mouse-history delivery for the window's next captured stroke.
+pub fn set_stroke_motion_history(window: &impl raw_window_handle::HasWindowHandle, enabled: bool) {
+    #[cfg(target_os = "windows")]
+    windows::popup::enable_motion_history(window, enabled);
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, enabled);
+}
+
 /// Attaches a tool-window surface to its owning application window.
 pub fn attach_tool_window(
     child: &impl raw_window_handle::HasWindowHandle,
@@ -670,6 +696,24 @@ pub fn attach_tool_window(
     #[cfg(not(target_os = "windows"))]
     let _ = (child, owner);
     Ok(())
+}
+
+/// Controls input to the application window that owns a modal tool window.
+pub fn set_modal_parent_enabled(
+    window: &impl raw_window_handle::HasWindowHandle,
+    enabled: bool,
+) -> lexift_core::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::popup::set_modal_parent_enabled(window, enabled)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, enabled);
+        Err(lexift_core::Error::new(
+            "Native modal tool windows unavailable",
+        ))
+    }
 }
 
 /// Enables or disables automatic dismissal for a visible tool-window surface.
@@ -1036,6 +1080,15 @@ pub fn set_screenshot_cursor_position(
             "Screenshot cursor movement is unavailable",
         ))
     }
+}
+
+/// Read the current system interval for pairing screenshot clicks.
+pub fn screenshot_double_click_interval() -> std::time::Duration {
+    #[cfg(target_os = "windows")]
+    let interval = windows::selection_monitor::double_click_interval_ms();
+    #[cfg(not(target_os = "windows"))]
+    let interval = 500u32;
+    std::time::Duration::from_millis(u64::from(interval))
 }
 
 /// Native view metrics, independent of capture and document ownership.

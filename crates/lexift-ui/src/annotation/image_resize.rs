@@ -497,6 +497,18 @@ pub(super) fn pixel_units(r: &Registry) -> bool {
         || screenshot::long::image_editing()
         || (pin_editor::active() && r.document.session.image_scale != Default::default())
 }
+
+/// Fresh desktop screenshots author strokes in the same coordinates as the
+/// frozen pixels. Restored images continue to use their saved render partitions.
+pub(super) fn screenshot_pixel_units(r: &Registry) -> bool {
+    r.document.session.image_pixel_parameters
+        && r.screenshot
+            .as_ref()
+            .is_some_and(|editing| editing.pin.is_none())
+        && !history_editor::active()
+        && !screenshot::long::image_editing()
+}
+
 pub(super) fn style_factor(r: &Registry, point: Option<(f32, f32)>) -> f32 {
     let scale = r.document.session.image_scale.factor() as f32;
     if !pixel_units(r) {

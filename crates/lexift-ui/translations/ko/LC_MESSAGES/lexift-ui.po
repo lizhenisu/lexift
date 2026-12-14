@@ -1,6 +1,15 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: ko\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
 
+msgid "Screenshot size warning"
+msgstr "스크린샷 크기 경고"
+
+msgid "This screenshot is very small. Pin it at its original size?"
+msgstr "이 스크린샷은 매우 작습니다. 원본 크기로 고정할까요?"
+
+msgid "Could not open the screenshot size warning."
+msgstr "스크린샷 크기 경고를 열 수 없습니다."
+
 msgid "API key removed"
 msgstr "API 키 삭제됨"
 
@@ -1747,14 +1756,11 @@ msgstr "취소 또는 오른쪽 클릭"
 msgid "Move selection by 1px"
 msgstr "선택 영역 1px 이동"
 
-msgid "Move selection by 10px"
-msgstr "선택 영역 10px 이동"
+msgid "Shrink selection by 1px"
+msgstr "선택 영역 1px 축소"
 
-msgid "Resize selection by 1px"
-msgstr "크기 1px 조정"
-
-msgid "Resize selection by 10px"
-msgstr "크기 10px 조정"
+msgid "Expand selection by 1px"
+msgstr "선택 영역 1px 확대"
 
 msgid "Cancel adjustment or exit screenshot"
 msgstr "조정 취소 또는 캡처 종료"
@@ -1885,6 +1891,9 @@ msgstr "다시 실행"
 
 msgid "Crop image"
 msgstr "이미지 자르기"
+
+msgid "Browse screenshot history"
+msgstr "스크린샷 기록 탐색"
 
 msgid "Image history"
 msgstr "이미지 기록"
@@ -2334,8 +2343,8 @@ msgstr "자동 스크롤"
 msgid "Stop automatic scrolling"
 msgstr "자동 스크롤 중지"
 
-msgid "Focus content and move pointer inside"
-msgstr "콘텐츠를 활성화하고 포인터를 영역 안으로 이동하세요"
+msgid "Preparing to scroll"
+msgstr "스크롤 준비 중"
 
 msgid "Automatic scrolling timed out waiting for the target."
 msgstr "스크롤 대상 대기 시간이 초과되었습니다."
@@ -2529,6 +2538,18 @@ msgstr "선택 영역이 너무 복잡합니다"
 msgid "Freehand screenshot"
 msgstr "자유형 스크린샷"
 
+#: ocr-selection.slint
+msgid "Freehand"
+msgstr "자유 그리기"
+
+#: ocr-selection.slint
+msgid "Polygon"
+msgstr "다각형"
+
+#: ocr-selection.slint
+msgid "Multi-window"
+msgstr "여러 창"
+
 msgid "Redraw contour"
 msgstr "다시 그리기"
 
@@ -2714,3 +2735,147 @@ msgstr "캡처 사전 설정 관리"
 
 msgid "Custom screenshot"
 msgstr "사용자 지정 스크린샷"
+
+msgid "New preset"
+msgstr "새 사전 설정"
+
+msgid "Description"
+msgstr "설명"
+
+msgid "Restore default presets"
+msgstr "기본 사전 설정 복원"
+
+msgid "Remove all custom screenshot presets?"
+msgstr "맞춤 스크린샷 사전 설정을 모두 삭제할까요?"
+
+msgid "Add to preset list"
+msgstr "사전 설정 목록에 추가"
+
+msgid "Preset copy suffix"
+msgstr "복사본"
+
+msgid "Set a fixed size or position"
+msgstr "고정 크기 또는 위치를 설정하세요"
+
+msgid "Enter a description with at most 256 characters"
+msgstr "설명을 256자 이하로 입력하세요"
+
+msgid "Screenshot preset limit reached"
+msgstr "스크린샷 사전 설정 한도에 도달했습니다"
+
+msgid "Invalid dimensions or position"
+msgstr "크기 또는 위치가 올바르지 않습니다"
+
+msgid "Percentage"
+msgstr "백분율"
+
+msgid "File name"
+msgstr "파일 이름"
+
+msgid "A file with this name already exists."
+msgstr "이 이름의 파일이 이미 있습니다."
+
+msgid "Replace file"
+msgstr "파일 바꾸기"
+
+msgid "Enter a valid file name matching the image format."
+msgstr "이미지 형식에 맞는 유효한 파일 이름을 입력하세요."
+
+msgid "Path tags"
+msgstr "경로 태그"
+
+msgid "Add path tag"
+msgstr "경로 태그 추가"
+
+msgid "Edit path tag"
+msgstr "경로 태그 편집"
+
+msgid "Path tag name"
+msgstr "경로 태그 이름"
+
+msgid "Use folder name"
+msgstr "폴더 이름 사용"
+
+msgid "Remove this path tag?"
+msgstr "이 경로 태그를 삭제할까요?"
+
+msgid "Choose a valid folder"
+msgstr "유효한 폴더를 선택하세요"
+
+msgid "The path tag no longer exists"
+msgstr "경로 태그가 더 이상 존재하지 않습니다"
+
+msgid "Enter a path tag name with at most 64 characters"
+msgstr "이름을 64자 이하로 입력하세요"
+
+msgid "This folder already has a path tag"
+msgstr "이 폴더에 이미 경로 태그가 있습니다"
+
+msgid "Path tag limit reached"
+msgstr "경로 태그 한도에 도달했습니다"
+
+msgid "Polygon corner radius"
+msgstr "다각형 모서리 반경"
+
+msgid "Could not save path tags"
+msgstr "경로 태그를 저장할 수 없습니다"
+
+msgctxt "SettingsWindow"
+msgid "Copy screenshot to clipboard when pinning"
+msgstr "스크린샷을 고정할 때 클립보드에 복사"
+
+msgid "Image pinned, but copying failed"
+msgstr "이미지를 고정했지만 복사하지 못했습니다"
+
+msgctxt "LongCaptureControl"
+msgid "Start long capture"
+msgstr "긴 캡처 시작"
+
+msgctxt "LongCaptureControl"
+msgid "Stop long capture"
+msgstr "긴 캡처 중지"
+
+msgid "Clear the current long screenshot?"
+msgstr "현재 긴 스크린샷을 지울까요?"
+
+msgid "Clear long screenshot"
+msgstr "긴 스크린샷 지우기"
+
+msgid "Auto trim"
+msgstr "자동 자르기"
+
+msgid "Trim automatically when reversing scroll"
+msgstr "반대 방향으로 스크롤할 때 자동으로 자르기"
+
+msgid "Respond to long screenshot shortcuts"
+msgstr "스크롤 캡처 단축키 사용"
+
+msgid "When entering long screenshot"
+msgstr "스크롤 캡처에 들어갈 때"
+
+msgid "Wait before capturing"
+msgstr "캡처 시작 대기"
+
+msgid "Show start and stop button"
+msgstr "시작/중지 버튼 표시"
+
+msgid "Start vertically"
+msgstr "세로로 시작"
+
+msgid "Start horizontally"
+msgstr "가로로 시작"
+
+msgid "Move capture area"
+msgstr "캡처 영역 이동"
+
+msgid "Move the mouse pointer"
+msgstr "마우스 포인터 이동"
+
+msgid "Switch between windows and elements"
+msgstr "창과 요소 감지 전환"
+
+msgid "Drag to trace the selection"
+msgstr "드래그하여 선택 영역 그리기"
+
+msgid "Click to add vertices"
+msgstr "클릭하여 꼭짓점 추가"

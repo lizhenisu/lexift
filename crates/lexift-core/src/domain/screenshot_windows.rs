@@ -105,7 +105,146 @@ pub struct Selection {
     pub adjustment: Option<Mode>,
 }
 
+/// The physical target of an output shortcut while an adjustment is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftOutput {
+    Window(usize),
+    Rectangle(Rect),
+}
+
+/// Captures the side or corner chosen by a press outside a confirmed window mask.
+#[derive(Clone, Copy)]
+pub struct OutsideDrag {
+    original: Rect,
+    pressed: Point,
+    desktop: Rect,
+    rectangular: bool,
+}
+
+impl OutsideDrag {
+    /// A shaped selection stays visible while dragging. On release it returns to its bounds.
+    pub fn preview(self, point: Point) -> Option<Rect> {
+        self.rectangular.then(|| {
+            fn axis(min: i32, max: i32, pressed: i32, current: i32) -> (i32, i32) {
+                let fixed = if pressed < min {
+                    max
+                } else if pressed >= max {
+                    min
+                } else {
+                    return (min, max);
+                };
+                if current < fixed {
+                    (current, fixed)
+                } else {
+                    (fixed, current.saturating_add(1))
+                }
+            }
+            let x = point.x.clamp(self.desktop.left, self.desktop.right - 1);
+            let y = point.y.clamp(self.desktop.top, self.desktop.bottom - 1);
+            let (left, right) = axis(self.original.left, self.original.right, self.pressed.x, x);
+            let (top, bottom) = axis(self.original.top, self.original.bottom, self.pressed.y, y);
+            Rect {
+                left,
+                top,
+                right,
+                bottom,
+            }
+        })
+    }
+}
+
 impl Selection {
+    pub fn begin_outside_drag(&self, pressed: Point, layout: &[Rect]) -> Option<OutsideDrag> {
+        use super::screenshot_polygon::bounds;
+        let original = bounds(&self.mask)?;
+        if self.adjustment.is_some() || original.contains(pressed) {
+            return None;
+        }
+        Some(OutsideDrag {
+            original,
+            pressed,
+            desktop: bounds(layout)?,
+            rectangular: self.covers_rectangle(original, layout, Point { x: 0, y: 0 }),
+        })
+    }
+
+    /// Test physical coverage after a pending move without splitting or copying the mask.
+    pub(super) fn covers_rectangle(&self, rect: Rect, layout: &[Rect], offset: Point) -> bool {
+        fn area(rect: Rect) -> u64 {
+            (i64::from(rect.right) - i64::from(rect.left)) as u64
+                * (i64::from(rect.bottom) - i64::from(rect.top)) as u64
+        }
+        // Check each display separately so gaps do not count as holes.
+        layout.iter().all(|&display| {
+            let expected = intersection(display, rect).map_or(0, area);
+            let actual: u64 = self
+                .mask
+                .iter()
+                .filter_map(|part| intersection(display, part.offset(offset)))
+                .map(area)
+                .sum();
+            actual == expected
+        })
+    }
+
+    pub(super) fn nudge_rectangle(
+        &mut self,
+        rect: Rect,
+        action: super::region_selection::RegionNudge,
+        layout: &[Rect],
+    ) -> Result<()> {
+        let Some(desktop) = super::screenshot_polygon::bounds(layout) else {
+            return Ok(());
+        };
+        if !self.covers_rectangle(rect, layout, Point { x: 0, y: 0 }) {
+            return Ok(());
+        }
+        if let Some(next) = action.resize_edges(rect, desktop)
+            && next != rect
+        {
+            self.replace_with_rectangle(next, layout)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish_outside_drag(
+        &mut self,
+        from: Rect,
+        pressed: Point,
+        released: Point,
+        layout: &[Rect],
+        preserve_shape: bool,
+    ) -> Result<bool> {
+        let Some(drag) = self
+            .begin_outside_drag(pressed, layout)
+            .filter(|drag| drag.original == from)
+        else {
+            return Ok(false);
+        };
+        if let Some(rect) = drag.preview(released) {
+            self.replace_with_rectangle(rect, layout)
+        } else if preserve_shape {
+            // A save during the gesture uses the visible mask. Mouse-up restores its box.
+            Ok(true)
+        } else {
+            self.replace_with_rectangle(from, layout)
+        }
+    }
+
+    pub(super) fn replace_with_rectangle(&mut self, rect: Rect, layout: &[Rect]) -> Result<bool> {
+        let portions: Vec<_> = layout
+            .iter()
+            .filter_map(|&display| intersection(rect, display))
+            .collect();
+        let mask = combine_masks(&[], &portions, Mode::Add)?;
+        if mask.is_empty() {
+            return Ok(false);
+        }
+        self.mask = mask;
+        self.selected.clear();
+        Ok(true)
+    }
+
     /// The first frozen layer owning this pixel, if it can be selected.
     pub fn candidate_at(&self, point: Point) -> Option<(usize, &Layer)> {
         self.layers
@@ -126,16 +265,26 @@ impl Selection {
         Ok(())
     }
 
-    pub fn adjust_rect(&mut self, rect: Rect, layout: &[Rect]) -> Result<()> {
-        let Some(mode) = self.adjustment else {
-            return Ok(());
+    /// A drag selects physical pixels, whether it starts a selection or adjusts one.
+    pub fn preview_rect(&self, rect: Rect, layout: &[Rect]) -> Result<Option<Vec<Rect>>> {
+        let Some(mode) = self
+            .adjustment
+            .or_else(|| self.mask.is_empty().then_some(Mode::Add))
+        else {
+            return Ok(None);
         };
         let portions: Vec<_> = layout
             .iter()
             .filter_map(|&display| intersection(rect, display))
             .collect();
-        self.mask = combine_masks(&self.mask, &portions, mode)?;
-        self.adjustment = None;
+        combine_masks(&self.mask, &portions, mode).map(Some)
+    }
+
+    pub fn adjust_rect(&mut self, rect: Rect, layout: &[Rect]) -> Result<()> {
+        if let Some(mask) = self.preview_rect(rect, layout)? {
+            self.mask = mask;
+            self.adjustment = None;
+        }
         Ok(())
     }
 
@@ -160,8 +309,51 @@ impl Selection {
                 Mode::Add
             }
         });
+        self.mask = self.combine_window(index, mode, layout)?;
+        match mode {
+            Mode::Add if !self.selected.contains(&order) => self.selected.push(order),
+            Mode::Remove => self.selected.retain(|&value| value != order),
+            Mode::Add => {}
+        }
+        self.adjustment = None;
+        Ok(())
+    }
+
+    /// Highlight the current candidate using the same ownership mask as a click.
+    pub fn preview_window(&self, index: usize, layout: &[Rect]) -> Result<Option<Vec<Rect>>> {
+        let Some(mode) = self
+            .adjustment
+            .or_else(|| self.mask.is_empty().then_some(Mode::Add))
+        else {
+            return Ok(None);
+        };
+        if !self.layers.get(index).is_some_and(|layer| layer.selectable) {
+            return Ok(None);
+        }
+        self.combine_window(index, mode, layout).map(Some)
+    }
+
+    /// Output the adjustment target by itself, regardless of the selected add/remove mode.
+    pub(super) fn output_target(&self, target: DraftOutput, layout: &[Rect]) -> Result<Vec<Rect>> {
+        match target {
+            DraftOutput::Window(index) if self.layers.get(index).is_some_and(|w| w.selectable) => {
+                self.visible_window(index, layout)
+            }
+            DraftOutput::Window(_) => Ok(Vec::new()),
+            DraftOutput::Rectangle(rect) => Ok(layout
+                .iter()
+                .filter_map(|&display| intersection(rect, display))
+                .collect()),
+        }
+    }
+
+    fn combine_window(&self, index: usize, mode: Mode, layout: &[Rect]) -> Result<Vec<Rect>> {
+        combine_masks(&self.mask, &self.visible_window(index, layout)?, mode)
+    }
+
+    fn visible_window(&self, index: usize, layout: &[Rect]) -> Result<Vec<Rect>> {
         let mut window = Vec::new();
-        for &r in &layer.coverage {
+        for &r in &self.layers[index].coverage {
             let mut visible: Vec<_> = layout.iter().filter_map(|&b| intersection(r, b)).collect();
             for front in &self.layers[..index] {
                 for &b in &front.coverage {
@@ -180,14 +372,7 @@ impl Selection {
                 return Err(Error::new("Window selection is too complex"));
             }
         }
-        self.mask = combine_masks(&self.mask, &window, mode)?;
-        match mode {
-            Mode::Add if !self.selected.contains(&order) => self.selected.push(order),
-            Mode::Remove => self.selected.retain(|&value| value != order),
-            Mode::Add => {}
-        }
-        self.adjustment = None;
-        Ok(())
+        Ok(window)
     }
 }
 
@@ -261,6 +446,15 @@ pub fn compose_cancellable(
             bottom: a.bottom.max(b.bottom),
         })
         .ok_or_else(|| Error::new("Select a visible window"))?;
+    compose_in_bounds(frames, mask, bounds, cancelled)
+}
+
+pub(super) fn compose_in_bounds(
+    frames: &[CapturedRegion],
+    mask: &[Rect],
+    bounds: Rect,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<CapturedRegion> {
     let width = i64::from(bounds.right) - i64::from(bounds.left);
     let height = i64::from(bounds.bottom) - i64::from(bounds.top);
     let size = width
@@ -393,6 +587,34 @@ mod tests {
     }
 
     #[test]
+    fn initial_drag_keeps_desktop_inside_display_and_skips_only_display_gaps() {
+        let layout = [span(-4, 1), span(3, 10)];
+        let mut selection = Selection {
+            layers: vec![layer(0, -4, -1, true), layer(1, 6, 10, true)],
+            ..Default::default()
+        };
+        let drag = span(-2, 8);
+        let expected = vec![span(-2, 1), span(3, 8)];
+        assert_eq!(
+            selection.preview_rect(drag, &layout).unwrap(),
+            Some(expected.clone())
+        );
+        assert!(selection.mask.is_empty());
+        selection.adjust_rect(drag, &layout).unwrap();
+        assert_eq!(selection.mask, expected);
+        assert!(selection.selected.is_empty());
+        selection.adjust_rect(span(5, 10), &layout).unwrap();
+        assert_eq!(selection.mask, expected);
+        selection.adjustment = Some(Mode::Remove);
+        let preview = selection
+            .preview_rect(span(-1, 5), &layout)
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview, [span(-2, -1), span(5, 8)]);
+        assert_eq!(selection.mask, expected);
+    }
+
+    #[test]
     fn choosing_windows_and_rectangles_consumes_only_explicit_adjustments() {
         let mut selection = Selection {
             layers: vec![layer(0, 0, 3, true), layer(1, 5, 8, true)],
@@ -400,10 +622,20 @@ mod tests {
         };
         let layout = [span(0, 8)];
         let pick = |x| Point { x, y: 0 };
+        assert_eq!(
+            selection.preview_window(0, &layout).unwrap(),
+            Some(vec![span(0, 3)])
+        );
+        assert!(selection.mask.is_empty());
         selection.pick(pick(0), &layout).unwrap();
         selection.pick(pick(5), &layout).unwrap();
         assert_eq!(selection.mask, [span(0, 3)]);
         selection.adjustment = Some(Mode::Add);
+        assert_eq!(
+            selection.preview_window(1, &layout).unwrap(),
+            Some(vec![span(0, 3), span(5, 8)])
+        );
+        assert_eq!(selection.mask, [span(0, 3)]);
         selection.pick(pick(5), &layout).unwrap();
         assert_eq!(selection.mask, [span(0, 3), span(5, 8)]);
         assert_eq!(selection.adjustment, None);

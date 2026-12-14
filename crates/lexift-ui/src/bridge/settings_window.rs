@@ -353,6 +353,17 @@ pub(super) fn wire_settings_callbacks(
     });
     let weak = settings.as_weak();
     let settings_handler = Rc::clone(&handler);
+    settings.on_screenshot_pin_copy_changed(move |enabled| {
+        if let Some(settings) = weak.upgrade()
+            && !settings.get_screenshot_save_busy()
+        {
+            settings_handler(AppEvent::SettingsChangeRequested {
+                change: SettingsChange::ScreenshotPinCopy(enabled),
+            });
+        }
+    });
+    let weak = settings.as_weak();
+    let settings_handler = Rc::clone(&handler);
     settings.on_screenshot_auto_save_changed(move |enabled| {
         if let Some(settings) = weak.upgrade() {
             if settings.get_screenshot_save_busy() {
@@ -368,6 +379,62 @@ pub(super) fn wire_settings_callbacks(
                     },
                 });
             }
+        }
+    });
+    let weak = settings.as_weak();
+    let settings_handler = Rc::clone(&handler);
+    settings.on_long_capture_auto_trim_changed(move |enabled| {
+        if let Some(settings) = weak.upgrade()
+            && !settings.get_screenshot_save_busy()
+        {
+            settings_handler(AppEvent::SettingsChangeRequested {
+                change: SettingsChange::LongCaptureAutoTrim(enabled),
+            });
+        }
+    });
+    let weak = settings.as_weak();
+    let settings_handler = Rc::clone(&handler);
+    settings.on_long_capture_entry_mode_changed(move |index| {
+        use lexift_core::domain::long_capture::EntryMode;
+        let mode = match index {
+            0 => EntryMode::Manual,
+            1 => EntryMode::StartStopButton,
+            2 => EntryMode::Vertical,
+            3 => EntryMode::Horizontal,
+            _ => return,
+        };
+        if let Some(settings) = weak.upgrade()
+            && !settings.get_screenshot_save_busy()
+        {
+            settings_handler(AppEvent::SettingsChangeRequested {
+                change: SettingsChange::LongCaptureEntryMode(mode),
+            });
+        }
+    });
+    let weak = settings.as_weak();
+    let settings_handler = Rc::clone(&handler);
+    settings.on_long_capture_shortcuts_changed(move |enabled| {
+        if let Some(settings) = weak.upgrade()
+            && !settings.get_screenshot_save_busy()
+        {
+            settings_handler(AppEvent::SettingsChangeRequested {
+                change: SettingsChange::LongCaptureShortcuts(enabled),
+            });
+        }
+    });
+    let weak = settings.as_weak();
+    let settings_handler = Rc::clone(&handler);
+    settings.on_polygon_radius_changed(move |value| {
+        if let Some(settings) = weak.upgrade()
+            && !settings.get_screenshot_save_busy()
+            && settings.get_polygon_radius_saved() != value
+        {
+            let radius = lexift_core::domain::screenshot_polygon::CornerRadius::new(
+                value.clamp(0, 10) as u8,
+            );
+            settings_handler(AppEvent::SettingsChangeRequested {
+                change: SettingsChange::PolygonRadius(radius),
+            });
         }
     });
     let weak = settings.as_weak();
@@ -736,7 +803,9 @@ pub(super) fn clear_settings_toasts(
 
 pub(super) fn settings_feedback_content(feedback: SettingsFeedback) -> (&'static str, bool) {
     match feedback {
-        SettingsFeedback::ScreenshotPresetCompleted { .. } => {
+        SettingsFeedback::ScreenshotPresetCompleted { .. }
+        | SettingsFeedback::CustomScreenshotPresetCompleted { .. }
+        | SettingsFeedback::ScreenshotSavePathsCompleted { .. } => {
             ("Could not save screenshot preset", true)
         }
         SettingsFeedback::SettingsSaved(SettingsField::UiLanguage) => {
@@ -760,16 +829,32 @@ pub(super) fn settings_feedback_content(feedback: SettingsFeedback) -> (&'static
         SettingsFeedback::SettingsSaved(
             SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
+            | SettingsField::ScreenshotPinCopy
+            | SettingsField::SkipSmallScreenshotPinConfirmation
+            | SettingsField::LongCaptureAutoTrim
+            | SettingsField::LongCaptureShortcuts
+            | SettingsField::LongCaptureEntryMode
+            | SettingsField::SkipLongCaptureClearConfirmation
             | SettingsField::ScreenshotSavePrefix
             | SettingsField::ScreenshotDecoration
-            | SettingsField::ScreenshotMode,
+            | SettingsField::ScreenshotMode
+            | SettingsField::PolygonRadius
+            | SettingsField::CustomScreenshot,
         ) => ("Screenshot settings saved", false),
         SettingsFeedback::SettingsSaveFailed(
             SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
+            | SettingsField::ScreenshotPinCopy
+            | SettingsField::SkipSmallScreenshotPinConfirmation
+            | SettingsField::LongCaptureAutoTrim
+            | SettingsField::LongCaptureShortcuts
+            | SettingsField::LongCaptureEntryMode
+            | SettingsField::SkipLongCaptureClearConfirmation
             | SettingsField::ScreenshotSavePrefix
             | SettingsField::ScreenshotDecoration
-            | SettingsField::ScreenshotMode,
+            | SettingsField::ScreenshotMode
+            | SettingsField::PolygonRadius
+            | SettingsField::CustomScreenshot,
         ) => ("Could not save screenshot settings", true),
         SettingsFeedback::SettingsSaved(SettingsField::Theme) => ("Theme saved", false),
         SettingsFeedback::SettingsSaveFailed(SettingsField::Theme) => {
@@ -781,6 +866,8 @@ pub(super) fn settings_feedback_content(feedback: SettingsFeedback) -> (&'static
         SettingsFeedback::SettingsSaved(
             SettingsField::RecordingPauseHotkey
             | SettingsField::ScreenshotPresets
+            | SettingsField::CustomScreenshotPresets
+            | SettingsField::ScreenshotSavePaths
             | SettingsField::RecordingFinishHotkey
             | SettingsField::OcrHotkey
             | SettingsField::Hotkey
@@ -812,6 +899,8 @@ pub(super) fn settings_feedback_content(feedback: SettingsFeedback) -> (&'static
         SettingsFeedback::SettingsSaveFailed(
             SettingsField::RecordingPauseHotkey
             | SettingsField::ScreenshotPresets
+            | SettingsField::CustomScreenshotPresets
+            | SettingsField::ScreenshotSavePaths
             | SettingsField::RecordingFinishHotkey
             | SettingsField::OcrHotkey
             | SettingsField::Hotkey
@@ -1021,6 +1110,24 @@ impl UiHandle {
     }
     /// Show dismissible feedback owned by the current Settings window.
     pub fn show_settings_feedback(&self, feedback: SettingsFeedback) {
+        if matches!(
+            feedback,
+            SettingsFeedback::SettingsSaved(SettingsField::CustomScreenshot)
+        ) {
+            return;
+        }
+        if let SettingsFeedback::ScreenshotSavePathsCompleted { request, saved } = feedback {
+            let _ = slint::invoke_from_event_loop(move || {
+                super::screenshot_save_preview::tags_completed(request, saved)
+            });
+            return;
+        }
+        if let SettingsFeedback::CustomScreenshotPresetCompleted { request, saved } = feedback {
+            let _ = slint::invoke_from_event_loop(move || {
+                crate::annotation::screenshot::custom::manager::completed(request, saved)
+            });
+            return;
+        }
         if let SettingsFeedback::ScreenshotPresetCompleted { request, saved } = feedback {
             let _ = slint::invoke_from_event_loop(move || {
                 super::screenshot_presets::completed(request, saved)

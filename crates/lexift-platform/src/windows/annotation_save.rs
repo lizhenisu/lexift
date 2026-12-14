@@ -4,7 +4,10 @@ pub(super) mod import;
 
 use lexift_core::{
     Error, Result,
-    ports::annotation_save::{ImageFilePort, ImageFormat, ImageSaveRequest, SaveOutcome},
+    ports::annotation_save::{
+        DirectSaveOutcome, ImageFilePort, ImageFormat, ImageSaveRequest, SaveOutcome,
+        SaveSizeChoices,
+    },
 };
 use std::{
     io::Write,
@@ -36,12 +39,12 @@ use windows::{
         UI::{
             Shell::{
                 FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_STRICTFILETYPES,
-                FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH,
+                FileSaveDialog, IFileDialogCustomize, IFileSaveDialog, SIGDN_FILESYSPATH,
             },
             WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible, PostMessageW, WM_CLOSE},
         },
     },
-    core::{BOOL, PCWSTR, w},
+    core::{BOOL, Interface, PCWSTR, w},
 };
 
 pub(crate) struct WindowsImageFilePort;
@@ -67,6 +70,60 @@ fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 impl ImageFilePort for WindowsImageFilePort {
+    fn default_image_directory(&self) -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::{
+            Win32::{
+                Foundation::HANDLE,
+                UI::Shell::{FOLDERID_Desktop, FOLDERID_Pictures},
+            },
+            core::{GUID, HRESULT, PWSTR},
+        };
+        // Preserve the out pointer on failure so it can always be released.
+        windows::core::link!("shell32.dll" "system" fn SHGetKnownFolderPath(
+            folder: *const GUID, flags: u32, token: HANDLE, path: *mut PWSTR
+        ) -> HRESULT);
+        [FOLDERID_Pictures, FOLDERID_Desktop].iter().find_map(|id| {
+            let mut native = PWSTR::null();
+            let result = unsafe { SHGetKnownFolderPath(id, 0, HANDLE::default(), &mut native) };
+            let path = (result.is_ok() && !native.is_null())
+                .then(|| PathBuf::from(std::ffi::OsString::from_wide(unsafe { native.as_wide() })));
+            unsafe { CoTaskMemFree(Some(native.0.cast())) };
+            path.filter(|path| path.is_dir())
+        })
+    }
+
+    fn save_image_at(
+        &self,
+        request: &ImageSaveRequest,
+        path: &Path,
+        format: ImageFormat,
+        replace: bool,
+        cancelled: &AtomicBool,
+    ) -> Result<DirectSaveOutcome> {
+        request.validate()?;
+        if !path.is_absolute()
+            || !request.options.formats.contains(&format)
+            || !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| format.accepts_extension(ext))
+        {
+            return Err(Error::new("Invalid save destination or image format"));
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(DirectSaveOutcome::Finished(SaveOutcome::Cancelled));
+        }
+        let _apartment = Apartment::new()?;
+        let bytes = encode_image(request, format)?;
+        let policy = if replace {
+            PublishPolicy::Replace
+        } else {
+            PublishPolicy::Exact
+        };
+        publish_image(path, &bytes, cancelled, policy)
+    }
+
     fn choose_directory(
         &self,
         request: lexift_core::ports::annotation_save::ImageOpenRequest,
@@ -97,14 +154,8 @@ impl ImageFilePort for WindowsImageFilePort {
         let mut name = stem.to_os_string();
         name.push(".png");
         let path = directory.join(name);
-        publish_image(&path, &bytes, &cancelled, false)
-            .map(|saved| {
-                if saved {
-                    SaveOutcome::Saved
-                } else {
-                    SaveOutcome::Cancelled
-                }
-            })
+        publish_image(&path, &bytes, &cancelled, PublishPolicy::NextName)
+            .map(finished_publication)
             .map_err(|_| Error::new("Could not write to the quick save directory"))
     }
     fn open_image(
@@ -123,109 +174,186 @@ impl ImageFilePort for WindowsImageFilePort {
         request: ImageSaveRequest,
         cancelled: Arc<AtomicBool>,
     ) -> Result<SaveOutcome> {
-        request.validate()?;
-        if cancelled.load(Ordering::Acquire) {
-            return Ok(SaveOutcome::Cancelled);
-        }
-        let _shell_policy = super::window_shell_policy::ThreadGuard::new()?;
-        let _apartment = Apartment::new()?;
-        let dialog: IFileSaveDialog =
-            unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
-                .map_err(native_error)?;
-        let title = wide(request.title.as_ref());
-        // Let the shell supply the selected extension. Passing an explicit .png
-        // would pin the initial suffix even after the user selects JPEG.
-        let default_name = Path::new(&request.default_name);
-        let default_name = if default_name
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| {
-                request
-                    .options
-                    .formats
-                    .iter()
-                    .any(|f| f.accepts_extension(e))
-            }) {
-            default_name.with_extension("")
-        } else {
-            default_name.to_path_buf()
-        };
-        let name = wide(default_name.as_os_str());
-        unsafe {
-            dialog
-                .SetOptions(
-                    dialog.GetOptions().map_err(native_error)?
-                        | FOS_FORCEFILESYSTEM
-                        | FOS_OVERWRITEPROMPT
-                        | FOS_PATHMUSTEXIST
-                        | FOS_STRICTFILETYPES,
-                )
-                .map_err(native_error)?;
-            dialog
-                .SetFileName(PCWSTR(name.as_ptr()))
-                .map_err(native_error)?;
-            dialog
-                .SetTitle(PCWSTR(title.as_ptr()))
-                .map_err(native_error)?;
-        }
-        let events = dialog::configure(&dialog, &request.options)?;
-        // Show pumps this STA. A cancellation observer posts only to windows of
-        // this job's thread, including a confirmation dialog nested inside Show.
-        // It starts before Show, covering cancellation during dialog creation.
-        let thread_id = unsafe { GetCurrentThreadId() };
-        let done = AtomicBool::new(false);
-        let shown = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !done.load(Ordering::Acquire) {
-                    if cancelled.load(Ordering::Acquire) {
-                        unsafe {
-                            let _ = EnumThreadWindows(thread_id, Some(close_dialog), LPARAM(0));
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            });
-            let result = if cancelled.load(Ordering::Acquire) {
-                Err(windows::core::Error::from_hresult(
-                    windows::core::HRESULT::from_win32(ERROR_CANCELLED.0),
-                ))
-            } else {
-                unsafe { dialog.Show(request.owner.map(|t| HWND(t.0 as *mut _))) }
-            };
-            done.store(true, Ordering::Release);
-            result
-        });
-        drop(events);
-        if cancelled.load(Ordering::Acquire)
-            || shown
-                .as_ref()
-                .is_err_and(|e| e.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0))
-        {
-            return Ok(SaveOutcome::Cancelled);
-        }
-        shown.map_err(native_error)?;
-        let item = unsafe { dialog.GetResult() }.map_err(native_error)?;
-        let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.map_err(native_error)?;
-        let path = unsafe { raw.to_string() };
-        unsafe { CoTaskMemFree(Some(raw.0.cast())) };
-        let path = PathBuf::from(path.map_err(|e| Error::new(e.to_string()))?);
-        let format = dialog::selected_format(&dialog, &request.options).map_err(native_error)?;
-        // Do not mutate the path after the native overwrite confirmation.
-        if !dialog::extension_matches(&path, format) {
-            return Err(Error::new(
-                "Image file extension does not match its encoding",
-            ));
-        }
-        let bytes = encode_image(&request, format)?;
-        if cancelled.load(Ordering::Acquire) {
-            return Ok(SaveOutcome::Cancelled);
-        }
-        Ok(if write_image(&path, &bytes, &cancelled)? {
+        Ok(if save_dialog(request, None, cancelled)?.is_some() {
             SaveOutcome::Saved
         } else {
             SaveOutcome::Cancelled
         })
     }
+
+    fn save_image_with_sizes(
+        &self,
+        request: ImageSaveRequest,
+        choices: SaveSizeChoices,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Option<Arc<lexift_core::ports::screen_capture::CapturedRegion>>> {
+        save_dialog(request, Some(choices), cancelled)
+    }
+}
+
+const SIZE_GROUP: u32 = 1500;
+const SIZE_COMBO: u32 = 1501;
+
+fn configure_size_selector(
+    dialog: &IFileSaveDialog,
+    choices: &SaveSizeChoices,
+) -> Result<IFileDialogCustomize> {
+    let selector: IFileDialogCustomize = dialog.cast().map_err(native_error)?;
+    let label = wide(choices.label.as_ref());
+    let original = wide(choices.original.as_ref());
+    unsafe {
+        selector
+            .StartVisualGroup(SIZE_GROUP, PCWSTR(label.as_ptr()))
+            .map_err(native_error)?;
+        selector.AddComboBox(SIZE_COMBO).map_err(native_error)?;
+        selector
+            .AddControlItem(SIZE_COMBO, 0, PCWSTR(original.as_ptr()))
+            .map_err(native_error)?;
+        for (index, choice) in choices.sizes.iter().enumerate() {
+            let [width, height] = choice.size;
+            let label = wide(format!("{} · {width} × {height}", choice.title).as_ref());
+            selector
+                .AddControlItem(SIZE_COMBO, (index + 1) as u32, PCWSTR(label.as_ptr()))
+                .map_err(native_error)?;
+        }
+        selector
+            .SetSelectedControlItem(SIZE_COMBO, 0)
+            .map_err(native_error)?;
+        selector.EndVisualGroup().map_err(native_error)?;
+    }
+    Ok(selector)
+}
+
+fn save_dialog(
+    mut request: ImageSaveRequest,
+    choices: Option<SaveSizeChoices>,
+    cancelled: Arc<AtomicBool>,
+) -> Result<Option<Arc<lexift_core::ports::screen_capture::CapturedRegion>>> {
+    request.validate()?;
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let _shell_policy = super::window_shell_policy::ThreadGuard::new()?;
+    let _apartment = Apartment::new()?;
+    let dialog: IFileSaveDialog =
+        unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(native_error)?;
+    let title = wide(request.title.as_ref());
+    // Let the shell supply the selected extension. Passing an explicit .png
+    // would pin the initial suffix even after the user selects JPEG.
+    let default_name = Path::new(&request.default_name);
+    let default_name = if default_name
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            request
+                .options
+                .formats
+                .iter()
+                .any(|f| f.accepts_extension(e))
+        }) {
+        default_name.with_extension("")
+    } else {
+        default_name.to_path_buf()
+    };
+    let name = wide(default_name.as_os_str());
+    unsafe {
+        dialog
+            .SetOptions(
+                dialog.GetOptions().map_err(native_error)?
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_OVERWRITEPROMPT
+                    | FOS_PATHMUSTEXIST
+                    | FOS_STRICTFILETYPES,
+            )
+            .map_err(native_error)?;
+        dialog
+            .SetFileName(PCWSTR(name.as_ptr()))
+            .map_err(native_error)?;
+        dialog
+            .SetTitle(PCWSTR(title.as_ptr()))
+            .map_err(native_error)?;
+    }
+    let events = dialog::configure(&dialog, &request.options)?;
+    let selector = choices
+        .as_ref()
+        .filter(|choices| !choices.sizes.is_empty())
+        .map(|choices| configure_size_selector(&dialog, choices))
+        .transpose()?;
+    // Show pumps this STA. A cancellation observer posts only to windows of
+    // this job's thread, including a confirmation dialog nested inside Show.
+    // It starts before Show, covering cancellation during dialog creation.
+    let thread_id = unsafe { GetCurrentThreadId() };
+    let done = AtomicBool::new(false);
+    let shown = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                if cancelled.load(Ordering::Acquire) {
+                    unsafe {
+                        let _ = EnumThreadWindows(thread_id, Some(close_dialog), LPARAM(0));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let result = if cancelled.load(Ordering::Acquire) {
+            Err(windows::core::Error::from_hresult(
+                windows::core::HRESULT::from_win32(ERROR_CANCELLED.0),
+            ))
+        } else {
+            unsafe { dialog.Show(request.owner.map(|t| HWND(t.0 as *mut _))) }
+        };
+        done.store(true, Ordering::Release);
+        result
+    });
+    drop(events);
+    if cancelled.load(Ordering::Acquire)
+        || shown
+            .as_ref()
+            .is_err_and(|e| e.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0))
+    {
+        return Ok(None);
+    }
+    shown.map_err(native_error)?;
+    let item = unsafe { dialog.GetResult() }.map_err(native_error)?;
+    let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.map_err(native_error)?;
+    let path = unsafe { raw.to_string() };
+    unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+    let path = PathBuf::from(path.map_err(|e| Error::new(e.to_string()))?);
+    let format = dialog::selected_format(&dialog, &request.options).map_err(native_error)?;
+    // Do not mutate the path after the native overwrite confirmation.
+    if !dialog::extension_matches(&path, format) {
+        return Err(Error::new(
+            "Image file extension does not match its encoding",
+        ));
+    }
+    if let (Some(selector), Some(choices)) = (selector, choices) {
+        let index = unsafe { selector.GetSelectedControlItem(SIZE_COMBO) }.map_err(native_error)?;
+        if index != 0 {
+            let size = &choices
+                .sizes
+                .get(index as usize - 1)
+                .ok_or_else(|| Error::new("Invalid screenshot preset choice"))?
+                .size;
+            let bounds = request.image.bounds;
+            if (
+                i64::from(bounds.right) - i64::from(bounds.left),
+                i64::from(bounds.bottom) - i64::from(bounds.top),
+            ) != (i64::from(size[0]), i64::from(size[1]))
+            {
+                request.image = Arc::new(lexift_core::domain::image_resize::resize_to(
+                    &request.image,
+                    *size,
+                    &cancelled,
+                )?);
+            }
+        }
+    }
+    let bytes = encode_image(&request, format)?;
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    Ok(write_image(&path, &bytes, &cancelled)?.then_some(request.image))
 }
 
 unsafe extern "system" fn close_dialog(window: HWND, _: LPARAM) -> BOOL {
@@ -355,10 +483,31 @@ fn encoding_pixels(source: &[u8], format: ImageFormat) -> Vec<u8> {
 
 /// Replace only after the complete file has been written beside the destination.
 fn write_image(path: &Path, bytes: &[u8], cancelled: &AtomicBool) -> Result<bool> {
-    publish_image(path, bytes, cancelled, true)
+    publish_image(path, bytes, cancelled, PublishPolicy::Replace)
+        .map(|outcome| finished_publication(outcome) == SaveOutcome::Saved)
 }
 
-fn publish_image(path: &Path, bytes: &[u8], cancelled: &AtomicBool, replace: bool) -> Result<bool> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublishPolicy {
+    Replace,
+    Exact,
+    NextName,
+}
+
+fn finished_publication(outcome: DirectSaveOutcome) -> SaveOutcome {
+    match outcome {
+        DirectSaveOutcome::Finished(outcome) => outcome,
+        DirectSaveOutcome::Conflict => unreachable!("this publication policy handles conflicts"),
+    }
+}
+
+fn publish_image(
+    path: &Path,
+    bytes: &[u8],
+    cancelled: &AtomicBool,
+    policy: PublishPolicy,
+) -> Result<DirectSaveOutcome> {
+    use DirectSaveOutcome::{Conflict, Finished};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = path.with_file_name(format!(
         ".lexift-{}-{}.image.tmp",
@@ -385,10 +534,10 @@ fn publish_image(path: &Path, bytes: &[u8], cancelled: &AtomicBool, replace: boo
             .map_err(|e| Error::new(e.to_string()))?;
     }
     if cancelled.load(Ordering::Acquire) {
-        return Ok(false);
+        return Ok(Finished(SaveOutcome::Cancelled));
     }
     let source = wide(temp.as_os_str());
-    let flags = if replace {
+    let flags = if policy == PublishPolicy::Replace {
         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
     } else {
         MOVEFILE_WRITE_THROUGH
@@ -396,13 +545,13 @@ fn publish_image(path: &Path, bytes: &[u8], cancelled: &AtomicBool, replace: boo
     let mut candidate = path.to_path_buf();
     for index in 2u64.. {
         if cancelled.load(Ordering::Acquire) {
-            return Ok(false);
+            return Ok(Finished(SaveOutcome::Cancelled));
         }
         let destination = wide(candidate.as_os_str());
         match unsafe { MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(destination.as_ptr()), flags) } {
-            Ok(()) => return Ok(true),
+            Ok(()) => return Ok(Finished(SaveOutcome::Saved)),
             Err(error)
-                if !replace
+                if policy != PublishPolicy::Replace
                     && [
                         windows::Win32::Foundation::ERROR_ALREADY_EXISTS,
                         windows::Win32::Foundation::ERROR_FILE_EXISTS,
@@ -410,6 +559,12 @@ fn publish_image(path: &Path, bytes: &[u8], cancelled: &AtomicBool, replace: boo
                     .iter()
                     .any(|code| error.code() == windows::core::HRESULT::from_win32(code.0)) =>
             {
+                if policy == PublishPolicy::Exact {
+                    if candidate.is_dir() {
+                        return Err(Error::new("Image destination is a directory"));
+                    }
+                    return Ok(Conflict);
+                }
                 let mut name = path.file_stem().unwrap_or_default().to_os_string();
                 name.push(format!("-{index}.png"));
                 candidate.set_file_name(name);
@@ -423,6 +578,42 @@ fn publish_image(path: &Path, bytes: &[u8], cancelled: &AtomicBool, replace: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_image_publication_requires_explicit_replace_and_cleans_temporary_files() {
+        let directory =
+            std::env::temp_dir().join(format!("lexift-exact-image-save-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let target = directory.join("参考图.png");
+        let stop = AtomicBool::new(false);
+        let save = WindowsImageFilePort;
+        let image = request();
+        std::fs::create_dir(&target).unwrap();
+        assert!(
+            save.save_image_at(&image, &target, ImageFormat::Png, false, &stop)
+                .is_err()
+        );
+        assert!(target.is_dir());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir(&target).unwrap();
+        std::fs::write(&target, b"existing").unwrap();
+        assert_eq!(
+            save.save_image_at(&image, &target, ImageFormat::Png, false, &stop)
+                .unwrap(),
+            DirectSaveOutcome::Conflict
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(
+            save.save_image_at(&image, &target, ImageFormat::Png, true, &stop)
+                .unwrap(),
+            DirectSaveOutcome::Finished(SaveOutcome::Saved)
+        );
+        assert!(std::fs::read(&target).unwrap().starts_with(b"\x89PNG"));
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_file(target).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn quick_png_publishes_concurrently_without_replacing_existing_files() {

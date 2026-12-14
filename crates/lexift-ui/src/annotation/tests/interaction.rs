@@ -180,7 +180,7 @@ fn replaced_canvas_at_same_index_rejects_old_input_and_keyboard_callbacks() {
             || false,
         ),
     );
-    let (old, sink, current) = REGISTRY.with(|slot| {
+    let (old, old_revision, input, sink) = REGISTRY.with(|slot| {
         let mut slot = slot.borrow_mut();
         let r = slot.as_mut().unwrap();
         r.canvas_state.pending_displays = vec![Rect {
@@ -193,18 +193,30 @@ fn replaced_canvas_at_same_index_rejects_old_input_and_keyboard_callbacks() {
         let old = r.canvas_state.canvases[0].window.clone_strong();
         let old_revision = r.canvas_state.canvases[0].revision();
         let input = r.canvas_state.canvases[0].input();
-        old.invoke_escape_requested();
-        assert!(input.pending());
         let sink = pointer_canvas(old.as_weak(), r.generation, 0, old_revision, input.clone());
-        r.canvas_state.canvases.clear();
-        sink(PopupPointerInput::LeftCancelled { x: 0., y: 0. });
-        assert!(input.retired() && !input.pending());
-        old.invoke_undo_requested();
-        assert!(!input.pending());
+        (old, old_revision, input, sink)
+    });
+    old.invoke_escape_requested();
+    assert!(input.pending());
+    REGISTRY.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .canvas_state
+            .canvases
+            .clear();
+    });
+    sink(PopupPointerInput::LeftCancelled { x: 0., y: 0. });
+    assert!(input.retired() && !input.pending());
+    old.invoke_undo_requested();
+    assert!(!input.pending());
+    let current = REGISTRY.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot.as_mut().unwrap();
         create_canvas(r, 0);
         assert_ne!(r.canvas_state.canvases[0].revision(), old_revision);
         r.canvas_state.annotation_ready = true;
-        (old, sink, r.canvas_state.canvases[0].window.clone_strong())
+        r.canvas_state.canvases[0].window.clone_strong()
     });
     old.invoke_pointer(0, 20., 20.);
     old.invoke_pointer(2, 80., 80.);

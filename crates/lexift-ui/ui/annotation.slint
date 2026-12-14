@@ -27,9 +27,9 @@ component ToolIcon inherits Rectangle {
     in property <int> kind;
     in property <color> ink: Colors.foreground;
     width: 24px; height: 24px;
-    if root.kind == 12: Image { width:24px;height:24px;source:@image-url("icons/sticker-sheet.svg");colorize:root.ink;image-fit:contain; }
+    if root.kind == 12: Image { width:parent.width;height:parent.height;source:@image-url("icons/sticker-sheet.svg");colorize:root.ink;image-fit:contain; }
     if root.kind != 12: Path {
-    width:24px; height:24px; viewbox-width:24; viewbox-height:24;
+    width:parent.width; height:parent.height; viewbox-width:24; viewbox-height:24;
     fill: kind == 11 || kind == 12 ? root.ink : transparent; stroke: root.ink; stroke-width: 1.8px;
     commands: kind == 0 ? "M4 4H20V20H4Z"
         : kind == 1 ? "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3Z"
@@ -58,21 +58,25 @@ export component ToolButton inherits Rectangle {
     Timer { interval:80ms; running:root.busy; triggered=>{root.busy-turn += 45deg;} }
     in property <int> kind;
     in property <string> label: AnnotationPresentation.tool(root.kind, root.text-style, root.mosaic-style);
+    in property <string> shortcut;
     in property <bool> selected;
     in property <int> text-style: 0;
     in property <bool> enabled: true;
     in property <int> mosaic-style: 0;
     callback clicked();
+    private property <length> icon-size: min(24px, max(1px, root.width - 4px));
     width: 38px; height: 38px; border-radius: 6px;
     accessible-role: button; accessible-label: root.label; accessible-enabled:root.enabled;
     background: area.pressed && root.enabled ? Colors.icon-button-pressed : root.selected ? Colors.primary-container
         : area.has-hover && root.enabled ? Colors.icon-button-hover : transparent;
-    if root.kind < 19 && root.text-style == 0 && root.mosaic-style == 0: ToolIcon { x: 7px; y: 7px; kind: root.kind;
+    if root.kind < 19 && root.text-style == 0 && root.mosaic-style == 0: ToolIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width:root.icon-size; height:self.width; kind: root.kind;
         ink: !root.enabled ? Colors.outline : root.selected ? Colors.primary : Colors.foreground; }
     if (root.kind >= 19 || root.text-style != 0 || root.mosaic-style != 0): Image {
-        x: 7px; y: 7px; width: 24px; height: 24px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: root.icon-size; height: self.width;
         transform-rotation:root.busy ? root.busy-turn : 0deg;
-        source: root.busy ? AppAssets.icon-refresh : root.kind == 35 ? @image-url("assets/icons/more.svg") : root.kind == 34 ? @image-url("assets/icons/screen-recording.svg") : root.kind == 33 ? AppAssets.icon-refresh : root.kind == 32 ? @image-url("assets/icons/image-transform.svg") : root.kind == 31 ? @image-url("assets/icons/open-image.svg") : root.kind == 30 ? @image-url("assets/icons/image-history.svg") : root.kind == 29 ? @image-url("assets/icons/crop.svg") : root.kind == 28 ? @image-url("assets/icons/redo.svg") : root.kind == 27 ? @image-url("assets/icons/long-screenshot.svg") : root.kind == 22 ? @image-url("assets/icons/screenshot.svg")
+        source: root.busy ? AppAssets.icon-refresh : root.kind == 37 ? @image-url("icons/sequence-plus.svg")
+            : root.kind == 38 ? @image-url("icons/sequence-minus.svg")
+            : root.kind == 35 ? @image-url("assets/icons/more.svg") : root.kind == 34 ? @image-url("assets/icons/screen-recording.svg") : root.kind == 33 ? AppAssets.icon-refresh : root.kind == 32 ? @image-url("assets/icons/image-transform.svg") : root.kind == 31 ? @image-url("assets/icons/open-image.svg") : root.kind == 30 ? @image-url("assets/icons/image-history.svg") : root.kind == 29 ? @image-url("assets/icons/crop.svg") : root.kind == 28 ? @image-url("assets/icons/redo.svg") : root.kind == 27 ? @image-url("assets/icons/long-screenshot.svg") : root.kind == 22 ? @image-url("assets/icons/screenshot.svg")
             : root.kind == 23 ? @image-url("assets/icons/copy.svg")
             : root.kind == 24 ? @image-url("assets/icons/pin-screenshot.svg")
             : root.kind == 26 ? @image-url("assets/icons/recognize-text.svg")
@@ -87,7 +91,7 @@ export component ToolButton inherits Rectangle {
         colorize: !root.enabled ? Colors.outline : root.selected ? Colors.primary : Colors.foreground;
     }
     area := TouchArea { clicked => { if root.enabled { root.clicked(); } } }
-    AnnotationHintTarget { width:parent.width; height:parent.height; text:root.label; hovered:area.has-hover; pressed:area.pressed; }
+    AnnotationHintTarget { width:parent.width; height:parent.height; text:root.shortcut == "" || !root.enabled ? root.label : root.label + " (" + root.shortcut + ")"; hovered:area.has-hover; pressed:area.pressed; }
 }
 
 export component AnnotationToolbar inherits Window {
@@ -97,6 +101,10 @@ export component AnnotationToolbar inherits Window {
     in property <bool> collapsed: false;
     in property <bool> screenshot-mode: false;
     in property <bool> masked-screenshot;
+    in property <int> mask-adjust-mode;
+    in property <bool> mask-adjust-busy;
+    private property <bool> mask-adjust-visible: root.masked-screenshot && !root.recording-mode;
+    callback mask-adjust-requested(bool);
     in property <bool> recording-mode:false;
     in property <bool> recording-available:false;
     callback recording-requested();
@@ -115,10 +123,17 @@ export component AnnotationToolbar inherits Window {
     callback crop-requested();
     callback transform-requested();
     in property <string> feedback;
-    private property <int> action-count: root.recording-mode ? 2 : root.screenshot-mode && !root.pin-edit-mode ? (root.masked-screenshot ? 9 : 9 + (!root.image-edit-mode ? 3 : 0)) : 6;
+    private property <int> action-count: (root.recording-mode ? 2 : root.screenshot-mode && !root.pin-edit-mode ? 9 + (!root.image-edit-mode ? (root.masked-screenshot ? 2 : 3) : 0) : 6)
+        + (root.mask-adjust-visible ? 2 : 0);
     in property <bool> history-image;
     private property <bool> quick-save-visible: !root.masked-screenshot && !root.history-image && root.screenshot-mode && !root.recording-mode && !root.pin-edit-mode;
     out property <length> toolbar-width: root.collapsed ? 80px : 34px + 38px + 7 * 38px + 5 * 18px + 1px + (root.action-count + (root.image-edit-mode ? 1 : 0)) * 38px + (9 + root.action-count + (root.image-edit-mode ? 1 : 0)) * 7px + 51px + (root.quick-save-visible ? 27px : 0px) + (root.recognition-menu-visible ? 27px : 0px) + (!root.screenshot-mode ? 99px : 0px) + (root.pin-edit-mode ? 45px : 0px) + (root.pin-edit-mode && root.image-cropping ? 230px : 0px);
+    // Windows bounds the toolbar to the monitor work area. Keep all screenshot
+    // actions available on that same row when the assigned width is smaller.
+    private property <float> action-density: root.screenshot-mode && !root.collapsed && !root.pin-edit-mode
+        && !root.image-edit-mode && !root.recording-mode
+        ? clamp((root.width - 2px) / (root.toolbar-width - 2px), 0.01, 1) : 1;
+    private property <length> action-button-width: 38px * root.action-density;
     in property <bool> import-available:true;
     callback image-open-requested();
     callback image-import-menu();
@@ -182,10 +197,10 @@ export component AnnotationToolbar inherits Window {
         x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
         border-radius: 10px; border-width: 1px; border-color: Colors.outline; background: Colors.surface;
             Rectangle {
-                x: 7px; y: 7px; width: 20px; height: 38px;
+                x: 7px * root.action-density; y: 7px; width: 20px * root.action-density; height: 38px;
                 for dot in [0,1,2,3,4,5]: Rectangle {
-                    x: 4px + Math.mod(dot,2) * 7px; y: 10px + floor(dot/2) * 7px;
-                    width: 4px; height: 4px; border-radius: 2px; background: Colors.outline;
+                    x: (4px + Math.mod(dot,2) * 7px) * root.action-density; y: 10px + floor(dot/2) * 7px;
+                    width: 4px * root.action-density; height: 4px; border-radius: 2px; background: Colors.outline;
                 }
                 grip := TouchArea { mouse-cursor: move; pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.drag-requested(); }
@@ -193,17 +208,17 @@ export component AnnotationToolbar inherits Window {
                 AnnotationHintTarget { width:parent.width; height:parent.height; text:@tr("Move toolbar"); hovered:grip.has-hover; pressed:grip.pressed; }
             }
             if !root.collapsed: HorizontalLayout {
-            x: 34px; y: 7px; width: parent.width - 85px; height: 38px; spacing: 7px;
+            x: 34px * root.action-density; y: 7px; width: max(0px, parent.width - 85px * root.action-density); height: 38px; spacing: 7px * root.action-density;
             alignment: space-between;
-            ToolButton { kind: 17; label: root.pin-edit-mode ? @tr("Wheel: zoom · Drag: pan · Space: edit/pan") : @tr("Mouse mode"); enabled: !root.output-busy; selected: root.operate; clicked => { root.operate-requested(); } }
+            ToolButton { width: root.action-button-width; kind: 17; label: root.pin-edit-mode ? @tr("Wheel: zoom · Drag: pan · Space: edit/pan") : @tr("Mouse mode"); enabled: !root.output-busy; selected: root.operate; clicked => { root.operate-requested(); } }
             for tool[group] in root.tools: HorizontalLayout {
                 spacing: 0px;
-                ToolButton { kind: tool; enabled: !root.output-busy; label:tool == 0 ? @tr("Geometry") : AnnotationPresentation.tool(tool,0,0); selected: root.active-group == group;
+                ToolButton { width: root.action-button-width; kind: tool; enabled: !root.output-busy; label:tool == 0 ? @tr("Geometry") : AnnotationPresentation.tool(tool,0,0); selected: root.active-group == group;
                     clicked => { root.tool-clicked(group, false); } }
                 if group != 4 && group != 6: Rectangle {
-                    width: 18px; height: 38px; border-radius: 5px;
+                    width: 18px * root.action-density; height: 38px; border-radius: 5px;
                     background: arrow.has-hover ? Colors.icon-button-hover : transparent;
-                    Path { x: 4px; y: 16px; width: 10px; height: 6px;
+                    Path { x: (parent.width - self.width) / 2; y: 16px; width: 10px * root.action-density; height: 6px;
                         viewbox-width: 10; viewbox-height: 6; commands: "M1 1L5 5L9 1";
                         fill: transparent; stroke: Colors.secondary-foreground; stroke-width: 1.6px; }
                     accessible-role: button; accessible-label: AnnotationPresentation.group(group);
@@ -211,18 +226,28 @@ export component AnnotationToolbar inherits Window {
                     AnnotationHintTarget { width:parent.width; height:parent.height; text:AnnotationPresentation.group(group); hovered:arrow.has-hover; pressed:arrow.pressed; }
                 }
             }
-            Rectangle { width: 1px; background: Colors.outline; }
-            if !root.screenshot-mode: ToolButton { kind:31; label:@tr("Open image"); enabled:root.import-available; clicked=>{root.image-open-requested();} }
-            if !root.screenshot-mode: Rectangle { width:20px; height:38px; border-radius:6px; background:import-touch.has-hover ? Colors.icon-button-hover : transparent;
-                Image { x:3px;y:12px;width:14px;height:14px;source:@image-url("assets/icons/chevron-down.svg");colorize:root.import-available ? Colors.foreground : Colors.outline; }
+            if root.mask-adjust-visible: ToolButton { width: root.action-button-width;
+                kind: 37; label: @tr("Add selection"); selected: root.mask-adjust-mode == 1;
+                enabled: !root.mask-adjust-busy && (!root.output-busy || root.mask-adjust-mode != 0);
+                clicked => { root.mask-adjust-requested(true); }
+            }
+            if root.mask-adjust-visible: ToolButton { width: root.action-button-width;
+                kind: 38; label: @tr("Subtract selection"); selected: root.mask-adjust-mode == 2;
+                enabled: !root.mask-adjust-busy && (!root.output-busy || root.mask-adjust-mode != 0);
+                clicked => { root.mask-adjust-requested(false); }
+            }
+            Rectangle { width: 1px * root.action-density; background: Colors.outline; }
+            if !root.screenshot-mode: ToolButton { width: root.action-button-width; kind:31; label:@tr("Open image"); enabled:root.import-available; clicked=>{root.image-open-requested();} }
+            if !root.screenshot-mode: Rectangle { width:20px * root.action-density; height:38px; border-radius:6px; background:import-touch.has-hover ? Colors.icon-button-hover : transparent;
+                Image { x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(14px, parent.width);height:self.width;source:@image-url("assets/icons/chevron-down.svg");colorize:root.import-available ? Colors.foreground : Colors.outline; }
                 accessible-role:button;accessible-label:@tr("Image import options");accessible-enabled:root.import-available;
                 AnnotationHintTarget {text:@tr("Image import options");hovered:import-touch.has-hover;pressed:import-touch.pressed;}
                 import-touch := TouchArea { enabled:root.import-available; clicked=>{root.image-import-menu();} }
             }
-            if !root.recording-mode: ToolButton { kind:30; label:@tr("Image history"); enabled:!root.output-busy; clicked=>{root.image-history-requested();} }
-            if !root.screenshot-mode: ToolButton { kind: 22; label:@tr("Screenshot"); enabled:root.delay-available; clicked => { root.screenshot-requested(); } }
-            if !root.screenshot-mode: Rectangle { width:20px; height:38px; border-radius:6px; background:delay-touch.has-hover ? Colors.icon-button-hover : transparent;
-                Image { x:3px;y:12px;width:14px;height:14px;source:@image-url("assets/icons/chevron-down.svg");colorize:Colors.foreground; }
+            if !root.recording-mode: ToolButton { width: root.action-button-width; kind:30; label:@tr("Image history"); enabled:!root.output-busy; clicked=>{root.image-history-requested();} }
+            if !root.screenshot-mode: ToolButton { width: root.action-button-width; kind: 22; label:@tr("Screenshot"); enabled:root.delay-available; clicked => { root.screenshot-requested(); } }
+            if !root.screenshot-mode: Rectangle { width:20px * root.action-density; height:38px; border-radius:6px; background:delay-touch.has-hover ? Colors.icon-button-hover : transparent;
+                Image { x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(14px, parent.width);height:self.width;source:@image-url("assets/icons/chevron-down.svg");colorize:Colors.foreground; }
                 accessible-role:button;accessible-label:@tr("Delayed screenshot");accessible-enabled:root.delay-available;
                 AnnotationHintTarget { text:@tr("Delayed screenshot");hovered:delay-touch.has-hover;pressed:delay-touch.pressed; }
                 delay-touch := TouchArea { enabled:root.delay-available; clicked=>{root.screenshot-delay-menu();} }
@@ -230,41 +255,47 @@ export component AnnotationToolbar inherits Window {
             if root.pin-edit-mode && root.image-cropping: HorizontalLayout {
                 spacing:7px;
                 Text {width:140px;height:38px;vertical-alignment:center;color:Colors.secondary-foreground;font-size:12px;text:root.crop-dimensions;}
-                ToolButton {kind:25;label:@tr("Cancel");clicked=>{root.crop-action(false);}}
-                ToolButton {kind:16;label:@tr("Apply");selected:true;enabled:!root.crop-pending;clicked=>{root.crop-action(true);}}
+                ToolButton { width: root.action-button-width;kind:25;label:@tr("Cancel");clicked=>{root.crop-action(false);}}
+                ToolButton { width: root.action-button-width;kind:16;label:@tr("Apply");selected:true;enabled:!root.crop-pending;clicked=>{root.crop-action(true);}}
             }
-            if root.screenshot-mode && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode: ToolButton {kind:35;label:@tr("More");enabled:!root.output-busy;clicked=>{root.window-pin-menu();}}
-            ToolButton { kind: 14; enabled: root.can-undo && !root.output-busy && !root.image-cropping; clicked => { root.undo-requested(); } }
-            ToolButton { kind:28; enabled:root.can-redo && !root.output-busy && !root.image-cropping; clicked=>{root.redo-requested();} }
-            if !root.recording-mode: ToolButton { kind: 15; label: @tr("Save image"); enabled: root.can-download && !root.output-busy && !root.image-cropping; clicked => { root.download-requested(); } }
+            if root.screenshot-mode && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode: ToolButton { width: root.action-button-width;kind:35;label:@tr("More");enabled:!root.output-busy;clicked=>{root.window-pin-menu();}}
+            ToolButton { width: root.action-button-width; kind: 14; enabled: root.can-undo && !root.output-busy && !root.image-cropping; clicked => { root.undo-requested(); } }
+            ToolButton {
+                width: root.action-button-width; kind: 28; label: @tr("Redo");
+                shortcut: root.screenshot-mode && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode
+                    ? "Ctrl+Y" : "Ctrl+Y / Ctrl+Shift+Z";
+                enabled: root.can-redo && !root.output-busy && !root.image-cropping;
+                clicked => { root.redo-requested(); }
+            }
+            if !root.recording-mode: ToolButton { width: root.action-button-width; kind: 15; label: @tr("Save image"); enabled: root.can-download && !root.output-busy && !root.image-cropping; clicked => { root.download-requested(); } }
             if root.quick-save-visible: Rectangle {
-                width:20px; height:38px; border-radius:6px;
+                width:20px * root.action-density; height:38px; border-radius:6px;
                 accessible-role:button; accessible-label:@tr("Quick save options"); accessible-enabled:quick.enabled;
                 background:quick.has-hover && quick.enabled ? Colors.icon-button-hover : transparent;
-                Image { x:3px;y:12px;width:14px;height:14px;source:@image-url("assets/icons/chevron-down.svg");colorize:quick.enabled ? Colors.foreground : Colors.outline; }
+                Image { x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(14px, parent.width);height:self.width;source:@image-url("assets/icons/chevron-down.svg");colorize:quick.enabled ? Colors.foreground : Colors.outline; }
                 quick := TouchArea { enabled:root.can-download && !root.output-busy && !root.image-cropping; clicked=>{root.quick-save-menu();} }
                 AnnotationHintTarget {text:@tr("Quick save options");hovered:quick.has-hover;pressed:quick.pressed;}
             }
-            if root.screenshot-mode && !root.recording-mode: ToolButton { kind:23; label:@tr("Copy screenshot"); enabled:!root.output-busy && !root.image-cropping; clicked => { root.copy-screenshot-requested(); } }
-            if root.screenshot-mode && !root.pin-edit-mode && !root.recording-mode: ToolButton { kind:26; busy:root.output-busy; label:root.recognition-busy ? @tr("Recognizing text…") : root.output-busy ? @tr("Processing screenshot") : @tr("Recognize text"); enabled:root.recognize-text-available && !root.output-busy && !root.image-cropping; clicked => { root.recognize-text-requested(); } }
+            if root.screenshot-mode && !root.recording-mode: ToolButton { width: root.action-button-width; kind:23; label:@tr("Copy screenshot"); enabled:!root.output-busy && !root.image-cropping; clicked => { root.copy-screenshot-requested(); } }
+            if root.screenshot-mode && !root.pin-edit-mode && !root.recording-mode: ToolButton { width: root.action-button-width; kind:26; busy:root.output-busy; label:root.recognition-busy ? @tr("Recognizing text…") : root.output-busy ? @tr("Processing screenshot") : @tr("Recognize text"); enabled:root.recognize-text-available && !root.output-busy && !root.image-cropping; clicked => { root.recognize-text-requested(); } }
             if root.recognition-menu-visible: Rectangle {
-                width:20px; height:38px; border-radius:5px;
+                width:20px * root.action-density; height:38px; border-radius:5px;
                 background: ocr-options.has-hover && ocr-options.enabled ? Colors.icon-button-hover : transparent;
                 accessible-role:button; accessible-label:@tr("OCR options"); accessible-enabled:ocr-options.enabled;
-                Image { x:3px; y:12px; width:14px; height:14px; source:@image-url("assets/icons/chevron-down.svg"); colorize:ocr-options.enabled ? Colors.foreground : Colors.outline; }
+                Image { x:(parent.width - self.width)/2; y:(parent.height - self.height)/2; width:min(14px, parent.width); height:self.width; source:@image-url("assets/icons/chevron-down.svg"); colorize:ocr-options.enabled ? Colors.foreground : Colors.outline; }
                 AnnotationHintTarget { text:@tr("OCR options"); hovered:ocr-options.has-hover; pressed:ocr-options.pressed; }
                 ocr-options := TouchArea { enabled:root.recognize-text-available && !root.output-busy && !root.image-cropping; clicked=>{root.recognition-menu();} }
             }
-            if root.screenshot-mode && !root.masked-screenshot && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode: ToolButton { kind:33; busy:root.refresh-busy; label:@tr("Refresh screenshot"); enabled:root.refresh-available && !root.output-busy; clicked=>{root.refresh-requested();} }
-            if root.image-edit-mode: ToolButton { kind:32; label:@tr("Rotate or flip image"); enabled:!root.output-busy && !root.image-cropping; clicked=>{root.transform-requested();} }
-            if root.image-edit-mode || root.pin-edit-mode: ToolButton { kind:29; label:@tr("Crop image"); selected:root.image-cropping; enabled:!root.output-busy && !root.crop-locked; clicked=>{root.crop-requested();} }
-            if root.screenshot-mode && !root.masked-screenshot && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode: ToolButton { kind:27; label:@tr("Long screenshot"); enabled:root.long-capture-available && !root.output-busy && !root.image-edit-mode; clicked => { root.long-capture-requested(); } }
-            if root.screenshot-mode && !root.masked-screenshot && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode: ToolButton {kind:34;label:@tr("Screen recording");enabled:root.recording-available && !root.output-busy;clicked=>{root.recording-requested();}}
-            if root.screenshot-mode && !root.pin-edit-mode && !root.recording-mode: ToolButton { kind:24; label:@tr("Pin screenshot"); enabled:!root.output-busy && !root.image-cropping; clicked => { root.pin-screenshot-requested(); } }
-            if !root.recording-mode: ToolButton { kind: root.screenshot-mode && !root.pin-edit-mode ? 25 : 16; label:root.masked-screenshot ? @tr("Return to selection") : root.screenshot-mode && !root.pin-edit-mode ? @tr("Cancel") : @tr("Finish annotation"); clicked => { root.finish-requested(); } }
+            if root.screenshot-mode && !root.masked-screenshot && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode: ToolButton { width: root.action-button-width; kind:33; busy:root.refresh-busy; label:@tr("Refresh screenshot"); enabled:root.refresh-available && !root.output-busy; clicked=>{root.refresh-requested();} }
+            if root.image-edit-mode: ToolButton { width: root.action-button-width; kind:32; label:@tr("Rotate or flip image"); enabled:!root.output-busy && !root.image-cropping; clicked=>{root.transform-requested();} }
+            if root.image-edit-mode || root.pin-edit-mode: ToolButton { width: root.action-button-width; kind:29; label:@tr("Crop image"); selected:root.image-cropping; enabled:!root.output-busy && !root.crop-locked; clicked=>{root.crop-requested();} }
+            if root.screenshot-mode && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode: ToolButton { width: root.action-button-width; kind:27; label:@tr("Long screenshot"); shortcut:"L"; enabled:root.long-capture-available && !root.output-busy; clicked => { root.long-capture-requested(); } }
+            if root.screenshot-mode && !root.pin-edit-mode && !root.image-edit-mode && !root.recording-mode: ToolButton { width: root.action-button-width;kind:34;label:@tr("Screen recording");shortcut:"G";enabled:root.recording-available && !root.output-busy;clicked=>{root.recording-requested();}}
+            if root.screenshot-mode && !root.pin-edit-mode && !root.recording-mode: ToolButton { width: root.action-button-width; kind:24; label:@tr("Pin screenshot"); enabled:!root.output-busy && !root.image-cropping; clicked => { root.pin-screenshot-requested(); } }
+            if !root.recording-mode: ToolButton { width: root.action-button-width; kind: root.screenshot-mode && !root.pin-edit-mode ? 25 : 16; label:root.masked-screenshot ? @tr("Return to selection") : root.screenshot-mode && !root.pin-edit-mode ? @tr("Cancel") : @tr("Finish annotation"); clicked => { root.finish-requested(); } }
             }
-            ToolButton {
-                x: parent.width - 44px; y: (parent.height - self.height) / 2;
+            ToolButton { width: root.action-button-width;
+                x: parent.width - 44px * root.action-density; y: (parent.height - self.height) / 2;
                 kind: root.collapsed ? 21 : 20;
                 label: root.collapsed ? @tr("Expand toolbar") : @tr("Collapse toolbar");
                 clicked => { root.collapse-requested(); }

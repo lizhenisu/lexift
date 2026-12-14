@@ -1,6 +1,7 @@
 import { Colors } from "design/colors.slint";
 import { Spacing } from "design/spacing.slint";
 import { Metrics } from "design/metrics.slint";
+import { WindowHeaderButton } from "design/window-header.slint";
 import { SettingsButton } from "settings-controls.slint";
 import { CheckBox } from "annotation-fields.slint";
 
@@ -15,32 +16,57 @@ export component LongCaptureConfirmation inherits Window {
     background: Colors.surface;
     in property <length> minimum-content-width: Metrics.compact-panel-width;
     min-width:root.content-width;max-width:root.content-width;min-height:root.content-height;max-height:root.content-height;
-    out property <length> content-width: max(root.minimum-content-width, title-metrics.preferred-width + 24px,
-        cancel-metrics.preferred-width + start-metrics.preferred-width + 4 * Spacing.medium + Spacing.small,
+    out property <length> content-width: max(root.minimum-content-width,
+        title-metrics.preferred-width + 24px + (root.show-close-button ? Metrics.auxiliary-header-button + Spacing.small : 0px),
+        cancel-button.preferred-button-width + confirm-button.preferred-button-width + 2 * Spacing.medium + Spacing.small,
         checkbox-metrics.preferred-width + 4 * Spacing.medium);
     out property <length> content-height: Metrics.long-capture-confirmation-height
         + (root.checkbox-label != "" ? 32px : 0px);
     preferred-width: root.content-width; preferred-height: root.content-height;
     in property <bool> confirmation: true;
     callback confirm(); callback cancel();
+    in property <bool> dismiss-on-escape;
+    in property <bool> confirm-by-default;
+    in property <bool> show-close-button;
+    callback dismiss();
+    public function focus-cancel() { cancel-button.focus-button(); }
+    public function focus-default() {
+        if root.confirm-by-default { confirm-button.focus-button(); }
+        else { cancel-button.focus-button(); }
+    }
     title-metrics := Text { visible: false; text: root.heading; }
-    cancel-metrics := Text { visible: false; text: @tr("Cancel"); }
-    start-metrics := Text { visible: false; text: root.confirm-label; }
     checkbox-metrics := Text { visible: false; text: root.checkbox-label; }
     forward-focus: keys;
     keys := FocusScope {
-        key-pressed(event) => { if event.text == Key.Escape { root.cancel(); return accept; } return reject; }
+        capture-key-pressed(event) => {
+            if event.text != Key.Escape { return reject; }
+            if !root.dismiss-on-escape { root.cancel(); }
+            return accept;
+        }
+        capture-key-released(event) => {
+            if event.text != Key.Escape || !root.dismiss-on-escape { return reject; }
+            root.dismiss();
+            return accept;
+        }
         VerticalLayout {
             padding: Spacing.medium; spacing: Spacing.small;
-            Text { text: root.heading; color: Colors.foreground; font-weight: 600; }
+            HorizontalLayout {
+                spacing: Spacing.small;
+                Text { text: root.heading; color: Colors.foreground; font-weight: 600; vertical-alignment: center; }
+                if root.show-close-button: WindowHeaderButton {
+                    icon: @image-url("assets/icons/header-close.svg");
+                    label: @tr("Close");
+                    clicked => { root.cancel(); }
+                }
+            }
             Text { text: root.message; wrap: word-wrap; color: Colors.foreground; vertical-stretch: 1; }
             if root.checkbox-label != "": CheckBox {
                 text: root.checkbox-label; checked <=> root.checkbox-checked;
             }
             HorizontalLayout {
                 spacing: Spacing.small;
-                SettingsButton { compact: true; label: @tr("Cancel"); clicked => { root.cancel(); } }
-                SettingsButton { compact: true; label: root.confirm-label; primary: true; clicked => { root.confirm(); } }
+                cancel-button := SettingsButton { compact: true; label: @tr("Cancel"); clicked => { root.cancel(); } }
+                confirm-button := SettingsButton { compact: true; label: root.confirm-label; primary: true; clicked => { root.confirm(); } }
             }
         }
     }

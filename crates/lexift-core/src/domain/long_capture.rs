@@ -32,6 +32,29 @@ pub enum Axis {
     Horizontal,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EntryMode {
+    Manual,
+    StartStopButton,
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
+impl EntryMode {
+    pub fn initial_axis(self) -> Axis {
+        if self == Self::Horizontal {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        }
+    }
+
+    pub fn waits_for_start(self) -> bool {
+        matches!(self, Self::Manual | Self::StartStopButton)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trim {
     Above,
@@ -88,6 +111,7 @@ pub struct Stitcher {
     position: Option<usize>,
     preview_position: usize,
     located: Option<Arc<CapturedRegion>>,
+    growing_edge: Option<Trim>,
 }
 
 /// Fixed rows in physical capture coordinates. Zero rows means ordinary stitching.
@@ -282,11 +306,24 @@ fn dimensions(frame: &CapturedRegion) -> Result<(usize, usize)> {
 }
 
 impl Stitcher {
+    /// Normalize a physical capture to the stitcher's internal growth axis.
+    pub fn from_capture(
+        first: Arc<CapturedRegion>,
+        axis: Axis,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        let first = if axis == Axis::Horizontal {
+            Arc::new(transpose(&first, cancel)?)
+        } else {
+            first
+        };
+        Self::new_on_axis(first, axis)
+    }
     pub fn new(first: Arc<CapturedRegion>) -> Result<Self> {
         Self::new_on_axis(first, Axis::Vertical)
     }
 
-    fn new_on_axis(first: Arc<CapturedRegion>, axis: Axis) -> Result<Self> {
+    pub fn new_on_axis(first: Arc<CapturedRegion>, axis: Axis) -> Result<Self> {
         let (width, height) = dimensions(&first)?;
         if width * height * 60 > MAX_BUFFER_BYTES {
             return Err(Error::new("Long capture buffer limit"));
@@ -303,6 +340,7 @@ impl Stitcher {
             bands: None,
             position: Some(0),
             located: None,
+            growing_edge: None,
             preview_position: 0,
         })
     }
@@ -446,6 +484,38 @@ impl Stitcher {
         let feedback = self.sample(frame, Growth::Both, cancel)?;
         if matches!(feedback, Feedback::Uncertain | Feedback::Limit) {
             self.invalidate_position();
+        }
+        Ok(feedback)
+    }
+
+    /// Remove overshoot only when a fresh sample uniquely moves back into retained content.
+    pub fn sample_with_reverse_trim(
+        &mut self,
+        frame: Arc<CapturedRegion>,
+        cancel: &AtomicBool,
+    ) -> Result<Feedback> {
+        let previous = self.position;
+        let feedback = self.sample(frame, Growth::Both, cancel)?;
+        if !matches!(feedback, Feedback::Located | Feedback::Unchanged)
+            || cancel.load(Ordering::Relaxed)
+        {
+            return Ok(feedback);
+        }
+        let (Some(previous), Some(current), Some(edge)) =
+            (previous, self.position, self.growing_edge)
+        else {
+            return Ok(feedback);
+        };
+        let reversed = match edge {
+            Trim::Above => current > previous,
+            Trim::Below => current < previous,
+        };
+        if reversed && self.trim(edge) {
+            return Ok(if self.at_tail() {
+                Feedback::Unchanged
+            } else {
+                Feedback::Located
+            });
         }
         Ok(feedback)
     }
@@ -600,6 +670,9 @@ impl Stitcher {
             self.tail = frame;
         }
         self.bands = Some(bands);
+        if self.growing_edge.is_none() || self.height == h {
+            self.growing_edge = Some(if prepend { Trim::Above } else { Trim::Below });
+        }
         self.height = height;
         self.located = None;
         self.confirm_position(if prepend { 0 } else { height - h });
@@ -1516,6 +1589,91 @@ mod tests {
     }
 
     #[test]
+    fn reverse_trim_reuses_the_same_pixels_and_can_extend_again() {
+        let cancel = AtomicBool::new(false);
+        let stride = 96 * 4;
+        for (top, bottom) in [(0, 0), (12, 16)] {
+            let frame = |offset| fixed_frame(offset, top, bottom);
+            let mut stitch = Stitcher::new(frame(0)).unwrap();
+            for offset in [50, 100] {
+                assert_eq!(
+                    stitch
+                        .sample_with_reverse_trim(frame(offset), &cancel)
+                        .unwrap(),
+                    Feedback::Accepted
+                );
+            }
+            let original = stitch.flatten(&cancel).unwrap();
+            assert_eq!(
+                stitch.sample_with_reverse_trim(frame(60), &cancel).unwrap(),
+                Feedback::Unchanged
+            );
+            let mut expected = original.pixels[..(220 - bottom) * stride].to_vec();
+            expected.extend_from_slice(&frame(60).pixels[(160 - bottom) * stride..]);
+            assert_eq!(stitch.size(), (96, 220));
+            assert_eq!(stitch.flatten(&cancel).unwrap().pixels, expected);
+            assert!(stitch.at_tail());
+            assert_eq!(
+                stitch
+                    .sample_with_reverse_trim(frame(100), &cancel)
+                    .unwrap(),
+                Feedback::Accepted
+            );
+            assert_eq!(stitch.flatten(&cancel).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn reverse_trim_uses_the_leading_edge_after_prepend_on_either_axis() {
+        let cancel = AtomicBool::new(false);
+        for axis in [Axis::Vertical, Axis::Horizontal] {
+            let frame = |offset| {
+                let frame = image(offset);
+                if axis == Axis::Vertical {
+                    frame
+                } else {
+                    Arc::new(transpose(&frame, &cancel).unwrap())
+                }
+            };
+            let mut stitch = Stitcher::new_on_axis(image(100), axis).unwrap();
+            let mut expected = Stitcher::new_on_axis(image(100), axis).unwrap();
+            expected.push(frame(65), &cancel).unwrap();
+            for offset in [50, 0] {
+                assert_eq!(
+                    stitch
+                        .sample_with_reverse_trim(frame(offset), &cancel)
+                        .unwrap(),
+                    Feedback::Accepted
+                );
+            }
+            let before = stitch.flatten(&cancel).unwrap();
+            assert_eq!(
+                stitch
+                    .sample_with_reverse_trim(frame(400), &cancel)
+                    .unwrap(),
+                Feedback::Uncertain
+            );
+            assert_eq!(stitch.flatten(&cancel).unwrap(), before);
+            assert_eq!(
+                stitch.sample_with_reverse_trim(frame(65), &cancel).unwrap(),
+                Feedback::Located
+            );
+            assert_eq!(stitch.position(), Some(0));
+            assert_eq!(
+                stitch.flatten(&cancel).unwrap(),
+                expected.flatten(&cancel).unwrap()
+            );
+            assert_eq!(
+                stitch
+                    .sample_with_reverse_trim(frame(100), &cancel)
+                    .unwrap(),
+                Feedback::Unchanged
+            );
+            assert_eq!(stitch.flatten(&cancel).unwrap().pixels, frame(100).pixels);
+        }
+    }
+
+    #[test]
     fn duplicate_history_matches_do_not_offer_a_crop() {
         let cancel = AtomicBool::new(false);
         let mut stitch = Stitcher::new(image(0)).unwrap();
@@ -1528,6 +1686,12 @@ mod tests {
             .extend(image(0).pixels.chunks_exact(stitch.width * 4).map(row_key));
         stitch.height += 160;
         assert_eq!(stitch.locate(&image(0), &cancel), Err(()));
+        let original = stitch.flatten(&cancel).unwrap();
+        assert_eq!(
+            stitch.sample_with_reverse_trim(image(0), &cancel).unwrap(),
+            Feedback::Uncertain
+        );
+        assert_eq!(stitch.flatten(&cancel).unwrap(), original);
         stitch.invalidate_position();
         assert!(!stitch.preview(96, 160).can_trim(Trim::Above));
         assert!(!stitch.trim(Trim::Below));

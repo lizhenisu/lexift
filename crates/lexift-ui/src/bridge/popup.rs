@@ -1196,6 +1196,7 @@ pub(super) fn popup_pointer_sink(popup: slint::Weak<TranslationPopup>) -> PopupP
                 y,
                 delta_x,
                 delta_y,
+                ..
             } => WindowEvent::PointerScrolled {
                 position: position(x, y),
                 delta_x: delta_x / scale,

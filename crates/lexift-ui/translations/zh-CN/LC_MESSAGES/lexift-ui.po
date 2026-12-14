@@ -1,6 +1,15 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: zh-CN\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
 
+msgid "Screenshot size warning"
+msgstr "截图尺寸提醒"
+
+msgid "This screenshot is very small. Pin it at its original size?"
+msgstr "这张截图很小。要按原尺寸贴图吗？"
+
+msgid "Could not open the screenshot size warning."
+msgstr "无法打开截图尺寸提醒。"
+
 msgid "API key removed"
 msgstr "API 密钥已移除"
 
@@ -1747,14 +1756,11 @@ msgstr "取消，也可右键取消"
 msgid "Move selection by 1px"
 msgstr "移动选区 1px"
 
-msgid "Move selection by 10px"
-msgstr "移动选区 10px"
+msgid "Shrink selection by 1px"
+msgstr "向内收缩选区 1px"
 
-msgid "Resize selection by 1px"
-msgstr "调整尺寸 1px"
-
-msgid "Resize selection by 10px"
-msgstr "调整尺寸 10px"
+msgid "Expand selection by 1px"
+msgstr "向外扩展选区 1px"
 
 msgid "Cancel adjustment or exit screenshot"
 msgstr "取消调整或退出截图"
@@ -1885,6 +1891,9 @@ msgstr "重做"
 
 msgid "Crop image"
 msgstr "裁剪图片"
+
+msgid "Browse screenshot history"
+msgstr "浏览截图历史"
 
 msgid "Image history"
 msgstr "图片历史"
@@ -2334,8 +2343,8 @@ msgstr "自动滚动"
 msgid "Stop automatic scrolling"
 msgstr "停止自动滚动"
 
-msgid "Focus content and move pointer inside"
-msgstr "将内容窗口置于前台，再把鼠标移入选区"
+msgid "Preparing to scroll"
+msgstr "正在准备滚动"
 
 msgid "Automatic scrolling timed out waiting for the target."
 msgstr "等待滚动目标超时。"
@@ -2529,6 +2538,18 @@ msgstr "选区过于复杂"
 msgid "Freehand screenshot"
 msgstr "自由手绘截图"
 
+#: ocr-selection.slint
+msgid "Freehand"
+msgstr "自由手绘"
+
+#: ocr-selection.slint
+msgid "Polygon"
+msgstr "多边形"
+
+#: ocr-selection.slint
+msgid "Multi-window"
+msgstr "多窗口"
+
 msgid "Redraw contour"
 msgstr "重画"
 
@@ -2714,3 +2735,147 @@ msgstr "管理截图预设"
 
 msgid "Custom screenshot"
 msgstr "自定义截图"
+
+msgid "New preset"
+msgstr "新建预设"
+
+msgid "Description"
+msgstr "描述"
+
+msgid "Restore default presets"
+msgstr "恢复默认预设"
+
+msgid "Remove all custom screenshot presets?"
+msgstr "删除所有自定义截图预设？"
+
+msgid "Add to preset list"
+msgstr "添加到预设列表"
+
+msgid "Preset copy suffix"
+msgstr "副本"
+
+msgid "Set a fixed size or position"
+msgstr "请设置固定尺寸或固定位置"
+
+msgid "Enter a description with at most 256 characters"
+msgstr "描述最多可输入 256 个字符"
+
+msgid "Screenshot preset limit reached"
+msgstr "截图预设数量已达上限"
+
+msgid "Invalid dimensions or position"
+msgstr "尺寸或位置无效"
+
+msgid "Percentage"
+msgstr "百分比"
+
+msgid "File name"
+msgstr "文件名"
+
+msgid "A file with this name already exists."
+msgstr "已存在同名文件。"
+
+msgid "Replace file"
+msgstr "替换文件"
+
+msgid "Enter a valid file name matching the image format."
+msgstr "请输入有效且与图像格式匹配的文件名。"
+
+msgid "Path tags"
+msgstr "路径标签"
+
+msgid "Add path tag"
+msgstr "添加路径标签"
+
+msgid "Edit path tag"
+msgstr "编辑路径标签"
+
+msgid "Path tag name"
+msgstr "标签名称"
+
+msgid "Use folder name"
+msgstr "使用文件夹名"
+
+msgid "Remove this path tag?"
+msgstr "删除这个路径标签？"
+
+msgid "Choose a valid folder"
+msgstr "请选择有效文件夹"
+
+msgid "The path tag no longer exists"
+msgstr "路径标签已不存在"
+
+msgid "Enter a path tag name with at most 64 characters"
+msgstr "标签名称最多可输入 64 个字符"
+
+msgid "This folder already has a path tag"
+msgstr "此文件夹已有路径标签"
+
+msgid "Path tag limit reached"
+msgstr "路径标签数量已达上限"
+
+msgid "Polygon corner radius"
+msgstr "折线圆角"
+
+msgid "Could not save path tags"
+msgstr "无法保存路径标签"
+
+msgctxt "SettingsWindow"
+msgid "Copy screenshot to clipboard when pinning"
+msgstr "贴图并复制到剪贴板"
+
+msgid "Image pinned, but copying failed"
+msgstr "已贴图，但复制失败"
+
+msgctxt "LongCaptureControl"
+msgid "Start long capture"
+msgstr "开始长截图"
+
+msgctxt "LongCaptureControl"
+msgid "Stop long capture"
+msgstr "停止长截图"
+
+msgid "Clear the current long screenshot?"
+msgstr "清空当前长截图？"
+
+msgid "Clear long screenshot"
+msgstr "清空长截图"
+
+msgid "Auto trim"
+msgstr "自动裁剪"
+
+msgid "Trim automatically when reversing scroll"
+msgstr "滚动方向改变时自动裁剪"
+
+msgid "Respond to long screenshot shortcuts"
+msgstr "响应快捷键"
+
+msgid "When entering long screenshot"
+msgstr "进入长截图后"
+
+msgid "Wait before capturing"
+msgstr "不自动开始截图"
+
+msgid "Show start and stop button"
+msgstr "显示开始／停止按钮"
+
+msgid "Start vertically"
+msgstr "垂直滚动截图"
+
+msgid "Start horizontally"
+msgstr "水平滚动截图"
+
+msgid "Move capture area"
+msgstr "移动采集区域"
+
+msgid "Move the mouse pointer"
+msgstr "移动鼠标指针"
+
+msgid "Switch between windows and elements"
+msgstr "切换窗口或元素识别"
+
+msgid "Drag to trace the selection"
+msgstr "拖动绘制选区轮廓"
+
+msgid "Click to add vertices"
+msgstr "单击添加顶点"

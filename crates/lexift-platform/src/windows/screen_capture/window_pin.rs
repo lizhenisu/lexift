@@ -1,7 +1,9 @@
 //! Window-local WGC sampling, independent of desktop composition.
 use super::*;
 use lexift_core::domain::pinned_image::live::Failure;
-use lexift_core::ports::screen_capture::{WindowPinCapture, WindowPinPause, WindowPinUpdate};
+use lexift_core::ports::screen_capture::{
+    WindowPinCapture, WindowPinPause, WindowPinRegion, WindowPinUpdate,
+};
 use std::{
     sync::{
         Arc,
@@ -74,6 +76,19 @@ impl Geometry {
             Width: self.frame.right - self.frame.left,
             Height: self.frame.bottom - self.frame.top,
         }
+    }
+
+    fn region(self, local_client: Option<Rect>, initial_dpi: u32) -> Option<Rect> {
+        if let Some(local) = local_client {
+            return self.crop(local, initial_dpi);
+        }
+        let size = self.size();
+        (size.Width > 0 && size.Height > 0).then_some(Rect {
+            left: 0,
+            top: 0,
+            right: size.Width,
+            bottom: size.Height,
+        })
     }
 
     fn crop(self, local: Rect, initial_dpi: u32) -> Option<Rect> {
@@ -216,15 +231,26 @@ fn capture(
     {
         return Err(CaptureError::Start(Failure::Changed));
     }
-    let selection = request.selection;
-    let local = Rect {
-        left: selection.left - initial.origin.x,
-        top: selection.top - initial.origin.y,
-        right: selection.right - initial.origin.x,
-        bottom: selection.bottom - initial.origin.y,
+    let (local, anchor) = match request.region {
+        WindowPinRegion::Client(selection) => (
+            Some(Rect {
+                left: selection.left - initial.origin.x,
+                top: selection.top - initial.origin.y,
+                right: selection.right - initial.origin.x,
+                bottom: selection.bottom - initial.origin.y,
+            }),
+            Default::default(),
+        ),
+        WindowPinRegion::Frame => (
+            None,
+            lexift_core::domain::geometry::Point {
+                x: bounds.left,
+                y: bounds.top,
+            },
+        ),
     };
     let crop = initial
-        .crop(local, initial.dpi)
+        .region(local, initial.dpi)
         .ok_or(CaptureError::Start(Failure::Selection))?;
     if !within_budget(initial.size(), crop, 0) {
         return Err(CaptureError::Start(Failure::BufferLimit));
@@ -255,7 +281,7 @@ fn capture(
             Err(WindowPinPause::Minimized)
         } else {
             let g = Geometry::get(hwnd).ok_or_else(invalid)?;
-            g.crop(local, initial.dpi)
+            g.region(local, initial.dpi)
                 .ok_or(WindowPinPause::OutsideClient)
                 .and_then(|crop| {
                     if within_budget(g.size(), crop, previous_crop_bytes) {
@@ -350,7 +376,7 @@ fn capture(
                     && Geometry::get(hwnd).is_some_and(|g| {
                         g.dpi == dpi
                             && g.size() == size
-                            && g.crop(local, initial.dpi) == Some(region)
+                            && g.region(local, initial.dpi) == Some(region)
                     })
                     && !unsafe { IsIconic(hwnd) }.as_bool()
                     && !closed.load(Ordering::Acquire)
@@ -361,7 +387,8 @@ fn capture(
                         top: 0,
                         right: region.right - region.left,
                         bottom: region.bottom - region.top,
-                    };
+                    }
+                    .offset(anchor);
                     previous_crop_bytes = pixels.pixels.len() as u64;
                     first = false;
                     timing.frames += 1;

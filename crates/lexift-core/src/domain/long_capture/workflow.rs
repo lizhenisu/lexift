@@ -1,13 +1,13 @@
 //! Session-scoped control of live capture, separate from desktop region editing.
 use super::{
-    Axis, Feedback, Preview, Trim,
+    Axis, EntryMode, Feedback, Preview, Trim,
     auto_scroll::{Mode, Stop},
 };
 use crate::domain::screenshot::ScreenshotOutput;
 use crate::{
     Result,
     domain::{
-        geometry::Rect,
+        geometry::{Point, Rect},
         screenshot::{ScreenshotCommand, ScreenshotPhase, ScreenshotState},
     },
     ports::{magnifier::WindowToken, screen_capture::CapturedRegion},
@@ -20,7 +20,11 @@ pub enum Phase {
     AwaitingFrame,
     Capturing,
     Paused,
+    ConfirmingClear { was_paused: bool },
+    Clearing,
+    Stopped,
     Finishing,
+    FinishingRecognition,
     Frozen,
     Editing,
 }
@@ -28,6 +32,7 @@ pub enum Phase {
 pub struct State {
     pub operation: u64,
     pub source: Rect,
+    pub moved_source: Option<Rect>,
     pub phase: Phase,
     pub sequence: u64,
     pub width: usize,
@@ -38,8 +43,69 @@ pub struct State {
     pub trim_pending: bool,
     pub axis: Axis,
     pub axis_locked: bool,
+    pub auto_trim: bool,
+    pub shortcuts: bool,
+    pub entry_mode: EntryMode,
+    pub pending_capture: Option<CaptureSetup>,
     pub axis_pending: Option<u64>,
     pub axis_request: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureSetup {
+    excluded: Vec<WindowToken>,
+    control_window: Option<WindowToken>,
+    preview_size: (usize, usize, usize),
+}
+
+impl State {
+    pub fn capture_source(&self) -> Rect {
+        self.moved_source.unwrap_or(self.source)
+    }
+
+    fn start_worker(&mut self, session: u64, setup: CaptureSetup) -> Command {
+        self.phase = Phase::AwaitingFrame;
+        Command::Capture {
+            session,
+            operation: self.operation,
+            bounds: self.capture_source(),
+            excluded: setup.excluded,
+            control_window: setup.control_window,
+            preview_size: setup.preview_size,
+            axis: self.axis,
+        }
+    }
+}
+
+/// Translate a capture rectangle without resizing it or introducing gaps in its pixels.
+pub fn move_source(source: Rect, layout: &[Rect], delta: Point) -> Option<Rect> {
+    let screen = layout.iter().copied().reduce(|a, b| Rect {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    })?;
+    let width = i64::from(source.right) - i64::from(source.left);
+    let height = i64::from(source.bottom) - i64::from(source.top);
+    let max_left = i64::from(screen.right) - width;
+    let max_top = i64::from(screen.bottom) - height;
+    if width <= 0
+        || height <= 0
+        || max_left < i64::from(screen.left)
+        || max_top < i64::from(screen.top)
+    {
+        return None;
+    }
+    let left =
+        (i64::from(source.left) + i64::from(delta.x)).clamp(i64::from(screen.left), max_left);
+    let top = (i64::from(source.top) + i64::from(delta.y)).clamp(i64::from(screen.top), max_top);
+    let bounds = Rect {
+        left: left as i32,
+        top: top as i32,
+        right: (left + width) as i32,
+        bottom: (top + height) as i32,
+    };
+    crate::domain::screenshot_presets::covers(bounds, layout).then_some(bounds)
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -51,7 +117,15 @@ pub enum Event {
         session: u64,
         operation: u64,
         excluded: Vec<WindowToken>,
+        control_window: Option<WindowToken>,
         preview_size: (usize, usize, usize),
+    },
+    MoveSource {
+        session: u64,
+        operation: u64,
+        sequence: u64,
+        from: Rect,
+        delta: Point,
     },
     Progress {
         session: u64,
@@ -108,10 +182,34 @@ pub enum Event {
         operation: u64,
         paused: bool,
     },
+    ToggleCapture {
+        session: u64,
+        operation: u64,
+    },
+    ClearDecision {
+        session: u64,
+        operation: u64,
+        confirmed: bool,
+        do_not_ask: bool,
+    },
+    Cleared {
+        session: u64,
+        operation: u64,
+        sequence: u64,
+    },
     Finish {
         session: u64,
         operation: u64,
         target: Option<ScreenshotOutput>,
+    },
+    SetAutoTrim {
+        session: u64,
+        operation: u64,
+        enabled: bool,
+    },
+    FinishRecognition {
+        session: u64,
+        operation: u64,
     },
     Finished {
         session: u64,
@@ -144,7 +242,9 @@ pub enum Command {
         operation: u64,
         bounds: Rect,
         excluded: Vec<WindowToken>,
+        control_window: Option<WindowToken>,
         preview_size: (usize, usize, usize),
+        axis: Axis,
     },
     Present {
         session: u64,
@@ -172,6 +272,14 @@ pub enum Command {
         operation: u64,
         paused: bool,
     },
+    ConfirmClear {
+        session: u64,
+        operation: u64,
+    },
+    Clear {
+        session: u64,
+        operation: u64,
+    },
     Finish {
         session: u64,
         operation: u64,
@@ -187,19 +295,19 @@ pub enum Command {
         operation: u64,
     },
 }
-pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCommand> {
+pub(crate) fn reduce(
+    s: &mut ScreenshotState,
+    event: Event,
+    skip_clear_confirmation: bool,
+    recognition_strategy: impl FnOnce() -> crate::domain::ocr::OcrRecognitionStrategy,
+) -> Vec<ScreenshotCommand> {
     let wrap = |c| vec![ScreenshotCommand::Long(c)];
     if let Event::Start { session, bounds } = event {
         if session != s.session
             || s.phase != ScreenshotPhase::Editing
             || s.long.is_some()
             || s.bounds != Some(bounds)
-            || !s.layout.iter().any(|b| {
-                bounds.left >= b.left
-                    && bounds.top >= b.top
-                    && bounds.right <= b.right
-                    && bounds.bottom <= b.bottom
-            })
+            || !crate::domain::screenshot_presets::covers(bounds, &s.layout)
         {
             return vec![];
         }
@@ -209,6 +317,7 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
         s.long = Some(State {
             operation: s.operation,
             source: bounds,
+            moved_source: None,
             phase: Phase::Preparing,
             sequence: 0,
             width: 0,
@@ -219,6 +328,10 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
             trim_pending: false,
             axis: Axis::Vertical,
             axis_locked: false,
+            auto_trim: false,
+            shortcuts: true,
+            entry_mode: EntryMode::Vertical,
+            pending_capture: None,
             axis_pending: None,
             axis_request: 0,
         });
@@ -230,6 +343,9 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
     }
     let (session, operation) = match &event {
         Event::Ready {
+            session, operation, ..
+        }
+        | Event::MoveSource {
             session, operation, ..
         }
         | Event::Progress {
@@ -257,7 +373,18 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
         | Event::Pause {
             session, operation, ..
         }
+        | Event::ToggleCapture { session, operation }
+        | Event::ClearDecision {
+            session, operation, ..
+        }
+        | Event::Cleared {
+            session, operation, ..
+        }
         | Event::Finish {
+            session, operation, ..
+        }
+        | Event::FinishRecognition { session, operation }
+        | Event::SetAutoTrim {
             session, operation, ..
         }
         | Event::OpenEditor {
@@ -280,15 +407,35 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
         && matches!(
             event,
             Event::Finish { .. }
+                | Event::FinishRecognition { .. }
                 | Event::Trim { .. }
                 | Event::ChangeAxis { .. }
+                | Event::MoveSource { .. }
                 | Event::SetAutoScroll { .. }
+                | Event::ToggleCapture { .. }
                 | Event::Cancel { .. }
         )
     {
         return vec![];
     }
     match event {
+        Event::MoveSource {
+            sequence,
+            from,
+            delta,
+            ..
+        } if l.phase == Phase::Stopped && sequence == l.sequence && from == l.capture_source() => {
+            if let Some(bounds) = move_source(from, &s.layout, delta) {
+                l.moved_source = (bounds != l.source).then_some(bounds);
+            }
+            vec![]
+        }
+        Event::ChangeAxis {
+            sequence: 0, axis, ..
+        } if l.pending_capture.is_some() => {
+            l.axis = axis;
+            vec![]
+        }
         Event::ChangeAxis { sequence, axis, .. }
             if l.phase == Phase::Capturing
                 && sequence != 0
@@ -365,8 +512,9 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
         }
         Event::SetAutoScroll {
             generation, active, ..
-        } if l.phase == Phase::Capturing
-            && l.sequence != 0
+        } if (matches!(l.phase, Phase::Capturing | Phase::Stopped)
+            || (l.phase == Phase::AwaitingFrame && !active))
+            && (l.sequence != 0 || l.pending_capture.is_some())
             && !l.trim_pending
             && l.axis_pending.is_none()
             && generation == l.auto_scroll.generation
@@ -379,7 +527,19 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
             } else {
                 l.auto_scroll.stop(None);
             }
-            vec![]
+            if l.phase == Phase::Stopped {
+                if let Some(setup) = l.pending_capture.take() {
+                    return wrap(l.start_worker(session, setup));
+                }
+                l.phase = Phase::AwaitingFrame;
+                wrap(Command::Pause {
+                    session,
+                    operation,
+                    paused: false,
+                })
+            } else {
+                vec![]
+            }
         }
         Event::AutoScrollStarted { generation, .. }
             if l.phase == Phase::Capturing
@@ -397,17 +557,22 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
         }
         Event::Ready {
             excluded,
+            control_window,
             preview_size,
             ..
         } if l.phase == Phase::Preparing => {
-            l.phase = Phase::AwaitingFrame;
-            wrap(Command::Capture {
-                session,
-                operation,
-                bounds: l.source,
+            let setup = CaptureSetup {
                 excluded,
+                control_window,
                 preview_size,
-            })
+            };
+            if l.entry_mode.waits_for_start() {
+                l.pending_capture = Some(setup);
+                l.phase = Phase::Stopped;
+                vec![]
+            } else {
+                wrap(l.start_worker(session, setup))
+            }
         }
         Event::Progress {
             sequence,
@@ -426,7 +591,7 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
                     | Phase::Finishing
             ) =>
         {
-            let first = l.sequence == 0;
+            let first = l.width == 0;
             l.axis_locked |= !first && feedback == Feedback::Accepted;
             l.sequence = sequence;
             l.width = width;
@@ -468,6 +633,83 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
                 paused,
             })
         }
+        Event::ToggleCapture { .. } if l.phase == Phase::Stopped => {
+            if let Some(setup) = l.pending_capture.take() {
+                return wrap(l.start_worker(session, setup));
+            }
+            l.phase = Phase::AwaitingFrame;
+            wrap(Command::Pause {
+                session,
+                operation,
+                paused: false,
+            })
+        }
+        Event::ToggleCapture { .. }
+            if matches!(l.phase, Phase::Capturing | Phase::Paused)
+                && !l.trim_pending
+                && l.axis_pending.is_none() =>
+        {
+            l.auto_scroll.stop(None);
+            if skip_clear_confirmation {
+                l.phase = Phase::Clearing;
+                return wrap(Command::Clear { session, operation });
+            }
+            let was_paused = l.phase == Phase::Paused;
+            l.phase = Phase::ConfirmingClear { was_paused };
+            [
+                Command::Pause {
+                    session,
+                    operation,
+                    paused: true,
+                },
+                Command::ConfirmClear { session, operation },
+            ]
+            .into_iter()
+            .map(ScreenshotCommand::Long)
+            .collect()
+        }
+        Event::ClearDecision { confirmed, .. } => {
+            let Phase::ConfirmingClear { was_paused } = l.phase else {
+                return vec![];
+            };
+            if confirmed {
+                l.phase = Phase::Clearing;
+                wrap(Command::Clear { session, operation })
+            } else if was_paused {
+                l.phase = Phase::Paused;
+                vec![]
+            } else {
+                l.phase = Phase::Capturing;
+                wrap(Command::Pause {
+                    session,
+                    operation,
+                    paused: false,
+                })
+            }
+        }
+        Event::Cleared { sequence, .. } if l.phase == Phase::Clearing && sequence >= l.sequence => {
+            l.phase = Phase::Stopped;
+            l.sequence = sequence;
+            l.width = 0;
+            l.height = 0;
+            l.feedback = Feedback::Unchanged;
+            l.axis_locked = false;
+            vec![]
+        }
+        Event::FinishRecognition { .. } if l.phase == Phase::Frozen => s
+            .recognize_long_capture(None, recognition_strategy())
+            .into_iter()
+            .collect(),
+        Event::FinishRecognition { .. }
+            if matches!(l.phase, Phase::Capturing | Phase::Paused)
+                && l.width > 0
+                && !l.trim_pending
+                && l.axis_pending.is_none() =>
+        {
+            l.auto_scroll.stop(None);
+            l.phase = Phase::FinishingRecognition;
+            wrap(Command::Finish { session, operation })
+        }
         Event::Finish { target, .. }
             if matches!(l.phase, Phase::Capturing | Phase::Paused)
                 && !l.trim_pending
@@ -477,6 +719,15 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
             l.target = target;
             l.phase = Phase::Finishing;
             wrap(Command::Finish { session, operation })
+        }
+        Event::Finished {
+            result: Ok(image), ..
+        } if l.phase == Phase::FinishingRecognition => {
+            l.phase = Phase::Frozen;
+            s.bounds = Some(image.bounds);
+            s.recognize_long_capture(Some(image), recognition_strategy())
+                .into_iter()
+                .collect()
         }
         Event::Finished {
             result: Ok(image), ..
@@ -523,6 +774,11 @@ pub(crate) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCom
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<ScreenshotCommand> {
+        super::reduce(s, event, false, || {
+            crate::domain::ocr::OcrRecognitionStrategy::Automatic
+        })
+    }
     fn screenshot() -> ScreenshotState {
         let bounds = Rect {
             left: -600,
@@ -579,6 +835,295 @@ mod tests {
             image,
         }
     }
+    #[test]
+    fn stopped_source_moves_keep_size_original_selection_and_request_identity() {
+        let mut state = screenshot();
+        let original = state.bounds.unwrap();
+        let screen = state.layout[0];
+        let operation = start(&mut state);
+        state.long.as_mut().unwrap().entry_mode = EntryMode::Manual;
+        reduce(
+            &mut state,
+            Event::Ready {
+                session: 9,
+                operation,
+                excluded: vec![],
+                control_window: None,
+                preview_size: (100, 200, 300),
+            },
+        );
+        let request = |sequence, from, delta| Event::MoveSource {
+            session: 9,
+            operation,
+            sequence,
+            from,
+            delta,
+        };
+        let delta = Point {
+            x: i32::MAX,
+            y: i32::MIN,
+        };
+        let moved = move_source(original, &[screen], delta).unwrap();
+        assert_eq!((moved.right, moved.top), (screen.right, screen.top));
+        assert!(reduce(&mut state, request(1, original, delta)).is_empty());
+        assert_eq!(state.long.as_ref().unwrap().capture_source(), original);
+        assert!(reduce(&mut state, request(0, original, delta)).is_empty());
+        assert_eq!(state.long.as_ref().unwrap().capture_source(), moved);
+        reduce(&mut state, request(0, original, Point { x: -10, y: 10 }));
+        assert_eq!(state.long.as_ref().unwrap().capture_source(), moved);
+        assert!(matches!(
+            reduce(&mut state, Event::ToggleCapture { session: 9, operation }).as_slice(),
+            [ScreenshotCommand::Long(Command::Capture { bounds, .. })] if *bounds == moved
+        ));
+        reduce(&mut state, request(0, moved, Point { x: -20, y: 30 }));
+        assert_eq!(state.long.as_ref().unwrap().capture_source(), moved);
+        reduce(
+            &mut state,
+            Event::Cancel {
+                session: 9,
+                operation,
+            },
+        );
+        assert_eq!(state.bounds, Some(original));
+    }
+
+    #[test]
+    fn stopped_source_can_cross_a_monitor_seam_without_accepting_gaps() {
+        let mut state = screenshot();
+        state.layout = vec![
+            Rect {
+                left: -100,
+                top: 0,
+                right: 0,
+                bottom: 100,
+            },
+            Rect {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 100,
+            },
+        ];
+        let original = Rect {
+            left: -60,
+            top: 20,
+            right: -20,
+            bottom: 60,
+        };
+        let seam = move_source(original, &state.layout, Point { x: 40, y: 0 }).unwrap();
+        assert_eq!(
+            seam,
+            Rect {
+                left: -20,
+                right: 20,
+                ..original
+            }
+        );
+        let destination = move_source(original, &state.layout, Point { x: 80, y: 0 }).unwrap();
+        assert_eq!(
+            destination,
+            Rect {
+                left: 20,
+                right: 60,
+                ..original
+            }
+        );
+        let mut gapped = state.layout.clone();
+        gapped[1].left += 1;
+        assert!(move_source(original, &gapped, Point { x: 40, y: 0 }).is_none());
+
+        state.bounds = Some(seam);
+        assert!(matches!(
+            reduce(&mut state, Event::Start { session: 9, bounds: seam }).as_slice(),
+            [ScreenshotCommand::Long(Command::Prepare { bounds, .. })] if *bounds == seam
+        ));
+    }
+
+    #[test]
+    fn entry_modes_choose_axis_and_wait_for_explicit_start() {
+        for mode in [
+            EntryMode::Manual,
+            EntryMode::StartStopButton,
+            EntryMode::Vertical,
+            EntryMode::Horizontal,
+        ] {
+            let mut state = screenshot();
+            let operation = start(&mut state);
+            let long = state.long.as_mut().unwrap();
+            long.entry_mode = mode;
+            long.axis = mode.initial_axis();
+            let ready = Event::Ready {
+                session: 9,
+                operation,
+                excluded: Vec::new(),
+                control_window: None,
+                preview_size: (100, 200, 300),
+            };
+            let mut commands = reduce(&mut state, ready.clone());
+            if mode.waits_for_start() {
+                assert!(commands.is_empty());
+                assert_eq!(state.long.as_ref().unwrap().phase, Phase::Stopped);
+                assert!(reduce(&mut state, ready.clone()).is_empty());
+                assert!(
+                    reduce(
+                        &mut state,
+                        Event::Progress {
+                            session: 9,
+                            operation,
+                            sequence: 1,
+                            width: 1,
+                            height: 1,
+                            feedback: Feedback::Accepted,
+                            preview: preview(),
+                        }
+                    )
+                    .is_empty()
+                );
+                let start = if mode == EntryMode::Manual {
+                    Event::ToggleCapture {
+                        session: 9,
+                        operation,
+                    }
+                } else {
+                    Event::SetAutoScroll {
+                        session: 9,
+                        operation,
+                        generation: 0,
+                        active: true,
+                    }
+                };
+                commands = reduce(&mut state, start);
+                assert_eq!(
+                    state.long.as_ref().unwrap().auto_scroll.mode,
+                    if mode == EntryMode::Manual {
+                        Mode::Manual
+                    } else {
+                        Mode::Waiting
+                    }
+                );
+            }
+            assert!(matches!(
+                commands.as_slice(),
+                [ScreenshotCommand::Long(Command::Capture { axis, preview_size: (100, 200, 300), .. })]
+                    if *axis == mode.initial_axis()
+            ));
+            let long = state.long.as_ref().unwrap();
+            assert_eq!(long.phase, Phase::AwaitingFrame);
+            assert!(long.pending_capture.is_none());
+            assert!(reduce(&mut state, ready).is_empty());
+        }
+    }
+
+    #[test]
+    fn recognize_freezes_the_complete_image_and_rejects_stale_results() {
+        use crate::domain::{ocr, screenshot::ScreenshotEvent};
+        use crate::{AppEvent, AppState};
+
+        let mut state = AppState::default();
+        state.screenshot = screenshot();
+        let operation = start(&mut state.screenshot);
+        let request = Event::FinishRecognition {
+            session: 9,
+            operation,
+        };
+        assert!(reduce(&mut state.screenshot, request.clone()).is_empty());
+        {
+            let long = state.screenshot.long.as_mut().unwrap();
+            long.phase = Phase::Capturing;
+            long.width = 32;
+            long.auto_scroll.mode = Mode::Running;
+        }
+        assert_eq!(
+            reduce(&mut state.screenshot, request.clone()),
+            [ScreenshotCommand::Long(Command::Finish {
+                session: 9,
+                operation
+            })]
+        );
+        assert_eq!(
+            state.screenshot.long.as_ref().unwrap().auto_scroll.mode,
+            Mode::Manual
+        );
+        assert!(reduce(&mut state.screenshot, request).is_empty());
+        let image = thumbnail();
+        let finished = |operation| {
+            AppEvent::Screenshot(ScreenshotEvent::Long(Event::Finished {
+                session: 9,
+                operation,
+                result: Ok(image.clone()),
+            }))
+        };
+        assert!(state.reduce(finished(operation + 1)).is_empty());
+        let commands = state.reduce(finished(operation));
+        let [
+            crate::AppCommand::Screenshot(ScreenshotCommand::Recognize {
+                session: 9,
+                image: Some(input),
+                output: ocr::Output::Copy,
+                mask: None,
+                ..
+            }),
+        ] = commands.as_slice()
+        else {
+            panic!("expected recognition of the frozen stitched image");
+        };
+        assert!(Arc::ptr_eq(input, &image));
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Recognizing);
+        assert!(state.reduce(finished(operation)).is_empty());
+        let result = |operation| {
+            AppEvent::Screenshot(ScreenshotEvent::Recognized {
+                session: 9,
+                operation,
+                outcome: ocr::OcrOutcome::Empty,
+            })
+        };
+        assert!(state.reduce(result(operation)).is_empty());
+        let commands = state.reduce(result(state.screenshot.operation));
+        assert_eq!(
+            commands,
+            [crate::AppCommand::Screenshot(ScreenshotCommand::Restore {
+                session: 9
+            })]
+        );
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Idle);
+        assert!(state.screenshot.long.is_none());
+    }
+
+    #[test]
+    fn cancelling_a_long_recognition_before_freeze_discards_the_image() {
+        let mut state = screenshot();
+        let operation = start(&mut state);
+        let long = state.long.as_mut().unwrap();
+        long.phase = Phase::Capturing;
+        long.width = 32;
+        reduce(
+            &mut state,
+            Event::FinishRecognition {
+                session: 9,
+                operation,
+            },
+        );
+        reduce(
+            &mut state,
+            Event::Cancel {
+                session: 9,
+                operation,
+            },
+        );
+        assert!(
+            reduce(
+                &mut state,
+                Event::Finished {
+                    session: 9,
+                    operation,
+                    result: Ok(thumbnail())
+                }
+            )
+            .is_empty()
+        );
+        assert!(state.long.is_none());
+    }
+
     #[test]
     fn axis_request_is_versioned_and_first_append_wins() {
         let mut s = screenshot();
@@ -963,6 +1508,7 @@ mod tests {
                     session: 9,
                     operation: op,
                     excluded: vec![],
+                    control_window: None,
                     preview_size: (200, 800, 1200),
                 }
             )
@@ -1029,6 +1575,141 @@ mod tests {
             },
         );
         assert!(s.editable());
+    }
+
+    #[test]
+    fn clearing_long_capture_requires_confirmation_and_a_fresh_frame() {
+        let mut s = screenshot();
+        let operation = start(&mut s);
+        let long = s.long.as_mut().unwrap();
+        long.phase = Phase::Capturing;
+        long.width = 400;
+        long.height = 600;
+        long.axis = Axis::Horizontal;
+        long.axis_locked = true;
+        long.sequence = 3;
+        let toggle = || Event::ToggleCapture {
+            session: 9,
+            operation,
+        };
+        let decision = |confirmed| Event::ClearDecision {
+            session: 9,
+            operation,
+            confirmed,
+            do_not_ask: false,
+        };
+        let cleared = |sequence| Event::Cleared {
+            session: 9,
+            operation,
+            sequence,
+        };
+        let progress = |sequence| Event::Progress {
+            session: 9,
+            operation,
+            sequence,
+            width: 400,
+            height: 400,
+            feedback: Feedback::Accepted,
+            preview: preview(),
+        };
+
+        assert!(matches!(
+            &reduce(&mut s, toggle())[..],
+            [
+                ScreenshotCommand::Long(Command::Pause { paused: true, .. }),
+                ScreenshotCommand::Long(Command::ConfirmClear { .. })
+            ]
+        ));
+        assert!(reduce(&mut s, toggle()).is_empty());
+        assert!(matches!(
+            &reduce(&mut s, decision(false))[..],
+            [ScreenshotCommand::Long(Command::Pause {
+                paused: false,
+                ..
+            })]
+        ));
+        assert_eq!(s.long.as_ref().unwrap().height, 600);
+        assert_eq!(s.long.as_ref().unwrap().phase, Phase::Capturing);
+
+        reduce(
+            &mut s,
+            Event::Pause {
+                session: 9,
+                operation,
+                paused: true,
+            },
+        );
+        reduce(&mut s, toggle());
+        assert!(reduce(&mut s, decision(false)).is_empty());
+        assert_eq!(s.long.as_ref().unwrap().phase, Phase::Paused);
+        reduce(&mut s, toggle());
+        assert!(matches!(
+            &reduce(&mut s, decision(true))[..],
+            [ScreenshotCommand::Long(Command::Clear { .. })]
+        ));
+        assert!(reduce(&mut s, progress(4)).is_empty());
+        assert!(reduce(&mut s, cleared(2)).is_empty());
+        reduce(&mut s, cleared(4));
+        let long = s.long.as_ref().unwrap();
+        assert_eq!(long.phase, Phase::Stopped);
+        assert_eq!((long.width, long.height, long.axis_locked), (0, 0, false));
+        assert_eq!(long.axis, Axis::Horizontal);
+        assert!(reduce(&mut s, progress(5)).is_empty());
+
+        assert!(matches!(
+            &reduce(&mut s, toggle())[..],
+            [ScreenshotCommand::Long(Command::Pause {
+                paused: false,
+                ..
+            })]
+        ));
+        assert_eq!(s.long.as_ref().unwrap().phase, Phase::AwaitingFrame);
+        assert!(reduce(&mut s, progress(4)).is_empty());
+        assert!(!reduce(&mut s, progress(5)).is_empty());
+        assert_eq!(s.long.as_ref().unwrap().phase, Phase::Capturing);
+    }
+
+    #[test]
+    fn automatic_scroll_can_restart_a_cleared_capture() {
+        let mut s = screenshot();
+        let operation = start(&mut s);
+        let long = s.long.as_mut().unwrap();
+        long.phase = Phase::Stopped;
+        long.sequence = 9;
+        let request = |generation, active| Event::SetAutoScroll {
+            session: 9,
+            operation,
+            generation,
+            active,
+        };
+        assert!(matches!(
+            &reduce(&mut s, request(0, true))[..],
+            [ScreenshotCommand::Long(Command::Pause {
+                paused: false,
+                ..
+            })]
+        ));
+        let long = s.long.as_ref().unwrap();
+        assert_eq!(long.phase, Phase::AwaitingFrame);
+        assert_eq!(long.auto_scroll.mode, Mode::Waiting);
+        assert_eq!(long.auto_scroll.generation, 1);
+        assert!(
+            reduce(
+                &mut s,
+                Event::AutoScrollStarted {
+                    session: 9,
+                    operation,
+                    generation: 1,
+                }
+            )
+            .is_empty()
+        );
+        assert_eq!(s.long.as_ref().unwrap().auto_scroll.mode, Mode::Waiting);
+        reduce(&mut s, request(1, false));
+        let long = s.long.as_ref().unwrap();
+        assert_eq!(long.phase, Phase::AwaitingFrame);
+        assert_eq!(long.auto_scroll.mode, Mode::Manual);
+        assert!(reduce(&mut s, request(1, true)).is_empty());
     }
 
     #[test]

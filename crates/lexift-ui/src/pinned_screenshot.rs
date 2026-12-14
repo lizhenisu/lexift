@@ -226,6 +226,7 @@ struct Pin {
     document: Option<lexift_core::domain::annotation_export::ExportRequest>,
     revision: u64,
     phase: Phase,
+    initial_content: lexift_core::domain::geometry::Rect,
     prepared_inset: i32,
     topmost: bool,
     shadow: bool,
@@ -1565,18 +1566,14 @@ fn show_from(
         window
             .window()
             .set_position(slint::PhysicalPosition::new(initial.x, initial.y));
-        window
-            .window()
-            .set_size(slint::PhysicalSize::new(w as u32, h as u32));
-        let inset = (window.get_frame_inset() * window.window().scale_factor()).round() as i32;
-        window.window().set_position(slint::PhysicalPosition::new(
-            initial.x - inset,
-            initial.y - inset,
-        ));
-        window.window().set_size(slint::PhysicalSize::new(
-            (w + 2 * inset) as u32,
-            (h + 2 * inset) as u32,
-        ));
+        // Window creation can temporarily rescale its own size at a DPI
+        // boundary. Keep the requested image geometry until native preparation.
+        let initial_content = lexift_core::domain::geometry::Rect {
+            left: initial.x,
+            top: initial.y,
+            right: initial.x.saturating_add(w),
+            bottom: initial.y.saturating_add(h),
+        };
         window.set_interactive(r.interactive);
         window.set_context_input(r.interactive);
         r.windows.insert(
@@ -1610,7 +1607,8 @@ fn show_from(
                 document: document.as_ref().map(|(_, _, r)| r.clone()),
                 revision: 0,
                 phase: Phase::Preparing,
-                prepared_inset: inset,
+                initial_content,
+                prepared_inset: 0,
                 topmost,
                 shadow,
                 gesture,
@@ -1850,7 +1848,7 @@ fn prepare(id: u64, attempt: u8) {
     }
     match prepare_window(window.window()) {
         PassiveWindowPreparation::Ready => {
-            fit(id, None);
+            fit_initial(id);
             let weak = window.as_weak();
             let deferred = input.clone();
             let sink = input.pointer_sink(move |event| {
@@ -2009,159 +2007,116 @@ fn restored_position(
     }
 }
 
-fn fit(id: u64, zoom: Option<(f32, f32, f32)>) {
+fn fit_initial(id: u64) {
     let value = STATE.with(|s| {
         let s = s.borrow();
         let r = s.as_ref()?;
         let p = r.windows.get(&id)?;
-        if p.phase == Phase::Closing {
+        if p.phase != Phase::Preparing {
             return None;
         }
         Some((
             p.window.get()?.clone_strong(),
             r.lifecycle.clone(),
             p.visible,
-            p.phase,
-            p.prepared_inset,
+            p.initial_content,
             p.origin,
         ))
     });
-    let Some((window, lifecycle, image, phase, prepared_inset, origin)) = value else {
+    let Some((window, lifecycle, image, initial, origin)) = value else {
         return;
     };
-    let pos = window.window().position();
-    let size = window.window().size();
     let scale = native_scale(window.window());
     let margin = (window.get_frame_inset() * scale).round() as i32;
-    let previous = if phase == Phase::Preparing {
-        prepared_inset
-    } else {
-        margin
-    };
-    let (inner_pos, inner_size, keep_smaller_size) = match origin {
-        Origin::Screenshot(..)
-            if phase == Phase::Preparing && window.get_preserve_picture_alpha() =>
-        {
-            (
-                slint::PhysicalPosition::new(image.left, image.top),
-                slint::PhysicalSize::new(
-                    (image.right - image.left) as u32,
-                    (image.bottom - image.top) as u32,
-                ),
-                true,
-            )
-        }
-        Origin::Restored(_, _, geometry, _, _, anchor) if phase == Phase::Preparing => {
-            let position =
-                restored_position(geometry.content, anchor, &(lifecycle.annotation_displays)());
-            (
-                slint::PhysicalPosition::new(position.x, position.y),
-                slint::PhysicalSize::new(
-                    geometry
-                        .content
-                        .right
-                        .saturating_sub(geometry.content.left)
-                        .max(1) as u32,
-                    geometry
-                        .content
-                        .bottom
-                        .saturating_sub(geometry.content.top)
-                        .max(1) as u32,
-                ),
-                true,
-            )
-        }
-        _ => (
-            slint::PhysicalPosition::new(pos.x + previous, pos.y + previous),
-            slint::PhysicalSize::new(
-                size.width.saturating_sub(2 * previous as u32),
-                size.height.saturating_sub(2 * previous as u32),
-            ),
-            false,
-        ),
-    };
+    let inner_pos = slint::PhysicalPosition::new(initial.left, initial.top);
+    let inner_size = slint::PhysicalSize::new(
+        initial.right.saturating_sub(initial.left).max(1) as u32,
+        initial.bottom.saturating_sub(initial.top).max(1) as u32,
+    );
+    let screenshot = matches!(origin, Origin::Screenshot(..));
+    let keep_smaller_size = screenshot || matches!(origin, Origin::Restored(..));
     // A glow can cross a monitor seam; choose the work area from the image itself.
-    let Some(area) = (lifecycle.popup_work_area)(lexift_core::domain::geometry::Point {
+    let (size, position) = (lifecycle.popup_work_area)(lexift_core::domain::geometry::Point {
         x: inner_pos.x,
         y: inner_pos.y,
-    }) else {
-        return;
-    };
-    let area = lexift_core::domain::geometry::Rect {
-        left: area.left + margin,
-        top: area.top + margin,
-        right: area.right - margin,
-        bottom: area.bottom - margin,
-    };
-    let zoom = zoom.map(|(factor, x, y)| {
-        (
-            factor,
-            x - window.get_frame_inset(),
-            y - window.get_frame_inset(),
+    })
+    .map_or((inner_size, inner_pos), |area| {
+        // Screenshot content stays at the capture edge even when its shadow
+        // extends beyond the work area.
+        let padding = if screenshot { 0 } else { margin + 8 };
+        initial_placement(
+            initial,
+            image,
+            lexift_core::domain::geometry::Rect {
+                left: area.left + padding,
+                top: area.top + padding,
+                right: area.right - padding,
+                bottom: area.bottom - padding,
+            },
+            scale,
+            keep_smaller_size,
         )
     });
-    let (size, position) = placement(
-        inner_pos,
-        inner_size,
-        image,
-        area,
-        scale,
-        zoom,
-        keep_smaller_size,
-    );
     let size = zoom::initial_size(size, margin, lifecycle.pin_window_budget);
-    window.window().set_size(slint::PhysicalSize::new(
-        size.width + 2 * margin as u32,
-        size.height + 2 * margin as u32,
-    ));
     window.window().set_position(slint::PhysicalPosition::new(
         position.x - margin,
         position.y - margin,
     ));
+    window.window().set_size(slint::PhysicalSize::new(
+        size.width + 2 * margin as u32,
+        size.height + 2 * margin as u32,
+    ));
     STATE.with(|s| {
         if let Some(p) = s.borrow_mut().as_mut().and_then(|r| r.windows.get_mut(&id)) {
             p.prepared_inset = margin;
+            zoom::install_initial_view(
+                &mut p.view,
+                image,
+                lexift_core::domain::geometry::Rect {
+                    left: position.x,
+                    top: position.y,
+                    right: position.x.saturating_add(size.width as i32),
+                    bottom: position.y.saturating_add(size.height as i32),
+                },
+            );
         }
     });
-    apply_policy(id);
 }
-/// Preserve the physical mouse anchor while fitting an aspect-preserving result to its work area.
-fn placement(
-    pos: slint::PhysicalPosition,
-    size: slint::PhysicalSize,
+/// Fit the initial content inside the supplied work area while preserving its aspect ratio.
+fn initial_placement(
+    initial: lexift_core::domain::geometry::Rect,
     image: lexift_core::domain::geometry::Rect,
     area: lexift_core::domain::geometry::Rect,
     scale: f32,
-    zoom: Option<(f32, f32, f32)>,
     keep_smaller_size: bool,
 ) -> (slint::PhysicalSize, slint::PhysicalPosition) {
     let (iw, ih) = (
         (image.right - image.left) as f32,
         (image.bottom - image.top) as f32,
     );
-    let max = ((area.right - area.left - 16).max(1) as f32 / iw)
-        .min((area.bottom - area.top - 16).max(1) as f32 / ih);
-    let current = (size.width as f32 / iw).max(f32::EPSILON);
+    let max = ((area.right - area.left).max(1) as f32 / iw)
+        .min((area.bottom - area.top).max(1) as f32 / ih);
+    let current = ((initial.right - initial.left) as f32 / iw).max(f32::EPSILON);
     let min = (32. * scale / iw.min(ih)).min(max);
     let min = if keep_smaller_size {
         min.min(current)
     } else {
         min
     };
-    let factor = (current * zoom.map_or(1., |z| z.0)).clamp(min, max);
+    let factor = current.clamp(min, max);
     let (w, h) = (
         (iw * factor).round().max(1.) as u32,
         (ih * factor).round().max(1.) as u32,
     );
-    let (x, y) = zoom.map_or((0., 0.), |(_, x, y)| (x * scale, y * scale));
-    let ratio = factor / current;
-    let px = (pos.x as f32 + x * (1. - ratio)).round() as i32;
-    let py = (pos.y as f32 + y * (1. - ratio)).round() as i32;
     (
         slint::PhysicalSize::new(w, h),
         slint::PhysicalPosition::new(
-            px.clamp(area.left + 8, area.right - 8 - w as i32),
-            py.clamp(area.top + 8, area.bottom - 8 - h as i32),
+            initial
+                .left
+                .clamp(area.left, (area.right - w as i32).max(area.left)),
+            initial
+                .top
+                .clamp(area.top, (area.bottom - h as i32).max(area.top)),
         ),
     )
 }
@@ -2210,6 +2165,58 @@ mod tests {
             ..Default::default()
         }
     }
+
+    #[test]
+    fn initial_fit_uses_the_requested_pixels_after_a_native_preparation_resize() {
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let mut lifecycle = WindowLifecycleCallbacks::new(
+            |_, _| true,
+            |_| true,
+            |_| true,
+            |_, _, _| true,
+            |_, _| true,
+            |_, _| true,
+            || true,
+        );
+        lifecycle.popup_work_area = Rc::new(|_| {
+            Some(Rect {
+                left: -1000,
+                top: -100,
+                right: 0,
+                bottom: 700,
+            })
+        });
+        init(
+            |window| {
+                window.set_size(slint::PhysicalSize::new(302, 199));
+                PassiveWindowPreparation::Ready
+            },
+            lifecycle,
+        );
+        crate::annotation::screenshot::sync(&state(1, 1));
+        show(
+            1,
+            1,
+            Arc::new(CapturedRegion {
+                bounds: Rect {
+                    left: -600,
+                    top: 100,
+                    right: -239,
+                    bottom: 331,
+                },
+                pixels: vec![255; 361 * 231 * 4],
+            }),
+        );
+        let window = window_for_view(1).unwrap();
+        let inset = (window.get_frame_inset() * native_scale(window.window())).round() as u32;
+        assert_eq!(
+            window.window().size(),
+            slint::PhysicalSize::new(361 + 2 * inset, 231 + 2 * inset)
+        );
+        close_all();
+        crate::annotation::screenshot::shutdown();
+    }
+
     thread_local! { static DRAGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     fn native_drag(window: &slint::Window) -> bool {
         // Native ReleaseCapture reenters the input bridge. Neither a Slint
@@ -2822,43 +2829,34 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-fn zoom_keeps_the_mouse_anchor_and_clamps_negative_work_areas() {
+fn initial_fit_preserves_small_content_at_negative_work_area_edges() {
     use lexift_core::domain::geometry::Rect;
-    let image = Rect {
-        left: -100,
-        top: 0,
-        right: 100,
-        bottom: 100,
-    };
     let area = Rect {
         left: -500,
         top: -300,
         right: 500,
         bottom: 500,
     };
-    let (size, position) = placement(
-        slint::PhysicalPosition::new(-100, 0),
-        slint::PhysicalSize::new(200, 100),
-        image,
-        area,
-        1.25,
-        Some((1.1, 80., 40.)),
-        false,
-    );
-    assert_eq!(size, slint::PhysicalSize::new(220, 110));
-    assert_eq!(position, slint::PhysicalPosition::new(-110, -5));
-    let (size, position) = placement(
-        slint::PhysicalPosition::new(-490, -290),
-        size,
-        image,
-        area,
-        1.25,
-        Some((100., 0., 0.)),
-        false,
-    );
-    assert!(position.x >= area.left + 8 && position.y >= area.top + 8);
-    assert!(position.x + size.width as i32 <= area.right - 8);
-    assert_eq!(size.width, 2 * size.height);
+    let tiny = Rect {
+        left: area.left + 2,
+        top: area.top + 2,
+        right: area.left + 7,
+        bottom: area.top + 9,
+    };
+    for dpi in [1., 1.25] {
+        let (size, position) = initial_placement(tiny, tiny, area, dpi, true);
+        assert_eq!(size, slint::PhysicalSize::new(5, 7));
+        assert_eq!(position, slint::PhysicalPosition::new(tiny.left, tiny.top));
+    }
+    let large = Rect {
+        left: -700,
+        top: -300,
+        right: 1300,
+        bottom: 700,
+    };
+    let (size, position) = initial_placement(large, large, area, 1.25, true);
+    assert_eq!(size, slint::PhysicalSize::new(1000, 500));
+    assert_eq!(position, slint::PhysicalPosition::new(area.left, area.top));
 }
 
 #[cfg(test)]

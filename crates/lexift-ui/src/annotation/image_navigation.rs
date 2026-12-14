@@ -652,6 +652,7 @@ fn route_native(w: &AnnotationCanvas, event: PopupPointerInput) -> bool {
             y,
             delta_x,
             delta_y,
+            ..
         } if hit(x, y) => {
             scroll(
                 w,

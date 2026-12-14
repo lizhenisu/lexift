@@ -189,7 +189,12 @@ pub(super) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<AppCommand> {
             });
     }
     if let Event::Requested(request) = event {
-        if !s.editable()
+        let source_available = s.editable()
+            || (s.phase == ScreenshotPhase::Editing
+                && !s.quick_directory_pending
+                && s.mask_revision.is_none()
+                && s.masked_edit.as_ref().is_some_and(|edit| !edit.preparing));
+        if !source_available
             || s.long.is_some()
             || s.recording.is_some()
             || request.session != s.session
@@ -698,6 +703,7 @@ pub(super) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<AppCommand> {
         lifecycle::Action::EndScreenshot => {
             s.phase = ScreenshotPhase::Idle;
             s.recording = None;
+            s.retire_masked_editor();
             wrap(Command::Execute(command))
         }
         _ => wrap(Command::Execute(command)),
@@ -717,12 +723,12 @@ mod tests {
     use crate::domain::{
         annotation::Session as Document,
         annotation_export::ExportSnapshot,
-        screenshot::{LastRegion, ScreenshotEvent},
+        screenshot::{LastRegion, MaskedEdit, ScreenshotEvent},
     };
     use crate::ports::screen_recording::{Notice, SaveRequest};
     use crate::{AppEvent, AppState};
     use std::{sync::Arc, time::Duration};
-    fn begin() -> AppState {
+    fn recording_request() -> (AppState, ExportRequest) {
         let mut state = AppState::default();
         let bounds = Rect {
             left: -1920,
@@ -753,8 +759,32 @@ mod tests {
                 title: String::new(),
             }),
         };
+        (state, request)
+    }
+    fn begin() -> AppState {
+        let (mut state, request) = recording_request();
         assert_eq!(emit(&mut state, Event::Requested(request)).len(), 1);
         state
+    }
+    #[test]
+    fn recording_accepts_confirmed_mask_bounds_and_defers_during_mask_preparation() {
+        let (mut state, request) = recording_request();
+        let bounds = request.snapshot.monitor;
+        let mask = Arc::new(crate::domain::screenshot_mask::Mask::from(vec![bounds]));
+        state.screenshot.masked_edit = Some(MaskedEdit {
+            bounds,
+            mask: mask.clone(),
+            request: 1,
+            preparing: true,
+            freehand_presentation: Default::default(),
+        });
+        assert!(emit(&mut state, Event::Requested(request.clone())).is_empty());
+        state.screenshot.masked_edit.as_mut().unwrap().preparing = false;
+        assert_eq!(emit(&mut state, Event::Requested(request)).len(), 1);
+        assert!(Arc::ptr_eq(
+            &state.screenshot.masked_edit.as_ref().unwrap().mask,
+            &mask
+        ));
     }
     fn id(s: &AppState) -> lifecycle::Identity {
         s.screenshot.recording.as_ref().unwrap().lifecycle.identity

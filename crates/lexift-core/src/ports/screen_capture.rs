@@ -1,7 +1,10 @@
 //! Asynchronous, clean desktop pixels for live annotation effects.
 use crate::{
     Result,
-    domain::{geometry::Rect, long_capture::Axis},
+    domain::{
+        geometry::{Point, Rect},
+        long_capture::Axis,
+    },
     ports::magnifier::WindowToken,
 };
 use std::sync::Arc;
@@ -37,10 +40,18 @@ pub struct ScreenCaptureFrame {
 pub struct LongScrollTarget {
     pub hit: WindowToken,
     pub root: WindowToken,
+    pub foreground: WindowToken,
     pub process: u32,
     pub thread: u32,
     pub point: crate::domain::geometry::Point,
     pub dpi: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LongScrollStatus {
+    Ready,
+    Outside,
+    TargetChanged,
 }
 
 /// Frozen pixels and window metadata owned by one screenshot preparation.
@@ -52,7 +63,29 @@ pub struct ScreenshotCapture {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowPinCapture {
     pub window: crate::domain::window_candidate::WindowCandidate,
-    pub selection: Rect,
+    pub region: WindowPinRegion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowPinRegion {
+    Frame,
+    Client(Rect),
+}
+
+/// Select the complete frozen top-level frame under the cursor, never an element.
+pub fn window_pin_at(
+    windows: &[crate::domain::window_candidate::WindowCandidate],
+    point: Point,
+) -> Option<WindowPinCapture> {
+    let window = windows
+        .iter()
+        .copied()
+        .filter(|window| window.bounds.contains(point))
+        .min_by_key(|window| window.order)?;
+    Some(WindowPinCapture {
+        window,
+        region: WindowPinRegion::Frame,
+    })
 }
 
 /// Select the frontmost frozen window touching the region, then require containment.
@@ -76,7 +109,10 @@ pub fn window_pin_candidate(
         && selection.bottom <= window.bounds.bottom
         && selection.left < selection.right
         && selection.top < selection.bottom)
-        .then_some(WindowPinCapture { window, selection })
+        .then_some(WindowPinCapture {
+            window,
+            region: WindowPinRegion::Client(selection),
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,24 +191,34 @@ pub trait ScreenCapturePort: Send + Sync {
         false
     }
 
-    /// Observe a foreground target without moving the pointer or changing focus.
-    fn long_scroll_target(&self, _bounds: Rect) -> Option<LongScrollTarget> {
-        None
+    /// Move the pointer once to the authorized capture center and bind the wheel
+    /// target there. A temporarily unavailable target leaves the pointer untouched.
+    fn arm_long_scroll(
+        &self,
+        _bounds: Rect,
+        _control_window: Option<WindowToken>,
+    ) -> Result<Option<LongScrollTarget>> {
+        Ok(None)
     }
 
     /// Check the current input target against the originally armed target.
-    fn long_scroll_matches(&self, _bounds: Rect, _target: LongScrollTarget) -> bool {
-        false
+    fn long_scroll_status(&self, _bounds: Rect, _target: LongScrollTarget) -> LongScrollStatus {
+        LongScrollStatus::TargetChanged
     }
 
-    /// Revalidate the target and issue one wheel detent toward the capture tail.
+    /// Revalidate the target. Ready confirms that the wheel event was sent.
     fn long_scroll_step(
         &self,
         _bounds: Rect,
         _target: LongScrollTarget,
         _axis: Axis,
-    ) -> Result<()> {
+        _amount: u16,
+    ) -> Result<LongScrollStatus> {
         Err(crate::Error::new("Automatic scrolling is unavailable"))
+    }
+    /// Wait on the capture worker, with native deadline precision where available.
+    fn wait_for_long_scroll(&self, duration: std::time::Duration) {
+        std::thread::sleep(duration);
     }
     fn is_available(&self) -> bool;
     /// Replaces outstanding work; must not wait for GPU readback on the UI thread.
@@ -220,4 +266,18 @@ fn window_pin_never_skips_a_partially_intersecting_front_window() {
         window_pin_candidate(&[back], selection).unwrap().window,
         back
     );
+    assert_eq!(
+        window_pin_at(&[back, front], Point { x: 0, y: 0 }),
+        Some(WindowPinCapture {
+            window: front,
+            region: WindowPinRegion::Frame
+        })
+    );
+    assert_eq!(
+        window_pin_at(&[front, back], Point { x: -1, y: 0 })
+            .unwrap()
+            .window,
+        back
+    );
+    assert!(window_pin_at(&[back, front], Point { x: 100, y: 10 }).is_none());
 }

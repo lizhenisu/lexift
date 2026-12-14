@@ -15,11 +15,16 @@ mod long_scroll;
 pub(crate) mod regions;
 mod runtime;
 
+use super::waitable_timer::WaitableTimer;
 use lexift_core::{
     Error, Result,
-    ports::screen_capture::{ScreenCaptureFrame, ScreenCapturePort, ScreenCaptureRequest},
+    domain::long_capture::auto_scroll::STEP_TIMEOUT,
+    ports::screen_capture::{
+        LongScrollStatus, ScreenCaptureFrame, ScreenCapturePort, ScreenCaptureRequest,
+    },
 };
 use std::{
+    cell::OnceCell,
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -30,6 +35,7 @@ struct State {
     request: Option<ScreenCaptureRequest>,
     generation: u64,
     frame: Option<Arc<ScreenCaptureFrame>>,
+    sampled_at: Option<Instant>,
     error: Option<String>,
     stop: bool,
 }
@@ -41,6 +47,7 @@ impl State {
         regions: Vec<lexift_core::ports::screen_capture::CapturedRegion>,
         serial: &mut u64,
     ) {
+        self.sampled_at = Some(Instant::now());
         let pixels_changed = self.frame.as_ref().is_none_or(|old| {
             old.regions.len() != regions.len()
                 || old
@@ -65,6 +72,17 @@ impl State {
             }));
         }
     }
+
+    fn can_scroll(&self, now: Instant) -> bool {
+        self.request.as_ref().is_some_and(|request| {
+            self.frame
+                .as_ref()
+                .is_some_and(|frame| frame.revision == request.revision)
+        }) && self
+            .sampled_at
+            .is_some_and(|sampled| now.saturating_duration_since(sampled) < STEP_TIMEOUT)
+    }
+
     fn replace_request(&mut self, request: ScreenCaptureRequest) -> bool {
         if self.request.as_ref() == Some(&request) {
             return false;
@@ -87,6 +105,7 @@ type Shared = Arc<(Mutex<State>, Condvar)>;
 pub(crate) struct WindowsScreenCapturePort {
     shared: Shared,
     worker: Mutex<Option<JoinHandle<()>>>,
+    scroll_timer: Mutex<OnceCell<Option<WaitableTimer>>>,
 }
 
 impl WindowsScreenCapturePort {
@@ -98,6 +117,7 @@ impl WindowsScreenCapturePort {
         Some(Self {
             shared: Arc::new((Mutex::new(State::default()), Condvar::new())),
             worker: Mutex::new(None),
+            scroll_timer: Mutex::new(OnceCell::new()),
         })
     }
 }
@@ -158,19 +178,20 @@ impl ScreenCapturePort for WindowsScreenCapturePort {
         true
     }
 
-    fn long_scroll_target(
+    fn arm_long_scroll(
         &self,
         bounds: lexift_core::domain::geometry::Rect,
-    ) -> Option<lexift_core::ports::screen_capture::LongScrollTarget> {
-        long_scroll::target(bounds)
+        control_window: Option<lexift_core::ports::magnifier::WindowToken>,
+    ) -> Result<Option<lexift_core::ports::screen_capture::LongScrollTarget>> {
+        long_scroll::arm(bounds, control_window)
     }
 
-    fn long_scroll_matches(
+    fn long_scroll_status(
         &self,
         bounds: lexift_core::domain::geometry::Rect,
         target: lexift_core::ports::screen_capture::LongScrollTarget,
-    ) -> bool {
-        long_scroll::matches(bounds, target)
+    ) -> LongScrollStatus {
+        long_scroll::status(bounds, target)
     }
 
     fn long_scroll_step(
@@ -178,8 +199,29 @@ impl ScreenCapturePort for WindowsScreenCapturePort {
         bounds: lexift_core::domain::geometry::Rect,
         target: lexift_core::ports::screen_capture::LongScrollTarget,
         axis: lexift_core::domain::long_capture::Axis,
-    ) -> Result<()> {
-        long_scroll::step(bounds, target, axis)
+        amount: u16,
+    ) -> Result<LongScrollStatus> {
+        // Unchanged pixels are valid for scrolling, but the last successful
+        // composition cannot authorize new input indefinitely after capture loss.
+        if !self.shared.0.lock().unwrap().can_scroll(Instant::now()) {
+            return Err(Error::new("No recent sample for automatic scrolling"));
+        }
+        long_scroll::step(bounds, target, axis, amount)
+    }
+
+    fn wait_for_long_scroll(&self, duration: Duration) {
+        let start = Instant::now();
+        // The port owns this timer because the blocking thread can outlive the session.
+        let waited = self
+            .scroll_timer
+            .lock()
+            .unwrap()
+            .get_or_init(|| WaitableTimer::new().ok())
+            .as_ref()
+            .is_some_and(|timer| timer.wait(duration).is_ok());
+        if !waited {
+            thread::sleep(duration.saturating_sub(start.elapsed()));
+        }
     }
 
     fn query_screenshot_elements(
@@ -298,6 +340,7 @@ impl ScreenCapturePort for WindowsScreenCapturePort {
         let mut state = self.shared.0.lock().unwrap();
         state.request = None;
         state.frame = None;
+        state.sampled_at = None;
         state.error = None;
         state.generation = state.generation.wrapping_add(1);
         self.shared.1.notify_one();
@@ -470,6 +513,47 @@ mod tests {
         regions[0].bounds.right -= 1;
         state.publish(3, regions, &mut serial);
         assert_eq!(serial, first.serial + 2);
+    }
+
+    #[test]
+    fn wheels_require_a_recent_sample_even_when_content_stays_unchanged() {
+        let mut state = State::default();
+        let mut serial = 0;
+        let bounds = Rect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        };
+        let regions = vec![lexift_core::ports::screen_capture::CapturedRegion {
+            bounds,
+            pixels: vec![20, 30, 40, 255],
+        }];
+        let request = ScreenCaptureRequest {
+            revision: 1,
+            regions: vec![bounds],
+            paused_regions: vec![],
+            excluded_windows: vec![],
+        };
+        state.replace_request(request.clone());
+        assert!(!state.can_scroll(Instant::now()));
+        state.publish(1, regions.clone(), &mut serial);
+        let last = state.frame.clone().unwrap();
+        let sample = state.sampled_at.unwrap();
+        assert!(state.can_scroll(sample));
+        assert!(!state.can_scroll(sample + STEP_TIMEOUT));
+        state.sampled_at = Some(sample - STEP_TIMEOUT);
+        state.publish(1, regions.clone(), &mut serial);
+        assert!(state.can_scroll(state.sampled_at.unwrap()));
+        assert!(Arc::ptr_eq(&last, state.frame.as_ref().unwrap()));
+        state.replace_request(ScreenCaptureRequest {
+            revision: 2,
+            ..request
+        });
+        assert!(!state.can_scroll(state.sampled_at.unwrap()));
+        state.publish(2, regions, &mut serial);
+        assert!(state.can_scroll(state.sampled_at.unwrap()));
+        assert_eq!(serial, last.serial);
     }
 
     #[test]

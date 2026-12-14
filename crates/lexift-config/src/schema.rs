@@ -8,6 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::migration::CURRENT_SCHEMA_VERSION;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SavePathFile {
+    directory: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct LlmFile {
     connections: Vec<ConnectionFile>,
     models: Vec<ModelFile>,
@@ -268,9 +274,26 @@ pub(crate) struct SettingsFile {
     #[serde(default)]
     screenshot_auto_save: bool,
     #[serde(default)]
+    screenshot_pin_copy: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skip_small_screenshot_pin_confirmation: bool,
+    #[serde(default)]
+    skip_long_capture_clear_confirmation: bool,
+    #[serde(default)]
+    long_capture_auto_trim: bool,
+    #[serde(default = "default_true")]
+    long_capture_shortcuts: bool,
+    #[serde(default)]
+    long_capture_entry_mode: Option<String>,
+    #[serde(default)]
     screenshot_save_prefix: Option<String>,
     screenshot_mode: Option<String>,
+    polygon_radius: Option<u8>,
     ask_screenshot_mode: Option<bool>,
+    custom_screenshot: Option<CustomScreenshotFile>,
+    custom_screenshot_presets: Option<CustomPresetsFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    screenshot_save_paths: Vec<SavePathFile>,
     screenshot_decoration: Option<DecorationFile>,
     #[serde(default)]
     ocr_language: Option<String>,
@@ -452,6 +475,23 @@ impl ConfigFile {
                     .collect(),
                 quick_save_directory: settings.quick_save_directory.clone(),
                 screenshot_auto_save: settings.screenshot_auto_save,
+                screenshot_pin_copy: settings.screenshot_pin_copy,
+                skip_small_screenshot_pin_confirmation: settings
+                    .skip_small_screenshot_pin_confirmation,
+                skip_long_capture_clear_confirmation: settings.skip_long_capture_clear_confirmation,
+                long_capture_auto_trim: settings.long_capture_auto_trim,
+                long_capture_shortcuts: settings.long_capture_shortcuts,
+                long_capture_entry_mode: Some(
+                    match settings.long_capture_entry_mode {
+                        lexift_core::domain::long_capture::EntryMode::Manual => "manual",
+                        lexift_core::domain::long_capture::EntryMode::StartStopButton => {
+                            "start-stop-button"
+                        }
+                        lexift_core::domain::long_capture::EntryMode::Vertical => "vertical",
+                        lexift_core::domain::long_capture::EntryMode::Horizontal => "horizontal",
+                    }
+                    .into(),
+                ),
                 screenshot_save_prefix: Some(settings.screenshot_save_prefix.as_str().into()),
                 screenshot_mode: match settings.screenshot_mode.mode {
                     lexift_core::domain::screenshot::SelectionMode::Windows => {
@@ -466,6 +506,19 @@ impl ConfigFile {
                     _ => None,
                 },
                 ask_screenshot_mode: (!settings.screenshot_mode.ask).then_some(false),
+                polygon_radius: Some(settings.polygon_radius.get()),
+                custom_screenshot: (settings.custom_screenshot != Default::default())
+                    .then(|| settings.custom_screenshot.into()),
+                screenshot_save_paths: settings
+                    .screenshot_save_paths
+                    .iter()
+                    .map(|tag| SavePathFile {
+                        directory: tag.directory.clone(),
+                        name: tag.name.clone(),
+                    })
+                    .collect(),
+                custom_screenshot_presets: (settings.custom_screenshot_presets.last_id != 0)
+                    .then(|| (&settings.custom_screenshot_presets).into()),
                 screenshot_decoration: (settings.screenshot_decoration != Default::default())
                     .then(|| settings.screenshot_decoration.into()),
                 ocr_language: settings.ocr_language.clone(),
@@ -594,6 +647,23 @@ impl ConfigFile {
                 .collect(),
             quick_save_directory: self.settings.quick_save_directory,
             screenshot_auto_save: self.settings.screenshot_auto_save,
+            screenshot_pin_copy: self.settings.screenshot_pin_copy,
+            skip_small_screenshot_pin_confirmation: self
+                .settings
+                .skip_small_screenshot_pin_confirmation,
+            long_capture_auto_trim: self.settings.long_capture_auto_trim,
+            long_capture_shortcuts: self.settings.long_capture_shortcuts,
+            long_capture_entry_mode: match self.settings.long_capture_entry_mode.as_deref() {
+                Some("manual") => lexift_core::domain::long_capture::EntryMode::Manual,
+                Some("start-stop-button") => {
+                    lexift_core::domain::long_capture::EntryMode::StartStopButton
+                }
+                Some("horizontal") => lexift_core::domain::long_capture::EntryMode::Horizontal,
+                _ => lexift_core::domain::long_capture::EntryMode::Vertical,
+            },
+            skip_long_capture_clear_confirmation: self
+                .settings
+                .skip_long_capture_clear_confirmation,
             screenshot_mode: lexift_core::domain::screenshot::ModePreference {
                 mode: match self.settings.screenshot_mode.as_deref() {
                     Some("windows") => lexift_core::domain::screenshot::SelectionMode::Windows,
@@ -603,6 +673,39 @@ impl ConfigFile {
                 },
                 ask: self.settings.ask_screenshot_mode.unwrap_or(true),
             },
+            polygon_radius: self
+                .settings
+                .polygon_radius
+                .map(lexift_core::domain::screenshot_polygon::CornerRadius::new)
+                .unwrap_or_default(),
+            screenshot_save_paths: {
+                use lexift_core::domain::screenshot_save_paths::{Edit, Tag, apply};
+                let mut tags = Vec::new();
+                for file in self.settings.screenshot_save_paths {
+                    let _ = apply(
+                        &mut tags,
+                        &Edit::Save {
+                            previous: None,
+                            tag: Tag {
+                                directory: file.directory,
+                                name: file.name,
+                            },
+                        },
+                    );
+                }
+                tags
+            },
+            custom_screenshot_presets: self
+                .settings
+                .custom_screenshot_presets
+                .map(Into::into)
+                .unwrap_or_default(),
+            custom_screenshot: self
+                .settings
+                .custom_screenshot
+                .map(CustomPreferences::from)
+                .filter(|value| value.valid())
+                .unwrap_or_default(),
             screenshot_decoration: self
                 .settings
                 .screenshot_decoration
@@ -827,7 +930,112 @@ mod tests {
     }
 }
 
-use lexift_core::domain::{geometry::Rect, screenshot::LastRegion, screenshot_presets::Preset};
+use lexift_core::domain::{
+    geometry::{Point, Rect},
+    screenshot::{CustomPreferences, LastRegion},
+    screenshot_presets::{CustomPreset, CustomPresets, Preset},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct CustomPresetsFile {
+    last_id: u64,
+    entries: Vec<CustomPresetFile>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct CustomPresetFile {
+    id: u64,
+    title: String,
+    description: String,
+    parameters: CustomScreenshotFile,
+}
+
+impl From<&CustomPresets> for CustomPresetsFile {
+    fn from(value: &CustomPresets) -> Self {
+        Self {
+            last_id: value.last_id,
+            entries: value
+                .entries
+                .iter()
+                .map(|preset| CustomPresetFile {
+                    id: preset.id,
+                    title: preset.title.clone(),
+                    description: preset.description.clone(),
+                    parameters: preset.parameters.into(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<CustomPresetsFile> for CustomPresets {
+    fn from(value: CustomPresetsFile) -> Self {
+        let mut presets = Self {
+            last_id: value.last_id,
+            ..Default::default()
+        };
+        for entry in value.entries.into_iter().take(CustomPresets::LIMIT) {
+            let parameters = CustomPreferences::from(entry.parameters);
+            if entry.id != 0
+                && parameters.valid()
+                && (parameters.fixed_size || parameters.fixed_position)
+                && !presets.entries.iter().any(|preset| preset.id == entry.id)
+            {
+                presets.last_id = presets.last_id.max(entry.id);
+                presets.entries.push(CustomPreset {
+                    id: entry.id,
+                    title: entry.title,
+                    description: entry.description,
+                    parameters,
+                });
+            }
+        }
+        presets
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct CustomScreenshotFile {
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    fixed_size: bool,
+    fixed_position: bool,
+    locked: bool,
+    delay_ms: u32,
+}
+
+impl From<CustomPreferences> for CustomScreenshotFile {
+    fn from(value: CustomPreferences) -> Self {
+        Self {
+            width: value.size.0,
+            height: value.size.1,
+            x: value.position.x,
+            y: value.position.y,
+            fixed_size: value.fixed_size,
+            fixed_position: value.fixed_position,
+            locked: value.locked,
+            delay_ms: value.delay_ms,
+        }
+    }
+}
+
+impl From<CustomScreenshotFile> for CustomPreferences {
+    fn from(value: CustomScreenshotFile) -> Self {
+        Self {
+            size: (value.width, value.height),
+            position: Point {
+                x: value.x,
+                y: value.y,
+            },
+            fixed_size: value.fixed_size,
+            fixed_position: value.fixed_position,
+            locked: value.locked,
+            delay_ms: value.delay_ms,
+        }
+    }
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 struct PresetFile {

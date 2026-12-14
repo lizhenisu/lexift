@@ -1,5 +1,5 @@
 //! Freezes visible annotation state and presents Core-owned export results.
-use super::{REGISTRY, Registry};
+use super::{REGISTRY, Registry, image_resize};
 use lexift_core::domain::{
     annotation::{Extra, Session},
     annotation_export::{ExportEvent, ExportRequest, ExportSnapshot as Snapshot},
@@ -71,6 +71,17 @@ pub(super) fn snapshot_at(r: &Registry, monitor: Rect, scale: f32) -> Option<Sna
         (r.lifecycle.screenshot_displays)()
     } else {
         monitors
+    };
+    let (scale, monitors) = if image_resize::screenshot_pixel_units(r) {
+        (
+            1.,
+            monitors
+                .into_iter()
+                .map(|(bounds, _)| (bounds, 1.))
+                .collect(),
+        )
+    } else {
+        (scale, monitors)
     };
     // Copy visible state, not the undo stack or parameter bindings.
     let mut session = Session::new();

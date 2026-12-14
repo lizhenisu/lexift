@@ -27,6 +27,10 @@ use super::hook_thread::HookMessageThread;
 
 const DRAG_DISTANCE_SQUARED: i64 = 36;
 
+pub(crate) fn double_click_interval_ms() -> u32 {
+    unsafe { GetDoubleClickTime() }
+}
+
 fn is_drag(start: Point, end: Point) -> bool {
     let dx = i64::from(end.x) - i64::from(start.x);
     let dy = i64::from(end.y) - i64::from(start.y);
@@ -62,7 +66,7 @@ struct DoubleClickSettings {
 impl DoubleClickSettings {
     fn current() -> Self {
         Self {
-            interval_ms: unsafe { GetDoubleClickTime() },
+            interval_ms: double_click_interval_ms(),
             width: unsafe { GetSystemMetrics(SM_CXDOUBLECLK) },
             height: unsafe { GetSystemMetrics(SM_CYDOUBLECLK) },
         }

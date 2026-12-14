@@ -1,10 +1,14 @@
 //! Screenshot-local numeric drafts. Only successful preview frames expose label hits.
+use super::custom::manager;
 use super::*;
 use crate::{
     ScreenshotSizeInput,
     bridge::{PopupPointerInput, dispatch_pointer_input},
 };
-use lexift_core::domain::region_selection::{AspectRatio, SizeAxis};
+use lexift_core::domain::{
+    region_selection::{AspectRatio, SizeAxis},
+    screenshot::CustomPreferences,
+};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -59,6 +63,7 @@ struct SizeDraft {
 pub(super) enum PresetGeometry {
     Size(u64, u64),
     Region(Rect),
+    Custom(lexift_core::domain::screenshot::CustomPreferences),
 }
 impl Drop for Popup {
     fn drop(&mut self) {
@@ -67,6 +72,7 @@ impl Drop for Popup {
         (self.dismissal)(self.window.window(), false);
         (self.cancel_interaction)(self.window.window());
         let _ = self.window.hide();
+        manager::retire(manager::Owner::Selection(self.revision));
         crate::bridge::screenshot_presets::close_for_size(self.revision);
     }
 }
@@ -284,6 +290,17 @@ fn fill_preset(q: Request, revision: u64, preset: PresetGeometry) {
             draft.aspect.set(Some(AspectRatio::new(width, height)));
             (width, height)
         }
+        PresetGeometry::Custom(parameters) => {
+            super::custom::install(&w, parameters);
+            draft.axis.set(SizeAxis::Width);
+            draft.aspect.set(
+                parameters
+                    .locked
+                    .then(|| super::custom::aspect(parameters.size)),
+            );
+            update_apply(&w);
+            return;
+        }
         PresetGeometry::Region(bounds) => {
             w.set_x_text(bounds.left.to_string().into());
             w.set_y_text(bounds.top.to_string().into());
@@ -337,55 +354,75 @@ pub(super) fn refresh_preset_options(
     if last.is_some() {
         rows.push((crate::i18n::tr("Last screenshot region").into(), -1));
     }
+    rows.push((crate::i18n::tr("Add to preset list").into(), -2));
+    rows.push((crate::i18n::tr("Manage screenshot presets").into(), -3));
     if !window.get_standalone() {
-        rows.push((crate::i18n::tr("Save region as preset").into(), -2));
-        rows.push((crate::i18n::tr("Manage screenshot presets").into(), -3));
+        rows.push((crate::i18n::tr("Save region as preset").into(), -4));
     }
-    rows.extend(presets.iter().map(|(label, _)| label.clone()).zip(0..));
+    let count = presets.len();
+    presets.extend(
+        crate::bridge::custom_screenshot_presets()
+            .entries
+            .into_iter()
+            .map(|preset| {
+                (
+                    preset.title.into(),
+                    PresetGeometry::Custom(preset.parameters),
+                )
+            }),
+    );
+    rows.extend(
+        presets[count..]
+            .iter()
+            .map(|(label, _)| label.clone())
+            .zip(count as i32..),
+    );
+    rows.extend(
+        presets[..count]
+            .iter()
+            .map(|(label, _)| label.clone())
+            .zip(0..),
+    );
     let (options, actions): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     window.set_preset_options(slint::ModelRc::new(slint::VecModel::from(options)));
     window.set_preset_actions(slint::ModelRc::new(slint::VecModel::from(actions)));
     presets
 }
 
-fn edit_presets(q: Request, revision: u64, save: bool) {
+fn save_region_preset(q: Request, revision: u64) {
     let Some((w, draft)) = draft_target(q, revision) else {
         return;
     };
-    let region = if save {
-        REGISTRY.with(|slot| {
-            let slot = slot.borrow();
-            let e = slot.as_ref()?.screenshot.as_ref()?;
-            let origin = if w.get_fixed_position() {
-                Some(position(&w)?)
-            } else {
-                None
-            };
-            let mut region = lexift_core::domain::region_selection::RegionEditor::new(q.hit.crop);
-            if w.get_fixed_size() {
-                let size = (
-                    integer(&w.get_width_text())?,
-                    integer(&w.get_height_text())?,
-                );
-                region.apply_geometry(
-                    size,
-                    origin,
-                    draft.aspect.get(),
-                    draft.axis.get(),
-                    e.desktop_bounds(),
-                );
-            } else if let Some(origin) = origin {
-                region.apply_position(origin, e.desktop_bounds());
-            }
-            Some(lexift_core::domain::screenshot::LastRegion {
-                bounds: region.bounds()?,
-                layout: e.frames.iter().map(|f| f.bounds).collect(),
-            })
+    let region = REGISTRY.with(|slot| {
+        let slot = slot.borrow();
+        let e = slot.as_ref()?.screenshot.as_ref()?;
+        let origin = if w.get_fixed_position() {
+            Some(position(&w)?)
+        } else {
+            None
+        };
+        let mut region = lexift_core::domain::region_selection::RegionEditor::new(q.hit.crop);
+        if w.get_fixed_size() {
+            let size = (
+                integer(&w.get_width_text())?,
+                integer(&w.get_height_text())?,
+            );
+            region.apply_geometry(
+                size,
+                origin,
+                draft.aspect.get(),
+                draft.axis.get(),
+                e.desktop_bounds(),
+            );
+        } else if let Some(origin) = origin {
+            region.apply_position(origin, e.desktop_bounds());
+        }
+        Some(lexift_core::domain::screenshot::LastRegion {
+            bounds: region.bounds()?,
+            layout: e.frames.iter().map(|f| f.bounds).collect(),
         })
-    } else {
-        None
-    };
-    if !save || region.is_some() {
+    });
+    if region.is_some() {
         let dismissal = REGISTRY.with(|slot| {
             slot.borrow()
                 .as_ref()
@@ -408,6 +445,55 @@ fn edit_presets(q: Request, revision: u64, save: bool) {
         }
     }
 }
+fn edit_named_presets(q: Request, revision: u64, add: bool) {
+    let Some((window, _)) = draft_target(q, revision) else {
+        return;
+    };
+    let adding = if add {
+        let fallback = CustomPreferences {
+            size: (
+                (q.hit.crop.right - q.hit.crop.left) as u32,
+                (q.hit.crop.bottom - q.hit.crop.top) as u32,
+            ),
+            position: Point {
+                x: q.hit.crop.left,
+                y: q.hit.crop.top,
+            },
+            ..Default::default()
+        };
+        let Some(parameters) = super::custom::read_with_defaults(&window, fallback) else {
+            return;
+        };
+        // The frozen selection has no delay. A delay can be added in the manager.
+        Some(CustomPreferences {
+            delay_ms: 0,
+            ..parameters
+        })
+    } else {
+        None
+    };
+    let dismissal = REGISTRY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|r| r.lifecycle.set_popup_dismissal.clone())
+    });
+    let Some(dismissal) = dismissal else { return };
+    dismissal(window.window(), false);
+    let resumed = Rc::new(move || {
+        if let Some((window, _)) = draft_target(q, revision) {
+            dismissal(window.window(), true);
+        }
+    });
+    if !manager::open(
+        manager::Owner::Selection(revision),
+        &window,
+        adding,
+        resumed.clone(),
+    ) {
+        resumed();
+    }
+}
+
 fn valid(r: &Registry, q: Request, revision: u64) -> bool {
     matches(r, q)
         && r.screenshot
@@ -546,7 +632,9 @@ fn open(q: Request) {
                         window.set_preset_selection(label);
                     }
                 } else if matches!(index, -2 | -3) {
-                    edit_presets(q, revision, index == -2);
+                    edit_named_presets(q, revision, index == -2);
+                } else if index == -4 {
+                    save_region_preset(q, revision);
                 }
             });
         });
@@ -1085,6 +1173,60 @@ mod tests {
         assert_eq!(integer("00010"), Some(10));
         assert_eq!(integer("0"), Some(0));
         assert_eq!(integer(&"9".repeat(2000)), Some(u64::MAX));
+    }
+
+    #[test]
+    fn named_presets_change_only_the_draft_until_explicit_apply() {
+        let f = Fixture::new();
+        let (window, revision) = f.open();
+        let preset = CustomPreferences {
+            size: (220, 140),
+            position: Point { x: 100, y: 120 },
+            fixed_size: true,
+            fixed_position: true,
+            locked: true,
+            delay_ms: 500,
+        };
+        fill_preset(f.q, revision, PresetGeometry::Custom(preset));
+        assert_eq!(f.bounds(), ORIGINAL);
+        assert!(f.events.borrow().is_empty());
+        assert_eq!(position(&window), Some(preset.position));
+        assert_eq!(window.get_width_text().as_str(), "220");
+        assert_eq!(window.get_height_text().as_str(), "140");
+        let (_, draft) = draft_target(f.q, revision).unwrap();
+        assert_eq!(draft.aspect.get(), Some(AspectRatio::new(220, 140)));
+        finish(f.q, revision, None, false);
+        assert_eq!(f.bounds(), ORIGINAL);
+
+        let (window, revision) = f.open();
+        fill_preset(
+            f.q,
+            revision,
+            PresetGeometry::Custom(CustomPreferences {
+                fixed_size: false,
+                locked: false,
+                ..preset
+            }),
+        );
+        assert!(!window.get_fixed_size());
+        assert!(window.get_fixed_position());
+        let (width, height) = dimensions(ORIGINAL);
+        finish_at(
+            f.q,
+            revision,
+            Some((width.to_string(), height.to_string())),
+            position(&window),
+            false,
+        );
+        assert_eq!(
+            f.bounds(),
+            Rect {
+                left: 100,
+                top: 120,
+                right: 100 + width as i32,
+                bottom: 120 + height as i32,
+            }
+        );
     }
 
     #[test]

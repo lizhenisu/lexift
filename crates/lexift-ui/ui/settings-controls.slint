@@ -18,7 +18,7 @@ export component SettingsButton inherits Rectangle {
     in property <image> icon;
     in property <bool> enabled: true;
     in property <length> available-width: self.preferred-button-width;
-    private property <length> preferred-button-width: max(root.compact ? 72px : 104px, button-label.preferred-width + 2 * Spacing.medium + (root.icon.width > 0 ? 24px : 0px));
+    out property <length> preferred-button-width: max(root.compact ? 72px : 104px, button-label.preferred-width + 2 * Spacing.medium + (root.icon.width > 0 ? 24px : 0px));
     in property <string> accessibility-label: root.label;
     out property <bool> hovered: button-touch.has-hover;
     out property <bool> pressed: button-touch.pressed;

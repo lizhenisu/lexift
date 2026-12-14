@@ -18,6 +18,16 @@ struct Normal {
     center: [f64; 2],
     scale: f64,
 }
+impl Normal {
+    fn from_display(source: Rect, display: Rect) -> Self {
+        Self {
+            source,
+            display,
+            center: center(display),
+            scale: extent(display)[0] / extent(source)[0],
+        }
+    }
+}
 pub(super) struct Edit {
     pub view: PreciseViewport,
     returning: Normal,
@@ -62,12 +72,13 @@ fn normal(p: &Pin, display: Rect) -> Normal {
             v.display = display;
             v
         })
-        .unwrap_or(Normal {
-            source: p.visible,
-            display,
-            center: center(display),
-            scale: extent(display)[0] / extent(p.visible)[0],
-        })
+        .unwrap_or_else(|| Normal::from_display(p.visible, display))
+}
+
+/// The renderer may resize the native window during a DPI transition.
+/// Remember the fitted physical content before that transition can run.
+pub(super) fn install_initial_view(view: &mut View, source: Rect, display: Rect) {
+    view.normal = Some(Normal::from_display(source, display));
 }
 pub(crate) fn normal_transform(id: u64, source: Rect) -> Option<bool> {
     let (_, display) = super::geometry(id)?;

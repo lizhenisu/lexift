@@ -109,9 +109,11 @@ fn has_live_window_instances() -> bool {
         || HISTORY.with(|s| s.borrow().as_ref().is_some_and(|r| r.window.is_some()))
         || crate::ocr::active()
         || ocr_result::active()
+        || screenshot_save_preview::active()
         || text_pin::active()
         || pin_manager::active()
         || screenshot_presets::active()
+        || crate::annotation::screenshot::custom::active()
         || crate::annotation::is_open()
         || crate::annotation::screenshot::active()
         || crate::pinned_screenshot::active()
@@ -135,6 +137,7 @@ mod app_window;
 pub(crate) mod ocr_result;
 mod pin_manager;
 pub(crate) mod screenshot_presets;
+pub(crate) mod screenshot_save_preview;
 pub(crate) mod text_pin;
 pub use app_window::WindowRole;
 type PrepareAppWindow = Rc<dyn Fn(&slint::Window, WindowRole) -> PassiveWindowPreparation>;
@@ -221,6 +224,9 @@ impl Ui {
         window_lifecycle: WindowLifecycleCallbacks,
     ) -> Result<Self, slint::PlatformError> {
         crate::annotation::init(prepare_passive_window, window_lifecycle.clone());
+        crate::annotation::screenshot::click::set_interval_query(
+            window_lifecycle.screenshot_double_click_interval,
+        );
         crate::ocr::init(prepare_passive_window, window_lifecycle.clone());
         screenshot_presets::init(
             prepare_passive_window,
@@ -228,6 +234,7 @@ impl Ui {
             initial_state.settings.screenshot_presets.clone(),
         );
         ocr_result::init(prepare_passive_window, window_lifecycle.clone());
+        screenshot_save_preview::init(prepare_passive_window, window_lifecycle.clone());
         text_pin::init(prepare_passive_window, window_lifecycle.clone());
         pin_manager::init(prepare_passive_window, window_lifecycle.clone());
         crate::pinned_screenshot::init(prepare_passive_window, window_lifecycle.clone());
@@ -452,6 +459,8 @@ impl Ui {
         crate::tray_menu::shutdown();
         screenshot_presets::shutdown();
         ocr_result::shutdown();
+        screenshot_save_preview::shutdown();
+        crate::annotation::screenshot::click::set_interval_query(None);
         pin_manager::shutdown();
         text_pin::shutdown();
         crate::annotation::shutdown();
@@ -511,6 +520,19 @@ pub struct UiHandle {
 }
 
 impl UiHandle {
+    pub fn choose_screenshot_save_preview(&self, request: crate::ScreenshotSavePreviewRequest) {
+        let _ = slint::invoke_from_event_loop(move || screenshot_save_preview::open(request));
+    }
+
+    pub fn update_screenshot_save_preview(
+        &self,
+        owner: (u64, u64),
+        update: crate::ScreenshotSavePreviewUpdate,
+    ) {
+        let _ =
+            slint::invoke_from_event_loop(move || screenshot_save_preview::update(owner, update));
+    }
+
     pub fn open_image_editor(
         &self,
         window: u64,
@@ -687,6 +709,15 @@ impl UiHandle {
         let _ =
             slint::invoke_from_event_loop(move || crate::annotation::screenshot::restore(session));
     }
+    pub fn apply_screenshot_history_region(
+        &self,
+        session: u64,
+        bounds: lexift_core::domain::geometry::Rect,
+    ) {
+        let _ = slint::invoke_from_event_loop(move || {
+            crate::annotation::screenshot::apply_history_region(session, bounds);
+        });
+    }
     pub fn long_screenshot(&self, command: lexift_core::domain::long_capture::workflow::Command) {
         let _ = slint::invoke_from_event_loop(move || {
             crate::annotation::screenshot::long::execute(command)
@@ -714,9 +745,22 @@ impl UiHandle {
         capture: Arc<dyn lexift_core::ports::screen_capture::ScreenCapturePort>,
         windows: Vec<lexift_core::domain::window_candidate::WindowCandidate>,
         raw_frames: Option<Arc<Vec<lexift_core::ports::screen_capture::CapturedRegion>>>,
+        history: crate::ScreenshotHistoryView,
     ) {
         let _ = slint::invoke_from_event_loop(move || {
-            crate::annotation::screenshot::show(session, frames, capture, windows, raw_frames)
+            if let Some(request) = history.transition
+                && !crate::annotation::screenshot::prepare_history_show(session, request)
+            {
+                return;
+            }
+            crate::annotation::screenshot::show_with_history(
+                session,
+                frames,
+                capture,
+                windows,
+                raw_frames,
+                history.available,
+            )
         });
     }
     pub fn window_pin_frame(
@@ -894,6 +938,7 @@ impl UiHandle {
             crate::annotation::screenshot::sync_window_pin(&state);
             crate::annotation::screenshot::sync(&state.screenshot);
             ocr_result::sync_mask_owner();
+            screenshot_save_preview::sync(&state.settings.screenshot_save_paths);
             crate::annotation::screenshot::delay::availability(&state);
             crate::annotation::image_import::sync(&state);
             crate::pinned_screenshot::sync_closed_restore(&state);
@@ -974,6 +1019,12 @@ impl UiHandle {
         let _ = slint::invoke_from_event_loop(move || ocr_result::show(text, copy));
     }
 
+    pub fn show_pin_copy_failure(&self, point: lexift_core::domain::geometry::Point) {
+        let _ = slint::invoke_from_event_loop(move || {
+            image_history::show_passive_feedback(point, "Image pinned, but copying failed", true)
+        });
+    }
+
     pub fn show_auto_save_failure(&self, point: lexift_core::domain::geometry::Point) {
         let _ = slint::invoke_from_event_loop(move || {
             image_history::show_passive_feedback(
@@ -1006,9 +1057,11 @@ impl UiHandle {
 
 fn apply_window_themes() {
     ocr_result::apply_theme();
+    screenshot_save_preview::apply_theme();
     text_pin::apply_theme();
     pin_manager::apply_theme();
     screenshot_presets::apply_theme();
+    crate::annotation::screenshot::custom::manager::apply_theme();
     APP_WINDOW_REGISTRY.with(|slot| {
         if let Some(r) = slot.borrow().as_ref() {
             if let Some(w) = &r.main {
@@ -1076,6 +1129,7 @@ pub(crate) fn dispatch_pointer_input(window: &slint::Window, input: PopupPointer
             y,
             delta_x,
             delta_y,
+            ..
         } => WindowEvent::PointerScrolled {
             position: pos(x, y),
             delta_x: delta_x / scale,
@@ -1090,7 +1144,7 @@ mod callbacks;
 use callbacks::*;
 pub use callbacks::{
     PassiveWindowPreparation, PopupDismissCause, PopupPointerInput, PopupPointerSink,
-    PopupResizeEdge, RecordingWindowRole, WindowLifecycleCallbacks,
+    PopupResizeEdge, RecordingWindowRole, ScreenshotFocusReturn, WindowLifecycleCallbacks,
 };
 
 mod popup;
@@ -1114,6 +1168,32 @@ pub(crate) use popup::{invalidate_popup_surface_cache, measured_popup_metrics};
 pub(crate) use settings_window::complete_credential_copy;
 
 use app_window::{APP_WINDOW_REGISTRY, AppWindowRegistry};
+
+pub(crate) fn custom_screenshot_presets() -> lexift_core::domain::screenshot_presets::CustomPresets
+{
+    APP_WINDOW_REGISTRY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|registry| {
+                registry
+                    .latest_state
+                    .settings
+                    .custom_screenshot_presets
+                    .clone()
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn custom_screenshot_preferences() -> lexift_core::domain::screenshot::CustomPreferences
+{
+    APP_WINDOW_REGISTRY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|registry| registry.latest_state.settings.custom_screenshot)
+            .unwrap_or_default()
+    })
+}
 
 /// A registered combination may be consumed by Settings rather than recording.
 pub(crate) fn recording_shortcut_captured(key: String) -> bool {

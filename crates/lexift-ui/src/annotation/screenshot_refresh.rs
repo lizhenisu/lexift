@@ -285,7 +285,11 @@ fn current(r: &Registry, session: u64, operation: u64) -> bool {
 pub(super) fn available(r: &Registry) -> bool {
     FLOW.with(|f| {
         let f = f.borrow();
-        f.state.phase == ScreenshotPhase::Editing && f.state.long.is_none()
+        f.state.phase == ScreenshotPhase::Editing
+            && f.state.long.is_none()
+            && f.state.history_position.is_none()
+            && f.state.history_request.is_none()
+            && f.state.history_presenting.is_none()
     }) && r
         .screenshot
         .as_ref()

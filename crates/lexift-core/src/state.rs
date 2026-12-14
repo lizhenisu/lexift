@@ -769,10 +769,38 @@ impl AppState {
                 change,
             } => {
                 self.settings = settings;
+                if matches!(change, SettingsChange::LongCaptureEntryMode(_)) {
+                    self.desired_settings.long_capture_entry_mode =
+                        self.settings.long_capture_entry_mode;
+                }
+                if matches!(change, SettingsChange::LongCaptureShortcuts(_)) {
+                    self.desired_settings.long_capture_shortcuts =
+                        self.settings.long_capture_shortcuts;
+                    if let Some(long) = &mut self.screenshot.long {
+                        long.shortcuts = self.settings.long_capture_shortcuts;
+                    }
+                }
+                if matches!(change, SettingsChange::LongCaptureAutoTrim(_)) {
+                    self.desired_settings.long_capture_auto_trim =
+                        self.settings.long_capture_auto_trim;
+                    if let Some(long) = &mut self.screenshot.long {
+                        long.auto_trim = self.settings.long_capture_auto_trim;
+                    }
+                }
                 self.desired_settings.screenshot_presets = self.settings.screenshot_presets.clone();
+                self.desired_settings.custom_screenshot_presets =
+                    self.settings.custom_screenshot_presets.clone();
+                self.desired_settings.screenshot_save_paths =
+                    self.settings.screenshot_save_paths.clone();
                 self.desired_settings.screenshot_save_prefix =
                     self.settings.screenshot_save_prefix.clone();
                 self.desired_settings.screenshot_mode = self.settings.screenshot_mode;
+                self.desired_settings.screenshot_pin_copy = self.settings.screenshot_pin_copy;
+                self.desired_settings.skip_small_screenshot_pin_confirmation =
+                    self.settings.skip_small_screenshot_pin_confirmation;
+                self.desired_settings.skip_long_capture_clear_confirmation =
+                    self.settings.skip_long_capture_clear_confirmation;
+                self.desired_settings.custom_screenshot = self.settings.custom_screenshot;
                 self.desired_settings.screenshot_decoration = self.settings.screenshot_decoration;
                 if matches!(change, SettingsChange::ScreenshotDecoration(_)) {
                     self.screenshot.decoration_pending = None;
@@ -1175,9 +1203,19 @@ impl AppState {
             change,
             SettingsChange::QuickSaveDirectory { .. }
                 | SettingsChange::ScreenshotPresets { .. }
+                | SettingsChange::CustomScreenshotPresets { .. }
+                | SettingsChange::ScreenshotSavePaths { .. }
                 | SettingsChange::ScreenshotAutoSave { .. }
+                | SettingsChange::ScreenshotPinCopy(_)
+                | SettingsChange::SkipSmallScreenshotPinConfirmation(_)
+                | SettingsChange::LongCaptureAutoTrim(_)
+                | SettingsChange::LongCaptureShortcuts(_)
+                | SettingsChange::LongCaptureEntryMode(_)
+                | SettingsChange::SkipLongCaptureClearConfirmation(_)
                 | SettingsChange::ScreenshotSavePrefix(_)
                 | SettingsChange::ScreenshotMode(_)
+                | SettingsChange::PolygonRadius(_)
+                | SettingsChange::CustomScreenshot(_)
                 | SettingsChange::ScreenshotDecoration(_)
         ) {
             change.apply_to(&mut self.desired_settings);
@@ -1192,17 +1230,32 @@ impl AppState {
     }
 
     fn start_settings_change(&mut self, mut change: SettingsChange) -> Vec<AppCommand> {
-        if let SettingsChange::ScreenshotPresets { edit, .. } = &change {
-            let mut presets = self.settings.screenshot_presets.clone();
-            if let Err(error) = crate::domain::screenshot_presets::apply(&mut presets, edit) {
-                self.settings_error_field = Some(change.field());
-                self.set_settings_field_error(change.field(), error.into());
-                let mut commands = vec![AppCommand::ShowSettingsFeedback {
-                    feedback: change.feedback(false),
-                }];
-                commands.extend(self.start_next_settings_change());
-                return commands;
+        let preset_validation = match &change {
+            SettingsChange::ScreenshotPresets { edit, .. } => {
+                crate::domain::screenshot_presets::apply(
+                    &mut self.settings.screenshot_presets.clone(),
+                    edit,
+                )
             }
+            SettingsChange::ScreenshotSavePaths { edit, .. } => {
+                crate::domain::screenshot_save_paths::apply(
+                    &mut self.settings.screenshot_save_paths.clone(),
+                    edit,
+                )
+            }
+            SettingsChange::CustomScreenshotPresets { edit, .. } => {
+                self.settings.custom_screenshot_presets.clone().apply(edit)
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = preset_validation {
+            self.settings_error_field = Some(change.field());
+            self.set_settings_field_error(change.field(), error.into());
+            let mut commands = vec![AppCommand::ShowSettingsFeedback {
+                feedback: change.feedback(false),
+            }];
+            commands.extend(self.start_next_settings_change());
+            return commands;
         }
 
         if let SettingsChange::QuickSaveDirectory {
@@ -1344,10 +1397,20 @@ impl AppState {
             | SettingsField::RecordingPauseHotkey
             | SettingsField::RecordingFinishHotkey
             | SettingsField::ScreenshotPresets
+            | SettingsField::CustomScreenshotPresets
+            | SettingsField::ScreenshotSavePaths
             | SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
+            | SettingsField::ScreenshotPinCopy
+            | SettingsField::SkipSmallScreenshotPinConfirmation
+            | SettingsField::LongCaptureAutoTrim
+            | SettingsField::LongCaptureShortcuts
+            | SettingsField::LongCaptureEntryMode
+            | SettingsField::SkipLongCaptureClearConfirmation
             | SettingsField::ScreenshotSavePrefix
             | SettingsField::ScreenshotMode
+            | SettingsField::PolygonRadius
+            | SettingsField::CustomScreenshot
             | SettingsField::ScreenshotDecoration
             | SettingsField::ScreenshotHotkey
             | SettingsField::ClipboardHistoryEnabled
@@ -1376,10 +1439,20 @@ impl AppState {
             | SettingsField::RecordingPauseHotkey
             | SettingsField::RecordingFinishHotkey
             | SettingsField::ScreenshotPresets
+            | SettingsField::CustomScreenshotPresets
+            | SettingsField::ScreenshotSavePaths
             | SettingsField::QuickSaveDirectory
             | SettingsField::ScreenshotAutoSave
+            | SettingsField::ScreenshotPinCopy
+            | SettingsField::SkipSmallScreenshotPinConfirmation
+            | SettingsField::LongCaptureAutoTrim
+            | SettingsField::LongCaptureShortcuts
+            | SettingsField::LongCaptureEntryMode
+            | SettingsField::SkipLongCaptureClearConfirmation
             | SettingsField::ScreenshotSavePrefix
             | SettingsField::ScreenshotMode
+            | SettingsField::PolygonRadius
+            | SettingsField::CustomScreenshot
             | SettingsField::ScreenshotDecoration
             | SettingsField::ScreenshotHotkey
             | SettingsField::ClipboardHistoryEnabled
@@ -1452,14 +1525,49 @@ impl AppState {
                 self.desired_settings.recording_finish_hotkey =
                     self.settings.recording_finish_hotkey
             }
+            SettingsField::CustomScreenshotPresets => {
+                self.desired_settings.custom_screenshot_presets =
+                    self.settings.custom_screenshot_presets.clone();
+            }
+            SettingsField::ScreenshotSavePaths => {
+                self.desired_settings.screenshot_save_paths =
+                    self.settings.screenshot_save_paths.clone();
+            }
             SettingsField::ScreenshotPresets => {
                 self.desired_settings.screenshot_presets = self.settings.screenshot_presets.clone();
+            }
+            SettingsField::ScreenshotPinCopy => {
+                self.desired_settings.screenshot_pin_copy = self.settings.screenshot_pin_copy;
+            }
+            SettingsField::SkipSmallScreenshotPinConfirmation => {
+                self.desired_settings.skip_small_screenshot_pin_confirmation =
+                    self.settings.skip_small_screenshot_pin_confirmation;
+            }
+            SettingsField::LongCaptureEntryMode => {
+                self.desired_settings.long_capture_entry_mode =
+                    self.settings.long_capture_entry_mode;
+            }
+            SettingsField::LongCaptureShortcuts => {
+                self.desired_settings.long_capture_shortcuts = self.settings.long_capture_shortcuts;
+            }
+            SettingsField::LongCaptureAutoTrim => {
+                self.desired_settings.long_capture_auto_trim = self.settings.long_capture_auto_trim;
+            }
+            SettingsField::SkipLongCaptureClearConfirmation => {
+                self.desired_settings.skip_long_capture_clear_confirmation =
+                    self.settings.skip_long_capture_clear_confirmation;
             }
             SettingsField::ScreenshotAutoSave => {
                 self.desired_settings.screenshot_auto_save = self.settings.screenshot_auto_save;
             }
+            SettingsField::CustomScreenshot => {
+                self.desired_settings.custom_screenshot = self.settings.custom_screenshot;
+            }
             SettingsField::ScreenshotMode => {
                 self.desired_settings.screenshot_mode = self.settings.screenshot_mode;
+            }
+            SettingsField::PolygonRadius => {
+                self.desired_settings.polygon_radius = self.settings.polygon_radius;
             }
             SettingsField::ScreenshotDecoration => {
                 self.desired_settings.screenshot_decoration = self.settings.screenshot_decoration;

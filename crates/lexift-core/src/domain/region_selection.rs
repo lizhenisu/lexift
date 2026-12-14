@@ -58,12 +58,75 @@ pub struct RegionSelection {
     current: Option<Point>,
     candidate: Option<Rect>,
     threshold: f64,
+    screenshot_drag: Option<ScreenshotDrag>,
 }
+
+/// Track the last visible rectangle, which supplies the midpoint for the next
+/// resize when the pointer folds back toward the pressed pixel.
+enum ScreenshotDrag {
+    Waiting,
+    Initial(Rect),
+    Resizing(Rect),
+}
+
+impl ScreenshotDrag {
+    fn update(&mut self, start: Point, point: Point, dx: u32, dy: u32) {
+        let previous = match *self {
+            Self::Waiting if dx == 0 || dy == 0 || dx.max(dy) <= 2 => return,
+            Self::Waiting => None,
+            Self::Initial(_) if point == start => return,
+            Self::Initial(rect) | Self::Resizing(rect) => Some(rect),
+        };
+        let (left, right) = Self::axis(start.x, point.x, previous.map(|r| (r.left, r.right)));
+        let (top, bottom) = Self::axis(start.y, point.y, previous.map(|r| (r.top, r.bottom)));
+        let rect = Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        *self = if previous.is_some() {
+            Self::Resizing(rect)
+        } else {
+            Self::Initial(rect)
+        };
+    }
+
+    fn bounds(&self) -> Option<Rect> {
+        match *self {
+            Self::Waiting => None,
+            Self::Initial(rect) | Self::Resizing(rect) => Some(rect),
+        }
+    }
+
+    fn axis(start: i32, point: i32, previous: Option<(i32, i32)>) -> (i32, i32) {
+        let end = point.saturating_add(1);
+        if let Some((min, max)) = previous {
+            let center = i64::from(min) + i64::from(max);
+            let pointer = 2 * i64::from(point);
+            // A move into the near half of the old span uses the sampled
+            // pixel as an edge. Retain one pixel when that edge collapses.
+            if point > start && pointer < center {
+                return if point - 1 == start {
+                    (point, end)
+                } else {
+                    (start, point)
+                };
+            }
+            if point < start && pointer >= center {
+                return (end, start.saturating_add(1));
+            }
+        }
+        (start.min(point), start.max(point).saturating_add(1))
+    }
+}
+
 impl RegionSelection {
     pub fn begin(&mut self, point: Point) {
         self.candidate = None;
         self.start = Some(point);
         self.current = Some(point);
+        self.screenshot_drag = None;
     }
     /// Small click jitter retains the pressed candidate; a drag never snaps back.
     pub fn begin_candidate(&mut self, point: Point, candidate: Option<Rect>, scale: f32) {
@@ -71,14 +134,25 @@ impl RegionSelection {
         self.candidate = candidate;
         self.threshold = 4. * f64::from(scale.max(f32::EPSILON));
     }
+    /// Start with the pressed candidate until a two-axis physical drag takes over.
+    pub fn begin_screenshot(&mut self, point: Point, candidate: Option<Rect>) {
+        self.begin(point);
+        self.candidate = candidate;
+        self.screenshot_drag = Some(ScreenshotDrag::Waiting);
+    }
     pub fn update(&mut self, point: Point) {
-        if self.start.is_some() {
-            if let Some(start) = self.start {
-                let dx = (i64::from(point.x) - i64::from(start.x)).abs();
-                let dy = (i64::from(point.y) - i64::from(start.y)).abs();
-                if dx.max(dy) as f64 > self.threshold {
-                    self.candidate = None;
+        if let Some(start) = self.start {
+            let dx = point.x.abs_diff(start.x);
+            let dy = point.y.abs_diff(start.y);
+            if let Some(drag) = &mut self.screenshot_drag {
+                if self.current != Some(point) {
+                    drag.update(start, point, dx, dy);
+                    if drag.bounds().is_some() {
+                        self.candidate = None;
+                    }
                 }
+            } else if f64::from(dx.max(dy)) > self.threshold {
+                self.candidate = None;
             }
             self.current = Some(point);
         }
@@ -87,6 +161,7 @@ impl RegionSelection {
         self.start = None;
         self.current = None;
         self.candidate = None;
+        self.screenshot_drag = None;
     }
     pub fn active(&self) -> bool {
         self.start.is_some()
@@ -99,6 +174,9 @@ impl RegionSelection {
         if let Some(bounds) = self.candidate {
             return Some(bounds);
         }
+        if let Some(drag) = &self.screenshot_drag {
+            return drag.bounds();
+        }
         let a = self.start?;
         let b = self.current?;
         Some(Rect {
@@ -107,6 +185,17 @@ impl RegionSelection {
             right: a.x.max(b.x),
             bottom: a.y.max(b.y),
         })
+    }
+
+    /// Return the pointer span once movement exceeds the threshold set on press.
+    pub fn drag_bounds(&self) -> Option<Rect> {
+        let a = self.start?;
+        let b = self.current?;
+        let distance = a.x.abs_diff(b.x).max(a.y.abs_diff(b.y));
+        if f64::from(distance) <= self.threshold {
+            return None;
+        }
+        self.bounds()
     }
     pub fn preview(&self, display: Rect) -> Option<Rect> {
         let b = self.bounds()?;
@@ -133,6 +222,124 @@ impl RegionSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_drag_preview_and_confirmation_include_both_physical_endpoints() {
+        let first = Point { x: -20, y: -10 };
+        let last = Point { x: 240, y: 170 };
+        let expected = Rect {
+            left: -20,
+            top: -10,
+            right: 241,
+            bottom: 171,
+        };
+        let screen = Rect {
+            left: 0,
+            top: 0,
+            right: 320,
+            bottom: 240,
+        };
+        let context = SelectionContext::standalone(1);
+        for (start, release) in [(first, last), (last, first)] {
+            let mut gesture = RegionSelection::default();
+            gesture.begin_screenshot(start, None);
+            gesture.update(release);
+            assert_eq!(gesture.bounds(), Some(expected));
+            assert_eq!(
+                gesture.preview(screen),
+                Some(Rect {
+                    left: 0,
+                    top: 0,
+                    ..expected
+                })
+            );
+            assert_eq!(
+                gesture.finish(release, context),
+                Some(RegionSelectionResult {
+                    context,
+                    bounds: expected
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn screenshot_axis_only_and_small_jitter_keep_candidate_but_thin_drag_can_replace_it() {
+        let candidate = Rect {
+            left: 0,
+            top: 0,
+            right: 600,
+            bottom: 400,
+        };
+        let start = Point { x: 100, y: 80 };
+        let context = SelectionContext::standalone(1);
+        for release in [
+            Point { x: 260, y: 80 },
+            Point { x: 100, y: 240 },
+            Point { x: 102, y: 82 },
+        ] {
+            let mut gesture = RegionSelection::default();
+            gesture.begin_screenshot(start, Some(candidate));
+            gesture.update(release);
+            assert_eq!(gesture.candidate(), Some(candidate));
+            assert_eq!(gesture.finish(release, context).unwrap().bounds, candidate);
+        }
+        let mut gesture = RegionSelection::default();
+        gesture.begin_screenshot(start, Some(candidate));
+        let release = Point { x: 103, y: 81 };
+        assert_eq!(
+            gesture.finish(release, context).unwrap().bounds,
+            Rect {
+                left: 100,
+                top: 80,
+                right: 104,
+                bottom: 82
+            }
+        );
+    }
+
+    #[test]
+    fn screenshot_foldback_uses_the_previous_visible_midpoint_on_each_axis() {
+        let cases = &[
+            ([(160, 120), (90, 60)].as_slice(), [0, 0, 91, 60]),
+            (&[(160, 120), (140, 110), (90, 60)], [0, 0, 91, 61]),
+            (&[(160, 120), (-10, 10)], [-10, 0, 1, 10]),
+            (&[(160, 120), (0, 10), (-10, 10)], [-10, 0, 1, 11]),
+            (&[(160, 120), (10, -10)], [0, -10, 10, 1]),
+            (&[(160, 120), (-10, -10)], [-10, -10, 1, 1]),
+            (&[(160, 120), (3, 1)], [0, 1, 3, 2]),
+            (&[(160, 120), (0, 120)], [0, 0, 1, 121]),
+            (&[(160, 120), (160, 0)], [0, 0, 161, 1]),
+            (&[(160, 120), (80, 60), (40, 30)], [0, 0, 41, 31]),
+            (&[(-80, -60), (-40, -30)], [-40, -30, 1, 1]),
+            (&[(-81, -61), (-40, -30)], [-39, -29, 1, 1]),
+            (&[(160, 120), (80, 60), (0, 0)], [0, 0, 1, 1]),
+            (&[(160, 120), (0, 0)], [0, 0, 161, 121]),
+        ];
+        let start = Point { x: -130, y: 80 };
+        for &(route, [left, top, right, bottom]) in cases {
+            let mut gesture = RegionSelection::default();
+            gesture.begin_screenshot(start, None);
+            let mut release = start;
+            for &(dx, dy) in route {
+                release = Point {
+                    x: start.x + dx,
+                    y: start.y + dy,
+                };
+                gesture.update(release);
+            }
+            let expected = Rect {
+                left: start.x + left,
+                top: start.y + top,
+                right: start.x + right,
+                bottom: start.y + bottom,
+            };
+            assert_eq!(gesture.bounds(), Some(expected), "{route:?}");
+            let confirmed = gesture.finish(release, SelectionContext::standalone(1));
+            assert_eq!(confirmed.unwrap().bounds, expected, "{route:?}");
+        }
+    }
+
     #[test]
     fn window_click_jitter_and_drag_threshold_preserve_the_original_origin() {
         let window = Rect {
@@ -277,12 +484,33 @@ struct RegionDrag {
     rebased: bool,
 }
 
-/// A physical-pixel crop operation. Resize keeps the top-left corner fixed.
+/// A physical-pixel crop operation. Resize keeps the top-left corner fixed;
+/// directional nudges move one edge independently of the pointer aspect lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionNudge {
     Move { dx: i32, dy: i32 },
     Resize { dw: i32, dh: i32 },
     Expand { dx: i32, dy: i32 },
+    Contract { dx: i32, dy: i32 },
+    Scroll { steps: i32 },
+}
+
+impl RegionNudge {
+    pub(super) fn resize_edges(self, bounds: Rect, desktop: Rect) -> Option<Rect> {
+        match self {
+            Self::Expand { dx, dy } | Self::Contract { dx, dy } => Some(RegionEditor::nudge_edges(
+                bounds,
+                dx,
+                dy,
+                desktop,
+                matches!(self, Self::Expand { .. }),
+            )),
+            Self::Scroll { steps } => {
+                Some(RegionEditor::scroll_bounds(bounds, steps, None, desktop))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Mutable crop rectangle. Content remains in screen coordinates when the crop changes.
@@ -454,12 +682,15 @@ impl RegionEditor {
         if steps == 0 || self.dragging() || self.keyboard_adjusting() {
             return false;
         }
+        let next = Self::scroll_bounds(b, steps, self.aspect, desktop);
+        self.bounds = Some(next);
+        next != b
+    }
+    fn scroll_bounds(b: Rect, steps: i32, aspect: Option<AspectRatio>, desktop: Rect) -> Rect {
         let change = 2 * i64::from(steps);
         let width = i64::from(b.right) - i64::from(b.left) + change;
         let height = i64::from(b.bottom) - i64::from(b.top) + change;
-        let next = centered(b, width, height, self.aspect, SizeAxis::Width, desktop);
-        self.bounds = Some(next);
-        next != b
+        centered(b, width, height, aspect, SizeAxis::Width, desktop)
     }
     pub fn begin_keyboard(&mut self) -> bool {
         if self.drag.is_some() || self.bounds.is_none() {
@@ -489,7 +720,9 @@ impl RegionEditor {
                 },
                 desktop,
             ),
-            RegionNudge::Expand { dx, dy } => self.expanded(b, dx, dy, desktop),
+            RegionNudge::Expand { dx, dy } => Self::nudge_edges(b, dx, dy, desktop, true),
+            RegionNudge::Contract { dx, dy } => Self::nudge_edges(b, dx, dy, desktop, false),
+            RegionNudge::Scroll { steps } => Self::scroll_bounds(b, steps, self.aspect, desktop),
         };
         self.bounds = Some(next);
         next != b
@@ -602,7 +835,7 @@ impl RegionEditor {
             ..b
         }
     }
-    fn expanded(&self, b: Rect, dx: i32, dy: i32, desktop: Rect) -> Rect {
+    pub(super) fn nudge_edges(b: Rect, dx: i32, dy: i32, desktop: Rect, expand: bool) -> Rect {
         if dx == 0 && dy == 0 {
             return b;
         }
@@ -620,18 +853,19 @@ impl RegionEditor {
             i64::from(desktop.bottom) - i64::from(b.top)
         }
         .max(1) as u64;
-        let next_width = (width + u64::from(dx.unsigned_abs())).min(max_width);
-        let next_height = (height + u64::from(dy.unsigned_abs())).min(max_height);
-        if (next_width, next_height) == (width, height) {
+        let nudge_dimension = |size: u64, delta: i32, maximum| {
+            let amount = u64::from(delta.unsigned_abs());
+            if expand {
+                (size + amount).min(maximum)
+            } else {
+                size.saturating_sub(amount).max(1)
+            }
+        };
+        let w = nudge_dimension(width, dx, max_width);
+        let h = nudge_dimension(height, dy, max_height);
+        if (w, h) == (width, height) {
             return b;
         }
-        let (w, h) = match self.aspect {
-            Some(aspect) if dx != 0 => {
-                aspect.fit(SizeAxis::Width, next_width, max_width, max_height)
-            }
-            Some(aspect) => aspect.fit(SizeAxis::Height, next_height, max_width, max_height),
-            None => (next_width, next_height),
-        };
         let left = if dx < 0 {
             i64::from(b.right) - w as i64
         } else {
@@ -773,7 +1007,8 @@ fn positioned(b: Rect, origin: Point, desktop: Rect) -> Rect {
     }
 }
 
-fn translated(b: Rect, dx: i32, dy: i32, desktop: Rect) -> Rect {
+/// Move the entire selection while keeping its bounds inside the desktop.
+pub fn translated(b: Rect, dx: i32, dy: i32, desktop: Rect) -> Rect {
     let dx = dx.clamp(desktop.left - b.left, desktop.right - b.right);
     let dy = dy.clamp(desktop.top - b.top, desktop.bottom - b.bottom);
     Rect {
@@ -1015,6 +1250,52 @@ mod editor_tests {
         assert!(!editor.nudge(RegionNudge::Expand { dx: 0, dy: -1 }, desktop));
         assert!(editor.cancel_keyboard());
         assert_eq!(editor.bounds(), Some(original));
+    }
+
+    #[test]
+    fn keyboard_contraction_stops_at_one_pixel_and_leaves_the_other_edges_fixed() {
+        let original = Rect {
+            left: -20,
+            top: -10,
+            right: 20,
+            bottom: 10,
+        };
+        for (dx, dy, expected) in [
+            (
+                -40,
+                0,
+                Rect {
+                    left: 19,
+                    ..original
+                },
+            ),
+            (
+                40,
+                0,
+                Rect {
+                    right: -19,
+                    ..original
+                },
+            ),
+            (0, -40, Rect { top: 9, ..original }),
+            (
+                0,
+                40,
+                Rect {
+                    bottom: -9,
+                    ..original
+                },
+            ),
+        ] {
+            let mut editor = RegionEditor::new(original);
+            assert!(editor.begin_keyboard());
+            let action = RegionNudge::Contract { dx, dy };
+            assert!(editor.nudge(action, original));
+            assert_eq!(editor.bounds(), Some(expected));
+            assert!(!editor.nudge(action, original));
+            assert!(editor.cancel_keyboard());
+            assert_eq!(editor.bounds(), Some(original));
+        }
     }
 
     #[test]

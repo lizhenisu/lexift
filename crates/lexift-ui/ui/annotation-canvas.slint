@@ -91,6 +91,7 @@ export component AnnotationCanvas inherits Window {
     in property <bool> mask-adjust-busy;
     in property <int> mask-adjust-mode;
     callback mask-draft-key(int) -> bool;
+    callback region-right-pressed(float, float);
     in property <[ScreenshotRoundControl]> round-controls;
     callback round-control(int);
     forward-focus: keys;
@@ -254,7 +255,13 @@ export component AnnotationCanvas inherits Window {
             if event.kind == PointerEventKind.move { root.pointer(1, self.mouse-x / 1px, self.mouse-y / 1px); }
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.pointer(2, self.mouse-x / 1px, self.mouse-y / 1px); }
             if event.kind == PointerEventKind.cancel { root.pointer(3, self.mouse-x / 1px, self.mouse-y / 1px); }
-            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down && root.mask-adjust-mode != 0 { root.mask-draft-key(0); }
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                if root.mask-adjust-mode != 0 {
+                    root.mask-draft-key(3);
+                } else {
+                    root.region-right-pressed(self.mouse-x / 1px, self.mouse-y / 1px);
+                }
+            }
         }
         changed has-hover => { if !self.has-hover { root.pointer(4, self.mouse-x / 1px, self.mouse-y / 1px); } }
         scroll-event(event) => {

@@ -140,7 +140,7 @@ mod tests {
         let (_directory, store) = fixture();
         store.save(&settings("ja")).unwrap();
         let contents = fs::read_to_string(store.path()).unwrap();
-        assert!(contents.contains("schema_version = 16"));
+        assert!(contents.contains("schema_version = 18"));
         assert!(contents.contains("target_language = \"ja\""));
         assert!(contents.contains("provider = \"deepl\""));
         assert!(contents.contains("key = \"X\""));
@@ -190,7 +190,14 @@ mod tests {
             "schema_version = 10\n[settings]\ntarget_language = 'en-US'\n",
         )
         .unwrap();
-        assert_eq!(store.load().unwrap().ocr_language, None);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.ocr_language, None);
+        assert!(!loaded.long_capture_auto_trim);
+        assert!(loaded.long_capture_shortcuts);
+        assert_eq!(
+            loaded.long_capture_entry_mode,
+            lexift_core::domain::long_capture::EntryMode::Vertical
+        );
         fs::write(store.path(),"schema_version = 10\n[settings]\ntarget_language = 'en-US'\nocr_language = 'invalid'\n").unwrap();
         assert!(store.load().is_err());
     }
@@ -199,8 +206,21 @@ mod tests {
         let (_directory, store) = fixture();
         let mut configured = settings("fr");
         configured.selection_toolbar = false;
+        assert!(!configured.skip_long_capture_clear_confirmation);
+        configured.skip_long_capture_clear_confirmation = true;
+        configured.long_capture_auto_trim = true;
+        configured.long_capture_shortcuts = false;
         store.save(&configured).unwrap();
         assert_eq!(store.load().unwrap(), configured);
+        for mode in [
+            lexift_core::domain::long_capture::EntryMode::Manual,
+            lexift_core::domain::long_capture::EntryMode::StartStopButton,
+            lexift_core::domain::long_capture::EntryMode::Horizontal,
+        ] {
+            configured.long_capture_entry_mode = mode;
+            store.save(&configured).unwrap();
+            assert_eq!(store.load().unwrap(), configured);
+        }
     }
 
     #[test]
@@ -241,7 +261,7 @@ mod tests {
         assert!(
             fs::read_to_string(store.path())
                 .unwrap()
-                .contains("schema_version = 16")
+                .contains("schema_version = 18")
         );
     }
 
@@ -326,8 +346,11 @@ mod tests {
             let mut settings = store.load().unwrap();
             assert_eq!(settings.quick_save_directory, None);
             assert!(!settings.screenshot_auto_save);
+            assert!(!settings.screenshot_pin_copy);
+            assert!(!settings.skip_small_screenshot_pin_confirmation);
             assert_eq!(settings.screenshot_decoration, Default::default());
             assert_eq!(settings.screenshot_save_prefix.as_str(), "Lexift");
+            assert_eq!(settings.polygon_radius.get(), 5);
             assert!(settings.screenshot_presets.is_empty());
             assert_eq!(settings.screenshot_hotkey.to_string(), "Alt + S");
             assert_eq!(
@@ -340,6 +363,8 @@ mod tests {
             );
             assert_eq!(settings.target_language.0.as_str(), "de");
             settings.screenshot_auto_save = true;
+            settings.screenshot_pin_copy = true;
+            settings.skip_small_screenshot_pin_confirmation = true;
             settings.screenshot_decoration =
                 lexift_core::domain::screenshot_decoration::Preference {
                     automatic: true,
@@ -353,6 +378,7 @@ mod tests {
                 mode: lexift_core::domain::screenshot::SelectionMode::Freehand,
                 ask: false,
             };
+            settings.polygon_radius = lexift_core::domain::screenshot_polygon::CornerRadius::new(0);
             settings.screenshot_save_prefix =
                 lexift_core::domain::screenshot_save_name::Prefix::parse("文档 2.0").unwrap();
             settings.screenshot_hotkey = "Ctrl+Shift+F9".parse().unwrap();
@@ -378,7 +404,7 @@ mod tests {
             assert!(
                 fs::read_to_string(store.path())
                     .unwrap()
-                    .contains("schema_version = 16")
+                    .contains("schema_version = 18")
             );
         }
     }
@@ -398,6 +424,106 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_path_tags_round_trip_and_remove_without_touching_quick_save() {
+        use lexift_core::domain::screenshot_save_paths::{Edit, Tag, apply};
+        let (directory, store) = fixture();
+        let mut settings = Settings::default();
+        let quick = directory.path().join("quick");
+        settings.quick_save_directory = Some(quick.to_string_lossy().into());
+        let favorite = directory
+            .path()
+            .join("截图资料")
+            .to_string_lossy()
+            .into_owned();
+        apply(
+            &mut settings.screenshot_save_paths,
+            &Edit::Save {
+                previous: None,
+                tag: Tag {
+                    directory: favorite.clone(),
+                    name: String::new(),
+                },
+            },
+        )
+        .unwrap();
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().unwrap(), settings);
+        assert_eq!(settings.screenshot_save_paths[0].name, "截图资料");
+        apply(&mut settings.screenshot_save_paths, &Edit::Delete(favorite)).unwrap();
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().unwrap(), settings);
+    }
+
+    #[test]
+    fn named_screenshot_presets_round_trip_and_keep_the_identity_after_reset() {
+        use lexift_core::domain::{
+            geometry::Point, screenshot::CustomPreferences, screenshot_presets::CustomEdit,
+        };
+        let (_directory, store) = fixture();
+        let mut settings = Settings::default();
+        let params = CustomPreferences {
+            size: (220, 140),
+            position: Point { x: -100, y: 42 },
+            fixed_size: true,
+            fixed_position: true,
+            locked: true,
+            delay_ms: 500,
+        };
+        settings
+            .custom_screenshot_presets
+            .apply(&CustomEdit::Save {
+                id: None,
+                title: "Fixture".into(),
+                description: "Capture report".into(),
+                parameters: params,
+            })
+            .unwrap();
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().unwrap(), settings);
+        settings
+            .custom_screenshot_presets
+            .apply(&CustomEdit::RestoreDefaults)
+            .unwrap();
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().unwrap(), settings);
+        assert_eq!(settings.custom_screenshot_presets.last_id, 1);
+    }
+
+    #[test]
+    fn custom_screenshot_round_trips_disabled_geometry_and_delay() {
+        use lexift_core::domain::{geometry::Point, screenshot::CustomPreferences};
+        let (_directory, store) = fixture();
+        fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        fs::write(
+            store.path(),
+            "schema_version = 16\n[settings]\ntarget_language = 'ja'\n",
+        )
+        .unwrap();
+        let mut settings = store.load().unwrap();
+        assert_eq!(settings.custom_screenshot, CustomPreferences::default());
+        settings.custom_screenshot = CustomPreferences {
+            size: (440, 280),
+            position: Point { x: -800, y: 50 },
+            fixed_size: false,
+            fixed_position: true,
+            locked: true,
+            delay_ms: 500,
+        };
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().unwrap(), settings);
+
+        let serialized = fs::read_to_string(store.path()).unwrap();
+        fs::write(
+            store.path(),
+            serialized.replace("delay_ms = 500", "delay_ms = 499"),
+        )
+        .unwrap();
+        let restored = store.load().unwrap();
+        assert_eq!(restored.custom_screenshot, CustomPreferences::default());
+        assert_eq!(restored.target_language.0, "ja");
+    }
+
+    #[test]
     fn credential_reference_round_trips_without_a_secret() {
         let (_directory, store) = fixture();
         let settings = Settings {
@@ -407,7 +533,7 @@ mod tests {
         };
         store.save(&settings).unwrap();
         let contents = fs::read_to_string(store.path()).unwrap();
-        assert!(contents.contains("schema_version = 16"));
+        assert!(contents.contains("schema_version = 18"));
         assert!(contents.contains("[credentials]"));
         assert!(contents.contains("deepl = \"deepl-primary\""));
         assert!(!contents.contains("api_key"));

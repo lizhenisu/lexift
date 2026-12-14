@@ -117,9 +117,12 @@ fn with_owner_window<T>(
             generation,
             host,
             bounds,
-        } => {
-            crate::screen_interaction::selection::with_mask_hint_window(generation, host, bounds, f)
-        }
+        } => crate::screen_interaction::selection::with_mask_hint_view(
+            generation,
+            host,
+            bounds,
+            |view| f(view.window()),
+        ),
         Owner::Toolbar(id) if id == r.toolbar_state.main.revision() => {
             r.toolbar_state.main.get().map(|v| f(v.window()))
         }
@@ -274,8 +277,8 @@ fn show(generation: u64, revision: u64, attempt: u8) {
         let Some(request) = r.hints.pending.clone() else {
             return;
         };
-        let Some((visible, position, scale)) = with_owner_window(r, request.owner, |w| {
-            (w.is_visible(), w.position(), w.scale_factor())
+        let Some((visible, position, scale, size)) = with_owner_window(r, request.owner, |w| {
+            (w.is_visible(), w.position(), w.scale_factor(), w.size())
         }) else {
             r.hints.clear();
             return;
@@ -288,7 +291,7 @@ fn show(generation: u64, revision: u64, attempt: u8) {
             r.hints.clear();
             return;
         }
-        let anchor = Rect {
+        let mut anchor = Rect {
             left: request.origin.x + (request.anchor[0] * scale).round() as i32,
             top: request.origin.y + (request.anchor[1] * scale).round() as i32,
             right: request.origin.x
@@ -296,6 +299,37 @@ fn show(generation: u64, revision: u64, attempt: u8) {
             bottom: request.origin.y
                 + ((request.anchor[1] + request.anchor[3]) * scale).round() as i32,
         };
+        if matches!(request.owner, Owner::Toolbar(_)) {
+            // The button is inset; use the toolbar's outside edges so the hint
+            // clears the entire surface even when it has to open above it.
+            anchor.top = position.y;
+            anchor.bottom = position.y.saturating_add_unsigned(size.height);
+        }
+        if let Owner::MaskSelection {
+            generation,
+            host,
+            bounds,
+        } = request.owner
+        {
+            let edges = crate::screen_interaction::selection::with_mask_hint_view(
+                generation,
+                host,
+                bounds,
+                |view| {
+                    let [x, y, width, height] = request.anchor;
+                    view.invoke_controls_contain(x + width / 2., y + height / 2.)
+                        .then(|| (view.get_controls_top(), view.get_controls_bottom()))
+                },
+            )
+            .flatten();
+            let Some((top, bottom)) = edges else {
+                r.hints.clear();
+                return;
+            };
+            // The selection dock is painted inside the full-screen host.
+            anchor.top = position.y + (top * scale).round() as i32;
+            anchor.bottom = position.y + (bottom * scale).round() as i32;
+        }
         let Some(area) = (r.lifecycle.popup_work_area)(Point {
             x: anchor.left,
             y: anchor.top,

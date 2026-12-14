@@ -1,6 +1,15 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: es\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
 
+msgid "Screenshot size warning"
+msgstr "Aviso de tamaño de captura"
+
+msgid "This screenshot is very small. Pin it at its original size?"
+msgstr "Esta captura es muy pequeña. ¿Fijarla en su tamaño original?"
+
+msgid "Could not open the screenshot size warning."
+msgstr "No se pudo abrir el aviso de tamaño de captura."
+
 msgid "API key removed"
 msgstr "Clave API eliminada"
 
@@ -1747,14 +1756,11 @@ msgstr "Cancelar, o clic derecho"
 msgid "Move selection by 1px"
 msgstr "Mover selección 1px"
 
-msgid "Move selection by 10px"
-msgstr "Mover selección 10px"
+msgid "Shrink selection by 1px"
+msgstr "Reducir la selección 1px"
 
-msgid "Resize selection by 1px"
-msgstr "Cambiar tamaño 1px"
-
-msgid "Resize selection by 10px"
-msgstr "Cambiar tamaño 10px"
+msgid "Expand selection by 1px"
+msgstr "Ampliar la selección 1px"
 
 msgid "Cancel adjustment or exit screenshot"
 msgstr "Cancelar ajuste o salir de la captura"
@@ -1885,6 +1891,9 @@ msgstr "Rehacer"
 
 msgid "Crop image"
 msgstr "Recortar imagen"
+
+msgid "Browse screenshot history"
+msgstr "Explorar el historial de capturas"
 
 msgid "Image history"
 msgstr "Historial de imágenes"
@@ -2334,8 +2343,8 @@ msgstr "Desplazamiento automático"
 msgid "Stop automatic scrolling"
 msgstr "Detener el desplazamiento automático"
 
-msgid "Focus content and move pointer inside"
-msgstr "Enfoca el contenido y mueve el puntero dentro"
+msgid "Preparing to scroll"
+msgstr "Preparando el desplazamiento"
 
 msgid "Automatic scrolling timed out waiting for the target."
 msgstr "Se agotó el tiempo de espera del objetivo."
@@ -2529,6 +2538,18 @@ msgstr "Selección demasiado compleja"
 msgid "Freehand screenshot"
 msgstr "Captura a mano alzada"
 
+#: ocr-selection.slint
+msgid "Freehand"
+msgstr "A mano alzada"
+
+#: ocr-selection.slint
+msgid "Polygon"
+msgstr "Polígono"
+
+#: ocr-selection.slint
+msgid "Multi-window"
+msgstr "Varias ventanas"
+
 msgid "Redraw contour"
 msgstr "Volver a dibujar"
 
@@ -2714,3 +2735,147 @@ msgstr "Gestionar ajustes de captura"
 
 msgid "Custom screenshot"
 msgstr "Captura personalizada"
+
+msgid "New preset"
+msgstr "Nuevo ajuste preestablecido"
+
+msgid "Description"
+msgstr "Descripción"
+
+msgid "Restore default presets"
+msgstr "Restaurar los ajustes predeterminados"
+
+msgid "Remove all custom screenshot presets?"
+msgstr "¿Eliminar todos los ajustes de captura personalizados?"
+
+msgid "Add to preset list"
+msgstr "Añadir a los ajustes preestablecidos"
+
+msgid "Preset copy suffix"
+msgstr "copia"
+
+msgid "Set a fixed size or position"
+msgstr "Establece un tamaño o una posición fija"
+
+msgid "Enter a description with at most 256 characters"
+msgstr "Introduce una descripción de hasta 256 caracteres"
+
+msgid "Screenshot preset limit reached"
+msgstr "Se alcanzó el límite de ajustes de captura"
+
+msgid "Invalid dimensions or position"
+msgstr "Dimensiones o posición no válidas"
+
+msgid "Percentage"
+msgstr "Porcentaje"
+
+msgid "File name"
+msgstr "Nombre del archivo"
+
+msgid "A file with this name already exists."
+msgstr "Ya existe un archivo con este nombre."
+
+msgid "Replace file"
+msgstr "Reemplazar archivo"
+
+msgid "Enter a valid file name matching the image format."
+msgstr "Introduce un nombre de archivo válido que coincida con el formato de imagen."
+
+msgid "Path tags"
+msgstr "Carpetas favoritas"
+
+msgid "Add path tag"
+msgstr "Añadir carpeta favorita"
+
+msgid "Edit path tag"
+msgstr "Editar carpeta favorita"
+
+msgid "Path tag name"
+msgstr "Nombre del favorito"
+
+msgid "Use folder name"
+msgstr "Usar el nombre de la carpeta"
+
+msgid "Remove this path tag?"
+msgstr "¿Eliminar esta carpeta favorita?"
+
+msgid "Choose a valid folder"
+msgstr "Elige una carpeta válida"
+
+msgid "The path tag no longer exists"
+msgstr "La carpeta favorita ya no existe"
+
+msgid "Enter a path tag name with at most 64 characters"
+msgstr "Introduce un nombre de hasta 64 caracteres"
+
+msgid "This folder already has a path tag"
+msgstr "Esta carpeta ya está en favoritos"
+
+msgid "Path tag limit reached"
+msgstr "Se alcanzó el límite de carpetas favoritas"
+
+msgid "Polygon corner radius"
+msgstr "Radio de las esquinas del polígono"
+
+msgid "Could not save path tags"
+msgstr "No se pudieron guardar las carpetas favoritas"
+
+msgctxt "SettingsWindow"
+msgid "Copy screenshot to clipboard when pinning"
+msgstr "Copiar la captura al portapapeles al fijarla"
+
+msgid "Image pinned, but copying failed"
+msgstr "Imagen fijada, pero no se pudo copiar"
+
+msgctxt "LongCaptureControl"
+msgid "Start long capture"
+msgstr "Iniciar captura extendida"
+
+msgctxt "LongCaptureControl"
+msgid "Stop long capture"
+msgstr "Detener captura extendida"
+
+msgid "Clear the current long screenshot?"
+msgstr "¿Borrar la captura extendida actual?"
+
+msgid "Clear long screenshot"
+msgstr "Borrar captura extendida"
+
+msgid "Auto trim"
+msgstr "Recorte automático"
+
+msgid "Trim automatically when reversing scroll"
+msgstr "Recortar automáticamente al invertir el desplazamiento"
+
+msgid "Respond to long screenshot shortcuts"
+msgstr "Responder a los atajos de captura con desplazamiento"
+
+msgid "When entering long screenshot"
+msgstr "Al abrir la captura con desplazamiento"
+
+msgid "Wait before capturing"
+msgstr "Esperar antes de capturar"
+
+msgid "Show start and stop button"
+msgstr "Mostrar botón de inicio y parada"
+
+msgid "Start vertically"
+msgstr "Iniciar en vertical"
+
+msgid "Start horizontally"
+msgstr "Iniciar en horizontal"
+
+msgid "Move capture area"
+msgstr "Mover el área de captura"
+
+msgid "Move the mouse pointer"
+msgstr "Mover el puntero del ratón"
+
+msgid "Switch between windows and elements"
+msgstr "Alternar entre ventanas y elementos"
+
+msgid "Drag to trace the selection"
+msgstr "Arrastrar para trazar la selección"
+
+msgid "Click to add vertices"
+msgstr "Hacer clic para añadir vértices"

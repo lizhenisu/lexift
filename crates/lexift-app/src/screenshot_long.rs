@@ -7,12 +7,20 @@ use lexift_core::domain::long_capture::{
 };
 use std::time::{Duration, Instant};
 
-use lexift_core::{domain::geometry::Rect, ports::screen_capture::LongScrollTarget};
+use lexift_core::{
+    domain::geometry::Rect,
+    ports::{
+        magnifier::WindowToken,
+        screen_capture::{LongScrollStatus, LongScrollTarget},
+    },
+};
 
 #[derive(Clone, Copy, Default)]
 struct AutoAuthorization {
     state: auto_scroll::State,
     axis: Axis,
+    trim_on_reverse: bool,
+    capture_source: Option<Rect>,
 }
 
 type AutoControl = Mutex<AutoAuthorization>;
@@ -29,6 +37,7 @@ type CaptureEvents<'a> = (
     Option<AutoEvents<'a>>,
     Option<TrimEvents<'a>>,
     Option<AxisEvents<'a>>,
+    Option<(&'a AtomicBool, &'a dyn Fn(u64))>,
 );
 
 pub(super) struct Job {
@@ -38,6 +47,7 @@ pub(super) struct Job {
     paused: Arc<AtomicBool>,
     choosing_directory: Arc<AtomicBool>,
     finish: Arc<AtomicBool>,
+    clear: Arc<AtomicBool>,
     auto: Arc<AutoControl>,
     trim: Arc<TrimQueue>,
     axis: Arc<AxisQueue>,
@@ -64,6 +74,8 @@ pub(super) fn sync(
         *job.auto.lock().unwrap() = AutoAuthorization {
             state: long.auto_scroll,
             axis: long.axis,
+            trim_on_reverse: long.auto_trim,
+            capture_source: Some(long.capture_source()),
         };
         job.choosing_directory
             .store(state.quick_directory_pending, Ordering::Release);
@@ -75,7 +87,9 @@ fn emit(c: &Arc<AppController>, event: Event) {
 
 pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, command: Command) {
     match command {
-        Command::Prepare { .. } | Command::Present { .. } => c.ui.long_screenshot(command),
+        Command::Prepare { .. } | Command::Present { .. } | Command::ConfirmClear { .. } => {
+            c.ui.long_screenshot(command)
+        }
         Command::ChangeAxis {
             session,
             operation,
@@ -146,6 +160,18 @@ pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, 
                 j.finish.store(true, Ordering::Release);
             }
         }
+        Command::Clear { session, operation } => {
+            if let Some(j) = runtime
+                .long
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|j| j.session == session && j.operation == operation)
+            {
+                j.paused.store(true, Ordering::Release);
+                j.clear.store(true, Ordering::Release);
+            }
+        }
         Command::Edit {
             session,
             operation,
@@ -182,12 +208,15 @@ pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, 
             operation,
             bounds,
             excluded,
+            control_window,
             preview_size,
+            axis: initial_axis,
         } => {
             let cancel = Arc::new(AtomicBool::new(false));
             let paused = Arc::new(AtomicBool::new(false));
             let choosing_directory = Arc::new(AtomicBool::new(false));
             let finish = Arc::new(AtomicBool::new(false));
+            let clear = Arc::new(AtomicBool::new(false));
             let auto = Arc::new(AutoControl::default());
             let trim = Arc::new(TrimQueue::default());
             let axis = Arc::new(AxisQueue::default());
@@ -200,6 +229,7 @@ pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, 
                 paused: paused.clone(),
                 choosing_directory: choosing_directory.clone(),
                 finish: finish.clone(),
+                clear: clear.clone(),
                 auto: auto.clone(),
                 trim: trim.clone(),
                 axis: axis.clone(),
@@ -213,7 +243,7 @@ pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, 
             c.clone().runtime.spawn_blocking(move || {
                 let result = run(
                     factory,
-                    bounds,
+                    (bounds, control_window, initial_axis),
                     excluded,
                     (&cancel, &paused, &finish, &choosing_directory),
                     (
@@ -253,6 +283,16 @@ pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, 
                             },
                             [vertical_preview, horizontal_preview],
                         )),
+                        Some((&clear, &|sequence| {
+                            emit(
+                                &c,
+                                Event::Cleared {
+                                    session,
+                                    operation,
+                                    sequence,
+                                },
+                            )
+                        })),
                     ),
                     || c.physical_displays(),
                     |sequence, stitch, feedback| {
@@ -301,28 +341,78 @@ pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, 
 struct AutoRun {
     generation: u64,
     axis: Axis,
+    control_window: Option<WindowToken>,
     started: Instant,
-    anchor: Option<(LongScrollTarget, Instant)>,
+    wheel_epoch: Instant,
+    anchor: Option<LongScrollTarget>,
+    next_session_tick: Option<Instant>,
     steps: Steps,
     sent: Option<Instant>,
+    outside_since: Option<Instant>,
+    outside_duration: Duration,
     stopped: bool,
 }
 
 impl AutoRun {
-    fn new(generation: u64, axis: Axis) -> Self {
+    fn new(
+        generation: u64,
+        axis: Axis,
+        control_window: Option<WindowToken>,
+        wheel_epoch: Instant,
+    ) -> Self {
         Self {
             generation,
             axis,
+            control_window,
             started: Instant::now(),
+            wheel_epoch,
             anchor: None,
+            next_session_tick: None,
             steps: Steps::default(),
             sent: None,
+            outside_since: None,
+            outside_duration: Duration::ZERO,
             stopped: false,
         }
     }
 
+    fn active_elapsed(&self, now: Instant) -> Duration {
+        self.outside_since
+            .unwrap_or(now)
+            .duration_since(self.started)
+            .saturating_sub(self.outside_duration)
+    }
+
     fn settling(&self, aligned: bool) -> bool {
-        self.steps.settling(self.started.elapsed(), aligned)
+        // A trim may still have to wait for the last wheel event to finish.
+        let elapsed = self.started.elapsed().saturating_sub(self.outside_duration);
+        self.steps.settling(elapsed, aligned)
+    }
+
+    fn can_restart(&self, aligned: bool) -> bool {
+        let elapsed = self.started.elapsed().saturating_sub(self.outside_duration);
+        // An unchanged but matched tail can start another run once the old
+        // wheel interval has elapsed. Geometry changes still use settling().
+        self.steps.next(elapsed, aligned) == Next::Scroll
+    }
+
+    fn wheel_wait(&self, now: Instant, aligned: bool) -> Option<Duration> {
+        if self.stopped || self.outside_since.is_some() {
+            return None;
+        }
+        let step = self.steps.wheel_wait(self.active_elapsed(now), aligned);
+        let session = self
+            .next_session_tick
+            .and_then(|at| at.checked_duration_since(now));
+        step.max(session)
+    }
+
+    fn wait_for_session_tick(&mut self, now: Instant) {
+        self.next_session_tick = Some(
+            now + auto_scroll::until_next_wheel_tick(
+                now.saturating_duration_since(self.wheel_epoch),
+            ),
+        );
     }
 
     fn stop(&mut self, notify: &dyn Fn(u64, Option<Stop>), reason: Stop) {
@@ -347,7 +437,7 @@ impl AutoRun {
         if self.stopped {
             return;
         }
-        if mode == Mode::Waiting {
+        if mode == Mode::Waiting && self.anchor.is_none() {
             if !port.supports_long_scroll() {
                 self.stop(notify, Stop::InputUnavailable);
                 return;
@@ -356,28 +446,63 @@ impl AutoRun {
                 self.stop(notify, Stop::TargetTimeout);
                 return;
             }
-            let current = port.long_scroll_target(bounds);
-            match self.anchor {
-                Some((anchor, since)) if Some(anchor) == current => {
-                    if since.elapsed() >= auto_scroll::TARGET_DWELL {
-                        notify(self.generation, None);
+            let result = {
+                // Order the one cursor move with cancellation, just like wheel input.
+                let desired = control.lock().unwrap();
+                if desired.state.generation != self.generation
+                    || desired.state.mode != Mode::Waiting
+                    || desired.axis != self.axis
+                {
+                    return;
+                }
+                port.arm_long_scroll(bounds, self.control_window)
+            };
+            match result {
+                Ok(target) => {
+                    self.anchor = target;
+                    if target.is_some() {
+                        self.wait_for_session_tick(Instant::now());
                     }
                 }
-                _ => self.anchor = current.map(|target| (target, Instant::now())),
+                Err(error) => {
+                    tracing::debug!(%error, "Long capture could not arm automatic scrolling");
+                    self.stop(notify, Stop::InputUnavailable);
+                }
             }
             return;
         }
-        let Some((target, _)) = self.anchor else {
+        let Some(target) = self.anchor else {
             return;
         };
-        if !port.long_scroll_matches(bounds, target) {
-            self.stop(notify, Stop::TargetChanged);
+        let now = Instant::now();
+        match port.long_scroll_status(bounds, target) {
+            LongScrollStatus::Outside => {
+                self.outside_since.get_or_insert(now);
+                return;
+            }
+            LongScrollStatus::TargetChanged => {
+                self.stop(notify, Stop::TargetChanged);
+                return;
+            }
+            LongScrollStatus::Ready => {
+                if let Some(since) = self.outside_since.take() {
+                    self.outside_duration += now.duration_since(since);
+                    self.wait_for_session_tick(now);
+                }
+            }
+        }
+        if self.next_session_tick.is_some_and(|tick| now < tick) {
             return;
         }
-        match self.steps.next(self.started.elapsed(), aligned) {
+        if mode == Mode::Waiting {
+            // Core acknowledges this transition before the wheel is authorized below.
+            notify(self.generation, None);
+        }
+        match self.steps.next(self.active_elapsed(now), aligned) {
             Next::Wait => {}
             Next::Stop(reason) => self.stop(notify, reason),
             Next::Scroll => {
+                let amount = auto_scroll::wheel_amount(bounds, self.axis, target.dpi);
                 // Keep final authorization and wheel injection ordered with session retirement.
                 let result = {
                     let desired = control.lock().unwrap();
@@ -387,13 +512,20 @@ impl AutoRun {
                     {
                         return;
                     }
-                    port.long_scroll_step(bounds, target, self.axis)
+                    port.long_scroll_step(bounds, target, self.axis, amount)
                 };
                 match result {
-                    Ok(()) => {
+                    Ok(LongScrollStatus::Ready) => {
                         let now = Instant::now();
+                        self.next_session_tick = None;
                         self.sent = Some(now);
-                        self.steps.sent(now.duration_since(self.started));
+                        self.steps.sent(self.active_elapsed(now));
+                    }
+                    Ok(LongScrollStatus::Outside) => {
+                        self.outside_since = Some(Instant::now());
+                    }
+                    Ok(LongScrollStatus::TargetChanged) => {
+                        self.stop(notify, Stop::TargetChanged);
                     }
                     Err(error) => {
                         tracing::debug!(%error, "Long capture wheel input failed");
@@ -407,7 +539,7 @@ impl AutoRun {
 
 fn run(
     factory: impl FnOnce() -> Option<Arc<dyn ScreenCapturePort>>,
-    bounds: lexift_core::domain::geometry::Rect,
+    (mut bounds, control_window, initial_axis): (Rect, Option<WindowToken>, Axis),
     excluded: Vec<lexift_core::ports::magnifier::WindowToken>,
     control: (&AtomicBool, &AtomicBool, &AtomicBool, &AtomicBool),
     events: CaptureEvents<'_>,
@@ -415,7 +547,7 @@ fn run(
     mut progress: impl FnMut(u64, &Stitcher, Feedback),
 ) -> Result<Arc<CapturedRegion>> {
     let (cancel, paused, finish, choosing_directory) = control;
-    let (auto, trim, axis) = events;
+    let (auto, trim, axis, clear) = events;
     let normalize = |mut b: Vec<lexift_core::domain::geometry::Rect>| {
         b.sort_by_key(|r| (r.left, r.top, r.right, r.bottom));
         b
@@ -430,14 +562,16 @@ fn run(
         }
     }
     let _capture = Capture(port.clone());
-    let request = lexift_core::ports::screen_capture::ScreenCaptureRequest {
+    let mut request = lexift_core::ports::screen_capture::ScreenCaptureRequest {
         revision: 1,
         regions: vec![bounds],
         paused_regions: vec![],
         excluded_windows: excluded,
     };
+    let mut wheel_epoch = Instant::now();
     port.request(request.clone())?;
     let mut stitch = None::<Stitcher>;
+    let mut capture_axis = initial_axis;
     let mut serial = None;
     let mut sequence = 0;
     let mut suspended = false;
@@ -499,6 +633,21 @@ fn run(
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::new("Long capture cancelled"));
+        }
+        if let Some((requested, cleared)) = clear
+            && requested.swap(false, Ordering::AcqRel)
+        {
+            if let Some(previous) = stitch.take() {
+                capture_axis = previous.axis();
+            }
+            port.clear();
+            suspended = true;
+            serial = None;
+            unsettled_since = None;
+            auto_run = None;
+            last_feedback = Feedback::Unchanged;
+            cleared(sequence);
+            continue;
         }
         if finish.load(Ordering::Acquire) {
             port.clear();
@@ -567,6 +716,17 @@ fn run(
             continue;
         }
         if suspended {
+            if stitch.is_none() {
+                if let Some(source) =
+                    auto.and_then(|(control, _)| control.lock().unwrap().capture_source)
+                {
+                    bounds = source;
+                    request.regions[0] = bounds;
+                }
+                request.revision += 1;
+                // Clearing ends the old acquisition even though its control stays open.
+                wheel_epoch = Instant::now();
+            }
             port.request(request.clone())?;
             suspended = false;
             serial = None;
@@ -593,7 +753,9 @@ fn run(
             }
         }
         match port.latest() {
-            Ok(Some(frame)) if serial != Some(frame.serial) => {
+            Ok(Some(frame))
+                if frame.revision == request.revision && serial != Some(frame.serial) =>
+            {
                 serial = Some(frame.serial);
                 last_frame = Instant::now();
                 let image = Arc::new(crop_frames(&frame.regions, bounds)?);
@@ -602,14 +764,16 @@ fn run(
                 }
                 let retained_before = stitch.as_ref().map_or(0, Stitcher::retained_bytes);
                 let incoming = image.pixels.len();
-                let horizontal = stitch
-                    .as_ref()
-                    .is_some_and(|s| s.axis() == Axis::Horizontal);
+                let horizontal =
+                    stitch.as_ref().map_or(capture_axis, Stitcher::axis) == Axis::Horizontal;
                 let first = stitch.is_none();
                 let matching = Instant::now();
                 let prior_position = stitch.as_ref().and_then(Stitcher::position);
-                let tail_only = auto
-                    .is_some_and(|(control, _)| control.lock().unwrap().state.mode != Mode::Manual)
+                let prior_size = stitch.as_ref().map(Stitcher::size);
+                let policy = auto
+                    .map(|(control, _)| *control.lock().unwrap())
+                    .unwrap_or_default();
+                let tail_only = policy.state.mode != Mode::Manual
                     || auto_run.as_ref().is_some_and(|run| {
                         let aligned = stitch.as_ref().is_some_and(Stitcher::at_tail)
                             && matches!(last_feedback, Feedback::Accepted | Feedback::Unchanged);
@@ -622,9 +786,13 @@ fn run(
                     } else {
                         Growth::Both
                     };
-                    stitch.sample(image, growth, cancel)?
+                    if !tail_only && policy.trim_on_reverse {
+                        stitch.sample_with_reverse_trim(image, cancel)?
+                    } else {
+                        stitch.sample(image, growth, cancel)?
+                    }
                 } else {
-                    stitch = Some(Stitcher::new(image)?);
+                    stitch = Some(Stitcher::from_capture(image, capture_axis, cancel)?);
                     Feedback::Accepted
                 };
                 stats.matching += matching.elapsed();
@@ -655,7 +823,8 @@ fn run(
                     && (first
                         || feedback != last_feedback
                         || feedback == Feedback::Accepted
-                        || stitch.position() != prior_position)
+                        || stitch.position() != prior_position
+                        || prior_size != Some(stitch.size()))
                 {
                     sequence += 1;
                     let feedback_started = Instant::now();
@@ -671,7 +840,8 @@ fn run(
                 }
                 last_feedback = feedback;
                 if tail_only && let Some(run) = &mut auto_run {
-                    run.steps.frame(feedback, run.started.elapsed());
+                    let elapsed = run.active_elapsed(Instant::now());
+                    run.steps.frame(feedback, elapsed);
                     if feedback == Feedback::Accepted
                         && let Some(sent) = run.sent.take()
                     {
@@ -703,7 +873,7 @@ fn run(
             _ => {}
         }
         if unsettled_since.is_some_and(|since| {
-            last_frame.elapsed() >= auto_scroll::SETTLE
+            last_frame.elapsed() >= auto_scroll::UNSTABLE_FRAME_WAIT
                 || since.elapsed() >= auto_scroll::STEP_TIMEOUT
         }) && let Some(stitch) = &mut stitch
         {
@@ -752,6 +922,7 @@ fn run(
                 ready();
             }
         }
+        let mut wheel_wait = None;
         if let Some((control, notify)) = auto {
             let desired = *control.lock().unwrap();
             if desired.state.mode == Mode::Manual {
@@ -762,16 +933,28 @@ fn run(
                 && !finish.load(Ordering::Acquire)
                 && !cancel.load(Ordering::Acquire)
                 && stitch.as_ref().is_some_and(|s| s.axis() == desired.axis)
-                // A quick restart must leave the preceding wheel step time to settle.
+                // Restart only after the preceding wheel is safe to follow.
                 && (!settling
                     || auto_run.as_ref().is_some_and(|run| {
-                        run.generation == desired.state.generation && run.axis == desired.axis
+                        (run.generation == desired.state.generation && run.axis == desired.axis)
+                            || run.can_restart(aligned)
                     }))
             {
-                let run = auto_run
-                    .get_or_insert_with(|| AutoRun::new(desired.state.generation, desired.axis));
+                let run = auto_run.get_or_insert_with(|| {
+                    AutoRun::new(
+                        desired.state.generation,
+                        desired.axis,
+                        control_window,
+                        wheel_epoch,
+                    )
+                });
                 if run.generation != desired.state.generation || run.axis != desired.axis {
-                    *run = AutoRun::new(desired.state.generation, desired.axis);
+                    *run = AutoRun::new(
+                        desired.state.generation,
+                        desired.axis,
+                        control_window,
+                        wheel_epoch,
+                    );
                 }
                 run.tick(
                     (control, notify),
@@ -780,9 +963,15 @@ fn run(
                     bounds,
                     aligned,
                 );
+                wheel_wait = run.wheel_wait(Instant::now(), aligned);
             }
         }
-        std::thread::sleep(Duration::from_millis(30));
+        let sample_interval = Duration::from_millis(30);
+        if let Some(wait) = wheel_wait {
+            port.wait_for_long_scroll(wait.min(sample_interval));
+        } else {
+            std::thread::sleep(sample_interval);
+        }
     }
 }
 
@@ -859,6 +1048,112 @@ mod tests {
         })
     }
     #[test]
+    fn restarting_after_clear_uses_only_the_new_viewport() {
+        let port = capture();
+        let bounds = frame(0).bounds;
+        let moved = bounds.offset(lexift_core::domain::geometry::Point { x: 200, y: 0 });
+        let authorization = AutoControl::default();
+        let (cancel, paused, finish, clear) = (
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+        );
+        let (done, deadline) = std::sync::mpsc::channel();
+        let result = std::thread::scope(|scope| {
+            let cancelled = &cancel;
+            scope.spawn(move || {
+                if deadline.recv_timeout(Duration::from_secs(3)).is_err() {
+                    cancelled.store(true, Ordering::Release);
+                }
+            });
+            let result = run(
+                || Some(port.clone()),
+                (bounds, None, Axis::Vertical),
+                vec![],
+                (&cancel, &paused, &finish, &AtomicBool::new(false)),
+                (
+                    Some((&authorization, &|_, _| {})),
+                    None,
+                    None,
+                    Some((&clear, &|sequence| {
+                        assert_eq!(sequence, 2);
+                        assert_eq!(port.clears.load(Ordering::SeqCst), 1);
+                        let mut destination = frame(160);
+                        destination.bounds = moved;
+                        let seam = moved.left + 32;
+                        let left = crop_frames(
+                            std::slice::from_ref(&destination),
+                            Rect {
+                                right: seam,
+                                ..moved
+                            },
+                        )
+                        .unwrap();
+                        let right = crop_frames(
+                            std::slice::from_ref(&destination),
+                            Rect {
+                                left: seam,
+                                ..moved
+                            },
+                        )
+                        .unwrap();
+                        *port.frames.lock().unwrap() = VecDeque::from([
+                            Arc::new(ScreenCaptureFrame {
+                                revision: 1,
+                                serial: 2,
+                                regions: vec![frame(20)],
+                            }),
+                            Arc::new(ScreenCaptureFrame {
+                                revision: 2,
+                                serial: 2,
+                                regions: vec![left, right],
+                            }),
+                        ]);
+                        authorization.lock().unwrap().capture_source = Some(moved);
+                        paused.store(false, Ordering::Release);
+                    })),
+                ),
+                || {
+                    let seam = moved.left + 32;
+                    Ok(vec![
+                        Rect {
+                            right: seam,
+                            ..bounds
+                        },
+                        Rect {
+                            left: seam,
+                            right: 400,
+                            ..bounds
+                        },
+                    ])
+                },
+                |sequence, stitch, feedback| {
+                    assert_eq!(feedback, Feedback::Accepted);
+                    match sequence {
+                        1 => assert_eq!(stitch.size(), (64, 80)),
+                        2 => {
+                            assert_eq!(stitch.size(), (64, 100));
+                            paused.store(true, Ordering::Release);
+                            clear.store(true, Ordering::Release);
+                        }
+                        3 => {
+                            assert_eq!(stitch.size(), (64, 80));
+                            finish.store(true, Ordering::Release);
+                        }
+                        _ => unreachable!(),
+                    }
+                },
+            );
+            let _ = done.send(());
+            result
+        })
+        .unwrap();
+        assert_eq!(port.requests.load(Ordering::SeqCst), 2);
+        assert_eq!(result.pixels, frame(160).pixels);
+    }
+
+    #[test]
     fn direction_switch_rechecks_the_latest_capture_even_with_the_same_serial() {
         fn columns(x0: usize, width: usize) -> CapturedRegion {
             let mut image = frame(0);
@@ -905,7 +1200,7 @@ mod tests {
             });
             let result = run(
                 || Some(port),
-                bounds,
+                (bounds, None, Axis::Vertical),
                 vec![],
                 (
                     &cancel,
@@ -924,6 +1219,7 @@ mod tests {
                         },
                         [(30, 50), (50, 30)],
                     )),
+                    None,
                 ),
                 || Ok(vec![bounds]),
                 |sequence, stitch, feedback| match sequence {
@@ -950,7 +1246,14 @@ mod tests {
     #[test]
     fn automatic_scroll_revalidates_authorization_before_injecting() {
         use lexift_core::{domain::geometry::Point, ports::magnifier::WindowToken};
-        struct Wheel(Mutex<Vec<Axis>>, bool);
+        #[derive(Default)]
+        struct Wheel {
+            ticks: Mutex<Vec<Axis>>,
+            rejected: bool,
+            arms: AtomicUsize,
+            target_lost: AtomicBool,
+            outside: AtomicBool,
+        }
         impl ScreenCapturePort for Wheel {
             fn is_available(&self) -> bool {
                 true
@@ -965,64 +1268,157 @@ mod tests {
                 Ok(None)
             }
             fn clear(&self) {}
-            fn long_scroll_matches(&self, _: Rect, _: LongScrollTarget) -> bool {
+            fn supports_long_scroll(&self) -> bool {
                 true
             }
-            fn long_scroll_step(&self, _: Rect, _: LongScrollTarget, axis: Axis) -> Result<()> {
-                self.0.lock().unwrap().push(axis);
-                if self.1 {
+            fn arm_long_scroll(
+                &self,
+                _: Rect,
+                _: Option<WindowToken>,
+            ) -> Result<Option<LongScrollTarget>> {
+                self.arms.fetch_add(1, Ordering::Relaxed);
+                Ok(Some(LongScrollTarget {
+                    hit: WindowToken(10),
+                    root: WindowToken(11),
+                    foreground: WindowToken(11),
+                    process: 12,
+                    thread: 13,
+                    point: Point { x: 10, y: 10 },
+                    dpi: 96,
+                }))
+            }
+            fn long_scroll_status(&self, _: Rect, _: LongScrollTarget) -> LongScrollStatus {
+                if self.target_lost.load(Ordering::Relaxed) {
+                    LongScrollStatus::TargetChanged
+                } else if self.outside.load(Ordering::Relaxed) {
+                    LongScrollStatus::Outside
+                } else {
+                    LongScrollStatus::Ready
+                }
+            }
+            fn long_scroll_step(
+                &self,
+                _: Rect,
+                _: LongScrollTarget,
+                axis: Axis,
+                amount: u16,
+            ) -> Result<LongScrollStatus> {
+                assert_eq!(amount, 25);
+                self.ticks.lock().unwrap().push(axis);
+                if self.rejected {
                     return Err(Error::new("fixture rejected input"));
                 }
-                Ok(())
+                Ok(LongScrollStatus::Ready)
             }
         }
         let gate = AutoControl::new(AutoAuthorization {
             state: auto_scroll::State {
                 generation: 2,
-                mode: Mode::Running,
+                mode: Mode::Waiting,
                 reason: None,
             },
             axis: Axis::Horizontal,
+            trim_on_reverse: false,
+            capture_source: None,
         });
         let bounds = frame(0).bounds;
-        let mut run = AutoRun::new(1, Axis::Horizontal);
-        run.anchor = Some((
-            LongScrollTarget {
-                hit: WindowToken(10),
-                root: WindowToken(11),
-                process: 12,
-                thread: 13,
-                point: Point { x: 10, y: 10 },
-                dpi: 96,
-            },
-            Instant::now(),
-        ));
-        let wheel = Wheel(Mutex::default(), false);
+        let epoch = Instant::now();
+        let mut run = AutoRun::new(1, Axis::Horizontal, None, epoch);
+        let wheel = Wheel::default();
         let notify = |_, _| panic!("unexpected scroll event");
+        run.tick((&gate, &notify), Mode::Waiting, &wheel, bounds, true);
+        assert_eq!(wheel.arms.load(Ordering::Relaxed), 0);
+        run.generation = 2;
+        run.tick((&gate, &notify), Mode::Waiting, &wheel, bounds, true);
+        run.next_session_tick = Some(Instant::now() + Duration::from_secs(1));
+        run.tick((&gate, &notify), Mode::Waiting, &wheel, bounds, true);
+        assert_eq!(wheel.arms.load(Ordering::Relaxed), 1);
+        assert!(run.wheel_wait(Instant::now(), true).is_some());
+        assert!(wheel.ticks.lock().unwrap().is_empty());
+        run.next_session_tick = Some(Instant::now());
+        wheel.outside.store(true, Ordering::Relaxed);
+        run.tick((&gate, &notify), Mode::Waiting, &wheel, bounds, true);
+        assert!(run.wheel_wait(Instant::now(), true).is_none());
+        assert!(wheel.ticks.lock().unwrap().is_empty());
+        wheel.outside.store(false, Ordering::Relaxed);
+
+        let events = Mutex::new(Vec::new());
+        let record = |generation, reason| events.lock().unwrap().push((generation, reason));
+        wheel.target_lost.store(true, Ordering::Relaxed);
+        run.tick((&gate, &record), Mode::Waiting, &wheel, bounds, true);
+        run.tick((&gate, &record), Mode::Waiting, &wheel, bounds, true);
+        assert_eq!(wheel.arms.load(Ordering::Relaxed), 1);
+        assert_eq!(*events.lock().unwrap(), [(2, Some(Stop::TargetChanged))]);
+        assert!(wheel.ticks.lock().unwrap().is_empty());
+
+        let mut authorized = AutoRun::new(2, Axis::Horizontal, None, epoch);
+        authorized.anchor = run.anchor;
+        authorized.next_session_tick = Some(Instant::now());
+        let authorize = |generation, reason| {
+            assert_eq!((generation, reason), (2, None));
+            gate.lock().unwrap().state.mode = Mode::Running;
+        };
+        wheel.target_lost.store(false, Ordering::Relaxed);
+        authorized.tick((&gate, &authorize), Mode::Waiting, &wheel, bounds, true);
+        assert_eq!(*wheel.ticks.lock().unwrap(), [Axis::Horizontal]);
+        wheel.ticks.lock().unwrap().clear();
+
+        wheel.target_lost.store(false, Ordering::Relaxed);
+        run.stopped = false;
+        run.outside_since = None;
+        run.generation = 1;
+        gate.lock().unwrap().state.mode = Mode::Running;
         run.tick((&gate, &notify), Mode::Running, &wheel, bounds, true);
-        assert!(wheel.0.lock().unwrap().is_empty());
+        assert!(wheel.ticks.lock().unwrap().is_empty());
         run.generation = 2;
         run.axis = Axis::Vertical;
         run.tick((&gate, &notify), Mode::Running, &wheel, bounds, true);
-        assert!(wheel.0.lock().unwrap().is_empty());
+        assert!(wheel.ticks.lock().unwrap().is_empty());
         run.axis = Axis::Horizontal;
         run.tick((&gate, &notify), Mode::Running, &wheel, bounds, true);
         run.tick((&gate, &notify), Mode::Running, &wheel, bounds, true);
-        assert_eq!(*wheel.0.lock().unwrap(), [Axis::Horizontal]);
+        assert_eq!(*wheel.ticks.lock().unwrap(), [Axis::Horizontal]);
+
+        wheel.outside.store(true, Ordering::Relaxed);
+        run.tick((&gate, &notify), Mode::Running, &wheel, bounds, true);
+        let since = run.outside_since.unwrap();
+        assert_eq!(
+            run.active_elapsed(since + auto_scroll::STEP_TIMEOUT),
+            run.active_elapsed(since)
+        );
+        assert_eq!(*wheel.ticks.lock().unwrap(), [Axis::Horizontal]);
+        wheel.outside.store(false, Ordering::Relaxed);
+        run.tick((&gate, &notify), Mode::Running, &wheel, bounds, true);
+        assert!(run.outside_since.is_none());
+        assert!(!run.stopped);
+        let resume_tick = run.next_session_tick.unwrap().duration_since(epoch);
+        assert_eq!(resume_tick.as_millis() % 110, 0);
+        assert_eq!(*wheel.ticks.lock().unwrap(), [Axis::Horizontal]);
+
+        authorized.started = Instant::now() - Duration::from_millis(500);
+        authorized.steps = Steps::default();
+        authorized.steps.sent(Duration::ZERO);
+        assert!(authorized.settling(true));
+        assert!(authorized.can_restart(true));
+        assert!(!authorized.can_restart(false));
 
         gate.lock().unwrap().state.mode = Mode::Manual;
         run.steps = Steps::default();
         run.tick((&gate, &notify), Mode::Running, &wheel, bounds, true);
-        assert_eq!(*wheel.0.lock().unwrap(), [Axis::Horizontal]);
+        assert_eq!(*wheel.ticks.lock().unwrap(), [Axis::Horizontal]);
 
         gate.lock().unwrap().state.mode = Mode::Running;
         run.steps = Steps::default();
-        let rejected = Wheel(Mutex::default(), true);
+        run.next_session_tick = Some(Instant::now());
+        let rejected = Wheel {
+            rejected: true,
+            ..Default::default()
+        };
         let events = Mutex::new(Vec::new());
         let notify = |generation, reason| events.lock().unwrap().push((generation, reason));
         run.tick((&gate, &notify), Mode::Running, &rejected, bounds, true);
         run.tick((&gate, &notify), Mode::Running, &rejected, bounds, true);
-        assert_eq!(*rejected.0.lock().unwrap(), [Axis::Horizontal]);
+        assert_eq!(*rejected.ticks.lock().unwrap(), [Axis::Horizontal]);
         assert_eq!(
             *events.lock().unwrap(),
             vec![(2, Some(Stop::InputUnavailable))]
@@ -1055,10 +1451,10 @@ mod tests {
         });
         let result = run(
             || Some(port.clone()),
-            frame(0).bounds,
+            (frame(0).bounds, None, Axis::Vertical),
             vec![],
             (&cancel, &paused, &finish, &AtomicBool::new(false)),
-            (None, None, None),
+            (None, None, None, None),
             || Ok(vec![frame(0).bounds]),
             |seq, _, feedback| {
                 if feedback == Feedback::Unchanged {
@@ -1109,7 +1505,7 @@ mod tests {
             });
             let result = run(
                 || Some(port),
-                frame(0).bounds,
+                (frame(0).bounds, None, Axis::Vertical),
                 vec![],
                 (
                     &cancel,
@@ -1117,7 +1513,7 @@ mod tests {
                     &finish,
                     &AtomicBool::new(false),
                 ),
-                (None, None, None),
+                (None, None, None, None),
                 || Ok(vec![frame(0).bounds]),
                 |sequence, stitch, feedback| match sequence {
                     1 => assert_eq!(feedback, Feedback::Accepted),
@@ -1152,10 +1548,10 @@ mod tests {
         assert!(
             run(
                 || Some(port.clone()),
-                frame(0).bounds,
+                (frame(0).bounds, None, Axis::Vertical),
                 vec![],
                 (&cancel, &paused, &finish, &AtomicBool::new(false)),
-                (None, None, None),
+                (None, None, None, None),
                 || Ok(vec![frame(0).bounds]),
                 |_, _, _| cancel.store(true, Ordering::Release)
             )
@@ -1175,7 +1571,7 @@ mod tests {
         let settled = AtomicUsize::new(0);
         let result = run(
             || Some(port.clone()),
-            frame(0).bounds,
+            (frame(0).bounds, None, Axis::Vertical),
             vec![],
             (&cancel, &paused, &finish, &AtomicBool::new(false)),
             (
@@ -1185,6 +1581,7 @@ mod tests {
                         *queue.lock().unwrap() = Some((2, Some(Trim::Above)));
                     }
                 })),
+                None,
                 None,
             ),
             || Ok(vec![frame(0).bounds]),

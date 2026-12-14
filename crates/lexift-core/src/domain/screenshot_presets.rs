@@ -1,4 +1,7 @@
-use super::{geometry::Rect, screenshot::LastRegion};
+use super::{
+    geometry::Rect,
+    screenshot::{CustomPreferences, LastRegion},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preset {
@@ -15,6 +18,119 @@ pub enum Edit {
     Delete { id: u64 },
 }
 
+/// Named parameters for a new capture, independent of the current monitor layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomPreset {
+    pub id: u64,
+    pub title: String,
+    pub description: String,
+    pub parameters: CustomPreferences,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomPresets {
+    pub entries: Vec<CustomPreset>,
+    pub last_id: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CustomEdit {
+    Save {
+        id: Option<u64>,
+        title: String,
+        description: String,
+        parameters: CustomPreferences,
+    },
+    Duplicate {
+        id: u64,
+        title: String,
+    },
+    Delete(u64),
+    RestoreDefaults,
+}
+
+impl CustomPresets {
+    pub const LIMIT: usize = 100;
+    pub fn apply(&mut self, edit: &CustomEdit) -> Result<(), &'static str> {
+        let index = |id| {
+            self.entries
+                .iter()
+                .position(|p| p.id == id)
+                .ok_or("Screenshot preset no longer exists")
+        };
+        let (old, title, description, parameters) = match edit {
+            CustomEdit::Save {
+                id,
+                title,
+                description,
+                parameters,
+            } => (
+                id.map(index).transpose()?,
+                title,
+                description.as_str(),
+                *parameters,
+            ),
+            CustomEdit::Duplicate { id, title } => {
+                let source = &self.entries[index(*id)?];
+                (None, title, source.description.as_str(), source.parameters)
+            }
+            CustomEdit::Delete(id) => {
+                let index = index(*id)?;
+                self.entries.remove(index);
+                return Ok(());
+            }
+            CustomEdit::RestoreDefaults => {
+                self.entries.clear();
+                return Ok(());
+            }
+        };
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 64 {
+            return Err("Enter a name with 1–64 characters");
+        }
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(i, p)| Some(i) != old && p.title.to_lowercase() == title.to_lowercase())
+        {
+            return Err("A screenshot preset with this name already exists");
+        }
+        if !parameters.valid() || !(parameters.fixed_size || parameters.fixed_position) {
+            return Err("Set a fixed size or position");
+        }
+        let description = description.trim();
+        if description.chars().count() > 256 {
+            return Err("Enter a description with at most 256 characters");
+        }
+        if old.is_none() && self.entries.len() >= Self::LIMIT {
+            return Err("Screenshot preset limit reached");
+        }
+        let id = match old {
+            Some(i) => self.entries[i].id,
+            None => {
+                self.last_id = self
+                    .last_id
+                    .checked_add(1)
+                    .ok_or("Screenshot preset identity exhausted")?;
+                self.last_id
+            }
+        };
+        let preset = CustomPreset {
+            id,
+            title: title.into(),
+            description: description.into(),
+            parameters,
+        };
+        if let Some(i) = old {
+            self.entries[i] = preset;
+        } else {
+            self.entries.push(preset);
+        }
+        Ok(())
+    }
+}
+
 pub fn matches_layout(a: &[Rect], b: &[Rect]) -> bool {
     !a.is_empty() && a.iter().all(|r| b.contains(r)) && b.iter().all(|r| a.contains(r))
 }
@@ -23,6 +139,14 @@ pub fn matches_layout(a: &[Rect], b: &[Rect]) -> bool {
 pub fn covers(bounds: Rect, layout: &[Rect]) -> bool {
     if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
         return false;
+    }
+    if layout.iter().any(|screen| {
+        screen.left <= bounds.left
+            && screen.top <= bounds.top
+            && screen.right >= bounds.right
+            && screen.bottom >= bounds.bottom
+    }) {
+        return true;
     }
     let mut edges = vec![bounds.left, bounds.right];
     for r in layout {
@@ -108,6 +232,59 @@ pub fn apply(presets: &mut Vec<Preset>, edit: &Edit) -> Result<(), &'static str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_presets_preserve_all_parameters_and_never_reuse_retired_ids() {
+        let mut presets = CustomPresets::default();
+        let parameters = CustomPreferences {
+            position: super::super::geometry::Point { x: -42, y: 115 },
+            fixed_position: true,
+            delay_ms: 500,
+            ..Default::default()
+        };
+        let save = |id, title: &str, parameters| CustomEdit::Save {
+            id,
+            title: title.into(),
+            description: " Monthly report ".into(),
+            parameters,
+        };
+        assert!(
+            presets
+                .apply(&save(None, "Report", Default::default()))
+                .is_err()
+        );
+        presets.apply(&save(None, " Report ", parameters)).unwrap();
+        assert!(presets.apply(&save(None, "report", parameters)).is_err());
+        let original = presets.entries[0].clone();
+        assert_eq!(original.description, "Monthly report");
+        let modified = CustomPreferences {
+            size: (220, 140),
+            fixed_size: true,
+            ..parameters
+        };
+        presets
+            .apply(&save(Some(original.id), "Edited", modified))
+            .unwrap();
+        presets
+            .apply(&CustomEdit::Duplicate {
+                id: original.id,
+                title: "Edited copy".into(),
+            })
+            .unwrap();
+        assert_eq!(presets.entries[0].id, original.id);
+        assert_eq!(presets.entries[1].parameters, modified);
+        let duplicate = presets.entries[1].id;
+        presets.apply(&CustomEdit::Delete(original.id)).unwrap();
+        assert!(
+            presets
+                .apply(&save(Some(original.id), "Stale", modified))
+                .is_err()
+        );
+        presets.apply(&CustomEdit::RestoreDefaults).unwrap();
+        assert!(presets.entries.is_empty());
+        presets.apply(&save(None, "New", parameters)).unwrap();
+        assert!(presets.entries[0].id > duplicate);
+    }
 
     #[test]
     fn updates_keep_identity_and_layout_is_a_set() {

@@ -140,6 +140,15 @@ pub(super) fn create_canvas(r: &mut Registry, index: usize) {
     window.on_mask_draft_key(move |action| {
         canvas_current(generation, index, revision) && screenshot::mask_adjust::key(action)
     });
+    let right_input = layer.input();
+    window.on_region_right_pressed(move |x, y| {
+        if canvas_current(generation, index, revision) {
+            screenshot::mask_adjust::end_move_on_input();
+        }
+        later_canvas(&right_input, generation, index, revision, move || {
+            screenshot::right_pressed(index, x, y);
+        });
+    });
     let round_input = layer.input();
     window.on_round_control(move |action| {
         later_canvas(&round_input, generation, index, revision, move || {
@@ -149,6 +158,9 @@ pub(super) fn create_canvas(r: &mut Registry, index: usize) {
     let input = layer.input();
     let lifecycle = r.lifecycle.clone();
     window.on_escape_requested(move || {
+        if canvas_current(generation, index, revision) {
+            screenshot::mask_adjust::end_move_on_input();
+        }
         let origin = focus_origin(&lifecycle);
         later_canvas(&input, generation, index, revision, move || {
             escape_from(origin)

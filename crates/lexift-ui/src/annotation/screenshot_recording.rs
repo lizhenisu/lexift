@@ -375,6 +375,7 @@ fn prepare(identity: Identity, bounds: Rect, request: ExportRequest) {
         VIEW.with(|v| v.borrow_mut().original_renderer = r.lifecycle.annotation_renderer.take());
         r.lifecycle.annotation_renderer = renderer;
         handoff::cancel(r);
+        r.toolbar_state.main.cancel_scheduled();
         r.render_state.frame_tasks.clear();
         if let Some(port) = &r.lifecycle.annotation_renderer {
             port.clear();
@@ -435,6 +436,9 @@ fn prepare(identity: Identity, bounds: Rect, request: ExportRequest) {
             w.set_controls(slint::Image::default());
         }
         r.document.mode = InteractionMode::Mouse;
+        // Capture uses the rectangular video bounds. The original document
+        // still owns the screenshot mask for the cancellation handoff.
+        r.document.session.image_mask = None;
         r.document.session.selected = None;
         r.sync_edit_scope();
         r.sync_mode_display();

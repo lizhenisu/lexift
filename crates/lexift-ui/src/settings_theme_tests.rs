@@ -51,6 +51,49 @@ fn pixel(pixels: &[slint::Rgb8Pixel], scale: f32, x: f32, y: f32, expected: [u8;
         "{label} at {x},{y}, scale {scale}: {actual:?} != {expected:?}"
     );
 }
+
+#[test]
+fn polygon_radius_slider_commits_on_release() {
+    let last = Rc::new(RefCell::new(None));
+    slint::platform::set_platform(Box::new(TestPlatform(last.clone()))).unwrap();
+    let settings = crate::SettingsWindow::new().unwrap();
+    slint::select_bundled_translation("en-US").unwrap();
+    let adapter = last.borrow().as_ref().unwrap().clone();
+    adapter.set_size(slint::PhysicalSize::new(920, 760));
+    settings.set_active_category(3);
+    settings.set_polygon_radius_saved(10);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let requested = requests.clone();
+    settings.on_polygon_radius_changed(move |value| requested.borrow_mut().push(value));
+    render(&adapter, "polygon-slider-initial");
+    let start = slint::LogicalPosition::new(817., 658.);
+    let end = slint::LogicalPosition::new(308., 658.);
+    let window = settings.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position: start });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: start,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerMoved { position: end });
+    render(&adapter, "polygon-slider-while-dragging");
+    assert!(requests.borrow().is_empty());
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: end,
+        button: PointerEventButton::Left,
+    });
+    render(&adapter, "polygon-slider-after-release");
+    assert_eq!(requests.borrow().as_slice(), &[0]);
+    settings.set_polygon_radius_saved(0);
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: slint::platform::Key::End.into(),
+    });
+    assert_eq!(requests.borrow().as_slice(), &[0]);
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: slint::platform::Key::End.into(),
+    });
+    assert_eq!(requests.borrow().as_slice(), &[0, 10]);
+}
+
 #[test]
 fn settings_interaction_colors_follow_theme_across_pages_and_overlays() {
     let last = Rc::new(RefCell::new(None));

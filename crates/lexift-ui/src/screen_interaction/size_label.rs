@@ -20,6 +20,7 @@ pub(crate) struct Atlas {
     action_selected: slint::Color,
     primary: slint::Color,
     error: slint::Color,
+    success: slint::Color,
 }
 #[derive(Clone)]
 pub(crate) struct Feedback {
@@ -114,6 +115,7 @@ pub(crate) fn prepare(
         action_selected: colors.get_primary_container(),
         primary: colors.get_primary(),
         error: colors.get_error(),
+        success: colors.get_success(),
     });
     ATLASES.with(|a| a.borrow_mut().insert(scale.to_bits(), atlas));
     Ok(())
@@ -217,6 +219,9 @@ impl Feedback {
         } else {
             self.atlas.primary
         }
+    }
+    pub(crate) fn addition_outline(&self) -> slint::Color {
+        self.atlas.success
     }
     pub(crate) fn paint_action(&self, frame: &mut Pixmap, bounds: Rect, index: usize, busy: bool) {
         let glyph = &self.atlas.glyphs[14 + index];

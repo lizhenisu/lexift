@@ -35,6 +35,19 @@ impl Default for Preference {
     }
 }
 
+impl Preference {
+    pub(super) fn initial_effect(self) -> Option<Decoration> {
+        (self.automatic && self.enabled).then_some(Decoration {
+            kind: self.kind,
+            strength: self.strength,
+            rgb: match self.kind {
+                Kind::Border => self.border_rgb,
+                Kind::Shadow => self.shadow_rgb,
+            },
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Decoration {
     pub kind: Kind,

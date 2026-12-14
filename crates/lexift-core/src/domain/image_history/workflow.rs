@@ -740,6 +740,16 @@ pub(crate) fn after(
 }
 
 pub(crate) fn successful_output(state: &AppState, event: &AppEvent) -> Option<OutputKey> {
+    if state.screenshot.pin_size_prompt.is_some()
+        && matches!(
+            event,
+            AppEvent::Screenshot(
+                ScreenshotEvent::Completed { .. } | ScreenshotEvent::MaskedOutputFinished(..)
+            )
+        )
+    {
+        return None;
+    }
     match event {
         AppEvent::Screenshot(ScreenshotEvent::MaskedOutputFinished(
             session,

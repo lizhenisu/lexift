@@ -214,6 +214,7 @@ pub(super) fn reduce(s: &mut ScreenshotState, event: Event) -> Vec<AppCommand> {
             if success {
                 s.frame_version = refresh.version;
                 s.cursor = refresh.cursor.take();
+                s.frozen_layers = None;
             }
             s.refresh = None;
             s.phase = ScreenshotPhase::Editing;
@@ -339,6 +340,7 @@ mod tests {
     fn refresh_requires_both_presentation_and_runtime_commit_and_never_changes_region_history() {
         let (mut s, r) = fixture();
         let last = s.screenshot.last_region.clone();
+        s.screenshot.frozen_layers = Some(std::sync::Arc::new(Vec::new()));
         assert!(!emit(&mut s, Event::Requested(r.clone())).is_empty());
         assert!(emit(&mut s, Event::Requested(r)).is_empty());
         assert!(
@@ -372,6 +374,7 @@ mod tests {
             assert!(!emit(&mut s, e).is_empty());
             assert!(!s.screenshot.editable());
             assert_eq!(s.screenshot.frame_version, 0);
+            assert!(s.screenshot.frozen_layers.is_some());
         }
         emit(
             &mut s,
@@ -383,6 +386,7 @@ mod tests {
         );
         assert!(s.screenshot.editable());
         assert_eq!(s.screenshot.frame_version, 1);
+        assert!(s.screenshot.frozen_layers.is_none());
         assert_eq!(s.screenshot.last_region, last);
         assert!(
             emit(

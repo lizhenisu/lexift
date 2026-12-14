@@ -1,6 +1,50 @@
 //! One-shot focus transfer while the submitted selection window still owns its foreground.
 use super::*;
 use crate::screen_interaction::selection as host;
+use lexift_core::ports::magnifier::WindowToken;
+
+pub(super) struct ToolbarHandoff {
+    source: WindowToken,
+    foreground: Rc<dyn Fn() -> Option<WindowToken>>,
+    target: crate::AnnotationCanvas,
+    activate: fn(&slint::Window) -> bool,
+}
+
+impl ToolbarHandoff {
+    pub(super) fn activate(self) {
+        if (self.foreground)() == Some(self.source) && self.target.window().is_visible() {
+            self.target.invoke_focus_input();
+            (self.activate)(self.target.window());
+        }
+    }
+}
+
+/// Move input to the editor before a user action withdraws its focused toolbar.
+pub(super) fn from_toolbar(r: &Registry) -> Option<ToolbarHandoff> {
+    let bounds = r.screenshot.as_ref()?.region.bounds()?;
+    let toolbar = r.toolbar_state.main.get()?;
+    let source = (r.lifecycle.annotation_window_token)(toolbar.window())?;
+    let foreground = r.lifecycle.annotation_foreground.clone()?;
+    if foreground() != Some(source) {
+        return None;
+    }
+    let layer = r.canvas_state.canvases.iter().find(|layer| {
+        layer.bootstrap == CanvasBootstrap::Ready
+            && layer.bounds.contains(lexift_core::domain::geometry::Point {
+                x: bounds.left,
+                y: bounds.top,
+            })
+    })?;
+    let canvas::Surface::Canvas(target) = &layer.window else {
+        return None;
+    };
+    Some(ToolbarHandoff {
+        source,
+        foreground,
+        target: target.clone_strong(),
+        activate: r.lifecycle.activate_user_requested_window,
+    })
+}
 
 pub(in crate::annotation) fn cancel(r: &mut Registry) {
     if let Some(focus) = r.screenshot.as_mut().and_then(|e| e.initial_focus.take()) {
@@ -80,7 +124,7 @@ pub(in crate::annotation) fn complete(generation: u64, session: u64, canvases: &
     let Some((focus, permitted, window, activate)) = action else {
         return;
     };
-    if permitted && let Some(canvas::Surface::Canvas(canvas)) = &window {
+    let activated = if permitted && let Some(canvas::Surface::Canvas(canvas)) = &window {
         canvas.invoke_focus_input();
         let success = activate(canvas.window());
         tracing::debug!(
@@ -88,13 +132,17 @@ pub(in crate::annotation) fn complete(generation: u64, session: u64, canvases: &
             success,
             "Screenshot editor focus activation completed"
         );
-    }
+        success
+    } else {
+        false
+    };
     // Never destroy the source foreground before the one-shot target activation.
     // This also retires the old picture when external focus revoked authorization.
     if host::submission_live(focus) {
         host::finish_selection(session);
     }
     super::click::flush(session);
+    super::mask_capture_presented(session, activated);
 }
 
 #[cfg(test)]
@@ -251,6 +299,36 @@ mod tests {
             host::close();
         }
     }
+    #[test]
+    fn withdrawing_the_toolbar_transfers_input_only_while_it_owns_foreground() {
+        let _fixture = Fixture::new();
+        let (toolbar, canvas) = REGISTRY.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let r = slot.as_mut().unwrap();
+            let toolbar = AnnotationToolbar::new().unwrap();
+            let toolbar_token = token(toolbar.window());
+            r.toolbar_state.main.open(toolbar);
+            let canvas::Surface::Canvas(canvas) = &r.canvas_state.canvases[1].window else {
+                panic!("expected a screenshot canvas");
+            };
+            canvas.show().unwrap();
+            (toolbar_token, token(canvas.window()))
+        });
+        let prepare = || REGISTRY.with(|slot| from_toolbar(slot.borrow().as_ref().unwrap()));
+
+        FRONT.set(toolbar.0);
+        let handoff = prepare().unwrap();
+        FRONT.set(1);
+        handoff.activate();
+        assert_eq!(ACTIVATIONS.get(), 0);
+        assert!(prepare().is_none());
+
+        FRONT.set(toolbar.0);
+        prepare().unwrap().activate();
+        assert_eq!(ACTIVATIONS.get(), 1);
+        assert_eq!(TARGET.get(), canvas.0);
+    }
+
     #[test]
     fn editor_handoff_waits_for_all_frames_ignores_toolbar_and_activates_source_screen_once() {
         let f = Fixture::new();

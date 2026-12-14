@@ -1,6 +1,15 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: en-US\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
 
+msgid "Screenshot size warning"
+msgstr "Screenshot size warning"
+
+msgid "This screenshot is very small. Pin it at its original size?"
+msgstr "This screenshot is very small. Pin it at its original size?"
+
+msgid "Could not open the screenshot size warning."
+msgstr "Could not open the screenshot size warning."
+
 msgid "API key removed"
 msgstr "API key removed"
 
@@ -1747,14 +1756,11 @@ msgstr "Cancel, or right-click"
 msgid "Move selection by 1px"
 msgstr "Move selection by 1px"
 
-msgid "Move selection by 10px"
-msgstr "Move selection by 10px"
+msgid "Shrink selection by 1px"
+msgstr "Shrink selection by 1px"
 
-msgid "Resize selection by 1px"
-msgstr "Resize selection by 1px"
-
-msgid "Resize selection by 10px"
-msgstr "Resize selection by 10px"
+msgid "Expand selection by 1px"
+msgstr "Expand selection by 1px"
 
 msgid "Cancel adjustment or exit screenshot"
 msgstr "Cancel adjustment or exit screenshot"
@@ -1885,6 +1891,9 @@ msgstr "Redo"
 
 msgid "Crop image"
 msgstr "Crop image"
+
+msgid "Browse screenshot history"
+msgstr "Browse screenshot history"
 
 msgid "Image history"
 msgstr "Image history"
@@ -2334,8 +2343,8 @@ msgstr "Automatic scrolling"
 msgid "Stop automatic scrolling"
 msgstr "Stop automatic scrolling"
 
-msgid "Focus content and move pointer inside"
-msgstr "Focus content and move pointer inside"
+msgid "Preparing to scroll"
+msgstr "Preparing to scroll"
 
 msgid "Automatic scrolling timed out waiting for the target."
 msgstr "Automatic scrolling timed out waiting for the target."
@@ -2529,6 +2538,18 @@ msgstr "Selection is too complex"
 msgid "Freehand screenshot"
 msgstr "Freehand screenshot"
 
+#: ocr-selection.slint
+msgid "Freehand"
+msgstr "Freehand"
+
+#: ocr-selection.slint
+msgid "Polygon"
+msgstr "Polygon"
+
+#: ocr-selection.slint
+msgid "Multi-window"
+msgstr "Multi-window"
+
 msgid "Redraw contour"
 msgstr "Redraw contour"
 
@@ -2714,3 +2735,147 @@ msgstr "Manage screenshot presets"
 
 msgid "Custom screenshot"
 msgstr "Custom screenshot"
+
+msgid "New preset"
+msgstr "New preset"
+
+msgid "Description"
+msgstr "Description"
+
+msgid "Restore default presets"
+msgstr "Restore default presets"
+
+msgid "Remove all custom screenshot presets?"
+msgstr "Remove all custom screenshot presets?"
+
+msgid "Add to preset list"
+msgstr "Add to preset list"
+
+msgid "Preset copy suffix"
+msgstr "Copy"
+
+msgid "Set a fixed size or position"
+msgstr "Set a fixed size or position"
+
+msgid "Enter a description with at most 256 characters"
+msgstr "Enter a description with at most 256 characters"
+
+msgid "Screenshot preset limit reached"
+msgstr "Screenshot preset limit reached"
+
+msgid "Invalid dimensions or position"
+msgstr "Invalid dimensions or position"
+
+msgid "Percentage"
+msgstr "Percentage"
+
+msgid "File name"
+msgstr "File name"
+
+msgid "A file with this name already exists."
+msgstr "A file with this name already exists."
+
+msgid "Replace file"
+msgstr "Replace file"
+
+msgid "Enter a valid file name matching the image format."
+msgstr "Enter a valid file name matching the image format."
+
+msgid "Path tags"
+msgstr "Path tags"
+
+msgid "Add path tag"
+msgstr "Add path tag"
+
+msgid "Edit path tag"
+msgstr "Edit path tag"
+
+msgid "Path tag name"
+msgstr "Path tag name"
+
+msgid "Use folder name"
+msgstr "Use folder name"
+
+msgid "Remove this path tag?"
+msgstr "Remove this path tag?"
+
+msgid "Choose a valid folder"
+msgstr "Choose a valid folder"
+
+msgid "The path tag no longer exists"
+msgstr "The path tag no longer exists"
+
+msgid "Enter a path tag name with at most 64 characters"
+msgstr "Enter a path tag name with at most 64 characters"
+
+msgid "This folder already has a path tag"
+msgstr "This folder already has a path tag"
+
+msgid "Path tag limit reached"
+msgstr "Path tag limit reached"
+
+msgid "Polygon corner radius"
+msgstr "Polygon corner radius"
+
+msgid "Could not save path tags"
+msgstr "Could not save path tags"
+
+msgctxt "SettingsWindow"
+msgid "Copy screenshot to clipboard when pinning"
+msgstr "Copy screenshot to clipboard when pinning"
+
+msgid "Image pinned, but copying failed"
+msgstr "Image pinned, but copying failed"
+
+msgctxt "LongCaptureControl"
+msgid "Start long capture"
+msgstr "Start long capture"
+
+msgctxt "LongCaptureControl"
+msgid "Stop long capture"
+msgstr "Stop long capture"
+
+msgid "Clear the current long screenshot?"
+msgstr "Clear the current long screenshot?"
+
+msgid "Clear long screenshot"
+msgstr "Clear long screenshot"
+
+msgid "Auto trim"
+msgstr "Auto trim"
+
+msgid "Trim automatically when reversing scroll"
+msgstr "Trim automatically when reversing scroll"
+
+msgid "Respond to long screenshot shortcuts"
+msgstr "Respond to long screenshot shortcuts"
+
+msgid "When entering long screenshot"
+msgstr "When entering long screenshot"
+
+msgid "Wait before capturing"
+msgstr "Wait before capturing"
+
+msgid "Show start and stop button"
+msgstr "Show start and stop button"
+
+msgid "Start vertically"
+msgstr "Start vertically"
+
+msgid "Start horizontally"
+msgstr "Start horizontally"
+
+msgid "Move capture area"
+msgstr "Move capture area"
+
+msgid "Move the mouse pointer"
+msgstr "Move the mouse pointer"
+
+msgid "Switch between windows and elements"
+msgstr "Switch between windows and elements"
+
+msgid "Drag to trace the selection"
+msgstr "Drag to trace the selection"
+
+msgid "Click to add vertices"
+msgstr "Click to add vertices"

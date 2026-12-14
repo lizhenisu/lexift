@@ -1,0 +1,289 @@
+import { ScrollView } from "std-widgets.slint";
+import { Colors } from "design/colors.slint";
+import { Spacing } from "design/spacing.slint";
+import { Metrics } from "design/metrics.slint";
+import { LineEdit } from "annotation-fields.slint";
+import { SettingsButton, SettingsSelectField, SettingsSelectMenu, SettingsSwitch } from "settings-controls.slint";
+
+component PresetLabel inherits Text {
+    color: Colors.secondary-foreground;
+    font-size: 13px;
+    vertical-alignment: center;
+    wrap: word-wrap;
+    horizontal-stretch: 0;
+}
+
+component PresetFieldLabel inherits PresetLabel {
+    width: 144px;
+}
+
+export component CustomScreenshotPresetsWindow inherits Window {
+    title: @tr("Manage screenshot presets");
+    background: Colors.surface;
+    out property <length> initial-width: root.adding ? 520px : 720px;
+    preferred-width: root.initial-width;
+    preferred-height: 500px;
+    min-width: root.adding ? 430px : 610px;
+    min-height: 440px;
+
+    in property <[string]> rows;
+    in property <[string]> delays;
+    in property <bool> adding;
+    in property <bool> busy;
+    in property <string> feedback;
+    in-out property <int> selected: -1;
+    in-out property <string> preset-title;
+    in-out property <string> description;
+    in-out property <string> width-text;
+    in-out property <string> height-text;
+    in-out property <string> x-text;
+    in-out property <string> y-text;
+    in-out property <bool> fixed-size;
+    in-out property <bool> fixed-position;
+    in-out property <bool> locked;
+    in-out property <int> delay-index;
+    in-out property <int> confirming;
+    callback action(int);
+    callback choose(int);
+    callback dimension-edited(int);
+    callback lock-requested(bool);
+    callback focus-name();
+    focus-name => { name.focus-and-select(); }
+    private property <bool> delay-open;
+    private property <bool> editable: !root.busy && root.confirming == 0;
+
+    forward-focus: keys;
+    keys := FocusScope {
+        forward-focus: name;
+        capture-key-pressed(event) => {
+            return event.text == Key.Escape ? accept : reject;
+        }
+        capture-key-released(event) => {
+            if event.text == Key.Escape {
+                if root.delay-open {
+                    root.delay-open = false;
+                    delay-picker.focus-field();
+                } else if root.confirming != 0 { root.confirming = 0; }
+                else { root.action(6); }
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: Spacing.large;
+            spacing: Spacing.medium;
+            Text {
+                text: @tr("Screenshot presets");
+                color: Colors.foreground;
+                font-size: 20px;
+                font-weight: 600;
+            }
+            HorizontalLayout {
+                spacing: Spacing.large;
+                vertical-stretch: 1;
+                if !root.adding: VerticalLayout {
+                    width: 176px;
+                    spacing: Spacing.small;
+                    list-focus := FocusScope {
+                        vertical-stretch: 1;
+                        key-pressed(event) => {
+                            if root.editable && root.rows.length > 0
+                                && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                                root.choose(max(0, min(root.rows.length - 1, root.selected + (event.text == Key.UpArrow ? -1 : 1))));
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                        border-width: 1px;
+                        border-color: Colors.outline;
+                        border-radius: 8px;
+                        ScrollView {
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: self.width;
+                            VerticalLayout {
+                                padding: Spacing.small;
+                                spacing: Spacing.small;
+                                for label[i] in root.rows: Rectangle {
+                                    height: Metrics.compact-control-height;
+                                    border-radius: 6px;
+                                    background: root.selected == i ? Colors.primary-container : item.has-hover ? Colors.icon-button-hover : transparent;
+                                    accessible-role: button;
+                                    accessible-label: label;
+                                    accessible-action-default => { if root.editable { root.choose(i); } }
+                                    Text {
+                                        x: Spacing.small;
+                                        width: parent.width - 2 * self.x;
+                                        height: parent.height;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        text: label;
+                                        color: Colors.foreground;
+                                    }
+                                    item := TouchArea {
+                                        enabled: root.editable;
+                                        mouse-cursor: pointer;
+                                        clicked => { list-focus.focus(); root.choose(i); }
+                                    }
+                                }
+                            }
+                        }
+                        }
+                    }
+                    SettingsButton {
+                        label: @tr("New preset");
+                        enabled: root.editable;
+                        clicked => { root.action(0); }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Spacing.small;
+                    GridLayout {
+                        spacing: Spacing.small;
+                        Row {
+                            PresetFieldLabel { text: @tr("Preset name"); }
+                            name := LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.preset-title;
+                                input-label: @tr("Preset name");
+                                enabled: root.editable;
+                            }
+                        }
+                        Row {
+                            PresetFieldLabel { text: @tr("Description"); }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.description;
+                                input-label: @tr("Description");
+                                enabled: root.editable;
+                            }
+                        }
+                        Row {
+                            PresetFieldLabel { text: @tr("Fixed size"); }
+                            SettingsSwitch {
+                                compact: true;
+                                label: @tr("Fixed size");
+                                checked: root.fixed-size;
+                                enabled: root.editable;
+                                toggled(value) => { root.fixed-size = value; }
+                            }
+                        }
+                        Row {
+                            PresetFieldLabel { text: @tr("Width") + " × " + @tr("Height"); }
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: Spacing.small;
+                                LineEdit { input-label: @tr("Width"); enabled: root.editable && root.fixed-size;
+                                    text <=> root.width-text; edited => { root.dimension-edited(0); } }
+                                LineEdit { input-label: @tr("Height"); enabled: root.editable && root.fixed-size;
+                                    text <=> root.height-text; edited => { root.dimension-edited(1); } }
+                                PresetLabel { text: "px"; }
+                            }
+                        }
+                        Row {
+                            PresetFieldLabel { text: @tr("Lock aspect ratio"); }
+                            SettingsSwitch {
+                                compact: true; label: @tr("Lock aspect ratio"); checked: root.locked;
+                                enabled: root.editable && root.fixed-size;
+                                toggled(value) => { root.lock-requested(value); }
+                            }
+                        }
+                        Row {
+                            PresetFieldLabel { text: @tr("Fixed position"); }
+                            SettingsSwitch {
+                                compact: true; label: @tr("Fixed position"); checked: root.fixed-position;
+                                enabled: root.editable;
+                                toggled(value) => { root.fixed-position = value; }
+                            }
+                        }
+                        Row {
+                            PresetFieldLabel { text: "X / Y"; }
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: Spacing.small;
+                                LineEdit { input-label: "X"; text <=> root.x-text; enabled: root.editable && root.fixed-position; }
+                                LineEdit { input-label: "Y"; text <=> root.y-text; enabled: root.editable && root.fixed-position; }
+                                PresetLabel { text: "px"; }
+                            }
+                        }
+                        Row {
+                            PresetFieldLabel { text: @tr("Delayed screenshot"); }
+                            delay-picker := SettingsSelectField {
+                                width: 160px;
+                                height: Metrics.compact-control-height;
+                                horizontal-stretch: 1;
+                                value: root.delays[root.delay-index];
+                                opened: root.delay-open;
+                                accessible-label: @tr("Delayed screenshot");
+                                enabled: root.editable;
+                                clicked => {
+                                    root.delay-open = !root.delay-open;
+                                    if root.delay-open { delay-menu.focus-menu(); }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            if root.confirming != 0: PresetLabel {
+                text: root.confirming == 3 ? @tr("Delete this screenshot preset?") : @tr("Remove all custom screenshot presets?");
+            }
+            if root.feedback != "": PresetLabel { text: root.feedback; }
+            HorizontalLayout {
+                spacing: Spacing.small;
+                if !root.adding && root.confirming == 0: SettingsButton {
+                    compact: true; label: @tr("Restore default presets"); enabled: root.editable && root.rows.length > 0;
+                    clicked => { root.confirming = 4; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if !root.adding && root.confirming == 0: SettingsButton {
+                    compact: true; label: @tr("Copy"); enabled: root.editable && root.selected >= 0;
+                    clicked => { root.action(2); }
+                }
+                if !root.adding && root.confirming == 0: SettingsButton {
+                    compact: true; label: @tr("Delete"); enabled: root.editable && root.selected >= 0;
+                    clicked => { root.confirming = 3; }
+                }
+                SettingsButton {
+                    compact: true; label: root.confirming == 0 ? @tr("Close") : @tr("Cancel");
+                    enabled: !root.busy;
+                    clicked => { if root.confirming == 0 { root.action(6); } else { root.confirming = 0; } }
+                }
+                SettingsButton {
+                    primary: true;
+                    compact: true;
+                    label: root.confirming == 3 ? @tr("Delete") :
+                        root.confirming == 4 ? @tr("Restore default presets") : @tr("Save");
+                    enabled: !root.busy;
+                    clicked => { root.action(root.confirming == 0 ? 1 : root.confirming); }
+                }
+            }
+        }
+        TouchArea {
+            visible: root.delay-open;
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.delay-open = false; delay-picker.focus-field(); }
+        }
+        delay-menu := SettingsSelectMenu {
+            visible: root.delay-open;
+            x: delay-picker.absolute-position.x - keys.absolute-position.x;
+            y: delay-picker.absolute-position.y - keys.absolute-position.y - self.height - Spacing.small;
+            width: delay-picker.width;
+            height: min(240px, root.delays.length * 40px);
+            options: root.delays;
+            selected-index: root.delay-index;
+            selected(index) => {
+                root.delay-index = index;
+                root.delay-open = false;
+                delay-picker.focus-field();
+            }
+            dismissed => { root.delay-open = false; delay-picker.focus-field(); }
+        }
+    }
+}

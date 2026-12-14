@@ -110,9 +110,14 @@ fn input(r: &Registry, index: usize) -> Option<screenshot_preview::Input> {
             *saved = object;
         }
     }
-    let mask_bar = screenshot::mask_adjust::bar(r);
-    let mask_outline = screenshot::mask_adjust::outline(mask_bar.as_ref());
-    let crop = editing.region.bounds()?;
+    let (mask_label, mask_outline) = screenshot::mask_adjust::feedback(r);
+    let frozen_desktop = (editing.pin.is_none() && session.image_mask.is_some())
+        .then(|| screenshot::mask_adjust::frozen_desktop(editing.id))
+        .flatten();
+    let mask_move = screenshot::mask_adjust::move_preview();
+    let crop = mask_move
+        .map(|(bounds, _)| bounds)
+        .or_else(|| editing.region.bounds())?;
     if editing.pin.is_none()
         && !screenshot::long::image_editing()
         && !history_editor::active()
@@ -122,7 +127,13 @@ fn input(r: &Registry, index: usize) -> Option<screenshot_preview::Input> {
         session.screenshot_decoration =
             screenshot::rounding::decoration().filter(|effect| effect.bounds(crop).is_ok());
     }
-    let label = screenshot::label_feedback(r).filter(|label| label.host == layer.bounds);
+    let label = screenshot::label_feedback(r);
+    let moving_mask = mask_move.and_then(|(_, motion)| {
+        label
+            .as_ref()
+            .map(|label| (motion, label.action_outline(false)))
+    });
+    let label = label.filter(|label| label.host == layer.bounds);
     let rounding_bar = screenshot::rounding::bar(r, label.as_ref());
     let guides = crate::screen_interaction::pixel_picker::guide_point()
         .filter(|_| screenshot::picker_available(r))
@@ -141,14 +152,23 @@ fn input(r: &Registry, index: usize) -> Option<screenshot_preview::Input> {
                 color,
             ))
         });
+    let feedback_scale = if image_resize::screenshot_pixel_units(r) {
+        layer.scale()
+    } else {
+        snapshot.scale
+    };
     Some(screenshot_preview::Input {
         snapshot,
+        feedback_scale,
+        hidden_freehand: screenshot::mask_adjust::hidden_freehand(),
         capture: editing.capture.clone(),
+        frozen_desktop,
+        moving_mask,
         crop,
         guides,
         label,
         rounding_bar,
-        mask_bar,
+        mask_label,
         mask_outline,
         help: screenshot::help_feedback(r).filter(|help| help.host == layer.bounds),
         picker: crate::screen_interaction::pixel_picker::location()
@@ -244,7 +264,7 @@ pub(super) fn present(
         revision,
         frames.map(|frames| frames.into_iter().map(Arc::new).collect()),
         labels,
-        None,
+        false,
         None,
     );
 }
@@ -254,7 +274,7 @@ pub(super) fn present_shared(
     revision: u64,
     frames: Option<Vec<Arc<tiny_skia::Pixmap>>>,
     labels: Vec<(u64, Option<screenshot::size_input::Hit>)>,
-    mask_bar: Option<(u64, screenshot::mask_adjust::Bar)>,
+    mask_label: bool,
     rounding_bar: Option<(u64, screenshot::rounding::Bar)>,
 ) {
     let mut failed = false;
@@ -431,7 +451,7 @@ pub(super) fn present_shared(
             toolbar.set_recording_available(screenshot::recording::available(r));
         }
         if !failed {
-            screenshot::mask_adjust::presented(id, mask_bar);
+            screenshot::mask_adjust::presented(r, id, mask_label);
             screenshot::rounding::presented(rounding_bar);
         }
         if first_feedback && !failed {

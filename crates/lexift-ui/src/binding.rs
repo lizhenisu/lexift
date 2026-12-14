@@ -39,6 +39,10 @@ pub(crate) fn apply_settings(settings: &SettingsWindow, state: &UiState) {
     settings.set_history_error(state.history_error.clone().into());
     settings.set_history_enabled(state.history_enabled);
     settings.set_screenshot_auto_save(state.screenshot_auto_save);
+    settings.set_long_capture_auto_trim(state.long_capture_auto_trim);
+    settings.set_long_capture_shortcuts(state.long_capture_shortcuts);
+    settings.set_long_capture_entry_mode(state.long_capture_entry_mode);
+    settings.set_screenshot_pin_copy(state.screenshot_pin_copy);
     if settings.get_screenshot_prefix_saved().as_str() != state.screenshot_save_prefix {
         settings.set_screenshot_prefix_saved(state.screenshot_save_prefix.clone().into());
         settings.set_screenshot_prefix_draft(state.screenshot_save_prefix.clone().into());
@@ -51,6 +55,7 @@ pub(crate) fn apply_settings(settings: &SettingsWindow, state: &UiState) {
             .into(),
     );
     settings.set_screenshot_save_busy(state.screenshot_save_busy);
+    settings.set_polygon_radius_saved(state.polygon_radius);
     settings.set_history_limit(state.history_limit);
     if settings.get_selection_toolbar() != state.selection_toolbar {
         settings.set_selection_toolbar(state.selection_toolbar);

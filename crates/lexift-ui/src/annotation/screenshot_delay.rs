@@ -138,7 +138,7 @@ fn choose(sequence: u64, index: Option<i32>) {
                 return;
             }
             if index == Some(0) && quick_owner == quick_save_owner() {
-                super::request_window_pin();
+                super::request_window_pin(true);
             }
             if index == Some(1) && quick_owner == quick_save_owner() {
                 super::save_preset();
@@ -184,13 +184,15 @@ fn choose(sequence: u64, index: Option<i32>) {
         }
         if kind == LONG_TRIM_MENU {
             use lexift_core::domain::long_capture::Trim;
-            if super::long::trim_identity() == long_trim
-                && let Some(index) = index
+            if let Some((session, operation, revision)) = long_trim
+                && super::long::trim_identity() == long_trim
             {
-                super::long::request_trim(
-                    Some(if index == 0 { Trim::Above } else { Trim::Below }),
-                    trim_sequence,
-                );
+                match index {
+                    Some(0) => super::long::request_trim(Some(Trim::Above), trim_sequence),
+                    Some(1) => super::long::request_trim(Some(Trim::Below), trim_sequence),
+                    Some(2) => super::long::toggle_auto_trim(session, operation, revision),
+                    _ => {}
+                }
             }
             return;
         }
@@ -264,6 +266,8 @@ pub(super) fn long_trim_menu() {
 
 pub(super) fn update_long_trim_menu() {
     let (above, below) = super::long::trim_options();
+    let (checked, enabled) = super::long::auto_trim_option();
+    let shortcuts = super::long::shortcuts_enabled();
     VIEWS.with(|views| {
         let views = views.borrow();
         if views.menu_kind == LONG_TRIM_MENU
@@ -271,6 +275,9 @@ pub(super) fn update_long_trim_menu() {
         {
             menu.set_trim_above(above);
             menu.set_trim_below(below);
+            menu.set_capture_shortcuts_enabled(shortcuts);
+            menu.set_trim_auto_enabled(enabled);
+            menu.set_checked_first(if checked { 2 } else { -1 });
         }
     });
 }
@@ -379,9 +386,17 @@ fn menu_kind(kind: u8) {
     } else if kind == LONG_TRIM_MENU {
         w.set_capture_trim_menu(true);
         if super::long::axis() == lexift_core::domain::long_capture::Axis::Horizontal {
-            &["Trim left of current view", "Trim right of current view"]
+            &[
+                "Trim left of current view",
+                "Trim right of current view",
+                "Auto trim",
+            ]
         } else {
-            &["Trim above current view", "Trim below current view"]
+            &[
+                "Trim above current view",
+                "Trim below current view",
+                "Auto trim",
+            ]
         }
     } else if kind == 5 {
         &[
@@ -585,7 +600,8 @@ fn prepare_menu(seq: u64, attempt: u8) {
                 choose(seq, None);
                 return;
             }
-            let active = (l.activate_user_requested_window)(w.window());
+            let active = (!capture_trim || super::long::shortcuts_enabled())
+                && (l.activate_user_requested_window)(w.window());
             if capture_trim {
                 tracing::debug!(sequence = seq, active, "Long capture trim menu shown");
             }

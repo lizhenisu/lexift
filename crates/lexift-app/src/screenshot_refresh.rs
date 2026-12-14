@@ -223,6 +223,8 @@ pub(super) fn execute(r: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, comman
                         .filter(|s| s.id == session && !s.cancelled.load(Ordering::Acquire))
                         .ok_or_else(|| Error::new("Screenshot refresh cancelled"))?;
                     s.frames = Some(frames);
+                    s.raw_frames = None;
+                    s.windows.clear();
                     Ok(())
                 });
             send(

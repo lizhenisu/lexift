@@ -1,4 +1,5 @@
 //! Session-owned precise waits; no process-wide timer resolution changes.
+use super::super::waitable_timer::WaitableTimer;
 use lexift_core::ports::annotation_render::RenderStamp;
 use std::time::{Duration, Instant};
 use windows::{
@@ -105,7 +106,7 @@ pub(super) struct WaitSample {
     pub wake: Wake,
 }
 pub(super) struct Clock {
-    handle: HANDLE,
+    timer: WaitableTimer,
     #[cfg(test)]
     recording: std::cell::Cell<bool>,
     #[cfg(test)]
@@ -115,31 +116,22 @@ pub(super) struct Clock {
 }
 impl Clock {
     pub fn new() -> Result<Self> {
-        unsafe {
-            CreateWaitableTimerExW(
-                None,
-                None,
-                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                TIMER_ALL_ACCESS.0,
-            )
-            .map(|handle| Self {
-                handle,
-                #[cfg(test)]
-                recording: Default::default(),
-                #[cfg(test)]
-                samples: Default::default(),
-                #[cfg(test)]
-                dropped: Default::default(),
-            })
-        }
+        WaitableTimer::new().map(|timer| Self {
+            timer,
+            #[cfg(test)]
+            recording: Default::default(),
+            #[cfg(test)]
+            samples: Default::default(),
+            #[cfg(test)]
+            dropped: Default::default(),
+        })
     }
     pub fn wait(&self, duration: Duration, signal: &Signal) -> Result<()> {
-        let ticks = duration.as_nanos().div_ceil(100).clamp(1, i64::MAX as u128) as i64;
+        self.timer.arm(duration)?;
         unsafe {
-            SetWaitableTimer(self.handle, &-ticks, 0, None, None, false)?;
             #[cfg(test)]
             let before = self.recording.get().then(Instant::now);
-            let result = WaitForMultipleObjects(&[signal.0, self.handle], false, INFINITE);
+            let result = WaitForMultipleObjects(&[signal.0, self.timer.handle()], false, INFINITE);
             #[cfg(test)]
             if let Some(before) = before {
                 let after = Instant::now();
@@ -164,7 +156,7 @@ impl Clock {
                     }
                 }
             }
-            let _ = CancelWaitableTimer(self.handle);
+            self.timer.cancel();
             if result == WAIT_OBJECT_0 || result.0 == WAIT_OBJECT_0.0 + 1 {
                 Ok(())
             } else {
@@ -182,15 +174,6 @@ impl Clock {
             std::mem::take(&mut *self.samples.borrow_mut()),
             self.dropped.replace(0),
         )
-    }
-}
-
-impl Drop for Clock {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CancelWaitableTimer(self.handle);
-            let _ = CloseHandle(self.handle);
-        }
     }
 }
 

@@ -34,6 +34,19 @@ use crate::runtime::RuntimeManager;
 mod text_pin;
 
 pub(crate) trait ViewPort: Send + Sync {
+    fn choose_screenshot_save_preview(&self, request: lexift_ui::ScreenshotSavePreviewRequest) {
+        let _ = request
+            .actions
+            .send(lexift_ui::ScreenshotSavePreviewAction::Native);
+    }
+
+    fn update_screenshot_save_preview(
+        &self,
+        _owner: (u64, u64),
+        _update: lexift_ui::ScreenshotSavePreviewUpdate,
+    ) {
+    }
+
     fn pin_manager(&self, _command: lexift_core::domain::pinned_image::manager::Command) {}
     fn text_pin(&self, _command: lexift_core::domain::text_pin::Command, _text: Option<Arc<str>>) {}
     fn screen_recording(&self, _command: lexift_core::domain::screenshot::recording::Command) {}
@@ -121,6 +134,7 @@ pub(crate) trait ViewPort: Send + Sync {
         _bounds: Option<Rect>,
     ) {
     }
+    fn apply_screenshot_history_region(&self, _session: u64, _bounds: Rect) {}
     fn update_screenshot_elements(
         &self,
         _result: lexift_core::domain::element_candidate::ElementQueryResult,
@@ -142,6 +156,7 @@ pub(crate) trait ViewPort: Send + Sync {
         _capture: Arc<dyn lexift_core::ports::screen_capture::ScreenCapturePort>,
         _windows: Vec<lexift_core::domain::window_candidate::WindowCandidate>,
         _raw_frames: Option<Arc<Vec<lexift_core::ports::screen_capture::CapturedRegion>>>,
+        _history: lexift_ui::ScreenshotHistoryView,
     ) {
     }
     fn close_pinned_image(&self, _id: u64) {}
@@ -250,11 +265,24 @@ pub(crate) trait ViewPort: Send + Sync {
         secret: CredentialSecret,
     );
     fn show_settings_feedback(&self, feedback: SettingsFeedback);
+    fn show_pin_copy_failure(&self, _point: lexift_core::domain::geometry::Point) {}
     fn show_auto_save_failure(&self, _point: lexift_core::domain::geometry::Point) {}
     fn quit(&self);
 }
 
 impl ViewPort for lexift_ui::UiHandle {
+    fn choose_screenshot_save_preview(&self, request: lexift_ui::ScreenshotSavePreviewRequest) {
+        lexift_ui::UiHandle::choose_screenshot_save_preview(self, request);
+    }
+
+    fn update_screenshot_save_preview(
+        &self,
+        owner: (u64, u64),
+        update: lexift_ui::ScreenshotSavePreviewUpdate,
+    ) {
+        lexift_ui::UiHandle::update_screenshot_save_preview(self, owner, update);
+    }
+
     fn pin_manager(&self, command: lexift_core::domain::pinned_image::manager::Command) {
         lexift_ui::UiHandle::pin_manager(self, command);
     }
@@ -422,6 +450,9 @@ impl ViewPort for lexift_ui::UiHandle {
     fn reuse_screenshot_region(&self, session: u64, host: u64, request: u64, bounds: Option<Rect>) {
         self.reuse_screenshot_region(session, host, request, bounds);
     }
+    fn apply_screenshot_history_region(&self, session: u64, bounds: Rect) {
+        self.apply_screenshot_history_region(session, bounds);
+    }
     fn update_screenshot_elements(
         &self,
         result: lexift_core::domain::element_candidate::ElementQueryResult,
@@ -452,8 +483,9 @@ impl ViewPort for lexift_ui::UiHandle {
         capture: Arc<dyn lexift_core::ports::screen_capture::ScreenCapturePort>,
         windows: Vec<lexift_core::domain::window_candidate::WindowCandidate>,
         raw_frames: Option<Arc<Vec<lexift_core::ports::screen_capture::CapturedRegion>>>,
+        history: lexift_ui::ScreenshotHistoryView,
     ) {
-        self.show_screenshot_capture(session, frames, capture, windows, raw_frames);
+        self.show_screenshot_capture(session, frames, capture, windows, raw_frames, history);
     }
     fn close_pinned_image(&self, id: u64) {
         self.close_pinned_image(id);
@@ -524,6 +556,10 @@ impl ViewPort for lexift_ui::UiHandle {
 
     fn show_settings_feedback(&self, feedback: SettingsFeedback) {
         self.show_settings_feedback(feedback);
+    }
+
+    fn show_pin_copy_failure(&self, point: lexift_core::domain::geometry::Point) {
+        self.show_pin_copy_failure(point);
     }
 
     fn show_auto_save_failure(&self, point: lexift_core::domain::geometry::Point) {

@@ -1033,6 +1033,25 @@ impl Snapshot {
             && self.watermark_erased == other.watermark_erased
             && self.spotlight_erased == other.spotlight_erased
     }
+
+    /// A new arrow already has an undo checkpoint. Its first width adjustment can
+    /// use that checkpoint only while every other part of the document still matches.
+    fn follows_arrow_creation(&mut self, after: &Self, previous: &Self, id: ObjectId) -> bool {
+        let (Some(original), Some(current)) = (self.objects.last_mut(), after.objects.last())
+        else {
+            return false;
+        };
+        if original.id != id || current.id != id || original.kind != Kind::Arrow {
+            return false;
+        }
+        let width = std::mem::replace(&mut original.style.width, current.style.width);
+        let width_only = self.same_content(after);
+        let mut original = self.objects.pop().unwrap();
+        original.style.width = width;
+        let only_creation = self.same_content(previous);
+        self.objects.push(original);
+        width_only && only_creation
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1055,7 +1074,7 @@ pub struct Session {
     /// Immutable editable image extent; extra effect samples are not editable pixels.
     pub image_source: Option<Rect>,
     /// Immutable source-space coverage for an editable shaped image.
-    pub image_mask: Option<std::sync::Arc<Vec<Rect>>>,
+    pub image_mask: Option<std::sync::Arc<super::screenshot_mask::Mask>>,
     /// Physical corner radius for the visible image; zero preserves rectangular pixels.
     pub image_corner_radius: u32,
     /// Temporary rectangle decoration frozen in the screenshot output request.
@@ -1110,7 +1129,7 @@ impl Session {
             + self
                 .image_mask
                 .as_ref()
-                .map_or(0, |mask| mask.capacity() * size_of::<Rect>())
+                .map_or(0, |mask| mask.owned_bytes())
             + self.objects.capacity() * size_of::<Object>()
             + self.displays.capacity() * size_of::<Rect>()
             + erased_bytes(&self.watermark_erased)
@@ -1446,13 +1465,29 @@ impl Session {
         }
     }
     pub fn finish_drag(&mut self) {
+        self.finish_drag_with_creation(None);
+    }
+
+    pub fn finish_arrow_width_drag(&mut self, arrow: ObjectId) {
+        self.finish_drag_with_creation(Some(arrow));
+    }
+
+    fn finish_drag_with_creation(&mut self, arrow: Option<ObjectId>) {
         if !self.complete_rectangle_erase() {
             return;
         }
-        if let Some(before) = self.drag_before.take()
-            && !before.same_content(&self.snapshot())
-        {
-            self.commit_snapshot(before);
+        if let Some(mut before) = self.drag_before.take() {
+            let after = self.snapshot();
+            if !before.same_content(&after)
+                && !(self.redo.is_empty()
+                    && arrow.is_some_and(|id| {
+                        self.undo.last().is_some_and(|previous| {
+                            before.follows_arrow_creation(&after, previous, id)
+                        })
+                    }))
+            {
+                self.commit_snapshot(before);
+            }
         }
         self.erase_drag_before = None;
     }
@@ -1503,6 +1538,24 @@ impl Session {
     pub fn update_selected(&mut self, change: impl FnOnce(&mut Object)) {
         self.update_selected_with_coverage(change, false);
     }
+
+    /// A keyboard adjustment changes only the current annotation. Previously
+    /// recorded undo and redo states remain reachable.
+    pub fn nudge_selected(&mut self, dx: i32, dy: i32) -> bool {
+        if (dx == 0 && dy == 0) || self.drag_before.is_some() {
+            return false;
+        }
+        let Some(index) = self.editable_selected() else {
+            return false;
+        };
+        let object = &mut self.objects[index];
+        object.move_by(dx as f32, dy as f32);
+        if object.kind.is_spotlight() {
+            self.spotlight_erased.clear();
+        }
+        true
+    }
+
     fn update_selected_with_coverage(&mut self, change: impl FnOnce(&mut Object), preserve: bool) {
         let Some(index) = self.editable_selected() else {
             return;
@@ -1579,13 +1632,30 @@ impl Session {
         if self.drag_before.is_none() {
             self.commit_snapshot(self.snapshot());
         }
+        self.remove_annotations();
+        true
+    }
+
+    /// Start annotation history over while retaining the current image and selection mask.
+    pub fn reset_annotations(&mut self) -> bool {
+        let changed =
+            self.has_content() || self.can_undo() || self.can_redo() || self.next_sequence != 1;
+        self.drag_before = None;
+        self.rectangle_erase = None;
+        self.erase_drag_before = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.remove_annotations();
+        changed
+    }
+
+    fn remove_annotations(&mut self) {
         self.objects.clear();
         self.watermark = None;
         self.selected = None;
         self.next_sequence = 1;
         self.watermark_erased.clear();
         self.spotlight_erased.clear();
-        true
     }
     pub fn has_content(&self) -> bool {
         !self.objects.is_empty() || self.watermark.is_some()
@@ -2408,6 +2478,57 @@ mod tests {
         o
     }
     #[test]
+    fn keyboard_object_moves_keep_geometry_and_redo_without_an_extra_undo_step() {
+        let mut session = Session::new();
+        assert!(session.add(brush(Kind::Arrow, vec![(20., 60.), (80., 80.)])));
+        let id = session.objects[0].id;
+        session.begin_drag();
+        assert!(!session.nudge_selected(1, 0));
+        session.cancel_drag();
+        assert!(session.nudge_selected(1, 0));
+        assert!(session.nudge_selected(0, -1));
+        assert_eq!(session.objects[0].points, [(21., 59.), (81., 79.)]);
+        assert_eq!(session.objects[0].id, id);
+        assert!(session.undo());
+        assert!(session.objects.is_empty());
+        assert!(session.redo());
+        assert_eq!(session.objects[0].points, [(21., 59.), (81., 79.)]);
+        assert_eq!(session.objects[0].id, id);
+
+        let arrow = session.objects[0].clone();
+        assert!(session.add(brush(Kind::Arrow, vec![(20., 80.), (80., 110.)])));
+        assert!(session.undo());
+        assert!(session.nudge_selected(1, 0));
+        assert!(session.redo());
+        assert_eq!(session.objects.len(), 2);
+        assert_eq!(session.objects[0], arrow);
+    }
+
+    #[test]
+    fn width_drag_can_share_only_the_current_arrow_creation_checkpoint() {
+        let mut session = Session::new();
+        assert!(session.add(brush(Kind::Arrow, vec![(20., 60.), (80., 80.)])));
+        let arrow = session.objects[0].id;
+        session.begin_drag();
+        session.update_selected(|object| object.style.width = 16.);
+        session.finish_arrow_width_drag(arrow);
+        assert!(session.undo());
+        assert!(session.objects.is_empty());
+        assert!(session.redo());
+        assert_eq!(session.objects[0].id, arrow);
+        assert_eq!(session.objects[0].style.width, 16.);
+
+        // A separate edit makes the most recent checkpoint different from creation.
+        session.update_selected(|object| object.move_by(1., 0.));
+        session.begin_drag();
+        session.update_selected(|object| object.style.width = 20.);
+        session.finish_arrow_width_drag(arrow);
+        assert!(session.undo());
+        assert_eq!(session.objects[0].points, [(21., 60.), (81., 80.)]);
+        assert_eq!(session.objects[0].style.width, 16.);
+    }
+
+    #[test]
     fn pencil_sampling_is_preserved_but_completed_strokes_cannot_be_edited() {
         let mut o = brush(Kind::Pencil, vec![(-100., -100.)]);
         o.append_point((-100., -100.), 0.5);
@@ -2949,5 +3070,38 @@ mod tests {
         s.clear();
         assert!(!s.can_undo());
         assert!(s.watermark_erased.is_empty() && s.spotlight_erased.is_empty());
+    }
+
+    #[test]
+    fn resetting_annotations_drops_both_history_branches_and_preserves_the_image() {
+        use super::super::screenshot_mask::Mask;
+
+        let bounds = Rect {
+            left: -80,
+            top: -20,
+            right: 120,
+            bottom: 180,
+        };
+        let mask = std::sync::Arc::new(Mask::from(vec![bounds]));
+        let mut session = Session::new();
+        session.image_source = Some(bounds);
+        session.image_mask = Some(mask.clone());
+        session.image_corner_radius = 5;
+        assert!(session.add(text_object()));
+        assert!(session.add(text_object()));
+        assert!(session.undo());
+        assert!(session.can_redo());
+        assert!(session.reset_annotations());
+        assert!(!session.has_content());
+        assert!(!session.undo() && !session.redo());
+        assert_eq!(session.image_source, Some(bounds));
+        assert_eq!(session.image_corner_radius, 5);
+        assert!(std::sync::Arc::ptr_eq(
+            &mask,
+            session.image_mask.as_ref().unwrap()
+        ));
+        assert!(session.add(text_object()));
+        assert!(session.undo());
+        assert!(!session.has_content());
     }
 }

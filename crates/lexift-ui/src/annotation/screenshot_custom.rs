@@ -3,24 +3,16 @@ use super::*;
 use crate::{ScreenshotSizeInput, bridge::dispatch_pointer_input};
 use lexift_core::domain::{
     region_selection::{AspectRatio, SizeAxis},
-    screenshot::{CustomCapture, ShortcutTrigger},
+    screenshot::{CustomCapture, CustomPreferences, ShortcutTrigger},
 };
 use std::cell::Cell;
+
+#[path = "screenshot_custom_presets.rs"]
+pub(crate) mod manager;
 
 thread_local! {
     static VIEW: RefCell<Option<Panel>> = const { RefCell::new(None) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
-    static LAST: Cell<Option<Draft>> = const { Cell::new(None) };
-}
-
-#[derive(Clone, Copy)]
-struct Draft {
-    size: (u32, u32),
-    position: Point,
-    fixed_size: bool,
-    fixed_position: bool,
-    locked: bool,
-    delay: i32,
 }
 
 struct Panel {
@@ -41,9 +33,26 @@ impl Drop for Panel {
     }
 }
 
+pub(crate) fn active() -> bool {
+    VIEW.with(|slot| slot.borrow().is_some())
+}
+
 pub(crate) fn close() {
     let old = VIEW.with(|slot| slot.borrow_mut().take());
-    drop(old);
+    if let Some(panel) = old {
+        manager::retire(manager::Owner::Standalone(panel.version));
+        drop(panel);
+    }
+    crate::bridge::schedule_idle_memory_trim();
+}
+
+fn parent(version: u64) -> Option<ScreenshotSizeInput> {
+    VIEW.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|p| p.version == version)
+            .map(|p| p.window.clone_strong())
+    })
 }
 
 fn current(version: u64) -> bool {
@@ -67,7 +76,7 @@ fn post(version: u64, work: impl FnOnce() + 'static) {
 }
 
 pub(crate) fn open() {
-    if !super::delay::available() || VIEW.with(|slot| slot.borrow().is_some()) {
+    if !super::delay::available() || active() {
         return;
     }
     let Some((lifecycle, prepare)) = REGISTRY.with(|slot| {
@@ -88,35 +97,10 @@ pub(crate) fn open() {
     crate::theme::apply(&window);
     window.set_standalone(true);
     window.set_position_fields(true);
-    let delays = [
-        crate::i18n::tr("Screenshot now"),
-        "0.5 s".into(),
-        "1 s".into(),
-        "3 s".into(),
-        "5 s".into(),
-        "10 s".into(),
-        "30 s".into(),
-        "60 s".into(),
-    ];
-    window.set_delay_options(slint::ModelRc::new(slint::VecModel::from(
-        delays.map(slint::SharedString::from).to_vec(),
-    )));
-    let draft = LAST.get().unwrap_or(Draft {
-        size: (500, 500),
-        position: Point::default(),
-        fixed_size: false,
-        fixed_position: false,
-        locked: false,
-        delay: 0,
-    });
-    window.set_fixed_size(draft.fixed_size);
-    window.set_fixed_position(draft.fixed_position);
-    window.set_locked(draft.locked);
-    window.set_delay_index(draft.delay);
-    fill(&window, draft.size, draft.position);
-    let ratio = Rc::new(Cell::new(draft.locked.then(|| {
-        AspectRatio::new(u64::from(draft.size.0), u64::from(draft.size.1))
-    })));
+    window.set_delay_options(delay_options());
+    let draft = crate::bridge::custom_screenshot_preferences();
+    install(&window, draft);
+    let ratio = Rc::new(Cell::new(draft.locked.then(|| aspect(draft.size))));
     let layout = (lifecycle.screenshot_displays)()
         .into_iter()
         .map(|(b, _)| b)
@@ -127,55 +111,69 @@ pub(crate) fn open() {
         lexift_core::domain::screenshot_presets::matches_layout(&last.layout, &layout)
             .then_some(last.bounds)
     });
-    let presets = super::size_input::refresh_preset_options(&window, &layout, last);
+    let version = NEXT
+        .get()
+        .checked_add(1)
+        .expect("custom screenshot panel identity exhausted");
+    NEXT.set(version);
+    let weak = window.as_weak();
+    let choices = Rc::new(RefCell::new(Vec::new()));
+    let refreshed = choices.clone();
+    let refresh = Rc::new(move || {
+        if let Some(w) = weak.upgrade() {
+            *refreshed.borrow_mut() = super::size_input::refresh_preset_options(&w, &layout, last);
+        }
+    });
+    refresh();
     let weak = window.as_weak();
     let preset_ratio = ratio.clone();
     window.on_preset_requested(move |index| {
-        use super::size_input::PresetGeometry;
         let Some(window) = weak.upgrade() else { return };
-        let row = if index == -1 {
-            last.map(|b| {
-                (
-                    crate::i18n::tr("Last screenshot region").into(),
-                    PresetGeometry::Region(b),
-                )
-            })
-        } else {
-            presets.get(index as usize).cloned()
+        if window.get_preset_manager_open() {
+            return;
+        }
+        if matches!(index, -2 | -3) {
+            let refresh = refresh.clone();
+            post(version, move || {
+                let Some(window) = parent(version) else {
+                    return;
+                };
+                let adding = if index == -2 {
+                    let Some(draft) = read(&window) else {
+                        window
+                            .set_feedback(crate::i18n::tr("Invalid dimensions or position").into());
+                        return;
+                    };
+                    if !(draft.fixed_size || draft.fixed_position) {
+                        window.set_feedback(crate::i18n::tr("Set a fixed size or position").into());
+                        return;
+                    }
+                    Some(draft)
+                } else {
+                    None
+                };
+                window.set_feedback("".into());
+                manager::open(
+                    manager::Owner::Standalone(version),
+                    &window,
+                    adding,
+                    refresh,
+                );
+            });
+            return;
+        }
+        let Some((label, data)) = preset_choice(&choices.borrow(), last, index) else {
+            return;
         };
-        let Some((label, options)) = row else { return };
-        let (size, point, fixed_position) = match options {
-            PresetGeometry::Size(w, h) => ((w as u32, h as u32), Point::default(), false),
-            PresetGeometry::Region(b) => (
-                (
-                    (i64::from(b.right) - i64::from(b.left)) as u32,
-                    (i64::from(b.bottom) - i64::from(b.top)) as u32,
-                ),
-                Point {
-                    x: b.left,
-                    y: b.top,
-                },
-                true,
-            ),
-        };
-        fill(&window, size, point);
-        window.set_fixed_size(true);
-        window.set_fixed_position(fixed_position);
-        window.set_locked(!fixed_position);
-        preset_ratio
-            .set((!fixed_position).then(|| AspectRatio::new(u64::from(size.0), u64::from(size.1))));
+        install(&window, data);
+        preset_ratio.set(data.locked.then(|| aspect(data.size)));
         window.set_preset_selection(label);
     });
     let weak = window.as_weak();
     let locked = ratio.clone();
     window.on_lock_requested(move |enable| {
         if let Some(window) = weak.upgrade() {
-            locked.set(
-                enable
-                    .then(|| size(&window))
-                    .flatten()
-                    .map(|(w, h)| AspectRatio::new(w.into(), h.into())),
-            );
+            locked.set(enable.then(|| size(&window)).flatten().map(aspect));
             window.set_locked(locked.get().is_some());
         }
     });
@@ -191,19 +189,15 @@ pub(crate) fn open() {
     });
     let weak = window.as_weak();
     window.on_dimension_edited(move |axis| {
-        if let (Some(window), Some(ratio)) = (weak.upgrade(), ratio.get()) {
-            let (axis, value) = if axis == 0 {
-                (SizeAxis::Width, window.get_width_text())
-            } else {
-                (SizeAxis::Height, window.get_height_text())
-            };
-            if let Some(value) = value.parse::<u32>().ok().filter(|v| *v != 0) {
-                let (w, h) = ratio.dimensions(axis, value.into());
-                match axis {
-                    SizeAxis::Width => window.set_height_text(h.to_string().into()),
-                    SizeAxis::Height => window.set_width_text(w.to_string().into()),
-                }
-            }
+        if let Some(w) = weak.upgrade() {
+            constrain_dimension(
+                axis,
+                ratio.get(),
+                w.get_width_text(),
+                w.get_height_text(),
+                |value| w.set_width_text(value),
+                |value| w.set_height_text(value),
+            );
         }
     });
     let weak = window.as_weak();
@@ -219,11 +213,6 @@ pub(crate) fn open() {
         }
     });
     validate(&window);
-    let version = NEXT
-        .get()
-        .checked_add(1)
-        .expect("custom screenshot panel identity exhausted");
-    NEXT.set(version);
     window.on_apply(move |_, _| post(version, move || start(version)));
     window.on_cancel(move || post(version, close));
     window.on_escape_pressed(move || post(version, close));
@@ -253,7 +242,105 @@ pub(crate) fn open() {
             prepare: slint::Timer::default(),
         });
     });
+    crate::bridge::cancel_idle_memory_trim();
     present(version, prepare, area, 0);
+}
+
+fn delay_options() -> slint::ModelRc<slint::SharedString> {
+    let delays = [
+        crate::i18n::tr("Screenshot now"),
+        "0.5 s".into(),
+        "1 s".into(),
+        "3 s".into(),
+        "5 s".into(),
+        "10 s".into(),
+        "30 s".into(),
+        "60 s".into(),
+    ];
+    slint::ModelRc::new(slint::VecModel::from(
+        delays.map(slint::SharedString::from).to_vec(),
+    ))
+}
+
+fn delay_index(ms: u32) -> i32 {
+    CustomCapture::DELAYS
+        .iter()
+        .position(|delay| *delay == ms)
+        .unwrap_or(0) as i32
+}
+
+pub(super) fn aspect(size: (u32, u32)) -> AspectRatio {
+    AspectRatio::new(u64::from(size.0), u64::from(size.1))
+}
+
+fn constrain_dimension(
+    axis: i32,
+    ratio: Option<AspectRatio>,
+    width: slint::SharedString,
+    height: slint::SharedString,
+    set_width: impl FnOnce(slint::SharedString),
+    set_height: impl FnOnce(slint::SharedString),
+) {
+    let Some(ratio) = ratio else { return };
+    let (axis, value) = if axis == 0 {
+        (SizeAxis::Width, width)
+    } else {
+        (SizeAxis::Height, height)
+    };
+    if let Some(value) = value.trim().parse::<u32>().ok().filter(|v| *v != 0) {
+        let (w, h) = ratio.dimensions(axis, value.into());
+        match axis {
+            SizeAxis::Width => set_height(h.to_string().into()),
+            SizeAxis::Height => set_width(w.to_string().into()),
+        }
+    }
+}
+
+pub(super) fn install(window: &ScreenshotSizeInput, draft: CustomPreferences) {
+    window.set_fixed_size(draft.fixed_size);
+    window.set_fixed_position(draft.fixed_position);
+    window.set_locked(draft.locked);
+    window.set_delay_index(delay_index(draft.delay_ms));
+    fill(window, draft.size, draft.position);
+}
+
+fn preset_choice(
+    choices: &[(slint::SharedString, super::size_input::PresetGeometry)],
+    last: Option<Rect>,
+    index: i32,
+) -> Option<(slint::SharedString, CustomPreferences)> {
+    use super::size_input::PresetGeometry;
+    let (label, geometry) = if index == -1 {
+        (
+            crate::i18n::tr("Last screenshot region").into(),
+            PresetGeometry::Region(last?),
+        )
+    } else {
+        choices.get(usize::try_from(index).ok()?)?.clone()
+    };
+    let mut result = CustomPreferences {
+        fixed_size: true,
+        ..Default::default()
+    };
+    match geometry {
+        PresetGeometry::Custom(data) => return Some((label, data)),
+        PresetGeometry::Size(w, h) => {
+            result.size = (w as u32, h as u32);
+            result.locked = true;
+        }
+        PresetGeometry::Region(b) => {
+            result.size = (
+                (i64::from(b.right) - i64::from(b.left)) as u32,
+                (i64::from(b.bottom) - i64::from(b.top)) as u32,
+            );
+            result.position = Point {
+                x: b.left,
+                y: b.top,
+            };
+            result.fixed_position = true;
+        }
+    }
+    Some((label, result))
 }
 
 fn fill(window: &ScreenshotSizeInput, size: (u32, u32), position: Point) {
@@ -264,8 +351,12 @@ fn fill(window: &ScreenshotSizeInput, size: (u32, u32), position: Point) {
 }
 
 fn size(window: &ScreenshotSizeInput) -> Option<(u32, u32)> {
-    let width = window.get_width_text().trim().parse().ok()?;
-    let height = window.get_height_text().trim().parse().ok()?;
+    parse_size(window.get_width_text(), window.get_height_text())
+}
+
+fn parse_size(width: slint::SharedString, height: slint::SharedString) -> Option<(u32, u32)> {
+    let width = width.trim().parse().ok()?;
+    let height = height.trim().parse().ok()?;
     (width != 0 && height != 0).then_some((width, height))
 }
 
@@ -365,26 +456,12 @@ fn start(version: u64) {
         let slot = slot.borrow();
         let panel = slot.as_ref().filter(|p| p.version == version)?;
         let w = &panel.window;
-        let options = Draft {
-            size: size(w)
-                .or((!w.get_fixed_size()).then(|| LAST.get().map_or((500, 500), |d| d.size)))?,
-            position: super::size_input::position(w)
-                .or((!w.get_fixed_position()).then(Point::default))?,
-            fixed_size: w.get_fixed_size(),
-            fixed_position: w.get_fixed_position(),
-            locked: w.get_locked(),
-            delay: w.get_delay_index(),
-        };
-        let delay = *CustomCapture::DELAYS.get(options.delay as usize)?;
-        let custom = CustomCapture {
-            size: options.fixed_size.then_some(options.size),
-            position: options.fixed_position.then_some(options.position),
-            delay_ms: delay,
-        };
-        Some((options, custom, panel.lifecycle.clone(), panel.origin))
+        if w.get_preset_manager_open() {
+            return None;
+        }
+        Some((read(w)?, panel.lifecycle.clone(), panel.origin))
     });
-    if let Some((options, custom, lifecycle, origin)) = request {
-        LAST.set(Some(options));
+    if let Some((options, lifecycle, origin)) = request {
         close();
         let trigger = ShortcutTrigger {
             point: (lifecycle.toolbar_cursor_position)(),
@@ -394,6 +471,25 @@ fn start(version: u64) {
                 .and_then(|q| q())
                 .or(origin),
         };
-        emit(ScreenshotEvent::CustomRequested(trigger, custom));
+        emit(ScreenshotEvent::CustomRequested(trigger, options));
     }
+}
+
+fn read(w: &ScreenshotSizeInput) -> Option<CustomPreferences> {
+    read_with_defaults(w, crate::bridge::custom_screenshot_preferences())
+}
+
+pub(super) fn read_with_defaults(
+    w: &ScreenshotSizeInput,
+    saved: CustomPreferences,
+) -> Option<CustomPreferences> {
+    Some(CustomPreferences {
+        size: size(w).or((!w.get_fixed_size()).then_some(saved.size))?,
+        position: super::size_input::position(w)
+            .or((!w.get_fixed_position()).then_some(saved.position))?,
+        fixed_size: w.get_fixed_size(),
+        fixed_position: w.get_fixed_position(),
+        locked: w.get_locked(),
+        delay_ms: *CustomCapture::DELAYS.get(w.get_delay_index() as usize)?,
+    })
 }

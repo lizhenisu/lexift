@@ -12,7 +12,76 @@ use lexift_core::{
     ports::screen_capture::CapturedRegion,
 };
 use slint::ComponentHandle;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+pub(crate) const WHEEL_REPEAT_GAP: Duration = Duration::from_millis(50);
+
+/// Each accepted packet moves the edges one physical pixel in its direction.
+pub(crate) fn region_wheel_step(last: &mut Option<Instant>, delta: f32, at: Instant) -> i32 {
+    let step = region_wheel_direction(
+        delta,
+        last.map(|previous| at.saturating_duration_since(previous)),
+    );
+    if step != 0 {
+        *last = Some(at);
+    }
+    step
+}
+
+/// Use the native message time when painting can delay delivery of a queued packet.
+fn native_region_wheel_step(last: &mut Option<u32>, delta: f32, message_ms: u32) -> i32 {
+    let elapsed =
+        last.map(|previous| Duration::from_millis(message_ms.wrapping_sub(previous).into()));
+    let step = region_wheel_direction(delta, elapsed);
+    if step != 0 {
+        *last = Some(message_ms);
+    }
+    step
+}
+
+fn region_wheel_direction(delta: f32, elapsed: Option<Duration>) -> i32 {
+    if !delta.is_finite()
+        || delta == 0.
+        || elapsed.is_some_and(|elapsed| elapsed < WHEEL_REPEAT_GAP)
+    {
+        return 0;
+    }
+    delta.signum() as i32
+}
+
+#[cfg(test)]
+mod region_wheel_tests {
+    use super::*;
+
+    #[test]
+    fn packets_step_once_and_suppressed_packets_do_not_extend_the_gap() {
+        let at = Instant::now();
+        let mut last = None;
+        assert_eq!(region_wheel_step(&mut last, f32::NAN, at), 0);
+        assert_eq!(region_wheel_step(&mut last, 0., at), 0);
+        assert_eq!(region_wheel_step(&mut last, 30., at), 1);
+        assert_eq!(
+            region_wheel_step(&mut last, 60., at + Duration::from_millis(49)),
+            0
+        );
+        assert_eq!(
+            region_wheel_step(&mut last, -120., at + WHEEL_REPEAT_GAP),
+            -1
+        );
+    }
+
+    #[test]
+    fn queued_packets_keep_their_spacing_across_native_clock_wrap() {
+        let mut last = None;
+        assert_eq!(native_region_wheel_step(&mut last, 60., u32::MAX - 20), 1);
+        assert_eq!(native_region_wheel_step(&mut last, 60., 5), 0);
+        assert_eq!(native_region_wheel_step(&mut last, -120., 30), -1);
+    }
+}
 
 pub(crate) fn cursor_direction(key: &str) -> Option<[i32; 2]> {
     match key.as_bytes() {
@@ -22,6 +91,24 @@ pub(crate) fn cursor_direction(key: &str) -> Option<[i32; 2]> {
         [b'd' | b'D'] => Some([1, 0]),
         _ => None,
     }
+}
+
+pub(crate) fn screenshot_close_chord(
+    key: &slint::winit_030::winit::keyboard::Key,
+    modifiers: slint::winit_030::winit::keyboard::ModifiersState,
+) -> bool {
+    use slint::winit_030::winit::keyboard::{Key, ModifiersState};
+    modifiers == ModifiersState::CONTROL
+        && matches!(key, Key::Character(text) if text.eq_ignore_ascii_case("w"))
+}
+
+pub(crate) fn window_pin_chord(
+    key: &slint::winit_030::winit::keyboard::Key,
+    modifiers: slint::winit_030::winit::keyboard::ModifiersState,
+) -> bool {
+    use slint::winit_030::winit::keyboard::{Key, ModifiersState};
+    modifiers == ModifiersState::ALT
+        && matches!(key, Key::Character(text) if text.eq_ignore_ascii_case("w"))
 }
 
 /// Keep pixel positioning within the actual frozen displays, including negative origins.

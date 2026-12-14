@@ -1,6 +1,15 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: ja\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
 
+msgid "Screenshot size warning"
+msgstr "スクリーンショットのサイズに関する注意"
+
+msgid "This screenshot is very small. Pin it at its original size?"
+msgstr "このスクリーンショットは非常に小さいです。元のサイズでピン留めしますか？"
+
+msgid "Could not open the screenshot size warning."
+msgstr "スクリーンショットのサイズに関する注意を開けませんでした。"
+
 msgid "API key removed"
 msgstr "API キーを削除しました"
 
@@ -1747,14 +1756,11 @@ msgstr "キャンセル、または右クリック"
 msgid "Move selection by 1px"
 msgstr "選択範囲を1px移動"
 
-msgid "Move selection by 10px"
-msgstr "選択範囲を10px移動"
+msgid "Shrink selection by 1px"
+msgstr "選択範囲を1px縮小"
 
-msgid "Resize selection by 1px"
-msgstr "サイズを1px変更"
-
-msgid "Resize selection by 10px"
-msgstr "サイズを10px変更"
+msgid "Expand selection by 1px"
+msgstr "選択範囲を1px拡大"
 
 msgid "Cancel adjustment or exit screenshot"
 msgstr "調整を取り消す／撮影を終了"
@@ -1885,6 +1891,9 @@ msgstr "やり直す"
 
 msgid "Crop image"
 msgstr "画像を切り抜く"
+
+msgid "Browse screenshot history"
+msgstr "スクリーンショット履歴を表示"
 
 msgid "Image history"
 msgstr "画像履歴"
@@ -2334,8 +2343,8 @@ msgstr "自動スクロール"
 msgid "Stop automatic scrolling"
 msgstr "自動スクロールを停止"
 
-msgid "Focus content and move pointer inside"
-msgstr "対象を前面にしてポインターを範囲内へ"
+msgid "Preparing to scroll"
+msgstr "スクロールの準備中"
 
 msgid "Automatic scrolling timed out waiting for the target."
 msgstr "スクロール対象の待機時間が過ぎました。"
@@ -2529,6 +2538,18 @@ msgstr "選択範囲が複雑すぎます"
 msgid "Freehand screenshot"
 msgstr "フリーハンドスクリーンショット"
 
+#: ocr-selection.slint
+msgid "Freehand"
+msgstr "フリーハンド"
+
+#: ocr-selection.slint
+msgid "Polygon"
+msgstr "多角形"
+
+#: ocr-selection.slint
+msgid "Multi-window"
+msgstr "複数ウィンドウ"
+
 msgid "Redraw contour"
 msgstr "描き直す"
 
@@ -2714,3 +2735,147 @@ msgstr "キャプチャプリセットを管理"
 
 msgid "Custom screenshot"
 msgstr "カスタムスクリーンショット"
+
+msgid "New preset"
+msgstr "新しいプリセット"
+
+msgid "Description"
+msgstr "説明"
+
+msgid "Restore default presets"
+msgstr "既定のプリセットに戻す"
+
+msgid "Remove all custom screenshot presets?"
+msgstr "カスタムスクリーンショットプリセットをすべて削除しますか？"
+
+msgid "Add to preset list"
+msgstr "プリセット一覧に追加"
+
+msgid "Preset copy suffix"
+msgstr "コピー"
+
+msgid "Set a fixed size or position"
+msgstr "固定サイズまたは固定位置を設定してください"
+
+msgid "Enter a description with at most 256 characters"
+msgstr "説明は256文字以内で入力してください"
+
+msgid "Screenshot preset limit reached"
+msgstr "スクリーンショットプリセットが上限に達しました"
+
+msgid "Invalid dimensions or position"
+msgstr "サイズまたは位置が無効です"
+
+msgid "Percentage"
+msgstr "パーセント"
+
+msgid "File name"
+msgstr "ファイル名"
+
+msgid "A file with this name already exists."
+msgstr "同じ名前のファイルがすでに存在します。"
+
+msgid "Replace file"
+msgstr "ファイルを置き換える"
+
+msgid "Enter a valid file name matching the image format."
+msgstr "画像形式に合った有効なファイル名を入力してください。"
+
+msgid "Path tags"
+msgstr "フォルダーのタグ"
+
+msgid "Add path tag"
+msgstr "フォルダーのタグを追加"
+
+msgid "Edit path tag"
+msgstr "フォルダーのタグを編集"
+
+msgid "Path tag name"
+msgstr "タグの名前"
+
+msgid "Use folder name"
+msgstr "フォルダー名を使用"
+
+msgid "Remove this path tag?"
+msgstr "このタグを削除しますか？"
+
+msgid "Choose a valid folder"
+msgstr "有効なフォルダーを選択してください"
+
+msgid "The path tag no longer exists"
+msgstr "このタグは存在しなくなりました"
+
+msgid "Enter a path tag name with at most 64 characters"
+msgstr "64 文字以内の名前を入力してください"
+
+msgid "This folder already has a path tag"
+msgstr "このフォルダーにはタグが付いています"
+
+msgid "Path tag limit reached"
+msgstr "フォルダーのタグの上限に達しました"
+
+msgid "Polygon corner radius"
+msgstr "折れ線キャプチャの角丸半径"
+
+msgid "Could not save path tags"
+msgstr "フォルダーのタグを保存できませんでした"
+
+msgctxt "SettingsWindow"
+msgid "Copy screenshot to clipboard when pinning"
+msgstr "スクリーンショットをピン留めするときにクリップボードにコピーする"
+
+msgid "Image pinned, but copying failed"
+msgstr "画像をピン留めしましたが、コピーに失敗しました"
+
+msgctxt "LongCaptureControl"
+msgid "Start long capture"
+msgstr "スクロール撮影を開始"
+
+msgctxt "LongCaptureControl"
+msgid "Stop long capture"
+msgstr "スクロール撮影を停止"
+
+msgid "Clear the current long screenshot?"
+msgstr "現在の長いスクリーンショットを消去しますか？"
+
+msgid "Clear long screenshot"
+msgstr "長いスクリーンショットを消去"
+
+msgid "Auto trim"
+msgstr "自動トリミング"
+
+msgid "Trim automatically when reversing scroll"
+msgstr "逆方向にスクロールすると自動でトリミング"
+
+msgid "Respond to long screenshot shortcuts"
+msgstr "スクロールスクリーンショットのショートカットを有効にする"
+
+msgid "When entering long screenshot"
+msgstr "スクロールスクリーンショット開始時"
+
+msgid "Wait before capturing"
+msgstr "キャプチャ開始を待つ"
+
+msgid "Show start and stop button"
+msgstr "開始・停止ボタンを表示"
+
+msgid "Start vertically"
+msgstr "縦方向で開始"
+
+msgid "Start horizontally"
+msgstr "横方向で開始"
+
+msgid "Move capture area"
+msgstr "キャプチャ範囲を移動"
+
+msgid "Move the mouse pointer"
+msgstr "マウスポインターを移動"
+
+msgid "Switch between windows and elements"
+msgstr "ウィンドウと要素の検出を切り替え"
+
+msgid "Drag to trace the selection"
+msgstr "ドラッグして選択範囲を描く"
+
+msgid "Click to add vertices"
+msgstr "クリックして頂点を追加"

@@ -555,6 +555,7 @@ fn pointer(
                 y,
                 delta_x,
                 delta_y,
+                ..
             } => WindowEvent::PointerScrolled {
                 position: p(x, y),
                 delta_x: delta_x / scale,

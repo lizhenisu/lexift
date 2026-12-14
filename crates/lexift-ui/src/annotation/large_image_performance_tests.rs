@@ -20,7 +20,11 @@ fn fixture(width: i32, height: i32) -> Input {
         }
     }
     Input {
-        mask_bar: None,
+        feedback_scale: 1.,
+        frozen_desktop: None,
+        moving_mask: None,
+        hidden_freehand: false,
+        mask_label: None,
         rounding_bar: None,
         mask_outline: None,
         snapshot: ExportSnapshot {

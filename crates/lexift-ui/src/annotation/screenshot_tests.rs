@@ -308,7 +308,7 @@ fn screenshot_toolbars_are_exclusive_and_restore_document_undo_after_failed_outp
     REGISTRY.with(|s| {
         assert_eq!(
             rendered_label(s.borrow().as_ref().unwrap()).text,
-            "160 × 120 px"
+            "161 × 121 px"
         );
     });
     let edge = Rect {
@@ -510,14 +510,14 @@ fn screenshot_toolbars_are_exclusive_and_restore_document_undo_after_failed_outp
             Some(Rect {
                 left: 50,
                 top: 50,
-                right: 210,
-                bottom: 170
+                right: 211,
+                bottom: 171
             })
         );
         REGISTRY.with(|s| {
             assert_eq!(
                 rendered_label(s.borrow().as_ref().unwrap()).text,
-                "160 × 120 px"
+                "161 × 121 px"
             );
         });
         REGISTRY.with(|s| {
@@ -538,7 +538,7 @@ fn screenshot_toolbars_are_exclusive_and_restore_document_undo_after_failed_outp
         REGISTRY.with(|s| {
             assert_eq!(
                 rendered_label(s.borrow().as_ref().unwrap()).text,
-                "160 × 120 px"
+                "161 × 121 px"
             );
         });
         assert!(!toolbar.get_collapsed());
@@ -878,6 +878,112 @@ fn screenshot_toolbars_are_exclusive_and_restore_document_undo_after_failed_outp
     super::super::shutdown();
 }
 #[test]
+fn screenshot_moving_mask_reuses_unclipped_content_and_keeps_objects_fixed() {
+    use lexift_core::domain::{annotation_export::ExportSnapshot, screenshot_mask::Mask};
+    let monitor = Rect {
+        left: 0,
+        top: 0,
+        right: 80,
+        bottom: 60,
+    };
+    let crop = Rect {
+        left: 4,
+        top: 6,
+        right: 39,
+        bottom: 48,
+    };
+    let mut session = Session::new();
+    let annotation = Bounds::from_corners((12., 16.), (29., 35.));
+    session.add(object(annotation));
+    session.selected = None;
+    let mask = Arc::new(Mask::from(vec![crop]));
+    let cancelled = AtomicBool::new(false);
+    let raw = CapturedRegion {
+        bounds: monitor,
+        pixels: [30, 90, 170, 255].repeat(80 * 60),
+    };
+    let mut clipped = raw.clone();
+    mask.clip(&mut clipped.pixels, monitor, &cancelled).unwrap();
+    session.image_mask = Some(mask);
+    let mut input = screenshot_preview::Input {
+        feedback_scale: 1.,
+        frozen_desktop: Some(Arc::new(vec![raw])),
+        moving_mask: None,
+        hidden_freehand: false,
+        snapshot: ExportSnapshot {
+            cursor: None,
+            session: Arc::new(session),
+            monitor,
+            scale: 1.,
+            monitors: vec![(monitor, 1.)],
+            excluded: vec![],
+            owner: None,
+            name: String::new(),
+            title: String::new(),
+        },
+        capture: Arc::new(ScreenCaptureFrame {
+            revision: 1,
+            serial: 1,
+            regions: vec![clipped],
+        }),
+        crop,
+        label: None,
+        mask_label: None,
+        rounding_bar: None,
+        mask_outline: None,
+        help: None,
+        guides: None,
+        picker: None,
+        hovered: None,
+        crop_handles: false,
+        crop_border: true,
+        erase: None,
+    };
+    let mut cache = screenshot_preview::Cache::default();
+    let original = screenshot_preview::paint_frames(&input, &cancelled, &mut cache)
+        .unwrap()
+        .remove(0);
+    let annotation_pixel = original.pixel(25, 26).unwrap();
+    assert_ne!(annotation_pixel.blue(), 170);
+    let color = slint::Color::from_argb_u8(0, 0, 0, 0);
+    for x in [13, 16] {
+        let offset = Point { x, y: 2 };
+        input.crop = crop.offset(offset);
+        input.moving_mask = Some((
+            screenshot::mask_adjust::MaskMotion::Translation(offset),
+            color,
+        ));
+        let preview = screenshot_preview::paint_frames(&input, &cancelled, &mut cache)
+            .unwrap()
+            .remove(0);
+        assert_eq!(preview.pixel(25, 26).unwrap(), annotation_pixel);
+        assert_eq!(preview.pixel(37, 26).unwrap().blue(), 170);
+        assert_eq!(preview.pixel(46, 26).unwrap().blue(), 170);
+        assert_eq!(preview.pixel(13, 26).unwrap().blue(), 76);
+    }
+    input.crop = Rect { right: 65, ..crop };
+    input.moving_mask = Some((screenshot::mask_adjust::MaskMotion::Resize, color));
+    let resized = screenshot_preview::paint_frames(&input, &cancelled, &mut cache)
+        .unwrap()
+        .remove(0);
+    assert_eq!(resized.pixel(25, 26).unwrap(), annotation_pixel);
+    assert_eq!(resized.pixel(64, 26).unwrap().blue(), 170);
+    assert_eq!(resized.pixel(65, 26).unwrap().blue(), 76);
+    assert_eq!(cache.builds, 2);
+    input.crop = crop;
+    input.moving_mask = None;
+    input.hidden_freehand = true;
+    let hidden = screenshot_preview::paint_frames(&input, &cancelled, &mut cache)
+        .unwrap()
+        .remove(0);
+    assert_eq!(hidden.pixel(37, 26).unwrap().blue(), 76);
+    assert_eq!(
+        hidden.pixel(25, 26).unwrap().blue(),
+        (f32::from(annotation_pixel.blue()) * 0.45) as u8
+    );
+}
+
+#[test]
 fn frozen_preview_masks_outside_annotations_and_export_excludes_controls() {
     use lexift_core::domain::annotation_export::ExportSnapshot;
     for scale in [1., 1.25] {
@@ -916,11 +1022,15 @@ fn frozen_preview_masks_outside_annotations_and_export_excludes_controls() {
             title: String::new(),
         };
         let input = screenshot_preview::Input {
+            feedback_scale: snapshot.scale,
+            frozen_desktop: None,
+            moving_mask: None,
+            hidden_freehand: false,
             snapshot,
             capture: capture.clone(),
             crop,
             label: None,
-            mask_bar: None,
+            mask_label: None,
             rounding_bar: None,
             mask_outline: None,
             help: None,
@@ -1011,13 +1121,17 @@ fn screenshot_toolbars_render_all_locales_themes_and_dpi() {
                 .global::<crate::Colors>()
                 .set_preference(i32::from(dark));
             for scale in [1., 1.25] {
-                for (screenshot, pin, crop) in [
-                    (false, false, false),
-                    (true, false, false),
-                    (true, true, false),
-                    (true, true, true),
+                for (screenshot, masked, pin, crop, limit) in [
+                    (false, false, false, false, f32::INFINITY),
+                    (true, false, false, false, f32::INFINITY),
+                    (true, true, false, false, f32::INFINITY),
+                    (true, false, false, false, 640.),
+                    (true, true, false, false, 640.),
+                    (true, false, true, false, f32::INFINITY),
+                    (true, false, true, true, f32::INFINITY),
                 ] {
                     toolbar.set_screenshot_mode(screenshot);
+                    toolbar.set_masked_screenshot(masked);
                     toolbar.set_pin_edit_mode(pin);
                     toolbar.set_image_cropping(crop);
                     toolbar.set_crop_dimensions("32768 × 32768 px".into());
@@ -1026,7 +1140,7 @@ fn screenshot_toolbars_render_all_locales_themes_and_dpi() {
                         .dispatch_event(WindowEvent::ScaleFactorChanged {
                             scale_factor: scale,
                         });
-                    let width = (toolbar.get_toolbar_width() * scale).round() as u32;
+                    let width = (toolbar.get_toolbar_width().min(limit) * scale).round() as u32;
                     let height = (54. * scale).round() as u32;
                     adapter.set_size(slint::PhysicalSize::new(width, height));
                     let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
@@ -1042,7 +1156,7 @@ fn screenshot_toolbars_render_all_locales_themes_and_dpi() {
                         crate::i18n::write_test_bitmap(
                             &directory,
                             &format!(
-                                "toolbar-{}-{dark}-{scale}-{screenshot}-{pin}-{crop}",
+                                "toolbar-{}-{dark}-{scale}-{screenshot}-{masked}-{pin}-{crop}-{width}",
                                 language.code()
                             ),
                             width,
@@ -1843,6 +1957,47 @@ fn screenshot_ocr_toasts_render_all_locales_themes_and_dpi() {
             }
         }
     }
+}
+
+#[test]
+fn fresh_screenshot_uses_physical_style_units_across_displays() {
+    use super::super::{export::snapshot_at, frozen_editor::Editing};
+
+    let left = Rect {
+        left: -2,
+        top: 0,
+        right: 0,
+        bottom: 2,
+    };
+    let right = Rect {
+        left: 0,
+        top: 0,
+        right: 2,
+        bottom: 2,
+    };
+    let displays = vec![(left, 1.25), (right, 1.)];
+    let mut lifecycle = lifecycle();
+    let native_displays = displays.clone();
+    lifecycle.screenshot_displays = std::rc::Rc::new(move || native_displays.clone());
+    super::super::init(|_| super::super::PassiveWindowPreparation::Ready, lifecycle);
+
+    REGISTRY.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot.as_mut().unwrap();
+        let desktop = snapshot_at(r, left, 1.25).unwrap();
+        assert_eq!(desktop.scale, 1.25);
+        assert_eq!(desktop.monitors, displays);
+
+        r.screenshot = Some(Editing::image(1, left, Arc::new(Vec::new())));
+        r.document.session.image_pixel_parameters = true;
+        for (monitor, native_scale) in displays {
+            let frozen = snapshot_at(r, monitor, native_scale).unwrap();
+            assert_eq!(frozen.monitor, monitor);
+            assert_eq!(frozen.scale, 1.);
+            assert_eq!(frozen.monitors, vec![(left, 1.), (right, 1.)]);
+        }
+    });
+    super::super::shutdown();
 }
 
 #[test]

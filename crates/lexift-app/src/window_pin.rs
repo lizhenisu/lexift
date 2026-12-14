@@ -1,8 +1,8 @@
 //! Single-slot handoff between the native capture owner and the Slint event loop.
 use super::*;
-use lexift_core::domain::pinned_image::live::{Command, Event, Failure};
+use lexift_core::domain::pinned_image::live::{Command, Event, Failure, Target};
 use lexift_core::domain::screenshot::ScreenshotPhase;
-use lexift_core::ports::screen_capture::WindowPinUpdate;
+use lexift_core::ports::screen_capture::{WindowPinUpdate, window_pin_at, window_pin_candidate};
 
 pub(crate) type Pull = Box<dyn FnOnce() -> Option<Arc<CapturedRegion>> + Send>;
 #[derive(Default)]
@@ -81,7 +81,7 @@ pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, 
                 },
             );
         }
-        Command::Start { source, selection } => {
+        Command::Start { source, target } => {
             let prepared = runtime
                 .session
                 .lock()
@@ -89,10 +89,12 @@ pub(super) fn execute(runtime: &Arc<ScreenshotRuntime>, c: &Arc<AppController>, 
                 .as_ref()
                 .filter(|session| session.id == source.0)
                 .and_then(|session| {
-                    let target = lexift_core::ports::screen_capture::window_pin_candidate(
-                        &session.windows,
-                        selection,
-                    )?;
+                    let target = match target {
+                        Target::Selection(selection) => {
+                            window_pin_candidate(&session.windows, selection)
+                        }
+                        Target::At(point) => window_pin_at(&session.windows, point),
+                    }?;
                     Some((target, session.element_port.clone()))
                 });
             let Some((target, port)) = prepared else {

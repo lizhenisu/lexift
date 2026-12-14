@@ -6,7 +6,9 @@ use lexift_core::{
     domain::{
         annotation_export::ExportRequest,
         region_selection::{DisplaySelection, RegionEditor},
-        screenshot::{ScreenshotEvent, ScreenshotOutput, ScreenshotPhase, ScreenshotState},
+        screenshot::{
+            PinSizeDecision, ScreenshotEvent, ScreenshotOutput, ScreenshotPhase, ScreenshotState,
+        },
     },
     ports::screen_capture::{CapturedRegion, ScreenCaptureFrame},
 };
@@ -27,6 +29,7 @@ pub(crate) mod click;
 pub(super) mod handoff;
 #[path = "screenshot_keyboard.rs"]
 pub(super) mod keyboard;
+pub(crate) use keyboard::tool_shortcut;
 #[path = "screenshot_long.rs"]
 pub(crate) mod long;
 #[path = "image_editor.rs"]
@@ -57,26 +60,74 @@ struct OcrFeedbackContext {
     lifecycle: WindowLifecycleCallbacks,
     bounds: Rect,
 }
+
+struct SaveEditorSurfaces {
+    session: u64,
+    operation: u64,
+    generation: u64,
+    toolbar: Option<u64>,
+    editor: slint::Weak<crate::AnnotationCanvas>,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum MaskEditorEntry {
+    Tool { group: usize, tool: i32 },
+    LongCapture,
+    Recording,
+}
+
 #[derive(Default)]
 struct Flow {
     click: click::State,
+    arrow_width: Option<i32>,
     display_selection: DisplaySelection,
     activation: Option<Option<lexift_core::ports::magnifier::WindowToken>>,
+    focus_return: Option<crate::bridge::ScreenshotFocusReturn>,
+    save_editor: Option<SaveEditorSurfaces>,
     shortcut_point: Option<lexift_core::domain::geometry::Point>,
     state: ScreenshotState,
     recovery: Option<Recovery>,
     frames: Option<Arc<Vec<CapturedRegion>>>,
+    raw_frames: Option<Arc<Vec<CapturedRegion>>>,
     toast: window::Slot<crate::ScreenshotToastWindow>,
     toast_timer: slint::Timer,
     toast_operation: Option<u64>,
     refresh_feedback: Option<(u64, u64)>,
     ocr_context: Option<OcrFeedbackContext>,
     mask_confirmation: window::Slot<crate::LongCaptureConfirmation>,
+    pin_size_owner: Option<(u64, u64)>,
     mask_input_screen: Option<Rect>,
-    mask_tool: Option<(u64, u64, usize, i32)>,
+    mask_entry: Option<(u64, u64, MaskEditorEntry)>,
+    mask_capture: Option<(u64, u64, MaskEditorEntry)>,
     mask_draft: Option<mask_adjust::Draft>,
-    presented_mask_bar: Option<(u64, u64, mask_adjust::Bar)>,
+    mask_move: Option<mask_adjust::Move>,
+    mask_ignore_release: bool,
+    mask_toolbar_suppressed: bool,
     rounding: rounding::State,
+}
+
+pub(super) fn remember_arrow_width(r: &Registry, width: i32) {
+    if image_resize::screenshot_pixel_units(r) {
+        FLOW.with(|s| {
+            let mut flow = s.borrow_mut();
+            if flow.state.phase == ScreenshotPhase::Editing
+                && flow.state.recording.is_none()
+                && r.screenshot
+                    .as_ref()
+                    .is_some_and(|edit| edit.id == flow.state.session)
+            {
+                flow.arrow_width = Some(width);
+            }
+        });
+    }
+}
+
+fn restore_arrow_width(r: &mut Registry) {
+    if let Some(width) = FLOW.with(|s| s.borrow().arrow_width) {
+        r.document
+            .parameter_values
+            .defaults_mut(Kind::Arrow.tool())
+            .size = width;
+    }
 }
 thread_local! { static FLOW:RefCell<Flow>=RefCell::new(Flow::default()); }
 pub(crate) fn next_display_selection(
@@ -246,6 +297,33 @@ pub(crate) fn freeze_shortcut(id: u64, trigger: lexift_core::domain::screenshot:
     }
 }
 pub(crate) fn sync(state: &ScreenshotState) {
+    let preview_opened = FLOW.with(|slot| {
+        let previous = &slot.borrow().state;
+        state.save_preview_presented
+            && state.session == previous.session
+            && state.operation == previous.operation
+            && !previous.save_preview_presented
+    });
+    if preview_opened {
+        if state.save_preview_takes_over_capture() {
+            if state.long.is_some() {
+                long::clear();
+            }
+            retire_for_save_preview(state.session);
+        } else if state.long.as_ref().is_some_and(|long| {
+            long.phase == lexift_core::domain::long_capture::workflow::Phase::Editing
+        }) {
+            suspend_editor_for_save(state.session, state.operation);
+        }
+    } else if !state.save_preview_presented {
+        let suspended = FLOW.with(|slot| slot.borrow_mut().save_editor.take());
+        if let Some(suspended) = suspended
+            && state.phase == ScreenshotPhase::Editing
+            && (suspended.session, suspended.operation) == (state.session, state.operation)
+        {
+            restore_editor_after_save(suspended, None);
+        }
+    }
     mode_offer::sync(state.mode_offer);
     selection_host::sync_multi(state);
     delay::sync(state);
@@ -257,14 +335,40 @@ pub(crate) fn sync(state: &ScreenshotState) {
             && state.phase == ScreenshotPhase::Editing
             && state.ocr_output == lexift_core::domain::ocr::Output::View
     });
+    let output_after_move = mask_adjust::pending_move_output().and_then(|kind| {
+        FLOW.with(|slot| {
+            let previous = &slot.borrow().state;
+            let revision = previous.mask_revision.as_ref()?;
+            (state.session == previous.session
+                && state.phase == ScreenshotPhase::Editing
+                && state.mask_revision.is_none()
+                && state
+                    .masked_edit
+                    .as_ref()
+                    .is_some_and(|e| e.request == revision.edit.request))
+            .then_some((state.session, revision.edit.request, kind))
+        })
+    });
+    let freehand_visibility_changed = mask_adjust::hidden_freehand()
+        != state
+            .masked_edit
+            .as_ref()
+            .is_some_and(|edit| edit.freehand_presentation.hidden());
     let feedback = FLOW.with(|slot| {
         let mut slot = slot.borrow_mut();
+        if slot.state.session != state.session
+            || state.phase != ScreenshotPhase::Editing
+            || slot.state.mask_revision.is_some() && state.mask_revision.is_none()
+        {
+            slot.mask_move = None;
+        }
         if slot.state.session != state.session {
             slot.toast_timer.stop();
             slot.toast.clear();
             slot.ocr_context = None;
             slot.mask_draft = None;
-            slot.presented_mask_bar = None;
+            slot.mask_ignore_release = false;
+            slot.mask_toolbar_suppressed = false;
             slot.rounding = Default::default();
             slot.rounding.style.start(state.decoration);
         } else if slot.state.decoration != state.decoration {
@@ -294,6 +398,7 @@ pub(crate) fn sync(state: &ScreenshotState) {
         slot.state = state.clone();
         changed && state.error.is_some()
     });
+    sync_pin_size_prompt(state);
     if state.ocr_result.is_some()
         && matches!(
             state.phase,
@@ -339,6 +444,11 @@ pub(crate) fn sync(state: &ScreenshotState) {
                 main.set_refresh_busy(state.phase == ScreenshotPhase::Refreshing);
             }
             if r.screenshot.is_some() {
+                if output_after_move.is_some()
+                    || (freehand_visibility_changed && state.phase == ScreenshotPhase::Editing)
+                {
+                    queue_adjustment_toolbar(r);
+                }
                 if state.phase != ScreenshotPhase::Editing {
                     // Older preparation snapshots can still be delivered during the UI handoff.
                     // Only an actual output for this editor revokes its pending focus request.
@@ -361,6 +471,37 @@ pub(crate) fn sync(state: &ScreenshotState) {
     });
     long::sync();
     recording::sync(state);
+    if let Some((session, request, kind)) = output_after_move {
+        mask_adjust::queue_committed_output(session, request, kind);
+    }
+}
+
+pub(crate) fn apply_history_region(session: u64, bounds: Rect) {
+    keyboard::apply_history_region(session, bounds);
+}
+
+/// The preview owns the frozen output. Retire its input hosts while retaining
+/// the pre-capture document and focus handoff until the output completes.
+fn retire_for_save_preview(session: u64) {
+    selection_host::close_screenshot(session);
+    crate::screen_interaction::pixel_picker::clear();
+    crate::screen_interaction::size_label::clear();
+    crate::screen_interaction::screenshot_help::clear();
+    FLOW.with(|slot| {
+        let mut flow = slot.borrow_mut();
+        flow.frames = None;
+        flow.toast_timer.stop();
+        flow.toast.clear();
+    });
+    REGISTRY.with(|slot| {
+        if let Some(r) = slot.borrow_mut().as_mut()
+            && r.screenshot.as_ref().is_some_and(|e| e.id == session)
+        {
+            r.screenshot = None;
+            r.close();
+        }
+    });
+    tracing::debug!(session, "Screenshot hosts retired for save preview");
 }
 pub(super) fn request() {
     request_after(0);
@@ -465,6 +606,14 @@ pub(crate) fn suspend(id: u64) {
             .get()
             .map(|main| (main.window().position(), main.get_collapsed()));
         let retiring = retiring_foreground(r);
+        let capture_focus = r.lifecycle.screenshot_focus_return;
+        FLOW.with(|flow| {
+            let mut flow = flow.borrow_mut();
+            flow.focus_return = flow
+                .activation
+                .flatten()
+                .and_then(|token| capture_focus?(token));
+        });
         let document = std::mem::take(&mut r.document);
         r.close();
         if let Some((old, query)) = retiring {
@@ -516,12 +665,59 @@ pub(crate) fn suspended_pointer(
         Ok((recovery.lifecycle.toolbar_cursor_position)())
     })
 }
+pub(crate) fn prepare_history_show(session: u64, request: u64) -> bool {
+    if !FLOW.with(|flow| {
+        let flow = flow.borrow();
+        flow.state.session == session && flow.state.history_presenting == Some(request)
+    }) {
+        return false;
+    }
+    let editor = REGISTRY.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(r) = slot
+            .as_mut()
+            .filter(|r| r.screenshot.as_ref().is_some_and(|edit| edit.id == session))
+        {
+            retire_editor_for_selection(r);
+            true
+        } else {
+            false
+        }
+    });
+    if !editor {
+        let origin = selection_host::close_for_history(session);
+        FLOW.with(|flow| flow.borrow_mut().activation = Some(origin));
+    } else {
+        selection_host::close_screenshot(session);
+    }
+    FLOW.with(|flow| {
+        let mut flow = flow.borrow_mut();
+        flow.display_selection = Default::default();
+        flow.mask_input_screen = None;
+        flow.mask_draft = None;
+        flow.mask_move = None;
+    });
+    true
+}
+
+#[cfg(test)]
 pub(crate) fn show(
     id: u64,
     frames: Arc<Vec<CapturedRegion>>,
     capture: Arc<dyn lexift_core::ports::screen_capture::ScreenCapturePort>,
     windows: Vec<lexift_core::domain::window_candidate::WindowCandidate>,
+    raw_frames: Option<Arc<Vec<CapturedRegion>>>,
+) {
+    show_with_history(id, frames, capture, windows, raw_frames, false);
+}
+
+pub(crate) fn show_with_history(
+    id: u64,
+    frames: Arc<Vec<CapturedRegion>>,
+    capture: Arc<dyn lexift_core::ports::screen_capture::ScreenCapturePort>,
+    windows: Vec<lexift_core::domain::window_candidate::WindowCandidate>,
     raw_frames: Option<Arc<Vec<lexift_core::ports::screen_capture::CapturedRegion>>>,
+    history_available: bool,
 ) {
     if !FLOW.with(|s| {
         let s = s.borrow();
@@ -531,7 +727,11 @@ pub(crate) fn show(
     }
     crate::screen_interaction::size_label::clear();
     crate::screen_interaction::screenshot_help::clear();
-    FLOW.with(|s| s.borrow_mut().frames = Some(frames.clone()));
+    FLOW.with(|s| {
+        let mut flow = s.borrow_mut();
+        flow.frames = Some(frames.clone());
+        flow.raw_frames = raw_frames.clone();
+    });
     crate::screen_interaction::pixel_picker::begin(
         id,
         frames.clone(),
@@ -558,6 +758,13 @@ pub(crate) fn show(
                 })
             {
                 crate::pinned_screenshot::set_frozen(true);
+                let request = FLOW.with(|s| s.borrow().state.history_presenting);
+                if let Some(request) = request {
+                    emit(ScreenshotEvent::HistoryFrameShown {
+                        session: id,
+                        request,
+                    });
+                }
                 let preset =
                     FLOW.with(|s| s.borrow().state.preset_region.as_ref().map(|p| p.bounds));
                 let custom_bounds = REGISTRY.with(|registry| {
@@ -582,12 +789,17 @@ pub(crate) fn show(
             session,
             host,
             request,
+            newer,
         } => {
             emit(ScreenshotEvent::ReuseRegion {
                 session,
                 host,
                 request,
+                newer,
             });
+        }
+        selection_host::SelectionEvent::BrowseFrame { session, newer } => {
+            emit(ScreenshotEvent::BrowseFrame { session, newer });
         }
         selection_host::SelectionEvent::QueryElements(query) => {
             emit(ScreenshotEvent::QueryElements(query))
@@ -636,6 +848,8 @@ pub(crate) fn show(
                         help: Default::default(),
                         size_input: Default::default(),
                     });
+                    r.document.session.image_pixel_parameters = true;
+                    restore_arrow_width(r);
                     r.document.mode = InteractionMode::Mouse;
                     r.sync_edit_scope();
                     r.lifecycle.annotation_screen_capture = Some(capture.clone());
@@ -650,10 +864,17 @@ pub(crate) fn show(
     selection_host::sync_multi(&state);
     let frames = FLOW.with(|s| s.borrow().frames.clone().unwrap());
     let origin = FLOW.with(|s| s.borrow().activation);
-    let reusable = FLOW.with(|s| s.borrow().state.reusable_region().is_some());
     selection_host::show_screenshot_with_candidates(
-        id, frames, origin, windows, reusable, raw_frames,
+        &state,
+        frames,
+        origin,
+        windows,
+        raw_frames,
+        history_available,
     );
+    if FLOW.with(|f| std::mem::take(&mut f.borrow_mut().mask_ignore_release)) {
+        selection_host::discard_mask_release(id);
+    }
     if let Some(screen) = FLOW.with(|f| f.borrow().mask_input_screen) {
         selection_host::place_mask_controls(id, screen);
     }
@@ -663,9 +884,14 @@ pub(super) fn mask_confirmation_open() -> bool {
 }
 
 pub(crate) fn request_mask_tool(session: u64, version: u64, tool: i32) {
-    let Some(group) = [0, 3, 5, 8, 10, 11, 13].iter().position(|&id| id == tool) else {
+    if !(0..NAMES.len() as i32).contains(&tool) {
         return;
-    };
+    }
+    let group = tools::group(tool as usize);
+    request_mask_editor(session, version, MaskEditorEntry::Tool { group, tool });
+}
+
+pub(crate) fn request_mask_editor(session: u64, version: u64, entry: MaskEditorEntry) {
     let accepted = FLOW.with(|f| {
         let mut f = f.borrow_mut();
         if f.state.session != session
@@ -674,12 +900,62 @@ pub(crate) fn request_mask_tool(session: u64, version: u64, tool: i32) {
         {
             return false;
         }
-        f.mask_tool = Some((session, version, group, tool));
+        f.mask_entry = Some((session, version, entry));
         true
     });
     if accepted {
         emit(ScreenshotEvent::AnnotateMask { session, version });
     }
+}
+
+pub(super) fn mask_capture_presented(session: u64, activated: bool) {
+    let pending = FLOW.with(|slot| {
+        let mut flow = slot.borrow_mut();
+        let (id, request, _) = flow.mask_capture?;
+        (id == session && current_mask_editor(&flow.state, id, request))
+            .then(|| flow.mask_capture.take())
+            .flatten()
+    });
+    if let Some((id, request, entry)) = pending.filter(|_| activated) {
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if !FLOW.with(|slot| current_mask_editor(&slot.borrow().state, id, request))
+                || !REGISTRY.with(|slot| {
+                    slot.borrow().as_ref().is_some_and(|r| {
+                        r.lifecycle
+                            .annotation_foreground
+                            .as_ref()
+                            .is_none_or(|query| {
+                                query().is_some_and(|front| {
+                                    r.canvas_state.canvases.iter().any(|canvas| {
+                                        (r.lifecycle.annotation_window_token)(
+                                            canvas.window.window(),
+                                        ) == Some(front)
+                                    })
+                                })
+                            })
+                    })
+                })
+            {
+                return;
+            }
+            match entry {
+                MaskEditorEntry::LongCapture => long::request(),
+                MaskEditorEntry::Recording => recording::request(),
+                MaskEditorEntry::Tool { .. } => {}
+            }
+        });
+    }
+}
+
+fn current_mask_editor(state: &ScreenshotState, session: u64, request: u64) -> bool {
+    state.session == session
+        && state.phase == ScreenshotPhase::Editing
+        && state.long.is_none()
+        && state.recording.is_none()
+        && state
+            .masked_edit
+            .as_ref()
+            .is_some_and(|edit| !edit.preparing && edit.request == request)
 }
 
 pub(crate) fn mask_editor_prepared(
@@ -693,8 +969,9 @@ pub(crate) fn mask_editor_prepared(
             .then_some(flow.state.mask_revision.as_ref())
             .flatten()
             .filter(|r| r.edit.request == request)
-            .map(|r| r.edit.clone())
+            .map(|r| (r.edit.clone(), r.history))
     }) {
+        let (edit, history) = edit;
         let result = result.and_then(|capture| {
             REGISTRY.with(|slot| {
                 let mut slot = slot.borrow_mut();
@@ -709,13 +986,30 @@ pub(crate) fn mask_editor_prepared(
                 e.region = RegionEditor::new(edit.bounds);
                 e.capture = capture.clone();
                 e.accepted_after = e.revision.wrapping_add(1);
-                r.document.session.image_mask = Some(edit.mask);
+                r.document.session.image_mask = if history.is_some_and(|(mode, _)| {
+                    mode == lexift_core::domain::screenshot::SelectionMode::Rectangle
+                }) {
+                    None
+                } else {
+                    Some(edit.mask)
+                };
                 r.lifecycle.annotation_screen_capture =
                     Some(Arc::new(crate::FrozenCapture::from_frame(capture)));
+                if mask_adjust::pending_move_output().is_none() {
+                    mask_adjust::finish_move(r);
+                }
                 r.queue_render();
                 Ok(())
             })
         });
+        if result.is_err() {
+            REGISTRY.with(|slot| {
+                if let Some(r) = slot.borrow_mut().as_mut() {
+                    mask_adjust::finish_move(r);
+                    r.queue_render();
+                }
+            });
+        }
         tracing::debug!(
             session,
             request,
@@ -739,13 +1033,13 @@ pub(crate) fn mask_editor_prepared(
     }) else {
         return;
     };
-    let tool = FLOW.with(|f| {
+    let entry = FLOW.with(|f| {
         let mut f = f.borrow_mut();
         let version = f.state.mode_version;
-        f.mask_tool
+        f.mask_entry
             .take()
-            .filter(|&(id, revision, _, _)| id == session && revision == version)
-            .map(|(_, _, group, tool)| (group, tool))
+            .filter(|&(id, revision, _)| id == session && revision == version)
+            .map(|(_, _, entry)| entry)
     });
     let capture = match result {
         Ok(capture) => capture,
@@ -783,11 +1077,16 @@ pub(crate) fn mask_editor_prepared(
             editor.initial_focus = Some(focus);
             r.screenshot = Some(editor);
             r.document = Default::default();
+            r.document.session.image_pixel_parameters = true;
+            restore_arrow_width(r);
             r.document.session.image_mask = Some(edit.mask);
             r.document.mode = InteractionMode::Mouse;
-            if let Some((group, tool)) = tool {
+            if let Some(MaskEditorEntry::Tool { group, tool }) = entry {
                 r.document.selected[group] = tool;
                 r.document.mode = InteractionMode::Tool(group);
+                if tool == 9 {
+                    adopt_watermark_style(r);
+                }
             }
             r.sync_edit_scope();
             r.lifecycle.annotation_screen_capture =
@@ -795,6 +1094,9 @@ pub(crate) fn mask_editor_prepared(
             r.lifecycle.annotation_renderer = None;
         }
     });
+    if let Some(entry @ (MaskEditorEntry::LongCapture | MaskEditorEntry::Recording)) = entry {
+        FLOW.with(|f| f.borrow_mut().mask_capture = Some((session, request, entry)));
+    }
     toggle(Instant::now());
 }
 
@@ -890,38 +1192,153 @@ fn confirm_return_to_mask(session: u64, request: u64) {
     dialog
         .window()
         .set_position(slint::PhysicalPosition::new(target.x, target.y));
+    open_confirmation(dialog, lifecycle, prepare, origin, move |choice| {
+        if matches!(choice, PinSizeDecision::Continue { .. }) {
+            finish_return_to_mask(session, request);
+        }
+    });
+}
+
+fn sync_pin_size_prompt(state: &ScreenshotState) {
+    let owner = state
+        .pin_size_prompt
+        .as_ref()
+        .map(|_| (state.session, state.operation));
+    let changed = FLOW.with(|slot| {
+        let mut flow = slot.borrow_mut();
+        if flow.pin_size_owner == owner {
+            return false;
+        }
+        if flow.pin_size_owner.is_some() {
+            flow.mask_confirmation.clear();
+        }
+        flow.pin_size_owner = owner;
+        true
+    });
+    if !changed {
+        return;
+    }
+    let Some((session, operation)) = owner else {
+        return;
+    };
+    let bounds = state.pin_size_prompt.as_ref().unwrap().bounds;
+    let response = move |decision| {
+        emit(ScreenshotEvent::PinSizeDecided {
+            session,
+            operation,
+            decision,
+        })
+    };
+    let created =
+        REGISTRY.with(|slot| {
+            let slot = slot.borrow();
+            let r = slot.as_ref()?;
+            let l = &r.lifecycle;
+            let origin =
+                l.annotation_foreground
+                    .as_ref()
+                    .and_then(|get| get())
+                    .filter(|&token| {
+                        selection_host::owns_window(token)
+                            || r.toolbar_state.main.get().is_some_and(|w| {
+                                (l.annotation_window_token)(w.window()) == Some(token)
+                            })
+                            || r.canvas_state.canvases.iter().any(|c| {
+                                (l.annotation_window_token)(c.window.window()) == Some(token)
+                            })
+                    });
+            let dialog =
+                crate::screen_interaction::create(l, crate::LongCaptureConfirmation::new).ok()?;
+            Some((dialog, l.clone(), r.prepare, origin))
+        });
+    let Some((dialog, lifecycle, prepare, origin)) = created else {
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            response(PinSizeDecision::Unavailable)
+        });
+        return;
+    };
+    crate::theme::apply(&dialog);
+    dialog.set_heading(crate::i18n::tr("Screenshot size warning").into());
+    dialog.set_message(
+        crate::i18n::tr("This screenshot is very small. Pin it at its original size?").into(),
+    );
+    dialog.set_confirm_label(crate::i18n::tr("Continue").into());
+    dialog.set_confirm_by_default(true);
+    dialog.set_show_close_button(true);
+    dialog.set_checkbox_label(crate::i18n::tr("Do not ask again").into());
+    let anchor = Point {
+        x: bounds.left.midpoint(bounds.right),
+        y: bounds.top.midpoint(bounds.bottom),
+    };
+    let scale = (lifecycle.screenshot_displays)()
+        .iter()
+        .find(|(rect, _)| {
+            rect.left <= anchor.x
+                && anchor.x < rect.right
+                && rect.top <= anchor.y
+                && anchor.y < rect.bottom
+        })
+        .map_or(1., |(_, scale)| *scale);
+    let width = (dialog.get_content_width() * scale).round() as u32;
+    let height = (dialog.get_content_height() * scale).round() as u32;
+    dialog
+        .window()
+        .set_size(slint::PhysicalSize::new(width, height));
+    if let Some(work) = (lifecycle.popup_work_area)(anchor) {
+        dialog.window().set_position(slint::PhysicalPosition::new(
+            work.left + ((work.right - work.left - width as i32) / 2).max(0),
+            work.top + ((work.bottom - work.top - height as i32) / 2).max(0),
+        ));
+    }
+    open_confirmation(dialog, lifecycle, prepare, origin, response);
+}
+
+fn open_confirmation(
+    dialog: crate::LongCaptureConfirmation,
+    lifecycle: WindowLifecycleCallbacks,
+    prepare: fn(&slint::Window) -> PassiveWindowPreparation,
+    origin: Option<lexift_core::ports::magnifier::WindowToken>,
+    response: impl Fn(PinSizeDecision) + 'static,
+) {
+    let response: Rc<dyn Fn(PinSizeDecision)> = Rc::new(response);
     let revision = FLOW.with(|slot| {
         let mut flow = slot.borrow_mut();
         let revision = flow.mask_confirmation.open(dialog);
         let dlg = flow.mask_confirmation.get().unwrap();
-        for accept in [false, true] {
-            let work = flow.mask_confirmation.input();
-            let finish = move || {
-                work.post(move || complete_mask_confirmation(session, request, revision, accept))
-            };
-            if accept {
-                dlg.on_confirm(finish)
-            } else {
-                dlg.on_cancel(finish)
-            }
-        }
         let work = flow.mask_confirmation.input();
+        let confirm = response.clone();
+        let weak = dlg.as_weak();
+        dlg.on_confirm(move || {
+            let remember = weak.upgrade().is_some_and(|dlg| dlg.get_checkbox_checked());
+            let confirm = confirm.clone();
+            work.post(move || {
+                complete_confirmation(revision, PinSizeDecision::Continue { remember }, &*confirm)
+            });
+        });
+        let work = flow.mask_confirmation.input();
+        let cancel = response.clone();
+        dlg.on_cancel(move || {
+            let cancel = cancel.clone();
+            work.post(move || complete_confirmation(revision, PinSizeDecision::Cancel, &*cancel));
+        });
+        let work = flow.mask_confirmation.input();
+        let dismiss = response.clone();
         dlg.window().on_close_requested(move || {
-            work.post(move || complete_mask_confirmation(session, request, revision, false));
+            let dismiss = dismiss.clone();
+            work.post(move || complete_confirmation(revision, PinSizeDecision::Cancel, &*dismiss));
             slint::CloseRequestResponse::KeepWindowShown
         });
         revision
     });
-    prepare_mask_confirmation(session, request, revision, lifecycle, prepare, origin, 0);
+    prepare_confirmation(revision, lifecycle, prepare, origin, response, 0);
 }
 
-fn prepare_mask_confirmation(
-    session: u64,
-    request: u64,
+fn prepare_confirmation(
     revision: u64,
     lifecycle: WindowLifecycleCallbacks,
     prepare: fn(&slint::Window) -> PassiveWindowPreparation,
     origin: Option<lexift_core::ports::magnifier::WindowToken>,
+    response: Rc<dyn Fn(PinSizeDecision)>,
     attempt: u8,
 ) {
     let candidate = FLOW.with(|slot| {
@@ -946,10 +1363,11 @@ fn prepare_mask_confirmation(
                 }
             });
             if !(lifecycle.configure_menu_window)(dialog.window())
+                || !(lifecycle.set_view_capture_exclusion)(dialog.window(), true)
                 || dialog.show().is_err()
                 || !(lifecycle.complete_passive_window_show)(dialog.window(), sink)
             {
-                complete_mask_confirmation(session, request, revision, false);
+                complete_confirmation(revision, PinSizeDecision::Unavailable, &*response);
             } else if origin.is_some()
                 && lifecycle
                     .annotation_foreground
@@ -957,27 +1375,36 @@ fn prepare_mask_confirmation(
                     .and_then(|get| get())
                     == origin
             {
+                dialog.invoke_focus_default();
                 (lifecycle.activate_user_requested_window)(dialog.window());
             }
         }
         PassiveWindowPreparation::Pending if attempt < 20 => {
-            slint::Timer::single_shot(Duration::from_millis(16), move || {
-                prepare_mask_confirmation(
-                    session,
-                    request,
-                    revision,
-                    lifecycle,
-                    prepare,
-                    origin,
-                    attempt + 1,
-                )
+            FLOW.with(|slot| {
+                slot.borrow().mask_confirmation.prepare_after(
+                    Duration::from_millis(16),
+                    move || {
+                        prepare_confirmation(
+                            revision,
+                            lifecycle.clone(),
+                            prepare,
+                            origin,
+                            response.clone(),
+                            attempt + 1,
+                        );
+                    },
+                );
             });
         }
-        _ => complete_mask_confirmation(session, request, revision, false),
+        _ => complete_confirmation(revision, PinSizeDecision::Unavailable, &*response),
     }
 }
 
-fn complete_mask_confirmation(session: u64, request: u64, revision: u64, accept: bool) {
+fn complete_confirmation(
+    revision: u64,
+    decision: PinSizeDecision,
+    response: &dyn Fn(PinSizeDecision),
+) {
     let current = FLOW.with(|slot| {
         let mut flow = slot.borrow_mut();
         if flow.mask_confirmation.revision() != revision {
@@ -986,8 +1413,8 @@ fn complete_mask_confirmation(session: u64, request: u64, revision: u64, accept:
         flow.mask_confirmation.clear();
         true
     });
-    if current && accept {
-        finish_return_to_mask(session, request);
+    if current {
+        response(decision);
     }
 }
 
@@ -1017,30 +1444,140 @@ fn finish_return_to_mask(session: u64, request: u64) {
     }) {
         return;
     }
-    let origin =
+    FLOW.with(|s| s.borrow_mut().mask_capture = None);
+    REGISTRY.with(|slot| {
+        if let Some(r) = slot.borrow_mut().as_mut() {
+            retire_editor_for_selection(r);
+        }
+    });
+    emit(ScreenshotEvent::ReturnToMask { session, request });
+}
+
+pub(super) fn right_pressed(index: usize, x: f32, y: f32) {
+    if mask_adjust::hidden_freehand() && !mask_adjust::active() {
+        let (session, request) = FLOW.with(|f| {
+            let f = f.borrow();
+            (
+                f.state.session,
+                f.state.masked_edit.as_ref().unwrap().request,
+            )
+        });
+        emit(ScreenshotEvent::ClearDismissedFreehand { session, request });
+        return;
+    }
+    if let Some((session, request)) = mask_adjust::take_pointer_move() {
         REGISTRY.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            let r = slot.as_mut()?;
-            let foreground = r.lifecycle.annotation_foreground.clone();
-            let current = foreground.as_ref().and_then(|get| get());
-            let owned =
-                current.is_some()
-                    && (r.canvas_state.canvases.iter().any(|c| {
-                        (r.lifecycle.annotation_window_token)(c.window.window()) == current
-                    }) || r.toolbar_state.main.get().is_some_and(|w| {
-                        (r.lifecycle.annotation_window_token)(w.window()) == current
-                    }));
-            r.screenshot = None;
-            r.close();
-            r.document = Default::default();
-            if owned {
-                foreground.and_then(|get| get())
-            } else {
-                None
+            if let Some(r) = slot.borrow_mut().as_mut() {
+                retire_editor_for_selection(r);
             }
         });
+        FLOW.with(|f| f.borrow_mut().mask_ignore_release = true);
+        emit(ScreenshotEvent::ClearEditedMaskDuringMove { session, request });
+        return;
+    }
+    enum Action {
+        FinishDrawing,
+        Reselect(u64),
+    }
+    let action = REGISTRY.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot.as_mut()?;
+        let editing = r.screenshot.as_ref()?;
+        let session = editing.id;
+        let layer = r.canvas_state.canvases.get(index)?;
+        let bounds = editing.region.bounds()?;
+        let (px, py) =
+            crate::screen_interaction::screen_point(layer.bounds, (x, y), layer.input_scale());
+        if editing.pin.is_some()
+            || mask_adjust::active()
+            || mask_confirmation_open()
+            || size_input::busy(r)
+            || rounding::style_open()
+            || r.editor.window().is_some()
+            || r.parameter_edit.dragging()
+            || r.toolbar_state.watermark.get().is_some()
+            || r.toolbar_state.menus.current.is_some()
+            || px < bounds.left as f32
+            || px >= bounds.right as f32
+            || py < bounds.top as f32
+            || py >= bounds.bottom as f32
+            || !r.document.session.image_contains(Point {
+                x: px.floor() as i32,
+                y: py.floor() as i32,
+            })
+            || !FLOW.with(|s| {
+                let s = s.borrow();
+                s.state.session == session
+                    && s.state.phase == ScreenshotPhase::Editing
+                    && !s.state.quick_directory_pending
+                    && s.state.long.is_none()
+                    && s.state.recording.is_none()
+                    && s.state.color_pending.is_none()
+            })
+        {
+            return None;
+        }
+        if matches!(
+            r.gesture(),
+            Some(Gesture::Draw {
+                kind: Kind::Arrow | Kind::Pencil | Kind::Rectangle | Kind::Ellipse,
+            })
+        ) {
+            return Some(Action::FinishDrawing);
+        }
+        if r.gesture.is_some() || !r.pending_drawing.is_none() {
+            return None;
+        }
+        if r.document.session.selected.is_some() {
+            r.finish_style_edit();
+            deselect_object(r);
+            r.hovered = None;
+            cursor::refresh(r);
+            r.queue_render();
+            return None;
+        }
+        if !picker_available(r)
+            || masked_editing()
+            || r.document.session.can_undo()
+            || !r.document.session.objects.is_empty()
+            || r.document.session.watermark.is_some()
+        {
+            return None;
+        }
+        retire_editor_for_selection(r);
+        Some(Action::Reselect(session))
+    });
+    match action {
+        // Use the existing terminal drawing transaction. A later physical
+        // release no longer owns this stroke and cannot commit it twice.
+        Some(Action::FinishDrawing) => canvas_pointer(index, 2, x, y),
+        Some(Action::Reselect(session)) => emit(ScreenshotEvent::ReselectRectangle(session)),
+        None => {}
+    }
+}
+
+fn retire_editor_for_selection(r: &mut Registry) {
+    let foreground = r.lifecycle.annotation_foreground.clone();
+    let current = foreground.as_ref().and_then(|get| get());
+    let owned = current.is_some()
+        && (r
+            .canvas_state
+            .canvases
+            .iter()
+            .any(|c| (r.lifecycle.annotation_window_token)(c.window.window()) == current)
+            || r.toolbar_state
+                .main
+                .get()
+                .is_some_and(|w| (r.lifecycle.annotation_window_token)(w.window()) == current));
+    r.screenshot = None;
+    r.close();
+    r.document = Default::default();
+    let origin = if owned {
+        foreground.and_then(|get| get())
+    } else {
+        None
+    };
     FLOW.with(|s| s.borrow_mut().activation = Some(origin));
-    emit(ScreenshotEvent::ReturnToMask { session, request });
 }
 
 pub(crate) fn cancel() {
@@ -1055,6 +1592,22 @@ pub(crate) fn cancel() {
     let id = FLOW.with(|s| s.borrow().state.session);
     emit(ScreenshotEvent::Cancelled { session: id });
 }
+
+/// Return the initiating application's focus before retiring the current owner.
+pub(super) fn cancel_from_drawing_window(
+    owner: Option<lexift_core::ports::magnifier::WindowToken>,
+) {
+    if let Some(owner) = owner
+        && let Some(handoff) = FLOW.with(|flow| flow.borrow_mut().focus_return.take())
+    {
+        handoff(owner);
+    }
+    cancel();
+}
+
+pub(super) fn cancel_edited_mask_move(session: u64, request: u64) {
+    emit(ScreenshotEvent::CancelEditedMaskMove { session, request });
+}
 pub(crate) fn restore(id: u64) {
     recording::clear();
     delay::clear();
@@ -1065,13 +1618,19 @@ pub(crate) fn restore(id: u64) {
             return None;
         };
         s.frames = None;
+        s.raw_frames = None;
         s.click = click::State::default();
         s.mask_confirmation.clear();
         s.mask_input_screen = None;
-        s.mask_tool = None;
+        s.mask_entry = None;
+        s.mask_capture = None;
         s.mask_draft = None;
-        s.presented_mask_bar = None;
+        s.mask_move = None;
+        s.mask_ignore_release = false;
+        s.mask_toolbar_suppressed = false;
         s.rounding = Default::default();
+        s.focus_return = None;
+        s.save_editor = None;
         s.recovery.take()
     });
     let Some(recovery) = recovery else { return };
@@ -1316,6 +1875,28 @@ pub(super) fn request_recognition(view: bool) {
     }
 }
 pub(super) fn output(kind: ScreenshotOutput) {
+    output_image(kind, None);
+}
+
+pub(super) fn output_window_draft(
+    kind: ScreenshotOutput,
+    edit_request: u64,
+    target: lexift_core::domain::screenshot_windows::DraftOutput,
+) {
+    // Refresh the confirmed controls even if the output is rejected or cancelled.
+    REGISTRY.with(|slot| {
+        if let Some(r) = slot.borrow_mut().as_mut() {
+            mask_adjust::sync(r);
+            r.queue_render();
+        }
+    });
+    output_image(kind, Some((edit_request, target)));
+}
+
+fn output_image(
+    kind: ScreenshotOutput,
+    window_draft: Option<(u64, lexift_core::domain::screenshot_windows::DraftOutput)>,
+) {
     if refresh::held_active()
         || mask_adjust::active()
         || rounding::style_dragging()
@@ -1344,9 +1925,31 @@ pub(super) fn output(kind: ScreenshotOutput) {
     keyboard::commit_current();
     let state = FLOW.with(|s| s.borrow().state.clone());
     if state.phase != ScreenshotPhase::Editing
+        || state
+            .masked_edit
+            .as_ref()
+            .is_some_and(|e| !e.freehand_presentation.output_available())
         || FLOW.with(|s| s.borrow().mask_confirmation.get().is_some())
     {
         return;
+    }
+    if matches!(
+        kind,
+        ScreenshotOutput::Copy
+            | ScreenshotOutput::Save
+            | ScreenshotOutput::QuickSave
+            | ScreenshotOutput::Pin
+    ) && REGISTRY.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|r| {
+            r.screenshot
+                .as_ref()
+                .is_some_and(|editing| editing.id == state.session)
+                && r.gesture.is_none()
+                && r.pending_drawing.polyline().is_some()
+        })
+    }) {
+        // Output includes placed nodes. The hover endpoint belongs to the preview.
+        finish_polyline();
     }
     let request = REGISTRY.with(|slot| {
         let slot = slot.borrow();
@@ -1383,12 +1986,22 @@ pub(super) fn output(kind: ScreenshotOutput) {
         })
     });
     if let Some(request) = request {
-        emit(ScreenshotEvent::Output {
-            session: state.session,
-            operation: request.request,
-            kind,
-            request,
-        });
+        let event = if let Some((edit_request, target)) = window_draft {
+            ScreenshotEvent::WindowDraftOutput {
+                edit_request,
+                target,
+                kind,
+                request,
+            }
+        } else {
+            ScreenshotEvent::Output {
+                session: state.session,
+                operation: request.request,
+                kind,
+                request,
+            }
+        };
+        emit(event);
     }
 }
 pub(super) fn pointer(r: &mut Registry, index: usize, event: i32, x: f32, y: f32) -> bool {
@@ -1453,8 +2066,10 @@ pub(super) fn pointer(r: &mut Registry, index: usize, event: i32, x: f32, y: f32
         return true;
     }
     if r.document.session.image_mask.is_some() {
+        if r.document.mode.is_mouse() {
+            return mask_adjust::move_pointer(r, event, point, scale);
+        }
         return FLOW.with(|s| s.borrow().mask_confirmation.get().is_some())
-            || r.document.mode.is_mouse()
             || event == 0 && !r.document.session.image_contains(point);
     }
     let body = r.document.mode.is_mouse()
@@ -1714,7 +2329,7 @@ pub(super) fn cancel_region(r: &mut Registry) -> bool {
 }
 
 /// Defer native visibility changes until the pointer callback releases the Registry.
-fn queue_adjustment_toolbar(r: &mut Registry) {
+pub(super) fn queue_adjustment_toolbar(r: &mut Registry) {
     let Some(editing) = r.screenshot.as_mut().filter(|e| e.pin.is_none()) else {
         return;
     };
@@ -1722,7 +2337,7 @@ fn queue_adjustment_toolbar(r: &mut Registry) {
     let (id, epoch, hidden) = (
         editing.id,
         editing.toolbar_adjustment,
-        editing.region.dragging(),
+        editing.region.dragging() || mask_adjust::moving() || mask_adjust::hidden_freehand(),
     );
     let generation = r.generation;
     let revision = r.toolbar_state.main.revision();
@@ -1739,7 +2354,10 @@ fn queue_adjustment_toolbar(r: &mut Registry) {
                 e.pin.is_none()
                     && e.id == id
                     && e.toolbar_adjustment == epoch
-                    && e.region.dragging() == hidden
+                    && (e.region.dragging()
+                        || mask_adjust::moving()
+                        || mask_adjust::hidden_freehand())
+                        == hidden
             }) {
                 return false;
             };
@@ -1767,11 +2385,12 @@ pub(super) fn label_feedback(
     if long::busy() || long::image_editing() {
         return None;
     }
-    if r.document.session.image_mask.is_some() {
+    let moved = mask_adjust::move_preview().map(|(bounds, _)| bounds);
+    if r.document.session.image_mask.is_some() && moved.is_none() {
         return None;
     }
     let editing = r.screenshot.as_ref().filter(|e| e.pin.is_none())?;
-    let bounds = editing.region.bounds()?;
+    let bounds = moved.or_else(|| editing.region.bounds())?;
     let screens = r
         .canvas_state
         .canvases
@@ -1795,6 +2414,15 @@ pub(crate) fn masked_output_current(session: u64, operation: u64) -> bool {
         })
 }
 
+pub(crate) fn owns_output_foreground(token: lexift_core::ports::magnifier::WindowToken) -> bool {
+    REGISTRY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|r| super::capture_exclusions(r).contains(&token))
+    }) || selection_host::owns_window(token)
+        || long::control_token() == Some(token)
+}
+
 pub(crate) fn output_current(session: u64, operation: u64) -> bool {
     FLOW.with(|s| {
         let s = s.borrow();
@@ -1802,6 +2430,151 @@ pub(crate) fn output_current(session: u64, operation: u64) -> bool {
             && s.state.operation == operation
             && s.state.phase == ScreenshotPhase::Output
     })
+}
+
+pub(crate) fn save_preview_anchor(
+    session: u64,
+    operation: u64,
+    anchor: lexift_core::domain::geometry::Point,
+) -> lexift_core::domain::geometry::Point {
+    use lexift_core::domain::long_capture::workflow::Phase;
+    let long = FLOW.with(|slot| {
+        let flow = slot.borrow();
+        if (flow.state.session, flow.state.operation) != (session, operation) {
+            return None;
+        }
+        flow.state
+            .long
+            .as_ref()
+            .map(|long| (long.phase, long.operation))
+    });
+    // Output pixels in a long image no longer share the editor's desktop coordinates.
+    match long {
+        Some((Phase::Editing, _)) => long::editor().map(|editor| window_center(editor.window())),
+        Some((Phase::Frozen, operation)) => long::control_save_anchor(session, operation),
+        _ => None,
+    }
+    .unwrap_or(anchor)
+}
+
+fn window_center(window: &slint::Window) -> lexift_core::domain::geometry::Point {
+    let position = window.position();
+    let size = window.size();
+    lexift_core::domain::geometry::Point {
+        x: position.x.saturating_add((size.width / 2) as i32),
+        y: position.y.saturating_add((size.height / 2) as i32),
+    }
+}
+
+pub(crate) fn return_save_preview_focus(
+    session: u64,
+    operation: u64,
+    preview: lexift_core::ports::magnifier::WindowToken,
+) {
+    let suspended = FLOW.with(|slot| {
+        let mut flow = slot.borrow_mut();
+        let suspended = flow.save_editor.as_ref()?;
+        ((suspended.session, suspended.operation) == (session, operation))
+            .then(|| flow.save_editor.take())
+            .flatten()
+    });
+    if let Some(suspended) = suspended {
+        restore_editor_after_save(suspended, Some(preview));
+        return;
+    }
+    let handoff = FLOW.with(|flow| {
+        let mut flow = flow.borrow_mut();
+        (flow.state.session == session
+            && flow.state.operation == operation
+            && flow.state.phase == ScreenshotPhase::Output
+            && flow.state.save_preview_takes_over_capture())
+        .then(|| flow.focus_return.take())
+        .flatten()
+    });
+    if let Some(handoff) = handoff {
+        handoff(preview);
+    }
+}
+
+/// Keep the editor document and viewport alive behind the save preview.
+fn suspend_editor_for_save(session: u64, operation: u64) {
+    let Some(editor) = long::editor().filter(|editor| editor.window().is_visible()) else {
+        return;
+    };
+    let surfaces = REGISTRY.with(|slot| {
+        let slot = slot.borrow();
+        let r = slot
+            .as_ref()
+            .filter(|r| r.screenshot.as_ref().is_some_and(|e| e.id == session))?;
+        let main = &r.toolbar_state.main;
+        let toolbar = main
+            .get()
+            .filter(|toolbar| toolbar.window().is_visible())
+            .map(slint::ComponentHandle::clone_strong);
+        Some((r.generation, main.revision(), toolbar))
+    });
+    let Some((generation, toolbar_revision, toolbar)) = surfaces else {
+        return;
+    };
+    FLOW.with(|slot| {
+        slot.borrow_mut().save_editor = Some(SaveEditorSurfaces {
+            session,
+            operation,
+            generation,
+            toolbar: toolbar.as_ref().map(|_| toolbar_revision),
+            editor: editor.as_weak(),
+        });
+    });
+    if let Some(toolbar) = toolbar {
+        let _ = toolbar.hide();
+    }
+    let _ = editor.hide();
+}
+
+fn restore_editor_after_save(
+    suspended: SaveEditorSurfaces,
+    preview: Option<lexift_core::ports::magnifier::WindowToken>,
+) {
+    let Some(editor) = suspended.editor.upgrade() else {
+        return;
+    };
+    if !long::editor().is_some_and(|current| std::ptr::eq(current.window(), editor.window())) {
+        return;
+    }
+    let surfaces = REGISTRY.with(|slot| {
+        let slot = slot.borrow();
+        let r = slot.as_ref().filter(|r| {
+            r.generation == suspended.generation
+                && r.screenshot
+                    .as_ref()
+                    .is_some_and(|e| e.id == suspended.session)
+        })?;
+        let main = &r.toolbar_state.main;
+        let toolbar = (suspended.toolbar == Some(main.revision()))
+            .then(|| main.get())
+            .flatten()
+            .map(slint::ComponentHandle::clone_strong);
+        Some((toolbar, r.lifecycle.clone()))
+    });
+    let Some((toolbar, lifecycle)) = surfaces else {
+        return;
+    };
+    if editor.show().is_err() {
+        return;
+    }
+    if let Some(toolbar) = toolbar {
+        let _ = toolbar.show();
+    }
+    if let Some(preview) = preview
+        && lifecycle
+            .annotation_foreground
+            .as_ref()
+            .and_then(|read| read())
+            == Some(preview)
+    {
+        editor.invoke_focus_input();
+        (lifecycle.activate_user_requested_window)(editor.window());
+    }
 }
 
 fn show_ocr_feedback(id: u64) {
@@ -1866,8 +2639,11 @@ fn show_feedback(state: &ScreenshotState) {
         );
         return;
     }
-    let passive = state.phase == ScreenshotPhase::Recording
-        || FLOW.with(|f| f.borrow().refresh_feedback == Some((state.session, state.operation)));
+    let passive = matches!(
+        state.phase,
+        ScreenshotPhase::Selecting | ScreenshotPhase::Recording
+    ) || FLOW
+        .with(|f| f.borrow().refresh_feedback == Some((state.session, state.operation)));
     let Some(message) = state.error.as_ref() else {
         return;
     };
@@ -1886,6 +2662,14 @@ fn show_feedback(state: &ScreenshotState) {
         } else if state.phase == ScreenshotPhase::Recording {
             recording::preview::feedback_bounds()
                 .or_else(|| state.recording.as_ref().map(|r| r.monitor))?
+        } else if state.phase == ScreenshotPhase::Selecting {
+            let point = (r.lifecycle.toolbar_cursor_position)()?;
+            Rect {
+                left: point.x,
+                top: point.y,
+                right: point.x.saturating_add(1),
+                bottom: point.y.saturating_add(1),
+            }
         } else {
             return None;
         };
@@ -2154,7 +2938,7 @@ pub(super) fn sync_region_feedback(r: &mut Registry) {
 /// The sole screenshot toolbar placement path, used before show and for live crop feedback.
 /// Forced preparation bypasses cached placement after native window preparation or DPI changes.
 pub(super) fn position_region_toolbar(r: &mut Registry, force: bool) -> bool {
-    if long::busy() || long::image_editing() {
+    if recording::active() || long::busy() || long::image_editing() {
         return true;
     }
     let Some(editing) = r.screenshot.as_ref().filter(|e| e.pin.is_none()) else {
@@ -2211,14 +2995,38 @@ pub(super) fn diagnostic_state() -> ScreenshotState {
     FLOW.with(|s| s.borrow().state.clone())
 }
 
-thread_local! {static WINDOW_PIN_AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
+thread_local! {
+    static WINDOW_PIN_AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static WINDOW_PIN_AT_AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static WINDOW_PIN_MASK_AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 pub(crate) fn sync_window_pin(state: &lexift_core::AppState) {
     WINDOW_PIN_AVAILABLE.set(lexift_core::domain::pinned_image::live::available(state));
+    WINDOW_PIN_AT_AVAILABLE.set(lexift_core::domain::pinned_image::live::available_at(state));
+    WINDOW_PIN_MASK_AVAILABLE.set(lexift_core::domain::pinned_image::live::available_mask(
+        state,
+    ));
 }
 
 fn window_pin_available() -> bool {
     WINDOW_PIN_AVAILABLE.get()
+}
+
+pub(crate) fn request_window_pin_at(session: u64, point: Point) {
+    if WINDOW_PIN_AT_AVAILABLE.get() {
+        super::emit_pin(lexift_core::domain::pinned_image::Event::Live(
+            lexift_core::domain::pinned_image::live::Event::StartAt { session, point },
+        ));
+    }
+}
+
+pub(crate) fn request_window_pin_mask(session: u64, version: u64) {
+    if WINDOW_PIN_MASK_AVAILABLE.get() {
+        super::emit_pin(lexift_core::domain::pinned_image::Event::Live(
+            lexift_core::domain::pinned_image::live::Event::StartMask { session, version },
+        ));
+    }
 }
 
 pub(crate) fn window_pin_anchor(session: u64, operation: u64) -> Option<Point> {
@@ -2226,14 +3034,19 @@ pub(crate) fn window_pin_anchor(session: u64, operation: u64) -> Option<Point> {
         return None;
     }
     FLOW.with(|f| {
-        f.borrow().state.bounds.map(|b| Point {
+        let flow = f.borrow();
+        let bounds = flow
+            .state
+            .bounds
+            .or_else(|| flow.state.confirmed_mask()?.bounds());
+        bounds.map(|b| Point {
             x: b.left,
             y: b.top,
         })
     })
 }
 
-fn request_window_pin() {
+fn request_window_pin(confirm_annotations: bool) {
     if !window_pin_available() {
         return;
     }
@@ -2253,7 +3066,7 @@ fn request_window_pin() {
         Some((
             editor.id,
             editor.region.bounds()?,
-            r.document.session.has_content(),
+            confirm_annotations && r.document.session.has_content(),
         ))
     });
     if let Some((session, bounds, confirm)) = candidate {

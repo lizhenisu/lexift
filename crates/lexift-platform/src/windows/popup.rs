@@ -849,6 +849,7 @@ const BEGIN_MOVE_MESSAGE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP 
 
 struct PopupInputBridge {
     handler: Rc<dyn Fn(PopupPointerEvent)>,
+    motion: super::popup_motion::MotionHistory,
     last_position: (f32, f32),
     pressed: bool,
     tracking_leave: bool,
@@ -942,6 +943,7 @@ impl PopupInputBridge {
     fn new(handler: PopupPointerHandler, activate_on_click: bool) -> Self {
         Self {
             handler: handler.into(),
+            motion: Default::default(),
             last_position: (0.0, 0.0),
             pressed: false,
             tracking_leave: false,
@@ -954,6 +956,7 @@ impl PopupInputBridge {
 
     fn replace_handler(&mut self, handler: PopupPointerHandler, activate_on_click: bool) {
         self.handler = handler.into();
+        self.motion = Default::default();
         self.last_position = (0.0, 0.0);
         self.pressed = false;
         self.tracking_leave = false;
@@ -1181,7 +1184,13 @@ unsafe extern "system" fn popup_input_subclass(
         }
         let (x, y) = client_position(lparam.0);
         bridge.last_position = (x, y);
-        (bridge.handler)(PopupPointerEvent::Moved { x, y });
+        let recovered = bridge.motion.recover(hwnd, (x, y));
+        if recovered.is_empty() {
+            (bridge.handler)(PopupPointerEvent::Moved { x, y });
+        } else {
+            let handler = bridge.handler.clone();
+            deliver_moves(handler.as_ref(), recovered, (x, y));
+        }
         return LRESULT(0);
     }
 
@@ -1221,6 +1230,8 @@ unsafe extern "system" fn popup_input_subclass(
         // CS_DBLCLKS substitutes this message for the second down in a rapid click pair.
         // Slint receives the same press/release sequence and handles click counts itself.
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let pressed_at =
+                unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() } as u32;
             bridge.pending_move = None;
             if bridge.activate_on_click {
                 activate_for_pointer_input(hwnd);
@@ -1229,11 +1240,13 @@ unsafe extern "system" fn popup_input_subclass(
             let (x, y) = client_position(lparam.0);
             bridge.last_position = (x, y);
             bridge.pressed = true;
+            bridge.motion.start(hwnd, (x, y), pressed_at);
             (bridge.handler)(PopupPointerEvent::Moved { x, y });
             (bridge.handler)(PopupPointerEvent::LeftPressed { x, y });
             return LRESULT(0);
         }
         windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN => {
+            bridge.motion.stop();
             let (x, y) = client_position(lparam.0);
             (bridge.handler)(PopupPointerEvent::RightPressed { x, y });
             return LRESULT(0);
@@ -1252,20 +1265,24 @@ unsafe extern "system" fn popup_input_subclass(
             let move_cancelled = bridge.pending_move.take().is_some();
             let (x, y) = client_position(lparam.0);
             bridge.last_position = (x, y);
-            (bridge.handler)(PopupPointerEvent::Moved { x, y });
-            if bridge.pressed {
-                bridge.pressed = false;
-                (bridge.handler)(PopupPointerEvent::LeftReleased { x, y });
+            let recovered = bridge.motion.recover(hwnd, (x, y));
+            bridge.motion.stop();
+            let pressed = std::mem::replace(&mut bridge.pressed, false);
+            let handler = bridge.handler.clone();
+            deliver_moves(handler.as_ref(), recovered, (x, y));
+            if pressed {
+                handler(PopupPointerEvent::LeftReleased { x, y });
             }
             // A queued move can lose its press before BEGIN_MOVE_MESSAGE runs.
             // Its consumer still needs completion even when ReleaseCapture consumed mouse-up.
             if move_cancelled {
-                (bridge.handler)(PopupPointerEvent::NativeMoveFinished);
+                handler(PopupPointerEvent::NativeMoveFinished);
             }
             release_owned_capture(hwnd);
             return LRESULT(0);
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
+            bridge.motion.stop();
             let move_cancelled = (message == WM_CANCELMODE || !bridge.move_handoff)
                 && bridge.pending_move.take().is_some();
             if bridge.pressed {
@@ -1297,6 +1314,8 @@ unsafe extern "system" fn popup_input_subclass(
                     y,
                     delta_x,
                     delta_y,
+                    message_ms: unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() }
+                        as u32,
                 });
             }
             return LRESULT(0);
@@ -1320,11 +1339,37 @@ unsafe extern "system" fn popup_input_subclass(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
+fn deliver_moves(
+    handler: &dyn Fn(PopupPointerEvent),
+    recovered: Vec<(f32, f32)>,
+    current: (f32, f32),
+) {
+    for (x, y) in recovered.into_iter().chain([current]) {
+        handler(PopupPointerEvent::Moved { x, y });
+    }
+}
+
+pub(crate) fn enable_motion_history(
+    window: &impl raw_window_handle::HasWindowHandle,
+    enabled: bool,
+) {
+    use windows::{Win32::UI::WindowsAndMessaging::GetPropW, core::w};
+    let Ok(hwnd) = required_hwnd(window) else {
+        return;
+    };
+    let state = unsafe { GetPropW(hwnd, w!("Lexift.PopupInputBridge")) };
+    if !state.0.is_null() {
+        unsafe { &mut *(state.0 as *mut PopupInputBridge) }
+            .motion
+            .enable(enabled);
+    }
+}
+
 fn activate_for_pointer_input(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::{
         System::Threading::{AttachThreadInput, GetCurrentThreadId},
         UI::{
-            Input::KeyboardAndMouse::{SetActiveWindow, SetFocus},
+            Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus},
             WindowsAndMessaging::{
                 BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
                 SetForegroundWindow,
@@ -1334,6 +1379,9 @@ fn activate_for_pointer_input(hwnd: windows::Win32::Foundation::HWND) {
 
     unsafe {
         let foreground = GetForegroundWindow();
+        if foreground == hwnd && GetFocus() == hwnd {
+            return;
+        }
         let current_thread = GetCurrentThreadId();
         let foreground_thread = if foreground.0.is_null() {
             0
@@ -1362,6 +1410,38 @@ fn client_position(lparam: isize) -> (f32, f32) {
         (lparam as u16) as i16 as f32,
         ((lparam >> 16) as u16) as i16 as f32,
     )
+}
+
+pub(crate) fn screenshot_focus_return(
+    source: lexift_core::ports::magnifier::WindowToken,
+) -> Option<Box<dyn FnOnce(lexift_core::ports::magnifier::WindowToken)>> {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            SetForegroundWindow,
+        },
+    };
+
+    let hwnd = HWND(source.0 as _);
+    let mut process = 0;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+    if thread == 0 || process == std::process::id() || unsafe { GetForegroundWindow() } != hwnd {
+        return None;
+    }
+    Some(Box::new(move |owner| unsafe {
+        if GetForegroundWindow() != HWND(owner.0 as _) {
+            return;
+        }
+        let mut current_process = 0;
+        if GetWindowThreadProcessId(hwnd, Some(&mut current_process)) == thread
+            && current_process == process
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+        {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }))
 }
 
 fn wheel_delta_physical(wparam: usize, dpi: u32) -> f32 {
@@ -1700,6 +1780,25 @@ fn window_hwnd(
         RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut core::ffi::c_void)),
         _ => None,
     })
+}
+
+pub(crate) fn set_modal_parent_enabled(
+    window: &impl raw_window_handle::HasWindowHandle,
+    enabled: bool,
+) -> lexift_core::Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+
+    let hwnd = required_hwnd(window)?;
+    // EnableWindow returns the previous state, so verify the resulting state directly.
+    unsafe {
+        let _ = EnableWindow(hwnd, enabled);
+        if IsWindowEnabled(hwnd).as_bool() != enabled {
+            return Err(lexift_core::Error::new(
+                "Could not update modal parent input",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn passive_extended_style(style: isize) -> isize {

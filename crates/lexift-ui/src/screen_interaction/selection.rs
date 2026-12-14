@@ -6,8 +6,8 @@ use crate::{
 use lexift_core::{
     domain::{
         geometry::{Point, Rect},
-        region_selection::{RegionSelection, SelectionContext},
-        screenshot::SelectionMode,
+        region_selection::{RegionNudge, RegionSelection, SelectionContext},
+        screenshot::{MaskTarget, ScreenshotOutput, ScreenshotState, SelectionMode},
     },
     ports::screen_capture::CapturedRegion,
 };
@@ -47,6 +47,11 @@ pub(crate) enum SelectionEvent {
         session: u64,
         host: u64,
         request: u64,
+        newer: bool,
+    },
+    BrowseFrame {
+        session: u64,
+        newer: bool,
     },
     Multi(u64, MultiAction),
     Windows(lexift_core::domain::screenshot::ScreenshotEvent),
@@ -83,6 +88,50 @@ pub(crate) fn submission_live(focus: SubmissionFocus) -> bool {
     })
 }
 thread_local! { static STATE: RefCell<Option<Registry>> = const { RefCell::new(None) }; }
+struct MaskDrag {
+    press: Point,
+    from: Rect,
+    to: Rect,
+    controls: Option<Rect>,
+    desktop: Rect,
+}
+
+struct WindowOuterDrag {
+    resize: lexift_core::domain::screenshot_windows::OutsideDrag,
+    from: Rect,
+    pressed: Point,
+    cursor: Point,
+    controls: Option<Rect>,
+}
+
+impl WindowOuterDrag {
+    fn finish(
+        self,
+        session: u64,
+        version: u64,
+        released: Point,
+        output: Option<lexift_core::domain::screenshot::MaskTarget>,
+    ) -> lexift_core::domain::screenshot::ScreenshotEvent {
+        lexift_core::domain::screenshot::ScreenshotEvent::ResizeWindowMaskFromOutside {
+            session,
+            version,
+            from: self.from,
+            pressed: self.pressed,
+            released,
+            output,
+        }
+    }
+}
+
+impl MaskDrag {
+    fn offset(&self) -> Point {
+        Point {
+            x: self.to.left - self.from.left,
+            y: self.to.top - self.from.top,
+        }
+    }
+}
+
 struct Registry {
     activation_origin: Option<Option<lexift_core::ports::magnifier::WindowToken>>,
     activation_done: bool,
@@ -102,6 +151,8 @@ struct Registry {
     scheduled_hover: Option<Rect>,
     hover_paints: Vec<Rect>,
     window_candidates_only: bool,
+    historical_frame: bool,
+    history_display_scales: Vec<(Rect, f32)>,
     query_host: u64,
     query_sequence: u64,
     query_point: Option<Point>,
@@ -116,18 +167,26 @@ struct Registry {
     gesture: RegionSelection,
     combine: Option<lexift_core::domain::screenshot_combine::Selection>,
     freehand: bool,
-    redraw: bool,
+    freehand_output_available: bool,
     stroke: Option<lexift_core::domain::screenshot_freehand::Stroke>,
+    stroke_preview_pending: bool,
     polygon: Option<lexift_core::domain::screenshot_polygon::Polygon>,
     shape_adjustment: Option<lexift_core::domain::screenshot_polygon::Adjustment>,
     polygon_pointer: Option<Point>,
     polygon_click: Option<(Point, Instant)>,
+    polygon_radius: lexift_core::domain::screenshot_polygon::CornerRadius,
     window_selection: Option<lexift_core::domain::screenshot_windows::Selection>,
+    window_wheel_at: Option<u32>,
+    window_hover: Option<usize>,
     window_busy: bool,
     recognizing_mask: bool,
     mask_tools_hidden: bool,
     multi: Option<lexift_core::domain::screenshot_multi::Batch>,
     multi_drag: Option<(u64, lexift_core::domain::region_selection::RegionEditor)>,
+    mask_drag: Option<MaskDrag>,
+    window_outer_drag: Option<WindowOuterDrag>,
+    freehand_outside_press: Option<Point>,
+    ignore_mask_release: bool,
     multi_button: bool,
     multi_screen: Option<Rect>,
     multi_error: Option<String>,
@@ -141,6 +200,8 @@ struct Registry {
     raw_mode_frames: Option<Arc<Vec<CapturedRegion>>>,
     normal_mode_frames: Option<Arc<Vec<CapturedRegion>>>,
     frames: Option<Arc<Vec<CapturedRegion>>>,
+    cursor_patches: Vec<CapturedRegion>,
+    raw_cursor_patches: Option<Vec<CapturedRegion>>,
     native_handoff: Vec<bool>,
     presented_hosts: Vec<Rect>,
     feedback_hosts: Vec<Rect>,
@@ -171,6 +232,8 @@ pub(crate) fn init(
             hover_revision: 0,
             hover_paints: vec![],
             window_candidates_only: false,
+            historical_frame: false,
+            history_display_scales: Vec::new(),
             query_host: 0,
             query_sequence: 0,
             query_point: None,
@@ -185,18 +248,26 @@ pub(crate) fn init(
             gesture: RegionSelection::default(),
             combine: None,
             freehand: false,
-            redraw: false,
+            freehand_output_available: false,
             stroke: None,
+            stroke_preview_pending: false,
             polygon: None,
             shape_adjustment: None,
             polygon_pointer: None,
             polygon_click: None,
+            polygon_radius: Default::default(),
             window_selection: None,
+            window_wheel_at: None,
+            window_hover: None,
             window_busy: false,
             recognizing_mask: false,
             mask_tools_hidden: false,
             multi: None,
             multi_drag: None,
+            mask_drag: None,
+            window_outer_drag: None,
+            freehand_outside_press: None,
+            ignore_mask_release: false,
             multi_button: false,
             multi_screen: None,
             multi_error: None,
@@ -210,6 +281,8 @@ pub(crate) fn init(
             raw_mode_frames: None,
             normal_mode_frames: None,
             frames: None,
+            cursor_patches: Vec::new(),
+            raw_cursor_patches: None,
             native_handoff: vec![],
             presented_hosts: vec![],
             feedback_hosts: vec![],
@@ -445,11 +518,21 @@ pub(crate) fn shutdown() {
     let retired = STATE.with(|s| s.borrow_mut().take());
     drop(retired);
 }
-pub(crate) fn with_mask_hint_window<T>(
+pub(crate) fn owns_window(token: lexift_core::ports::magnifier::WindowToken) -> bool {
+    STATE.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|r| {
+            r.windows.iter().any(|host| {
+                (r.lifecycle.annotation_window_token)(host.window.window()) == Some(token)
+            })
+        })
+    })
+}
+
+pub(crate) fn with_mask_hint_view<T>(
     generation: u64,
     host: u64,
     bounds: Rect,
-    f: impl FnOnce(&slint::Window) -> T,
+    f: impl FnOnce(&OcrSelectionWindow) -> T,
 ) -> Option<T> {
     STATE.with(|slot| {
         let slot = slot.borrow();
@@ -457,7 +540,7 @@ pub(crate) fn with_mask_hint_window<T>(
             .as_ref()
             .filter(|r| r.generation == generation && r.query_host == host)?;
         let window = r.windows.iter().find(|w| w.bounds == bounds)?;
-        Some(f(window.window.window()))
+        Some(f(&window.window))
     })
 }
 
@@ -484,6 +567,8 @@ pub(crate) fn close() {
             r.timer.stop();
             r.query_host = r.query_host.wrapping_add(1);
             r.window_candidates_only = false;
+            r.historical_frame = false;
+            r.history_display_scales.clear();
             r.query_pending = None;
             r.query_point = None;
             r.query_cache = None;
@@ -496,8 +581,11 @@ pub(crate) fn close() {
             r.reuse_pending = None;
             r.gesture.cancel();
             r.stroke = None;
-            r.redraw = false;
             r.multi_drag = None;
+            r.mask_drag = None;
+            r.window_outer_drag = None;
+            r.freehand_outside_press = None;
+            r.ignore_mask_release = false;
             r.multi_button = false;
             r.candidates.clear();
             r.elements = Default::default();
@@ -508,6 +596,8 @@ pub(crate) fn close() {
             r.frames = None;
             r.raw_mode_frames = None;
             r.normal_mode_frames = None;
+            r.cursor_patches.clear();
+            r.raw_cursor_patches = None;
             r.mode_picker = None;
             r.mask_tools_hidden = false;
             r.mode_button_down = None;
@@ -517,6 +607,34 @@ pub(crate) fn close() {
             r.windows.clear();
         }
     });
+}
+
+pub(crate) fn close_screenshot(session: u64) {
+    if STATE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|view| view.screenshot && view.generation == session)
+    }) {
+        close();
+    }
+}
+pub(crate) fn close_for_history(
+    session: u64,
+) -> Option<lexift_core::ports::magnifier::WindowToken> {
+    let foreground = STATE.with(|slot| {
+        let slot = slot.borrow();
+        let r = slot
+            .as_ref()
+            .filter(|r| r.screenshot && r.generation == session)?;
+        let foreground = r.lifecycle.annotation_foreground.as_ref()?;
+        let token = foreground()?;
+        r.windows
+            .iter()
+            .any(|host| (r.lifecycle.annotation_window_token)(host.window.window()) == Some(token))
+            .then(|| foreground.clone())
+    });
+    close_screenshot(session);
+    foreground.and_then(|get| get())
 }
 pub(crate) fn sync(generation: u64, phase: HostPhase) {
     let retire = STATE.with(|s| {
@@ -549,25 +667,28 @@ pub(crate) fn show_with_origin(
             r.polygon = None;
             r.shape_adjustment = None;
             r.freehand = false;
+            r.freehand_output_available = false;
             r.combine = None;
         }
     });
-    show_prepared(generation, frames, origin, None, None);
+    show_prepared(generation, frames, origin, None, None, None, false);
 }
 pub(crate) fn show_screenshot_with_candidates(
-    generation: u64,
+    state: &ScreenshotState,
     frames: Arc<Vec<CapturedRegion>>,
     origin: Option<Option<lexift_core::ports::magnifier::WindowToken>>,
     windows: Vec<lexift_core::domain::window_candidate::WindowCandidate>,
-    reusable: bool,
     raw_frames: Option<Arc<Vec<CapturedRegion>>>,
+    history_available: bool,
 ) {
     show_prepared(
-        generation,
+        state.session,
         frames,
         origin,
-        Some((windows, reusable)),
+        Some((windows, state.reusable_region().is_some())),
         raw_frames,
+        Some(state),
+        history_available,
     );
 }
 fn show_prepared(
@@ -579,6 +700,8 @@ fn show_prepared(
         bool,
     )>,
     raw_frames: Option<Arc<Vec<CapturedRegion>>>,
+    screenshot: Option<&ScreenshotState>,
+    history_available: bool,
 ) {
     let started = std::time::Instant::now();
     if !STATE.with(|s| {
@@ -595,6 +718,12 @@ fn show_prepared(
             let r = slot.as_mut()?;
             r.generation = generation;
             r.candidates = candidates;
+            r.reusable = reusable;
+            r.historical_frame = screenshot.is_some_and(|state| state.history_position.is_some());
+            r.window_candidates_only = r.historical_frame;
+            if r.historical_frame {
+                r.history_display_scales = (r.lifecycle.screenshot_displays)();
+            }
             if r.multi.is_some()
                 || r.window_selection.is_some()
                 || r.polygon.is_some()
@@ -603,7 +732,6 @@ fn show_prepared(
             {
                 return None;
             }
-            r.reusable = reusable;
             let p = (r.lifecycle.toolbar_cursor_position)()?;
             point_query(r, p)
         });
@@ -623,6 +751,14 @@ fn show_prepared(
         r.frames = Some(frames.clone());
         r.normal_mode_frames = raw_frames.as_ref().map(|_| frames.clone());
         r.raw_mode_frames = raw_frames;
+        if let Some(cursor) = screenshot.and_then(|state| state.cursor.as_ref()) {
+            // Keep only the small composited tiles once prepare releases its desktop buffers.
+            r.cursor_patches = cursor.patches(&frames, None);
+            r.raw_cursor_patches = r
+                .raw_mode_frames
+                .as_ref()
+                .map(|raw| cursor.patches(raw, None));
+        }
         r.multi_screen = (r.lifecycle.toolbar_cursor_position)()
             .and_then(|p| {
                 frames.iter().find(|f| {
@@ -638,6 +774,8 @@ fn show_prepared(
             let window = crate::screen_interaction::create(&r.lifecycle, OcrSelectionWindow::new)
                 .map_err(|_| ())?;
             window.set_screenshot_mode(r.screenshot);
+            window.set_frame_history_available(history_available);
+            window.set_historical_frame(r.historical_frame);
             if r.screenshot && r.multi.is_none() {
                 crate::annotation::hints::wire_mask_selection(
                     &window,
@@ -658,7 +796,7 @@ fn show_prepared(
             let multi_repeat = Rc::new(Cell::new(false));
             let button_repeat = multi_repeat.clone();
             window.on_multi_action(move |action| {
-                if button_repeat.get() && matches!(action, 1 | 5 | 6 | 8..=11) {
+                if button_repeat.get() && matches!(action, 1 | 5 | 6 | 8..=13) {
                     return;
                 }
                 let Some(window) = multi_weak.upgrade() else {
@@ -691,6 +829,7 @@ fn show_prepared(
             let picker_weak = window.as_weak();
             let native_reuse_weak = window.as_weak();
             let mut modifiers = slint::winit_030::winit::keyboard::ModifiersState::empty();
+            let mut history_key_held = false;
             let mut guide_key = super::screenshot_guides::ModifierTap::default();
             let mut picker_key = super::screenshot_guides::ModifierTap::default();
             use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -703,6 +842,73 @@ fn show_prepared(
                     winit::event::WindowEvent::KeyboardInput { event, .. } => {
                         native_repeat.set(event.repeat);
                         multi_repeat.set(event.repeat);
+                        if modifiers.is_empty()
+                            && event.state.is_pressed()
+                            && let Key::Character(key) = &event.logical_key
+                            && matches!(key.as_str(), "," | ".")
+                            && selection_close_allowed(generation, query_host, b)
+                        {
+                            let available = STATE.with(|slot| {
+                                slot.borrow().as_ref().is_some_and(|r| r.mode_selecting
+                                    && !r.gesture.active() && r.stroke.is_none()
+                                    && r.mask_drag.is_none() && r.window_outer_drag.is_none()
+                                    && r.reuse_pending.is_none() && r.mode_picker.is_none()
+                                    && !r.windows.is_empty() && r.feedback_hosts.len() == r.windows.len())
+                            });
+                            if available && !event.repeat {
+                                emit(SelectionEvent::BrowseFrame { session: generation, newer: key.as_str() == "." });
+                            }
+                            return EventResult::PreventDefault;
+                        }
+                        if modifiers.is_empty()
+                            && event.state.is_pressed()
+                            && matches!(&event.logical_key, Key::Character(key) if key.as_str() == "`")
+                            && selection_close_allowed(generation, query_host, b)
+                        {
+                            if !event.repeat {
+                                toggle_selection_cursor(generation);
+                            }
+                            return EventResult::PreventDefault;
+                        }
+                        if super::screenshot_close_chord(&event.logical_key, modifiers)
+                            && selection_close_allowed(generation, query_host, b)
+                        {
+                            if event.state.is_pressed() && !event.repeat {
+                                queue_selection_close(generation, query_host, b);
+                            }
+                            return EventResult::PreventDefault;
+                        }
+                        if event.state.is_pressed()
+                            && let Some(output) = match &event.logical_key {
+                                Key::Named(NamedKey::Enter) if modifiers.is_empty() => {
+                                    Some(ScreenshotOutput::Copy)
+                                }
+                                Key::Character(key) if modifiers == winit::keyboard::ModifiersState::CONTROL => {
+                                    match key.as_bytes() {
+                                        [b'c' | b'C'] => Some(ScreenshotOutput::Copy),
+                                        [b's' | b'S'] => Some(ScreenshotOutput::Save),
+                                        [b't' | b'T'] => Some(ScreenshotOutput::Pin),
+                                        _ => None,
+                                    }
+                                }
+                                Key::Character(key) if key.eq_ignore_ascii_case("s")
+                                    && modifiers == (winit::keyboard::ModifiersState::CONTROL
+                                        | winit::keyboard::ModifiersState::SHIFT) =>
+                                {
+                                    Some(ScreenshotOutput::QuickSave)
+                                }
+                                _ => None,
+                            }
+                            && selection_close_allowed(generation, query_host, b)
+                            && (output_held_mask(generation, b, event.repeat, output)
+                                || ((event.logical_key == Key::Named(NamedKey::Enter)
+                                    || output == ScreenshotOutput::QuickSave)
+                                    && output_initial_region(generation, b, event.repeat, output))
+                                || (output == ScreenshotOutput::QuickSave
+                                    && quick_save_mask(generation, b, event.repeat)))
+                        {
+                            return EventResult::PreventDefault;
+                        }
                         if guide_key.update(event, NamedKey::Alt, || (!modifiers.control_key()
                             && !modifiers.shift_key() && !modifiers.super_key()
                             && guide_input(generation, b)).then_some(()))
@@ -711,16 +917,42 @@ fn show_prepared(
                             return EventResult::PreventDefault;
                         }
                         if super::pixel_picker::handle_key(&mut picker_key, event, modifiers, || {
-                            guide_input(generation, b).then(|| STATE.with(|s| {
-                                s.borrow().as_ref().and_then(|r| r.gesture.bounds())
-                            }))
+                            picker_input(generation, b)
                         }) {
+                            return EventResult::PreventDefault;
+                        }
+                        if super::window_pin_chord(&event.logical_key, modifiers)
+                            && selection_close_allowed(generation, query_host, b)
+                        {
+                            if event.state.is_pressed() && !event.repeat {
+                                window_pin_shortcut(generation, query_host, b);
+                            }
+                            return EventResult::PreventDefault;
+                        }
+                        if let Some(tool) = crate::annotation::screenshot::tool_shortcut(
+                            event.physical_key,
+                            modifiers,
+                        ) && selection_close_allowed(generation, query_host, b)
+                        {
+                            if event.state.is_pressed() && !event.repeat {
+                                let version = STATE.with(|slot| {
+                                    let slot = slot.borrow();
+                                    slot.as_ref().filter(|r| {
+                                        r.generation == generation
+                                            && r.mode_picker.is_none()
+                                            && can_copy_mask(r)
+                                    }).map(|r| r.mode_version)
+                                });
+                                if let Some(version) = version {
+                                    crate::annotation::screenshot::request_mask_tool(generation, version, tool);
+                                }
+                            }
                             return EventResult::PreventDefault;
                         }
                         if modifiers.is_empty()
                             && event.state.is_pressed() && !event.repeat
                             && matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("c"))
-                            && guide_input(generation, b) && super::pixel_picker::copy()
+                            && picker_input(generation, b).is_some() && super::pixel_picker::copy()
                         {
                             return EventResult::PreventDefault;
                         }
@@ -732,15 +964,42 @@ fn show_prepared(
                         {
                             return EventResult::PreventDefault;
                         }
-                        // The hidden focus handoff may leave Slint's modifier state
-                        // from the previous screenshot. Reuse the native state for R.
-                        if modifiers.is_empty()
-                            && event.state == ElementState::Pressed
-                            && !event.repeat
-                            && matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("r"))
-                            && request_reuse(generation, &native_reuse_weak, false)
+                        if event.state.is_pressed()
+                            && !modifiers.alt_key()
+                            && !modifiers.super_key()
+                            && let Some([dx, dy]) = match event.logical_key {
+                                Key::Named(NamedKey::ArrowLeft) => Some([-1, 0]),
+                                Key::Named(NamedKey::ArrowRight) => Some([1, 0]),
+                                Key::Named(NamedKey::ArrowUp) => Some([0, -1]),
+                                Key::Named(NamedKey::ArrowDown) => Some([0, 1]),
+                                _ => None,
+                            }
+                            && let Some(action) = match (modifiers.control_key(), modifiers.shift_key()) {
+                                (false, false) => Some(RegionNudge::Move { dx, dy }),
+                                (true, false) => Some(RegionNudge::Expand { dx, dy }),
+                                (false, true) => Some(RegionNudge::Contract { dx, dy }),
+                                (true, true) => None,
+                            }
+                            && nudge_confirmed_mask(generation, query_host, b, action)
                         {
                             return EventResult::PreventDefault;
+                        }
+                        if matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("r")) {
+                            if event.state == ElementState::Released {
+                                if std::mem::take(&mut history_key_held) {
+                                    return EventResult::PreventDefault;
+                                }
+                            } else if history_key_held {
+                                return EventResult::PreventDefault;
+                            } else if !modifiers.control_key()
+                                && !modifiers.alt_key()
+                                && !modifiers.super_key()
+                                && !event.repeat
+                                && request_reuse_direction(generation, &native_reuse_weak, false, modifiers.shift_key())
+                            {
+                                history_key_held = true;
+                                return EventResult::PreventDefault;
+                            }
                         }
                         if matches!(&event.logical_key, Key::Character(text) if text.eq_ignore_ascii_case("a"))
                             && event.state == ElementState::Pressed
@@ -792,6 +1051,7 @@ fn show_prepared(
                         picker_key = Default::default();
                         modified.set(false);
                         modifiers = Default::default();
+                        history_key_held = false;
                         take_mode_picker(generation, b);
                         slint::Timer::single_shot(Duration::ZERO, move || {
                             cancel_freehand_draft(generation)
@@ -800,11 +1060,6 @@ fn show_prepared(
                     _ => {}
                 }
                 EventResult::Propagate
-            });
-            let reuse_weak = window.as_weak();
-            let reuse_repeat = repeat.clone();
-            window.on_reuse_region(move || {
-                request_reuse(generation, &reuse_weak, reuse_repeat.get())
             });
             window.on_color_copy(move || {
                 let current = STATE.with(|s| {
@@ -912,8 +1167,14 @@ fn show_prepared(
             r.native_handoff.push(!installed);
             r.windows.push(Host::new(window, b));
         }
+        if r.historical_frame {
+            sync_mode_controls(r);
+        }
         paint_mask_shade(r);
         paint_multi(r);
+        if let Some(state) = screenshot {
+            paint_cursor(r, state);
+        }
         r.timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(16),
@@ -1004,6 +1265,7 @@ fn prepare(generation: u64) {
             {
                 return Some(false);
             }
+            (r.lifecycle.set_stroke_motion_history)(window.window(), accepts_freehand_stroke(r));
         }
         if r.screenshot
             && let Some(point) = (r.lifecycle.toolbar_cursor_position)()
@@ -1105,6 +1367,11 @@ fn finish_handoff(
     {
         STATE.with(|s| {
             if let Some(r) = s.borrow().as_ref() {
+                // Restored masks already have geometry before the native host learns its DPI.
+                if r.historical_frame && r.mode_has_selection {
+                    paint_mask_shade(r);
+                    paint_multi(r);
+                }
                 for host in &r.windows {
                     if std::ptr::eq(host.window.window(), window.window()) {
                         host.presented();
@@ -1127,8 +1394,20 @@ fn warm_assets(generation: u64, weak: slint::Weak<OcrSelectionWindow>, step: u8)
                 .windows
                 .iter()
                 .find(|h| std::ptr::eq(h.window.window(), window.window()))?;
-            (r.generation == generation && r.screenshot && !r.submitted)
-                .then(|| (r.lifecycle.clone(), host.bounds))
+            // Texture snapshots serve the rectangle editor. The selection
+            // host already draws the other modes and must keep processing
+            // pointer samples while they are being used.
+            (r.generation == generation
+                && r.screenshot
+                && !r.submitted
+                && !r.gesture.active()
+                && r.mode_picker.is_none()
+                && !r.freehand
+                && r.polygon.is_none()
+                && r.window_selection.is_none()
+                && r.combine.is_none()
+                && r.multi.is_none())
+            .then(|| (r.lifecycle.clone(), host.bounds))
         });
         let Some((lifecycle, bounds)) = context else {
             return;
@@ -1193,6 +1472,10 @@ fn feedback_presented(
         }
     });
     if !warm.is_empty() {
+        // The bootstrap frame can be visible before the full-screen Slint
+        // paint starts. Hand off keyboard input after that paint, so the
+        // first stroke is not queued behind initialization.
+        activate(generation, None);
         // Hiding a foreground pin before activation invalidates the original
         // foreground identity. Retire pins only after this complete host handoff.
         emit(SelectionEvent::Ready { generation });
@@ -1254,7 +1537,6 @@ pub(crate) fn pointer(generation: u64, bounds: Rect, _scale: f32, event: PopupPo
             }
         });
         if current {
-            activate(generation, bounds, false);
             let redraw = STATE.with(|s| {
                 let slot = s.borrow();
                 let r = slot.as_ref()?;
@@ -1289,7 +1571,7 @@ pub(crate) fn pointer(generation: u64, bounds: Rect, _scale: f32, event: PopupPo
         return;
     }
     if matches!(event, PopupPointerInput::LeftPressed { .. }) {
-        slint::Timer::single_shot(Duration::ZERO, move || activate(generation, bounds, true));
+        slint::Timer::single_shot(Duration::ZERO, move || activate(generation, Some(bounds)));
     }
     // Native passive input owns capture; forward hover only so Slint can select its crosshair.
     if let Some(window) = STATE.with(|s| {
@@ -1330,6 +1612,7 @@ pub(crate) fn pointer(generation: u64, bounds: Rect, _scale: f32, event: PopupPo
         if r.generation != generation
             || r.submitted
             || r.windows.is_empty()
+            || r.window_busy
             || (r.reuse_pending.is_some()
                 && !matches!(
                     event,
@@ -1339,6 +1622,17 @@ pub(crate) fn pointer(generation: u64, bounds: Rect, _scale: f32, event: PopupPo
                 ))
         {
             return;
+        }
+        if r.ignore_mask_release {
+            match event {
+                PopupPointerInput::LeftReleased { .. }
+                | PopupPointerInput::LeftCancelled { .. } => {
+                    r.ignore_mask_release = false;
+                    return;
+                }
+                PopupPointerInput::LeftPressed { .. } => r.ignore_mask_release = false,
+                _ => {}
+            }
         }
         let point = |x: f32, y: f32| {
             let (x, y) = crate::screen_interaction::screen_point(bounds, (x, y), 1.);
@@ -1407,6 +1701,7 @@ pub(crate) fn pointer(generation: u64, bounds: Rect, _scale: f32, event: PopupPo
                 y,
                 delta_x,
                 delta_y,
+                ..
             } if r.screenshot && !r.gesture.active() && !r.modified.get() && delta_x == 0. => {
                 let scale = r
                     .windows
@@ -1417,21 +1712,17 @@ pub(crate) fn pointer(generation: u64, bounds: Rect, _scale: f32, event: PopupPo
                 r.hover = r.navigation.scroll(delta_y / (60. * scale));
             }
             PopupPointerInput::LeftPressed { x, y } => {
-                let scale = r
-                    .windows
-                    .iter()
-                    .find(|h| h.bounds == bounds)
-                    .map_or(1., |h| h.window.window().scale_factor());
                 query_event = cancel_query(r);
-                r.gesture.begin_candidate(
-                    point(x, y),
-                    if r.screenshot {
-                        r.presented_hover
-                    } else {
-                        r.hover
-                    },
-                    scale,
-                );
+                if r.screenshot {
+                    r.gesture.begin_screenshot(point(x, y), r.presented_hover);
+                } else {
+                    let scale = r
+                        .windows
+                        .iter()
+                        .find(|h| h.bounds == bounds)
+                        .map_or(1., |h| h.window.window().scale_factor());
+                    r.gesture.begin_candidate(point(x, y), r.hover, scale);
+                }
             }
             PopupPointerInput::LeftReleased { x, y } => {
                 let released = point(x, y);
@@ -1468,10 +1759,6 @@ pub(crate) fn pointer(generation: u64, bounds: Rect, _scale: f32, event: PopupPo
             _ => {}
         }
         sync_region(r);
-        if r.screenshot {
-            sync_help(r);
-            sync_picker(r);
-        }
         if matches!(
             event,
             PopupPointerInput::LeftPressed { .. }
@@ -1479,6 +1766,10 @@ pub(crate) fn pointer(generation: u64, bounds: Rect, _scale: f32, event: PopupPo
                 | PopupPointerInput::LeftCancelled { .. }
         ) {
             sync_mode_controls(r);
+        }
+        if r.screenshot {
+            sync_help(r);
+            sync_picker(r);
         }
     });
     if let Some(event) = query_event {
@@ -1531,7 +1822,17 @@ fn set_reusable(generation: u64, available: bool) {
         }
     });
 }
+#[cfg(test)]
 fn request_reuse(generation: u64, weak: &slint::Weak<OcrSelectionWindow>, repeat: bool) -> bool {
+    request_reuse_direction(generation, weak, repeat, false)
+}
+
+fn request_reuse_direction(
+    generation: u64,
+    weak: &slint::Weak<OcrSelectionWindow>,
+    repeat: bool,
+    newer: bool,
+) -> bool {
     let event = STATE.with(|s| {
         let mut slot = s.borrow_mut();
         let r = slot.as_mut()?;
@@ -1554,8 +1855,13 @@ fn request_reuse(generation: u64, weak: &slint::Weak<OcrSelectionWindow>, repeat
             || !r.reusable
             || r.submitted
             || repeat
-            || r.modified.get()
+            || (r.modified.get() && !newer)
             || r.gesture.active()
+            || r.stroke.is_some()
+            || r.mask_drag.is_some()
+            || r.window_outer_drag.is_some()
+            || r.mode_picker.is_some()
+            || r.window_busy
             || r.reuse_pending.is_some()
             || r.windows.is_empty()
             || r.feedback_hosts.len() != r.windows.len()
@@ -1588,6 +1894,7 @@ fn request_reuse(generation: u64, weak: &slint::Weak<OcrSelectionWindow>, repeat
             session: generation,
             host: r.query_host,
             request: r.reuse_sequence,
+            newer,
         })
     });
     let accepted = event.is_some();
@@ -1918,30 +2225,21 @@ fn sync_region(r: &mut Registry) {
     }
 }
 
-fn activate(generation: u64, bounds: Rect, explicit: bool) {
+fn activate(generation: u64, requested_host: Option<Rect>) {
     let action = STATE.with(|s| {
         let mut slot = s.borrow_mut();
         let r = slot.as_mut()?;
-        tracing::debug!(generation,explicit,done=r.activation_done,screenshot=r.screenshot,?bounds,"Screenshot input activation considered");
+        let explicit = requested_host.is_some();
+        tracing::debug!(generation,explicit,done=r.activation_done,screenshot=r.screenshot,?requested_host,"Screenshot input activation considered");
         if r.generation != generation || !r.screenshot || r.submitted || (!explicit && r.activation_done) {
             return None;
         }
-        let target =
-            (r.lifecycle.toolbar_cursor_position)().map_or(r.windows.first()?.bounds, |p| {
-                r.windows
-                    .iter()
-                    .find(|h| {
-                        p.x >= h.bounds.left
-                            && p.x < h.bounds.right
-                            && p.y >= h.bounds.top
-                            && p.y < h.bounds.bottom
-                    })
-                    .map_or(bounds, |h| h.bounds)
-            });
-        if !explicit && bounds != target {
-            tracing::debug!(?target,"Screenshot input awaits its pointer host frame");
-            return None;
-        }
+        let target = requested_host
+            .or_else(|| {
+                let point = (r.lifecycle.toolbar_cursor_position)()?;
+                r.windows.iter().find(|host| host.bounds.contains(point)).map(|host| host.bounds)
+            })
+            .or_else(|| r.windows.first().map(|host| host.bounds))?;
         r.activation_done = true;
         let current = r.lifecycle.annotation_foreground.as_ref().and_then(|q| q());
         let permitted = explicit
@@ -1959,9 +2257,12 @@ fn activate(generation: u64, bounds: Rect, explicit: bool) {
         let w = r
             .windows
             .iter()
-            .find(|h| h.bounds == bounds)?
+            .find(|h| h.bounds == target)?
             .window
             .clone_strong();
+        if current.is_some() && (r.lifecycle.annotation_window_token)(w.window()) == current {
+            return None;
+        }
         Some((w, r.lifecycle.activate_user_requested_window))
     });
     if let Some((w, activate)) = action {
@@ -1976,26 +2277,28 @@ pub(crate) fn refresh_picker() {
     });
 }
 fn sync_picker(r: &Registry) {
-    super::pixel_picker::set_origin(r.gesture.bounds().or(r.hover));
+    super::pixel_picker::set_origin(picker_origin(r));
     let screens = r
         .windows
         .iter()
         .map(|h| (h.bounds, h.window.window().scale_factor()))
         .collect::<Vec<_>>();
-    let feedback = super::pixel_picker::location().and_then(|p| {
-        let h = r.windows.iter().find(|h| {
-            p.x >= h.bounds.left
-                && p.x < h.bounds.right
-                && p.y >= h.bounds.top
-                && p.y < h.bounds.bottom
-        })?;
-        let scale = h.window.window().scale_factor();
-        let size = (
-            (h.window.get_measured_picker_width() * scale).ceil() as u32,
-            (h.window.get_measured_picker_height() * scale).ceil() as u32,
-        );
-        super::pixel_picker::live_feedback(&screens, (r.lifecycle.popup_work_area)(p), size)
-    });
+    let feedback = super::pixel_picker::location()
+        .filter(|_| r.window_selection.is_none() || window_picker_available(r))
+        .and_then(|p| {
+            let h = r.windows.iter().find(|h| {
+                p.x >= h.bounds.left
+                    && p.x < h.bounds.right
+                    && p.y >= h.bounds.top
+                    && p.y < h.bounds.bottom
+            })?;
+            let scale = h.window.window().scale_factor();
+            let size = (
+                (h.window.get_measured_picker_width() * scale).ceil() as u32,
+                (h.window.get_measured_picker_height() * scale).ceil() as u32,
+            );
+            super::pixel_picker::live_feedback(&screens, (r.lifecycle.popup_work_area)(p), size)
+        });
     for h in &r.windows {
         let w = &h.window;
         if let Some(point) = super::pixel_picker::guide_point().filter(|_| guides_available(r)) {
@@ -2036,6 +2339,37 @@ fn sync_picker(r: &Registry) {
     }
 }
 
+fn picker_origin(r: &Registry) -> Option<Rect> {
+    if let Some(selection) = &r.window_selection {
+        return window_drag_rect(&r.gesture)
+            .or_else(|| {
+                r.window_hover
+                    .and_then(|index| selection.layers.get(index))
+                    .map(|layer| layer.candidate.bounds)
+            })
+            .or_else(|| lexift_core::domain::screenshot_polygon::bounds(&selection.mask));
+    }
+    r.gesture.bounds().or(r.hover)
+}
+
+fn window_picker_available(r: &Registry) -> bool {
+    r.screenshot
+        && !r.submitted
+        && !r.window_busy
+        && r.mode_picker.is_none()
+        && r.window_selection.is_some()
+}
+
+fn picker_input(generation: u64, bounds: Rect) -> Option<Option<Rect>> {
+    STATE.with(|s| {
+        let s = s.try_borrow().ok()?;
+        let r = s.as_ref().filter(|r| {
+            r.generation == generation && r.windows.iter().any(|h| h.bounds == bounds)
+        })?;
+        (guides_available(r) || window_picker_available(r)).then(|| picker_origin(r))
+    })
+}
+
 fn guides_available(r: &Registry) -> bool {
     r.screenshot
         && !r.submitted
@@ -2059,13 +2393,278 @@ fn guide_input(generation: u64, bounds: Rect) -> bool {
     })
 }
 
+fn selection_close_allowed(generation: u64, query_host: u64, bounds: Rect) -> bool {
+    STATE.with(|s| {
+        s.borrow().as_ref().is_some_and(|r| {
+            r.screenshot
+                && !r.submitted
+                && !r.window_busy
+                && r.generation == generation
+                && r.query_host == query_host
+                && r.windows.iter().any(|host| {
+                    host.bounds == bounds
+                        && r.lifecycle
+                            .annotation_foreground
+                            .as_ref()
+                            .is_none_or(|front| {
+                                front().is_some_and(|token| {
+                                    (r.lifecycle.annotation_window_token)(host.window.window())
+                                        == Some(token)
+                                })
+                            })
+                })
+        })
+    })
+}
+
+fn queue_selection_close(generation: u64, query_host: u64, screen: Rect) {
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if selection_close_allowed(generation, query_host, screen) {
+            close();
+            emit(SelectionEvent::Cancelled);
+        }
+    });
+}
+
+fn window_pin_shortcut(generation: u64, query_host: u64, screen: Rect) {
+    enum Target {
+        Window(Point),
+        Mask(u64),
+        Cancel,
+    }
+    let target = STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot.as_mut().filter(|r| {
+            r.generation == generation
+                && r.mode_selecting
+                && r.mode_available
+                && r.mode_picker.is_none()
+                && r.reuse_pending.is_none()
+                && !r.windows.is_empty()
+                && r.feedback_hosts.len() == r.windows.len()
+        })?;
+        if can_copy_mask(r) {
+            return Some(Target::Mask(r.mode_version));
+        }
+        if (r.freehand || r.polygon.is_some())
+            && r.polygon
+                .as_ref()
+                .is_none_or(|polygon| polygon.mask.is_none())
+            && !r.freehand_output_available
+            && r.shape_adjustment.is_none()
+        {
+            // Retire an in-flight stroke before the deferred close, so a queued
+            // mouse-up cannot turn a cancelled draft into a confirmed contour.
+            if r.stroke.take().is_some() {
+                r.ignore_mask_release = true;
+            }
+            return Some(Target::Cancel);
+        }
+        if r.gesture.active()
+            || r.window_selection
+                .as_ref()
+                .is_some_and(|windows| !windows.mask.is_empty() || windows.adjustment.is_some())
+            || r.combine.is_some()
+            || r.polygon.is_some()
+            || r.freehand
+        {
+            return None;
+        }
+        (r.lifecycle.toolbar_cursor_position)().map(Target::Window)
+    });
+    match target {
+        Some(Target::Window(point)) => {
+            crate::annotation::screenshot::request_window_pin_at(generation, point)
+        }
+        Some(Target::Mask(version)) => {
+            crate::annotation::screenshot::request_window_pin_mask(generation, version)
+        }
+        Some(Target::Cancel) => queue_selection_close(generation, query_host, screen),
+        None => {}
+    }
+}
+
+fn output_initial_region(
+    generation: u64,
+    screen: Rect,
+    repeat: bool,
+    output: ScreenshotOutput,
+) -> bool {
+    use lexift_core::domain::screenshot::ScreenshotEvent;
+    let Some(event) = STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot.as_mut().filter(|r| {
+            r.generation == generation
+                && r.screenshot
+                && !r.submitted
+                && r.mode_selecting
+                && r.mode_available
+                && !r.window_busy
+                && r.reuse_pending.is_none()
+                && !r.freehand
+                && r.combine.is_none()
+                && r.polygon.is_none()
+        })?;
+        let bounds = match &r.window_selection {
+            Some(windows) if windows.mask.is_empty() => window_drag_rect(&r.gesture)?,
+            Some(_) => return None,
+            None => r.gesture.drag_bounds()?,
+        };
+        if repeat {
+            return Some(None);
+        }
+        let owner = selection_output_owner(r, screen)?;
+        r.gesture.cancel();
+        r.ignore_mask_release = true;
+        Some(Some(ScreenshotEvent::OutputInitialRegion {
+            session: generation,
+            version: r.mode_version,
+            bounds,
+            target: mask_output_target(output, owner),
+        }))
+    }) else {
+        return false;
+    };
+    if let Some(event) = event {
+        crate::annotation::screenshot::click::clear_candidate(generation);
+        emit(SelectionEvent::Windows(event));
+    }
+    true
+}
+
+fn selection_output_owner(
+    r: &Registry,
+    screen: Rect,
+) -> Option<Option<lexift_core::ports::magnifier::WindowToken>> {
+    let host = r.windows.iter().find(|host| host.bounds == screen)?;
+    Some((r.lifecycle.annotation_window_token)(host.window.window()))
+}
+
+fn mask_output_target(
+    kind: ScreenshotOutput,
+    owner: Option<lexift_core::ports::magnifier::WindowToken>,
+) -> MaskTarget {
+    match kind {
+        ScreenshotOutput::Copy => MaskTarget::Copy,
+        ScreenshotOutput::Pin => MaskTarget::Pin,
+        ScreenshotOutput::Save => MaskTarget::Save {
+            owner,
+            title: crate::i18n::tr("Save image"),
+        },
+        ScreenshotOutput::QuickSave => MaskTarget::QuickSave { owner },
+    }
+}
+
+fn quick_save_mask(generation: u64, screen: Rect, repeat: bool) -> bool {
+    use lexift_core::domain::screenshot::ScreenshotEvent;
+    let Some(event) = STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot
+            .as_mut()
+            .filter(|r| r.generation == generation && !r.window_busy)?;
+        let owner = selection_output_owner(r, screen)?;
+        let target = MaskTarget::QuickSave { owner };
+        if let Some(draft) = window_adjustment_target(r) {
+            return Some((!repeat).then(|| finish_window_adjustment_output(r, draft, target)));
+        }
+        (can_copy_mask(r) || can_output_dismissed_freehand(r))
+            .then_some((!repeat).then_some(ScreenshotEvent::OutputMask(generation, target)))
+    }) else {
+        return false;
+    };
+    if let Some(event) = event {
+        emit(SelectionEvent::Windows(event));
+    }
+    true
+}
+
+fn output_held_mask(generation: u64, screen: Rect, repeat: bool, kind: ScreenshotOutput) -> bool {
+    use lexift_core::domain::screenshot::ScreenshotEvent;
+    let Some(event) = STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot.as_mut().filter(|r| r.generation == generation)?;
+        let owner = selection_output_owner(r, screen)?;
+        if r.mask_drag.is_none() && r.window_outer_drag.is_none() {
+            return None;
+        }
+        if repeat {
+            return Some(None);
+        }
+        let output = Some(mask_output_target(kind, owner));
+        r.ignore_mask_release = true;
+        if let Some(drag) = r.window_outer_drag.take() {
+            let cursor = drag.cursor;
+            return Some(Some(drag.finish(
+                generation,
+                r.mode_version,
+                cursor,
+                output,
+            )));
+        }
+        let drag = r.mask_drag.take()?;
+        Some(Some(ScreenshotEvent::MoveConfirmedMask {
+            session: generation,
+            version: r.mode_version,
+            from: drag.from,
+            delta: drag.offset(),
+            output,
+        }))
+    }) else {
+        return false;
+    };
+    if let Some(event) = event {
+        crate::annotation::screenshot::click::clear_candidate(generation);
+        emit(SelectionEvent::Windows(event));
+    }
+    true
+}
+
+fn nudge_confirmed_mask(
+    generation: u64,
+    query_host: u64,
+    screen: Rect,
+    action: RegionNudge,
+) -> bool {
+    if !selection_close_allowed(generation, query_host, screen) {
+        return false;
+    }
+    let event = STATE.with(|s| {
+        let slot = s.borrow();
+        confirmed_mask_nudge(slot.as_ref()?, action)
+    });
+    let Some(event) = event else {
+        return false;
+    };
+    crate::annotation::screenshot::click::clear_candidate(generation);
+    emit(SelectionEvent::Windows(event));
+    true
+}
+
+fn confirmed_mask_nudge(
+    r: &Registry,
+    action: RegionNudge,
+) -> Option<lexift_core::domain::screenshot::ScreenshotEvent> {
+    (r.mode_selecting
+        && r.mode_picker.is_none()
+        && r.combine.is_none()
+        && !r.multi_button
+        && can_copy_mask(r)
+        && (matches!(action, RegionNudge::Move { .. }) || r.window_selection.is_some()))
+    .then_some(
+        lexift_core::domain::screenshot::ScreenshotEvent::NudgeConfirmedMask {
+            session: r.generation,
+            version: r.mode_version,
+            action,
+        },
+    )
+}
+
 fn sync_help(r: &Registry) {
-    let screens = r
-        .windows
-        .iter()
-        .map(|h| (h.bounds, h.window.window().scale_factor()))
-        .collect::<Vec<_>>();
-    let host = r.help.host().or_else(|| screens.first().map(|s| s.0));
+    let host = r
+        .help
+        .host()
+        .or(r.multi_screen)
+        .or_else(|| r.windows.first().map(|h| h.bounds));
     let area = host.and_then(|h| {
         (r.lifecycle.popup_work_area)(Point {
             x: h.left,
@@ -2089,15 +2688,15 @@ fn sync_help(r: &Registry) {
     });
     for host in &r.windows {
         let window = &host.window;
-        window.set_help_visible(false);
-        if let Some(help) = help.as_ref().filter(|h| h.host == host.bounds) {
+        let feedback = help.as_ref().filter(|h| h.host == host.bounds);
+        if let Some(help) = feedback {
             let scale = window.window().scale_factor();
             window.set_help_left((help.bounds.left - host.bounds.left) as f32 / scale);
             window.set_help_top((help.bounds.top - host.bounds.top) as f32 / scale);
             window.set_help_width((help.bounds.right - help.bounds.left) as f32 / scale);
             window.set_help_height((help.bounds.bottom - help.bounds.top) as f32 / scale);
-            window.set_help_visible(true);
         }
+        window.set_help_visible(feedback.is_some());
     }
 }
 
@@ -2135,10 +2734,15 @@ pub(crate) fn sync_multi(state: &lexift_core::domain::screenshot::ScreenshotStat
         r.mode_available = state.multi.is_none() && state.preset_region.is_none();
         r.mode_has_layers = state.frozen_layers.is_some();
         r.mode_has_selection = state.confirmed_mask().is_some();
+        if mode_changed || !r.mode_has_selection {
+            r.window_wheel_at = None;
+        }
         r.mode_selecting = state.can_switch_mode();
         let mask_changed = mode_changed
             || r.polygon.as_ref().and_then(|p| p.mask.as_ref())
                 != state.polygon.as_ref().and_then(|p| p.mask.as_ref())
+            || confirmed_polygon_points(r.polygon.as_ref())
+                != confirmed_polygon_points(state.polygon.as_ref())
             || r.window_selection.as_ref().map(|p| p.mask.as_slice())
                 != state.windows.as_ref().map(|p| p.mask.as_slice())
             || r.combine.as_ref().map(|p| &p.mask) != state.combine.as_ref().map(|p| &p.mask);
@@ -2150,16 +2754,40 @@ pub(crate) fn sync_multi(state: &lexift_core::domain::screenshot::ScreenshotStat
             host.window.set_mask_recognizing(r.recognizing_mask);
         }
         let busy = r.recognizing_mask
+            || state.history_request.is_some()
+            || state.history_presenting.is_some()
             || state.phase == lexift_core::domain::screenshot::ScreenshotPhase::Output
             || state.masked_edit.as_ref().is_some_and(|e| e.preparing);
+        let mask_changed =
+            mask_changed || (r.historical_frame && r.mode_has_selection && r.window_busy && !busy);
         let repaint = mode_changed
             || state.polygon.is_none()
             || polygon_changed
             || r.window_busy != busy
             || r.multi_error != state.error;
+        if r.window_selection != state.windows || r.window_busy != busy {
+            r.window_hover = None;
+            let hover = state
+                .windows
+                .as_ref()
+                .filter(|selection| {
+                    !busy
+                        && selection.mask.is_empty()
+                        && r.window_selection
+                            .as_ref()
+                            .is_some_and(|old| !old.mask.is_empty() && old.adjustment.is_none())
+                })
+                .and_then(|selection| selection.candidate_at(super::pixel_picker::location()?));
+            let bounds = hover.map(|(index, layer)| {
+                r.window_hover = Some(index);
+                layer.candidate.bounds
+            });
+            paint_window_hover(r, bounds);
+        }
         r.multi = state.multi.clone();
         r.window_selection = state.windows.clone();
         r.polygon = state.polygon.clone();
+        r.polygon_radius = state.polygon_radius;
         if r.shape_adjustment.as_ref().map(|edit| edit.mode)
             != state.shape_adjustment.as_ref().map(|edit| edit.mode)
         {
@@ -2168,6 +2796,7 @@ pub(crate) fn sync_multi(state: &lexift_core::domain::screenshot::ScreenshotStat
         }
         r.shape_adjustment = state.shape_adjustment.clone();
         r.freehand = state.freehand;
+        r.freehand_output_available = state.freehand && state.freehand_output_bounds.is_some();
         r.combine = state.combine.clone();
         if r.polygon.is_none() {
             r.polygon_pointer = None;
@@ -2184,6 +2813,9 @@ pub(crate) fn sync_multi(state: &lexift_core::domain::screenshot::ScreenshotStat
             r.multi_button = false;
         }
         if mode_changed {
+            r.mask_drag = None;
+            r.window_outer_drag = None;
+            r.freehand_outside_press = None;
             r.polygon_click = None;
             r.gesture.cancel();
             r.hover = None;
@@ -2192,15 +2824,18 @@ pub(crate) fn sync_multi(state: &lexift_core::domain::screenshot::ScreenshotStat
             r.presented_hover = None;
             r.hover_paints.clear();
             r.polygon_pointer = None;
-            r.reuse_pending = None;
+            if r.reuse_pending != Some(state.reuse_sequence) {
+                r.reuse_pending = None;
+            }
             r.query_pending = None;
             r.query_point = None;
             r.query_cache = None;
             r.elements = Default::default();
             r.navigation = Default::default();
-            r.help = Default::default();
             r.stroke = None;
-            r.redraw = false;
+            for host in &r.windows {
+                host.window.set_stroke_shade_visible(false);
+            }
             r.multi_button = false;
             r.mode_picker = None;
             r.mask_tools_hidden = false;
@@ -2212,6 +2847,7 @@ pub(crate) fn sync_multi(state: &lexift_core::domain::screenshot::ScreenshotStat
                     &r.normal_mode_frames
                 };
                 if let Some(frames) = frames {
+                    super::pixel_picker::replace_frames(r.generation, frames.clone());
                     for host in &r.windows {
                         if let Some(frame) = frames.iter().find(|frame| frame.bounds == host.bounds)
                         {
@@ -2224,18 +2860,52 @@ pub(crate) fn sync_multi(state: &lexift_core::domain::screenshot::ScreenshotStat
                 host.window.set_reuse_available(r.reusable);
                 host.window.set_selecting(false);
                 host.window.set_multi_marks(Default::default());
-                host.window.set_help_visible(false);
                 host.window.set_size_visible(false);
                 host.window.set_picker_visible(false);
             }
         }
+        if r.generation == state.session
+            && mask_changed
+            && let Some(selection) = confirmed_mask_bounds(r)
+            && r.multi_screen.is_some_and(|screen| {
+                crate::annotation::path::intersect(screen, selection).is_none()
+            })
+            && let Some(host) = r
+                .windows
+                .iter()
+                .find(|host| crate::annotation::path::intersect(host.bounds, selection).is_some())
+        {
+            r.multi_screen = Some(host.bounds);
+        }
         sync_mode_controls(r);
+        if r.screenshot && !r.mode_has_selection && (mode_changed || mask_changed) {
+            sync_help(r);
+        }
         if r.generation == state.session && mask_changed {
             crate::annotation::screenshot::click::clear_candidate(r.generation);
             paint_mask_shade(r);
         }
+        if r.generation == state.session
+            && !r.freehand
+            && r.polygon.is_some()
+            && (polygon_changed || repaint)
+        {
+            if polygon_shade_draft(r).is_some() {
+                queue_stroke_shade(r);
+            } else {
+                for host in &r.windows {
+                    host.window.set_stroke_shade_visible(false);
+                }
+                if !mask_changed {
+                    paint_mask_shade(r);
+                }
+            }
+        }
         if r.generation == state.session && repaint {
             paint_multi(r);
+            if r.window_selection.is_some() {
+                sync_picker(r);
+            }
         }
         if r.generation == state.session {
             paint_cursor(r, state);
@@ -2243,8 +2913,7 @@ pub(crate) fn sync_multi(state: &lexift_core::domain::screenshot::ScreenshotStat
     });
 }
 
-fn paint_cursor(r: &Registry, state: &lexift_core::domain::screenshot::ScreenshotState) {
-    let mask = state.confirmed_mask();
+fn paint_cursor(r: &Registry, state: &ScreenshotState) {
     let multi = state.multi.as_ref().map(|batch| {
         batch
             .areas
@@ -2252,15 +2921,14 @@ fn paint_cursor(r: &Registry, state: &lexift_core::domain::screenshot::Screensho
             .map(|area| area.bounds)
             .collect::<Vec<_>>()
     });
-    let frames = if state.windows.is_some() {
-        r.raw_mode_frames.as_ref().or(r.frames.as_ref())
+    // The canvas shows the frozen cursor through the same shade as the desktop.
+    // Output composition still clips it to the confirmed selection.
+    let patches = if state.output_cursor().is_none() {
+        &[][..]
+    } else if state.windows.is_some() {
+        r.raw_cursor_patches.as_deref().unwrap_or(&r.cursor_patches)
     } else {
-        r.normal_mode_frames.as_ref().or(r.frames.as_ref())
-    };
-    let mask = mask.as_deref().or(multi.as_ref());
-    let patches = match (state.output_cursor(), frames, mask) {
-        (Some(cursor), Some(frames), Some(mask)) => cursor.patches(frames, Some(mask)),
-        _ => Vec::new(),
+        &r.cursor_patches
     };
     let enabled = state.cursor_toggle_allowed();
     for host in &r.windows {
@@ -2281,14 +2949,53 @@ fn paint_cursor(r: &Registry, state: &lexift_core::domain::screenshot::Screensho
             w.set_frozen_cursor_y((patch.bounds.top - host.bounds.top) as f32 / scale);
             w.set_frozen_cursor_width(width as f32 / scale);
             w.set_frozen_cursor_height(height as f32 / scale);
+            let mut clipped;
+            let pixels = if let Some(mask) = &multi {
+                clipped = patch.pixels.clone();
+                if lexift_core::domain::screenshot_windows::clip_pixels(
+                    &mut clipped,
+                    patch.bounds,
+                    mask,
+                    &AtomicBool::new(false),
+                )
+                .is_err()
+                {
+                    clipped.fill(0);
+                }
+                &clipped
+            } else {
+                &patch.pixels
+            };
             w.set_frozen_cursor_image(slint::Image::from_rgba8_premultiplied(
-                slint::SharedPixelBuffer::clone_from_slice(&patch.pixels, width, height),
+                slint::SharedPixelBuffer::clone_from_slice(pixels, width, height),
             ));
         } else {
             w.set_frozen_cursor_width(0.);
             w.set_frozen_cursor_height(0.);
             w.set_frozen_cursor_image(Default::default());
         }
+    }
+}
+
+fn toggle_selection_cursor(generation: u64) {
+    use lexift_core::domain::screenshot::ScreenshotEvent;
+
+    let allowed = STATE.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|r| {
+            r.generation == generation
+                && !r.gesture.active()
+                && r.multi_drag.is_none()
+                && r.mask_drag.is_none()
+                && r.window_outer_drag.is_none()
+                && r.stroke.is_none()
+                && r.mode_picker.is_none()
+                && !r.window_busy
+        })
+    });
+    if allowed {
+        emit(SelectionEvent::Windows(ScreenshotEvent::ToggleCursor(
+            generation,
+        )));
     }
 }
 
@@ -2318,6 +3025,18 @@ pub(crate) fn place_mask_controls(session: u64, bounds: Rect) {
     });
 }
 
+pub(crate) fn discard_mask_release(session: u64) {
+    STATE.with(|slot| {
+        if let Some(r) = slot
+            .borrow_mut()
+            .as_mut()
+            .filter(|r| r.generation == session)
+        {
+            r.ignore_mask_release = true;
+        }
+    });
+}
+
 fn sync_mode_controls(r: &Registry) {
     for host in &r.windows {
         let w = &host.window;
@@ -2344,12 +3063,7 @@ fn sync_mode_controls(r: &Registry) {
         w.set_multi_controls(r.multi_screen == Some(host.bounds));
         w.set_mode_windows_available(r.mode_has_layers);
         w.set_next_mode_shortcut(
-            if r.screenshot
-                && r.mode_available
-                && r.mode_selecting
-                && !r.mode_has_selection
-                && r.multi_screen == Some(host.bounds)
-            {
+            if r.screenshot && r.mode_available && r.mode_selecting && !r.mode_has_selection {
                 next_mode_action(mode, false, r.mode_has_layers)
             } else {
                 -1
@@ -2428,6 +3142,7 @@ fn toggle_candidate_detection(generation: u64, screen: Rect, repeat: bool) -> bo
                 && !r.submitted
                 && !r.gesture.active()
                 && r.reuse_pending.is_none()
+                && !r.historical_frame
                 && r.mode_picker.is_none()
                 && r.windows.iter().any(|host| host.bounds == screen)
                 && r.multi.is_none()
@@ -2593,42 +3308,90 @@ fn mode_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> bool
     handled
 }
 
-fn paint_polygon_lines(r: &Registry, points: &[Point], closed: bool, vertices_changed: bool) {
+fn contour_path(
+    points: impl IntoIterator<Item = (f64, f64)>,
+    bounds: Rect,
+    scale: f32,
+    closed: bool,
+) -> String {
     use std::fmt::Write;
+    let mut path = String::new();
+    for (i, (x, y)) in points.into_iter().enumerate() {
+        let x = (x - f64::from(bounds.left)) / f64::from(scale);
+        let y = (y - f64::from(bounds.top)) / f64::from(scale);
+        let _ = write!(path, "{}{x} {y}", if i == 0 { "M" } else { "L" });
+    }
+    if !path.is_empty() && closed {
+        path.push('Z');
+    }
+    path
+}
+
+fn paint_polygon_lines(r: &Registry, points: &[Point], vertices_changed: bool) {
+    let preview = r
+        .polygon_pointer
+        .filter(|_| !r.freehand && !points.is_empty());
+    let trace: Vec<_> = points
+        .iter()
+        .copied()
+        .chain(preview)
+        .map(|p| (f64::from(p.x), f64::from(p.y)))
+        .collect();
+    let closed = preview.is_some() && points.len() >= 2;
     for host in &r.windows {
         let scale = host.window.window().scale_factor();
-        let local = |p: Point| {
-            (
-                (p.x - host.bounds.left) as f32 / scale,
-                (p.y - host.bounds.top) as f32 / scale,
-            )
-        };
-        let mut path = String::from("M0 0");
-        for (i, &p) in points.iter().enumerate() {
-            let (x, y) = local(p);
-            let _ = write!(path, "{}{x} {y}", if i == 0 { "M" } else { "L" });
-        }
-        if closed {
-            path.push('Z');
-        } else if !points.is_empty()
-            && let Some(p) = r.polygon_pointer
-        {
-            let (x, y) = local(p);
-            let _ = write!(path, "L{x} {y}");
-        }
-        host.window.set_polygon_path(path.into());
+        host.window.set_polygon_path(Default::default());
+        host.window
+            .set_live_outline(bounded_outline(&trace, host.bounds, scale, closed));
         if vertices_changed {
             host.window
                 .set_polygon_vertices(slint::ModelRc::new(slint::VecModel::from(
                     points
                         .iter()
-                        .map(|&p| {
-                            let (x, y) = local(p);
-                            crate::PolygonVertex { x, y }
+                        .map(|p| crate::PolygonVertex {
+                            x: (p.x - host.bounds.left) as f32 / scale,
+                            y: (p.y - host.bounds.top) as f32 / scale,
                         })
                         .collect::<Vec<_>>(),
                 )));
         }
+    }
+}
+
+/// Project the live trace into a physical-pixel viewport with room for stroke joins.
+pub(crate) fn live_outline(points: &[(f64, f64)], bounds: Rect, scale: f32) -> crate::LiveOutline {
+    bounded_outline(points, bounds, scale, false)
+}
+
+fn bounded_outline(
+    points: &[(f64, f64)],
+    bounds: Rect,
+    scale: f32,
+    closed: bool,
+) -> crate::LiveOutline {
+    let Some(&(x, y)) = points.first() else {
+        return crate::LiveOutline::default();
+    };
+    let (left, top, right, bottom) = points.iter().fold((x, y, x, y), |acc, &(x, y)| {
+        (acc.0.min(x), acc.1.min(y), acc.2.max(x), acc.3.max(y))
+    });
+    // Reserve room for miter joins and antialiasing at the viewport edge.
+    let pad = (8. * scale).ceil() as i32;
+    let trace = Rect {
+        left: (left.floor() as i32).saturating_sub(pad),
+        top: (top.floor() as i32).saturating_sub(pad),
+        right: (right.ceil() as i32).saturating_add(pad),
+        bottom: (bottom.ceil() as i32).saturating_add(pad),
+    };
+    let Some(clip) = crate::annotation::path::intersect(trace, bounds) else {
+        return crate::LiveOutline::default();
+    };
+    crate::LiveOutline {
+        path: contour_path(points.iter().copied(), clip, scale, closed).into(),
+        x: (clip.left - bounds.left) as f32 / scale,
+        y: (clip.top - bounds.top) as f32 / scale,
+        width: (clip.right - clip.left) as f32 / scale,
+        height: (clip.bottom - clip.top) as f32 / scale,
     }
 }
 
@@ -2637,9 +3400,16 @@ fn paint_polygon(
     polygon: &lexift_core::domain::screenshot_polygon::Polygon,
     error: Option<&str>,
 ) {
-    let draft = r.shape_adjustment.as_ref().map(|edit| &edit.draft);
-    let outline = draft.unwrap_or(polygon);
-    paint_polygon_lines(r, &outline.points, outline.mask.is_some(), !r.freehand);
+    let outline = r
+        .shape_adjustment
+        .as_ref()
+        .map_or(polygon, |edit| &edit.draft);
+    let draft = if outline.mask.is_some() {
+        &[][..]
+    } else {
+        &outline.points
+    };
+    paint_polygon_lines(r, draft, !r.freehand);
     for host in &r.windows {
         host.window.set_polygon_closed(outline.mask.is_some());
         host.window.set_multi_can_save(
@@ -2654,12 +3424,13 @@ fn paint_polygon(
 
 fn can_copy_mask(r: &Registry) -> bool {
     !r.window_busy
+        && r.mask_drag.is_none()
+        && r.window_outer_drag.is_none()
         && r.shape_adjustment.is_none()
         && r.window_selection
             .as_ref()
             .is_none_or(|s| s.adjustment.is_none())
         && !r.gesture.active()
-        && !r.redraw
         && r.stroke.is_none()
         && (r
             .polygon
@@ -2674,30 +3445,59 @@ fn can_copy_mask(r: &Registry) -> bool {
                 .is_some_and(|selection| !selection.mask.is_empty()))
 }
 
+fn can_output_dismissed_freehand(r: &Registry) -> bool {
+    r.freehand_output_available
+        && !r.window_busy
+        && r.freehand_outside_press.is_none()
+        && r.stroke.is_none()
+}
+
+fn can_capture_mask_region(r: &Registry, bounds: Option<Rect>) -> bool {
+    can_copy_mask(r)
+        && bounds.is_some_and(|bounds| {
+            r.windows.iter().any(|host| {
+                host.bounds.left <= bounds.left
+                    && host.bounds.top <= bounds.top
+                    && host.bounds.right >= bounds.right
+                    && host.bounds.bottom >= bounds.bottom
+            })
+        })
+}
+
 fn confirmed_mask_parts(r: &Registry) -> Option<&[Rect]> {
     r.polygon
         .as_ref()
         .and_then(|polygon| polygon.mask.as_deref())
-        .map(Vec::as_slice)
+        .map(|mask| mask.as_slice())
         .or_else(|| r.window_selection.as_ref().map(|s| s.mask.as_slice()))
         .or_else(|| r.combine.as_ref().map(|s| s.mask.as_slice()))
+}
+
+fn confirmed_polygon_points(
+    polygon: Option<&lexift_core::domain::screenshot_polygon::Polygon>,
+) -> Option<&[Point]> {
+    let polygon = polygon?;
+    let mask = polygon.mask.as_ref()?;
+    (!mask.is_empty() && !polygon.points.is_empty()).then_some(&polygon.points)
 }
 
 fn confirmed_mask_contains(r: &Registry, point: Point) -> bool {
     confirmed_mask_parts(r)
         .unwrap_or_default()
         .iter()
-        .any(|part| {
-            point.x >= part.left
-                && point.x < part.right
-                && point.y >= part.top
-                && point.y < part.bottom
-        })
+        .any(|part| part.contains(point))
+}
+
+fn confirmed_mask_bounds(r: &Registry) -> Option<Rect> {
+    if let Some(mask) = r.polygon.as_ref().and_then(|polygon| polygon.mask.as_ref()) {
+        return mask.bounds();
+    }
+    confirmed_mask_parts(r).and_then(lexift_core::domain::screenshot_polygon::bounds)
 }
 
 /// A disjoint rectangle mask contributes an outline only where an edge has
 /// selected pixels on one side. Cancel shared edges before projecting to hosts.
-fn mask_boundary(mask: &[Rect]) -> Vec<(Point, Point)> {
+pub(crate) fn mask_boundary(mask: &[Rect]) -> Vec<(Point, Point)> {
     let mut intervals = std::collections::BTreeMap::<(bool, i32), Vec<i32>>::new();
     for rect in mask {
         for y in [rect.top, rect.bottom] {
@@ -2716,10 +3516,16 @@ fn mask_boundary(mask: &[Rect]) -> Vec<(Point, Point)> {
     let mut boundary = Vec::new();
     for ((horizontal, coordinate), mut endpoints) in intervals {
         endpoints.sort_unstable();
-        for &[from, to] in endpoints.as_chunks::<2>().0 {
-            if from == to {
+        let mut start = None;
+        for coincident in endpoints.chunk_by(|a, b| a == b) {
+            if coincident.len().is_multiple_of(2) {
                 continue;
             }
+            let to = coincident[0];
+            let Some(from) = start.take() else {
+                start = Some(to);
+                continue;
+            };
             boundary.push(if horizontal {
                 (
                     Point {
@@ -2748,36 +3554,252 @@ fn mask_boundary(mask: &[Rect]) -> Vec<(Point, Point)> {
     boundary
 }
 
+fn append_mask_rect(path: &mut String, rect: Rect, bounds: Rect, scale: f32) {
+    use std::fmt::Write;
+    let left = rect.left.max(bounds.left);
+    let right = rect.right.min(bounds.right);
+    let top = rect.top.max(bounds.top);
+    let bottom = rect.bottom.min(bounds.bottom);
+    if left >= right || top >= bottom {
+        return;
+    }
+    let x = (left - bounds.left) as f32 / scale;
+    let y = (top - bounds.top) as f32 / scale;
+    let right = (right - bounds.left) as f32 / scale;
+    let bottom = (bottom - bounds.top) as f32 / scale;
+    // Non-overlapping mask rectangles wind opposite the outer screen contour.
+    let _ = write!(path, "M{x} {y}V{bottom}H{right}V{y}Z");
+}
+
+/// Confine the live path to the affected physical pixels. The rest of the
+/// display is uniformly dimmed by aligned rectangles in the selection view.
+pub(crate) fn live_mask_shade(mask: &[Rect], bounds: Rect, scale: f32) -> crate::LiveMaskShade {
+    let Some(clip) = lexift_core::domain::screenshot_polygon::bounds(mask)
+        .and_then(|shape| crate::annotation::path::intersect(shape, bounds))
+    else {
+        return crate::LiveMaskShade::default();
+    };
+    let mut holes = String::new();
+    for &rect in mask {
+        append_mask_rect(&mut holes, rect, clip, scale);
+    }
+    if holes.is_empty() {
+        return crate::LiveMaskShade::default();
+    }
+    crate::LiveMaskShade {
+        holes: holes.into(),
+        left: (clip.left - bounds.left) as f32 / scale,
+        top: (clip.top - bounds.top) as f32 / scale,
+        right: (clip.right - bounds.left) as f32 / scale,
+        bottom: (clip.bottom - bounds.top) as f32 / scale,
+    }
+}
+
+fn window_drag_rect(gesture: &RegionSelection) -> Option<Rect> {
+    let mut rect = gesture.drag_bounds()?;
+    // Physical pointer samples identify pixels, so include the last pixel on each axis.
+    rect.right = rect.right.saturating_add(1);
+    rect.bottom = rect.bottom.saturating_add(1);
+    Some(rect)
+}
+
+fn polygon_shade_draft(r: &Registry) -> Option<&lexift_core::domain::screenshot_polygon::Polygon> {
+    if r.freehand || r.window_busy || r.mode_picker.is_some() {
+        return None;
+    }
+    r.shape_adjustment
+        .as_ref()
+        .map(|edit| &edit.draft)
+        .or(r.polygon.as_ref())
+        .filter(|draft| {
+            draft.mask.is_none() && draft.points.len() >= 2 && r.polygon_pointer.is_some()
+        })
+}
+
+fn queue_stroke_shade(r: &mut Registry) {
+    if r.stroke_preview_pending {
+        return;
+    }
+    r.stroke_preview_pending = true;
+    let generation = r.generation;
+    // Commit a polygon's line and fill in the same event-loop turn. Freehand
+    // and window gestures retain their existing bounded refresh cadence.
+    let delay = if !r.freehand && r.polygon.is_some() {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(16)
+    };
+    slint::Timer::single_shot(delay, move || {
+        STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(r) = slot.as_mut().filter(|r| r.generation == generation) else {
+                return;
+            };
+            r.stroke_preview_pending = false;
+            if r.mask_drag.is_some() || r.window_outer_drag.is_some() {
+                paint_mask_shade(r);
+                paint_multi(r);
+                return;
+            }
+            let displays: Vec<_> = r.windows.iter().map(|h| h.bounds).collect();
+            let trace = r.stroke.as_ref().map(|stroke| stroke.trace_path());
+            let adjustment = r.shape_adjustment.as_ref().and_then(|edit| {
+                r.polygon
+                    .as_ref()?
+                    .mask
+                    .as_deref()
+                    .map(|base| (base, edit.mode))
+            });
+            let polygon = polygon_shade_draft(r);
+            let preview = if let Some(stroke) = &r.stroke {
+                stroke.preview(adjustment, &displays)
+            } else if !r.freehand && r.polygon.is_some() {
+                polygon.and_then(|draft| {
+                    lexift_core::domain::screenshot_polygon::preview(
+                        &draft.points,
+                        r.polygon_pointer,
+                        adjustment,
+                        &displays,
+                    )
+                })
+            } else if let Some(selection) = &r.window_selection {
+                let mask = if r.gesture.active() {
+                    window_drag_rect(&r.gesture)
+                        .and_then(|rect| selection.preview_rect(rect, &displays).ok().flatten())
+                } else {
+                    r.window_hover
+                        .and_then(|index| selection.preview_window(index, &displays).ok().flatten())
+                };
+                mask.map(Into::into)
+            } else {
+                return;
+            };
+            if let Some(draft) = polygon {
+                paint_polygon_lines(r, &draft.points, false);
+            }
+            for host in &r.windows {
+                if let Some(trace) = &trace {
+                    let scale = host.window.window().scale_factor();
+                    host.window
+                        .set_live_outline(live_outline(trace, host.bounds, scale));
+                }
+                if let Some(mask) = &preview {
+                    let scale = host.window.window().scale_factor();
+                    host.window
+                        .set_stroke_shade(live_mask_shade(mask, host.bounds, scale));
+                }
+                paint_mask_edges(
+                    host,
+                    preview
+                        .as_ref()
+                        .or_else(|| r.polygon.as_ref()?.mask.as_deref()),
+                    Point::default(),
+                    host.window.window().scale_factor(),
+                );
+                host.window.set_stroke_shade_visible(preview.is_some());
+            }
+        });
+    });
+}
+
+fn paint_mask_edges(
+    host: &Host<OcrSelectionWindow>,
+    mask: Option<&lexift_core::domain::screenshot_mask::Mask>,
+    offset: Point,
+    scale: f32,
+) {
+    let shades = mask
+        .and_then(|mask| {
+            let mask_bounds = lexift_core::domain::screenshot_polygon::bounds(mask.as_slice())?;
+            // The software renderer allocates path coverage in its viewport.
+            // Keep every opacity band inside the affected part of this display.
+            let clip = crate::annotation::path::intersect(mask_bounds.offset(offset), host.bounds)?;
+            let mut paths = std::collections::BTreeMap::<u8, String>::new();
+            for (rect, alpha) in mask.partial_coverage() {
+                append_mask_rect(
+                    paths.entry(alpha).or_default(),
+                    rect.offset(offset),
+                    clip,
+                    scale,
+                );
+            }
+            Some(
+                paths
+                    .into_iter()
+                    .filter(|(_, path)| !path.is_empty())
+                    .map(|(alpha, path)| crate::MaskEdgeShade {
+                        path: path.into(),
+                        factor: f32::from(255 - alpha) / 255.,
+                        x: (clip.left - host.bounds.left) as f32 / scale,
+                        y: (clip.top - host.bounds.top) as f32 / scale,
+                        width: (clip.right - clip.left) as f32 / scale,
+                        height: (clip.bottom - clip.top) as f32 / scale,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
+    host.window
+        .set_mask_edge_shades(slint::ModelRc::new(slint::VecModel::from(shades)));
+}
+
 fn paint_mask_shade(r: &Registry) {
     use std::fmt::Write;
-    let mask = confirmed_mask_parts(r).unwrap_or_default();
-    let boundary = if r.window_selection.is_some() || r.combine.is_some() {
+    let window_preview = window_outer_preview(r);
+    let mask = if window_preview.is_some() {
+        window_preview.as_slice()
+    } else {
+        confirmed_mask_parts(r).unwrap_or_default()
+    };
+    let offset = r
+        .mask_drag
+        .as_ref()
+        .map_or_else(Point::default, MaskDrag::offset);
+    // While editing a draft, the last confirmed contour remains on screen.
+    // Once paths have been combined, their visible boundary comes from the mask.
+    let contour = confirmed_polygon_points(r.polygon.as_ref()).map(|points| {
+        if r.freehand {
+            lexift_core::domain::screenshot_freehand::confirmed_path(points)
+        } else {
+            lexift_core::domain::screenshot_polygon::rounded_path(points, r.polygon_radius.get())
+        }
+    });
+    let boundary = if contour.is_none() {
         mask_boundary(mask)
     } else {
         Vec::new()
     };
     for host in &r.windows {
-        let scale = host.window.window().scale_factor();
+        let scale = r
+            .history_display_scales
+            .iter()
+            .find_map(|(display, scale)| (*display == host.bounds).then_some(*scale))
+            .unwrap_or_else(|| host.window.window().scale_factor());
         let mut holes = String::new();
-        for b in mask {
-            let left = b.left.max(host.bounds.left);
-            let right = b.right.min(host.bounds.right);
-            let top = b.top.max(host.bounds.top);
-            let bottom = b.bottom.min(host.bounds.bottom);
-            if left >= right || top >= bottom {
-                continue;
-            }
-            let x = (left - host.bounds.left) as f32 / scale;
-            let y = (top - host.bounds.top) as f32 / scale;
-            let right = (right - host.bounds.left) as f32 / scale;
-            let bottom = (bottom - host.bounds.top) as f32 / scale;
-            // Non-overlapping mask rectangles wind opposite the outer screen contour.
-            let _ = write!(holes, "M{x} {y}V{bottom}H{right}V{y}Z");
+        for &b in mask {
+            append_mask_rect(&mut holes, b.offset(offset), host.bounds, scale);
         }
         host.window.set_mask_holes(holes.into());
-        let mut outline = String::new();
+        paint_mask_edges(
+            host,
+            r.polygon.as_ref().and_then(|p| p.mask.as_deref()),
+            offset,
+            scale,
+        );
         let bounds = host.bounds;
+        let mut outline = contour.as_ref().map_or_else(String::new, |points| {
+            contour_path(
+                points
+                    .iter()
+                    .map(|&(x, y)| (x + f64::from(offset.x), y + f64::from(offset.y))),
+                bounds,
+                scale,
+                true,
+            )
+        });
         for &(mut start, mut end) in &boundary {
+            start = start.offset(offset);
+            end = end.offset(offset);
             if end.x < bounds.left
                 || start.x > bounds.right
                 || end.y < bounds.top
@@ -2817,12 +3839,32 @@ fn paint_window_hover(r: &Registry, hover: Option<Rect>) {
 }
 
 fn paint_multi(r: &Registry) {
-    use lexift_core::domain::screenshot_polygon::bounds;
-    let mask = confirmed_mask_parts(r);
-    let selection = mask.and_then(bounds);
+    for host in &r.windows {
+        (r.lifecycle.set_stroke_motion_history)(host.window.window(), accepts_freehand_stroke(r));
+    }
+    let window_draft = window_outer_preview(r).or_else(|| {
+        r.window_selection
+            .as_ref()
+            .and_then(|_| window_drag_rect(&r.gesture))
+    });
+    let selection = window_draft.or_else(|| {
+        if let Some(windows) = &r.window_selection
+            && windows.adjustment.is_some()
+        {
+            return windows
+                .layers
+                .get(r.window_hover?)
+                .map(|layer| layer.candidate.bounds);
+        }
+        r.mask_drag
+            .as_ref()
+            .map(|drag| drag.to)
+            .or_else(|| confirmed_mask_bounds(r))
+    });
     let details = selection
         .map(|b| format!("{} × {} px", b.right - b.left, b.bottom - b.top))
         .unwrap_or_default();
+    let capture_region = can_capture_mask_region(r, selection);
     for host in &r.windows {
         let scale = host.window.window().scale_factor();
         let local = selection.filter(|b| {
@@ -2846,16 +3888,24 @@ fn paint_multi(r: &Registry) {
             );
         }
         host.window.set_selection_dock_anchored(local.is_some());
+        host.window.set_window_dragging(window_draft.is_some());
         host.window.set_selection_details(details.clone().into());
         host.window.set_mask_copy_enabled(can_copy_mask(r));
+        host.window
+            .set_dismissed_freehand_output(can_output_dismissed_freehand(r));
+        host.window.set_mask_capture_enabled(capture_region);
         host.window.set_shape_adjustment_available(
             r.polygon.as_ref().is_some_and(|p| p.mask.is_some())
                 || r.window_selection
                     .as_ref()
                     .is_some_and(|s| !s.mask.is_empty() || s.adjustment.is_some()),
         );
-        host.window
-            .set_combine_busy(r.window_busy || r.gesture.active() || r.stroke.is_some());
+        host.window.set_combine_busy(
+            r.window_busy
+                || r.gesture.active()
+                || r.stroke.is_some()
+                || r.window_outer_drag.is_some(),
+        );
         host.window.set_shape_adjustment(
             r.shape_adjustment
                 .as_ref()
@@ -2897,24 +3947,19 @@ fn paint_multi(r: &Registry) {
             window.set_multi_can_delete(
                 !r.window_busy && !r.gesture.active() && selection.can_undo(),
             );
-            let size = lexift_core::domain::screenshot_polygon::bounds(&selection.mask)
-                .map(|b| format!("{} × {} px", b.right - b.left, b.bottom - b.top))
-                .unwrap_or_default();
-            window.set_multi_feedback(error.map_or(size, crate::i18n::tr).into());
+            window.set_multi_feedback(error.map_or_else(String::new, crate::i18n::tr).into());
         }
         return;
     }
     if r.freehand {
         paint_polygon(r, r.polygon.as_ref().unwrap_or(&Default::default()), error);
         for host in &r.windows {
-            host.window.set_multi_can_delete(
-                !r.window_busy && r.polygon.is_some() && !r.redraw && r.stroke.is_none(),
-            );
             host.window.set_multi_can_save(can_copy_mask(r));
             if let Some(stroke) = &r.stroke {
-                paint_polygon_lines(r, &stroke.points, false, false);
+                paint_polygon_lines(r, &stroke.points, false);
                 break;
             }
+            host.window.set_stroke_shade_visible(false);
         }
         return;
     }
@@ -2922,13 +3967,11 @@ fn paint_multi(r: &Registry) {
         paint_polygon(r, polygon, error);
         return;
     }
-    if let Some(selection) = &r.window_selection {
+    if r.window_selection.is_some() {
         for host in &r.windows {
             let window = &host.window;
             let scale = window.window().scale_factor();
-            let marks: Vec<_> = r
-                .gesture
-                .bounds()
+            let marks: Vec<_> = window_draft
                 .into_iter()
                 .map(|b| crate::MultiRegionMark {
                     left: (b.left - host.bounds.left) as f32 / scale,
@@ -2940,16 +3983,11 @@ fn paint_multi(r: &Registry) {
                 })
                 .collect();
             window.set_multi_marks(slint::ModelRc::new(slint::VecModel::from(marks)));
+            if !r.gesture.active() && r.window_hover.is_none() {
+                window.set_stroke_shade_visible(false);
+            }
             window.set_multi_can_save(can_copy_mask(r));
-            window.set_multi_feedback(
-                format!(
-                    "{}  {}{}",
-                    crate::i18n::tr("Selected windows"),
-                    selection.selected.len(),
-                    error.map_or(String::new(), |e| format!("  {e}"))
-                )
-                .into(),
-            );
+            window.set_multi_feedback(error.map_or_else(String::new, crate::i18n::tr).into());
         }
         return;
     }
@@ -2977,6 +4015,11 @@ fn paint_multi(r: &Registry) {
         })
         .collect::<Vec<_>>()
         .join("   ");
+    let feedback: slint::SharedString = if let Some(error) = error {
+        format!("{feedback} {error}").trim().into()
+    } else {
+        feedback.trim_end().into()
+    };
     for host in &r.windows {
         let window = &host.window;
         let scale = window.window().scale_factor();
@@ -3028,8 +4071,12 @@ fn paint_multi(r: &Registry) {
             !batch.running && batch.areas.iter().any(|area| area.status != Status::Saved),
         );
         window.set_multi_can_delete(!batch.running && !batch.sealed && batch.selected.is_some());
-        window.set_multi_feedback(format!("{feedback} {}", error.unwrap_or_default()).into());
+        window.set_multi_feedback(feedback.clone());
     }
+}
+
+fn accepts_freehand_stroke(r: &Registry) -> bool {
+    r.freehand && !r.window_busy && (r.polygon.is_none() || r.shape_adjustment.is_some())
 }
 
 fn cancel_freehand_draft(generation: u64) {
@@ -3049,12 +4096,37 @@ fn cancel_freehand_draft(generation: u64) {
                             == Some(foreground)
                     })
                 })
-            && (r.stroke.take().is_some() || r.redraw)
+            && r.stroke.take().is_some()
         {
-            r.redraw = false;
             paint_multi(r);
         }
     });
+}
+
+fn window_adjustment_target(
+    r: &Registry,
+) -> Option<lexift_core::domain::screenshot_windows::DraftOutput> {
+    use lexift_core::domain::screenshot_windows::DraftOutput;
+    r.window_selection.as_ref()?.adjustment?;
+    window_drag_rect(&r.gesture)
+        .map(DraftOutput::Rectangle)
+        .or_else(|| r.window_hover.map(DraftOutput::Window))
+}
+
+fn finish_window_adjustment_output(
+    r: &mut Registry,
+    target: lexift_core::domain::screenshot_windows::DraftOutput,
+    output: MaskTarget,
+) -> lexift_core::domain::screenshot::ScreenshotEvent {
+    r.ignore_mask_release = r.gesture.active();
+    r.gesture.cancel();
+    r.window_hover = None;
+    lexift_core::domain::screenshot::ScreenshotEvent::OutputWindowAdjustment {
+        session: r.generation,
+        version: r.mode_version,
+        target,
+        output,
+    }
 }
 
 fn multi_action(
@@ -3064,6 +4136,32 @@ fn multi_action(
 ) {
     use lexift_core::domain::screenshot::{MaskTarget, ScreenshotEvent};
     use lexift_core::domain::screenshot_combine::{Edit as CombineEdit, Mode};
+    if STATE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|r| r.generation == generation && r.window_outer_drag.is_some())
+    }) {
+        if action == 2 {
+            emit(SelectionEvent::Cancelled);
+        }
+        return;
+    }
+    if let Some(cancel) = STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let r = slot
+            .as_mut()
+            .filter(|r| r.generation == generation && r.mask_drag.is_some())?;
+        Some((action == 2).then_some(ScreenshotEvent::CancelMaskMove {
+            session: generation,
+            version: r.mode_version,
+        }))
+    }) {
+        if let Some(cancel) = cancel {
+            close();
+            emit(SelectionEvent::Windows(cancel));
+        }
+        return;
+    }
     if action == 11 {
         STATE.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -3120,37 +4218,32 @@ fn multi_action(
             if action != 2 && r.stroke.is_some() {
                 return None;
             }
-            r.stroke = None;
-            r.redraw = false;
-            Some(match action {
-                3 => Some(Mode::Add),
-                4 => Some(Mode::Remove),
-                _ => None,
+            let held_freehand = r.freehand && r.stroke.take().is_some();
+            if held_freehand {
+                for host in &r.windows {
+                    (r.lifecycle.set_stroke_motion_history)(host.window.window(), false);
+                }
+            }
+            Some(if held_freehand {
+                ScreenshotEvent::CancelHeldFreehandAdjustment(generation)
+            } else {
+                ScreenshotEvent::ShapeAdjustment(
+                    generation,
+                    match action {
+                        3 => Some(Mode::Add),
+                        4 => Some(Mode::Remove),
+                        _ => None,
+                    },
+                )
             })
         });
-        if let Some(mode) = change {
-            emit(SelectionEvent::Windows(ScreenshotEvent::ShapeAdjustment(
-                generation, mode,
-            )));
+        if let Some(event) = change {
+            emit(SelectionEvent::Windows(event));
             return;
         }
     }
     if action == 10 {
-        let allowed = STATE.with(|slot| {
-            slot.borrow().as_ref().is_some_and(|r| {
-                r.generation == generation
-                    && !r.gesture.active()
-                    && r.multi_drag.is_none()
-                    && r.stroke.is_none()
-                    && !r.redraw
-                    && !r.window_busy
-            })
-        });
-        if allowed {
-            emit(SelectionEvent::Windows(ScreenshotEvent::ToggleCursor(
-                generation,
-            )));
-        }
+        toggle_selection_cursor(generation);
         return;
     }
     let save = || {
@@ -3173,6 +4266,27 @@ fn multi_action(
         }
         return;
     }
+    if matches!(action, 1 | 5 | 6)
+        && let Some(event) = STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let r = slot
+                .as_mut()
+                .filter(|r| r.generation == generation && !r.window_busy)?;
+            let target = window_adjustment_target(r)?;
+            let output = match action {
+                1 => MaskTarget::Save {
+                    owner,
+                    title: crate::i18n::tr("Save image"),
+                },
+                6 => MaskTarget::Pin,
+                _ => MaskTarget::Copy,
+            };
+            Some(finish_window_adjustment_output(r, target, output))
+        })
+    {
+        emit(SelectionEvent::Windows(event));
+        return;
+    }
     if matches!(action, 8 | 9) {
         let allowed = STATE.with(|slot| {
             slot.borrow()
@@ -3181,6 +4295,26 @@ fn multi_action(
         });
         if allowed {
             crate::annotation::screenshot::request_mask_recognition(action == 9, true);
+        }
+        return;
+    }
+    if matches!(action, 12 | 13) {
+        use crate::annotation::screenshot::{MaskEditorEntry, request_mask_editor};
+        if let Some(version) = STATE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|r| {
+                    r.generation == generation
+                        && can_capture_mask_region(r, confirmed_mask_bounds(r))
+                })
+                .map(|r| r.mode_version)
+        }) {
+            let entry = if action == 12 {
+                MaskEditorEntry::LongCapture
+            } else {
+                MaskEditorEntry::Recording
+            };
+            request_mask_editor(generation, version, entry);
         }
         return;
     }
@@ -3197,9 +4331,9 @@ fn multi_action(
     }
     if matches!(action, 5 | 6) {
         let allowed = STATE.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .is_some_and(|r| r.generation == generation && can_copy_mask(r))
+            slot.borrow().as_ref().is_some_and(|r| {
+                r.generation == generation && (can_copy_mask(r) || can_output_dismissed_freehand(r))
+            })
         });
         if allowed {
             emit(SelectionEvent::Windows(ScreenshotEvent::OutputMask(
@@ -3221,19 +4355,14 @@ fn multi_action(
         if r.window_busy {
             return Some(None);
         }
-        let drafting = r.stroke.is_some() || r.redraw;
+        let drafting = r.stroke.is_some();
         Some(match action {
-            0 if !drafting && r.polygon.is_some() && r.shape_adjustment.is_none() => {
-                r.redraw = true;
-                paint_multi(r);
-                None
-            }
+            1 if can_output_dismissed_freehand(r) => Some(SelectionEvent::Windows(save())),
             1 if !drafting && r.polygon.is_some() && r.shape_adjustment.is_none() => {
                 Some(SelectionEvent::Windows(save()))
             }
-            2 if drafting => {
+            2 if drafting && r.polygon.as_ref().is_some_and(|p| p.mask.is_some()) => {
                 r.stroke = None;
-                r.redraw = false;
                 paint_multi(r);
                 None
             }
@@ -3292,7 +4421,6 @@ fn multi_action(
     if let Some((closed, busy)) = polygon {
         if !busy {
             let event = match action {
-                0 => ScreenshotEvent::PolygonEdit(generation, Edit::Back),
                 1 if !closed => ScreenshotEvent::PolygonEdit(generation, Edit::Close),
                 1 => save(),
                 2 => {
@@ -3355,9 +4483,10 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
     let mut combine_rect = None;
     let mut window_rect = None;
     let mut cancel_window_adjustment = false;
-    let mut cancel_adjustment = false;
+    let mut cancel_adjustment = None;
     let mut copy_mask = false;
     let mut pin_mask = false;
+    let mut scroll_mask = None;
     let handled = STATE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(r) = slot.as_mut().filter(|r| r.generation == generation) else {
@@ -3381,7 +4510,39 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
             x: screen.left.saturating_add(x.round() as i32),
             y: screen.top.saturating_add(y.round() as i32),
         };
-        if confirmed {
+        if r.screenshot && r.mode_selecting && r.mode_available && !r.mode_has_selection {
+            match event {
+                PopupPointerInput::Moved { x, y }
+                | PopupPointerInput::LeftPressed { x, y }
+                | PopupPointerInput::LeftReleased { x, y } => {
+                    let p = point(x, y);
+                    let bounds = r
+                        .windows
+                        .iter()
+                        .find(|h| inside(h.bounds, p))
+                        .map_or(screen, |h| h.bounds);
+                    r.help.pointer(bounds, Some(p));
+                    sync_help(r);
+                }
+                PopupPointerInput::Exited => {
+                    r.help.pointer(screen, None);
+                    sync_help(r);
+                }
+                _ => {}
+            }
+        }
+        if r.ignore_mask_release {
+            match event {
+                PopupPointerInput::LeftReleased { .. }
+                | PopupPointerInput::LeftCancelled { .. } => {
+                    r.ignore_mask_release = false;
+                    return true;
+                }
+                PopupPointerInput::LeftPressed { .. } => r.ignore_mask_release = false,
+                _ => {}
+            }
+        }
+        if confirmed || r.mask_drag.is_some() {
             match event {
                 PopupPointerInput::Moved { x, y } => click::move_pressed(generation, point(x, y)),
                 PopupPointerInput::LeftCancelled { .. } => click::clear_candidate(generation),
@@ -3397,7 +4558,23 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
             .window_selection
             .as_ref()
             .is_some_and(|w| w.adjustment.is_some());
+        let window_can_drag = r
+            .window_selection
+            .as_ref()
+            .is_some_and(|w| w.mask.is_empty() || w.adjustment.is_some());
         match event {
+            PopupPointerInput::Scrolled { delta_x, delta_y, message_ms, .. }
+                if confirmed
+                    && r.window_selection.is_some()
+                    && r.mode_picker.is_none()
+                    && !r.multi_button
+                    && delta_x == 0. =>
+            {
+                let steps = super::native_region_wheel_step(&mut r.window_wheel_at, delta_y, message_ms);
+                if steps != 0 {
+                    scroll_mask = confirmed_mask_nudge(r, RegionNudge::Scroll { steps });
+                }
+            }
             PopupPointerInput::LeftPressed { x, y } | PopupPointerInput::LeftReleased { x, y }
                 if r.multi_button
                     || matches!(event, PopupPointerInput::LeftPressed { .. })
@@ -3420,16 +4597,160 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
                 button = Some((host.window.as_weak(), event));
                 click::clear_candidate(generation);
             }
+            PopupPointerInput::Moved { x, y } | PopupPointerInput::LeftReleased { x, y }
+                if r.mask_drag.is_some() =>
+            {
+                let release = matches!(event, PopupPointerInput::LeftReleased { .. });
+                let to = point(x, y);
+                let drag = r.mask_drag.as_mut().unwrap();
+                drag.to = lexift_core::domain::region_selection::translated(
+                    drag.from,
+                    to.x.saturating_sub(drag.press.x),
+                    to.y.saturating_sub(drag.press.y),
+                    drag.desktop,
+                );
+                if release {
+                    click::release(generation, to);
+                    let drag = r.mask_drag.take().unwrap();
+                    if drag.from == drag.to {
+                        paint_mask_shade(r);
+                        paint_multi(r);
+                    } else {
+                        cancel_adjustment = Some(
+                            lexift_core::domain::screenshot::ScreenshotEvent::MoveConfirmedMask {
+                                session: generation,
+                                version: r.mode_version,
+                                from: drag.from,
+                                delta: drag.offset(),
+                                output: None,
+                            },
+                        );
+                    }
+                } else {
+                    r.multi_screen = r
+                        .windows
+                        .iter()
+                        .find(|h| inside(h.bounds, to))
+                        .map(|h| h.bounds)
+                        .or(r.multi_screen);
+                    sync_mode_controls(r);
+                    queue_stroke_shade(r);
+                }
+            }
+            PopupPointerInput::RightPressed { .. } if r.mask_drag.is_some() => {
+                let drag = r.mask_drag.take().unwrap();
+                r.ignore_mask_release = true;
+                r.mask_tools_hidden = false;
+                click::clear_candidate(generation);
+                cancel_adjustment = Some(
+                    lexift_core::domain::screenshot::ScreenshotEvent::ClearConfirmedMask {
+                        session: generation,
+                        version: r.mode_version,
+                        point: drag.press,
+                    },
+                );
+            }
+            PopupPointerInput::LeftCancelled { .. } if r.mask_drag.is_some() => {
+                click::clear_candidate(generation);
+                cancel_mask_drag(r);
+            }
+            PopupPointerInput::Moved { x, y } if r.window_outer_drag.is_some() => {
+                let cursor = point(x, y);
+                let drag = r.window_outer_drag.as_mut().unwrap();
+                drag.cursor = cursor;
+                if drag.resize.preview(cursor).is_some() {
+                    follow_mask_dock(r, cursor);
+                    queue_stroke_shade(r);
+                }
+            }
+            PopupPointerInput::LeftReleased { x, y } if r.window_outer_drag.is_some() => {
+                let drag = r.window_outer_drag.take().unwrap();
+                let cursor = point(x, y);
+                if drag.resize.preview(cursor).is_some() {
+                    follow_mask_dock(r, cursor);
+                }
+                paint_mask_shade(r);
+                paint_multi(r);
+                cancel_adjustment = Some(drag.finish(generation, r.mode_version, cursor, None));
+            }
+            PopupPointerInput::LeftCancelled { .. } if r.window_outer_drag.is_some() => {
+                r.multi_screen = r.window_outer_drag.take().unwrap().controls;
+                sync_mode_controls(r);
+                paint_mask_shade(r);
+                paint_multi(r);
+            }
+            PopupPointerInput::LeftReleased { .. } if r.freehand_outside_press.is_some() => {
+                let pressed = r.freehand_outside_press.take().unwrap();
+                if can_copy_mask(r) {
+                    cancel_adjustment = Some(
+                        lexift_core::domain::screenshot::ScreenshotEvent::DismissFreehandFromOutside {
+                            session: generation,
+                            version: r.mode_version,
+                            pressed,
+                        },
+                    );
+                }
+            }
+            PopupPointerInput::LeftCancelled { .. } if r.freehand_outside_press.is_some() => {
+                r.freehand_outside_press = None;
+            }
             PopupPointerInput::LeftPressed { x, y } if confirmed => {
                 let at = point(x, y);
-                if confirmed_mask_contains(r, at) {
+                if let Some(from) = confirmed_mask_bounds(r).filter(|bounds| bounds.contains(at)) {
                     copy_mask = click::press_mask(generation, at, scale);
+                    if !copy_mask {
+                        r.mask_drag = Some(MaskDrag {
+                            press: at,
+                            from,
+                            to: from,
+                            controls: r.multi_screen,
+                            desktop: lexift_core::domain::screenshot_polygon::bounds(
+                                &r.windows.iter().map(|host| host.bounds).collect::<Vec<_>>(),
+                            )
+                            .unwrap_or(screen),
+                        });
+                    }
                 } else {
                     click::clear_candidate(generation);
+                    if r.freehand {
+                        r.freehand_outside_press = Some(at);
+                    } else if let (Some(selection), Some(from)) =
+                        (r.window_selection.as_ref(), confirmed_mask_bounds(r))
+                    {
+                        let layout: Vec<_> = r.windows.iter().map(|host| host.bounds).collect();
+                        if let Some(resize) = selection.begin_outside_drag(at, &layout) {
+                            r.window_outer_drag = Some(WindowOuterDrag {
+                                resize, from, pressed: at, cursor: at, controls: r.multi_screen,
+                            });
+                            if resize.preview(at).is_some() {
+                                follow_mask_dock(r, at);
+                            }
+                            paint_mask_shade(r);
+                            paint_multi(r);
+                        }
+                    }
                 }
             }
             PopupPointerInput::LeftReleased { x, y } if confirmed => {
                 click::release(generation, point(x, y));
+            }
+            PopupPointerInput::RightPressed { x, y }
+                if confirmed
+                    && !host.window.invoke_controls_contain(x / scale, y / scale)
+                    && confirmed_mask_bounds(r).is_some_and(|bounds| bounds.contains(point(x, y))) =>
+            {
+                click::clear_candidate(generation);
+                if r.window_selection.is_some() {
+                    super::pixel_picker::point(generation, Some(point(x, y)));
+                }
+                r.mask_tools_hidden = false;
+                cancel_adjustment = Some(
+                    lexift_core::domain::screenshot::ScreenshotEvent::ClearConfirmedMask {
+                        session: generation,
+                        version: r.mode_version,
+                        point: point(x, y),
+                    },
+                );
             }
             PopupPointerInput::MiddlePressed { x, y }
                 if !r.multi_button
@@ -3439,11 +4760,7 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
             {
                 pin_mask = true;
             }
-            PopupPointerInput::LeftPressed { x, y }
-                if r.freehand
-                    && !r.window_busy
-                    && (r.redraw || r.polygon.is_none() || r.shape_adjustment.is_some()) =>
-            {
+            PopupPointerInput::LeftPressed { x, y } if accepts_freehand_stroke(r) => {
                 let mut stroke = lexift_core::domain::screenshot_freehand::Stroke::default();
                 stroke.push(Point {
                     x: screen.left + x.round() as i32,
@@ -3456,28 +4773,45 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
                 if r.stroke.is_some() =>
             {
                 let stroke = r.stroke.as_mut().unwrap();
-                stroke.push(Point {
+                let point = Point {
                     x: screen.left + x.round() as i32,
                     y: screen.top + y.round() as i32,
-                });
+                };
                 if matches!(event, PopupPointerInput::LeftReleased { .. }) {
+                    stroke.release_at(point);
                     freehand_stroke = r.stroke.take();
-                    r.redraw = false;
                     paint_multi(r);
-                } else {
-                    paint_polygon_lines(r, &r.stroke.as_ref().unwrap().points, false, false);
+                } else if stroke.points.last().copied() != Some(point) {
+                    stroke.push(point);
+                    queue_stroke_shade(r);
                 }
             }
             PopupPointerInput::LeftCancelled { .. } if r.freehand => {
                 r.stroke = None;
-                r.redraw = false;
                 r.multi_button = false;
                 paint_multi(r);
             }
-            PopupPointerInput::RightPressed { .. } if r.shape_adjustment.is_some() => {
-                r.stroke = None;
+            PopupPointerInput::RightPressed { .. }
+                if !r.freehand && r.shape_adjustment.is_some() && !r.window_busy =>
+            {
                 r.polygon_click = None;
-                cancel_adjustment = true;
+                polygon_edit = Some(lexift_core::domain::screenshot_polygon::Edit::FinishDrawing);
+            }
+            PopupPointerInput::RightPressed { .. }
+                if r.freehand && r.shape_adjustment.is_some() && !r.window_busy =>
+            {
+                let held_freehand = r.freehand && r.stroke.take().is_some();
+                r.polygon_click = None;
+                use lexift_core::domain::screenshot::ScreenshotEvent;
+                cancel_adjustment = Some(if held_freehand {
+                    ScreenshotEvent::CancelHeldFreehandAdjustment(generation)
+                } else {
+                    ScreenshotEvent::ShapeAdjustment(generation, None)
+                });
+            }
+            PopupPointerInput::RightPressed { .. } if r.freehand && r.stroke.is_some() => {
+                r.stroke = None;
+                paint_multi(r);
             }
             _ if r.freehand => {}
             PopupPointerInput::Moved { x, y }
@@ -3491,22 +4825,27 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
                 let hovering = !r.window_busy
                     && (selection.mask.is_empty() || window_adjusting)
                     && !host.window.invoke_controls_contain(x / scale, y / scale);
-                paint_window_hover(
-                    r,
-                    hovering
-                        .then(|| selection.candidate_at(p))
-                        .flatten()
-                        .map(|(_, layer)| layer.candidate.bounds),
-                );
+                let candidate = hovering.then(|| selection.candidate_at(p)).flatten();
+                let hover = candidate.map(|(index, _)| index);
+                if r.window_hover != hover {
+                    r.window_hover = hover;
+                    paint_window_hover(r, candidate.map(|(_, layer)| layer.candidate.bounds));
+                    queue_stroke_shade(r);
+                    paint_multi(r);
+                }
             }
             PopupPointerInput::Exited if r.window_selection.is_some() => {
-                paint_window_hover(r, None)
+                r.window_hover = None;
+                paint_window_hover(r, None);
+                queue_stroke_shade(r);
+                paint_multi(r);
             }
             PopupPointerInput::RightPressed { .. } if window_adjusting => {
                 r.gesture.cancel();
                 cancel_window_adjustment = true;
             }
-            PopupPointerInput::LeftPressed { x, y } if window_adjusting && !r.window_busy => {
+            PopupPointerInput::LeftPressed { x, y } if window_can_drag && !r.window_busy => {
+                r.window_hover = None;
                 paint_window_hover(r, None);
                 r.gesture.begin_candidate(
                     Point {
@@ -3516,10 +4855,11 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
                     None,
                     scale,
                 );
+                queue_stroke_shade(r);
                 paint_multi(r);
             }
             PopupPointerInput::Moved { x, y } | PopupPointerInput::LeftReleased { x, y }
-                if window_adjusting && r.gesture.active() =>
+                if window_can_drag && r.gesture.active() =>
             {
                 let point = Point {
                     x: screen.left + x.round() as i32,
@@ -3527,15 +4867,13 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
                 };
                 r.gesture.update(point);
                 if matches!(event, PopupPointerInput::LeftReleased { .. }) {
-                    window_rect = r.gesture.bounds().filter(|b| {
-                        let w = b.right - b.left;
-                        let h = b.bottom - b.top;
-                        w > 0 && h > 0 && w.max(h) as f32 > 4. * scale
-                    });
+                    window_rect = window_drag_rect(&r.gesture);
                     if window_rect.is_none() {
                         window_point = Some(point);
                     }
                     r.gesture.cancel();
+                } else {
+                    queue_stroke_shade(r);
                 }
                 paint_multi(r);
             }
@@ -3564,7 +4902,12 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
                     x: screen.left + x.round() as i32,
                     y: screen.top + y.round() as i32,
                 });
-                paint_polygon_lines(r, &draft.unwrap().points, false, false);
+                let points = &draft.unwrap().points;
+                if points.len() < 2 {
+                    paint_polygon_lines(r, points, false);
+                } else {
+                    queue_stroke_shade(r);
+                }
             }
             PopupPointerInput::RightPressed { .. }
                 if r.polygon.as_ref().is_some_and(|p| p.mask.is_none()) && !r.window_busy =>
@@ -3581,32 +4924,22 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
                     y: screen.top + y.round() as i32,
                 };
                 let polygon = draft.unwrap();
+                r.polygon_pointer = Some(p);
                 let now = Instant::now();
-                let near = |start: Point| {
-                    (start.x.abs_diff(p.x) as f32).hypot(start.y.abs_diff(p.y) as f32)
-                        <= 5.0 * scale
-                };
                 let double = r.polygon_click.take().is_some_and(|(last, at)| {
                     polygon.points.last() == Some(&last)
-                        && near(last)
-                        && now.duration_since(at) <= Duration::from_millis(350)
+                        && crate::annotation::screenshot::click::closes_polygon(
+                            last,
+                            p,
+                            now.duration_since(at),
+                        )
                 });
-                let near_start =
-                    polygon.points.len() >= 3 && polygon.points.first().copied().is_some_and(near);
-                polygon_edit = Some(if near_start || double {
-                    Edit::FinishDrawing
-                } else {
+                if double {
+                    polygon_edit = Some(Edit::DoubleClick(p));
+                } else if !polygon.points.contains(&p) {
                     r.polygon_click = Some((p, now));
-                    Edit::Add(p)
-                });
-            }
-            PopupPointerInput::LeftReleased { x, y }
-                if r.window_selection.is_some() && !r.window_busy =>
-            {
-                window_point = Some(Point {
-                    x: screen.left + x.round() as i32,
-                    y: screen.top + y.round() as i32,
-                });
+                    polygon_edit = Some(Edit::Add(p));
+                }
             }
             PopupPointerInput::LeftPressed { x, y }
                 if batch.is_some_and(|batch| !batch.running && !batch.sealed) =>
@@ -3686,6 +5019,29 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
         {
             paint_multi(r);
         }
+        if r.window_selection.is_some() {
+            match event {
+                PopupPointerInput::Moved { x, y }
+                | PopupPointerInput::LeftPressed { x, y }
+                | PopupPointerInput::LeftReleased { x, y } => {
+                    let position = (window_picker_available(r)
+                        && !r.windows.iter().any(|h| {
+                            h.bounds == screen
+                                && h.window.invoke_controls_contain(x / scale, y / scale)
+                        }))
+                    .then(|| point(x, y));
+                    super::pixel_picker::point(generation, position);
+                    sync_picker(r);
+                }
+                PopupPointerInput::Exited
+                    if super::pixel_picker::location().is_some_and(|p| inside(screen, p)) =>
+                {
+                    super::pixel_picker::point(generation, None);
+                    sync_picker(r);
+                }
+                _ => {}
+            }
+        }
         true
     });
     if pin_mask {
@@ -3703,10 +5059,12 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
             lexift_core::domain::screenshot::ScreenshotEvent::FreehandStroke(generation, stroke),
         ));
     }
-    if cancel_adjustment {
-        emit(SelectionEvent::Windows(
-            lexift_core::domain::screenshot::ScreenshotEvent::ShapeAdjustment(generation, None),
-        ));
+    if let Some(event) = cancel_adjustment {
+        emit(SelectionEvent::Windows(event));
+    }
+    if let Some(event) = scroll_mask {
+        click::clear_candidate(generation);
+        emit(SelectionEvent::Windows(event));
     }
     if cancel_window_adjustment {
         emit(SelectionEvent::Windows(
@@ -3744,6 +5102,30 @@ fn multi_pointer(generation: u64, screen: Rect, event: PopupPointerInput) -> boo
     handled
 }
 
+fn cancel_mask_drag(r: &mut Registry) {
+    if let Some(drag) = r.mask_drag.take() {
+        r.multi_screen = drag.controls;
+        sync_mode_controls(r);
+        paint_mask_shade(r);
+        paint_multi(r);
+    }
+}
+
+fn window_outer_preview(r: &Registry) -> Option<Rect> {
+    let drag = r.window_outer_drag.as_ref()?;
+    drag.resize.preview(drag.cursor)
+}
+
+fn follow_mask_dock(r: &mut Registry, at: Point) {
+    r.multi_screen = r
+        .windows
+        .iter()
+        .find(|host| host.bounds.contains(at))
+        .map(|host| host.bounds)
+        .or(r.multi_screen);
+    sync_mode_controls(r);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3774,6 +5156,79 @@ mod tests {
         assert_eq!(next_mode_action(0, true, false), 2);
     }
     #[test]
+    fn bounded_mask_edge_paths_match_full_canvas_pixels() {
+        use slint::platform::WindowEvent;
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let window = OcrSelectionWindow::new().unwrap();
+        let bounds = Rect {
+            left: -96,
+            top: -20,
+            right: 224,
+            bottom: 220,
+        };
+        let host = Host::new(window, bounds);
+        host.window.set_screenshot_mode(true);
+        host.window.set_multi_mode(true);
+        host.window.set_mask_copy_mode(true);
+        let mut backdrop = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(320, 240);
+        backdrop.make_mut_slice().fill(slint::Rgb8Pixel {
+            r: 223,
+            g: 163,
+            b: 89,
+        });
+        host.window
+            .set_frozen_image(slint::Image::from_rgb8(backdrop));
+        let mut stroke = lexift_core::domain::screenshot_freehand::Stroke::default();
+        for (x, y) in [(-112, 41), (-70, 8), (-20, 58), (-46, 96), (-112, 41)] {
+            stroke.push(Point { x, y });
+        }
+        let mask = stroke
+            .finish(&[Rect {
+                left: -128,
+                ..bounds
+            }])
+            .unwrap()
+            .mask
+            .unwrap();
+        for scale in [1., 1.25] {
+            host.window
+                .window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged {
+                    scale_factor: scale,
+                });
+            host.window
+                .window()
+                .set_size(slint::PhysicalSize::new(320, 240));
+            let mut baseline = std::collections::BTreeMap::<u8, String>::new();
+            for (rect, alpha) in mask.partial_coverage() {
+                append_mask_rect(baseline.entry(alpha).or_default(), rect, bounds, scale);
+            }
+            let shades = baseline
+                .into_iter()
+                .filter(|(_, path)| !path.is_empty())
+                .map(|(alpha, path)| crate::MaskEdgeShade {
+                    path: path.into(),
+                    factor: f32::from(255 - alpha) / 255.,
+                    x: 0.,
+                    y: 0.,
+                    width: 320. / scale,
+                    height: 240. / scale,
+                })
+                .collect::<Vec<_>>();
+            assert!(!shades.is_empty());
+            host.window
+                .set_mask_edge_shades(slint::ModelRc::new(slint::VecModel::from(shades)));
+            let expected = host.window.window().take_snapshot().unwrap();
+
+            paint_mask_edges(&host, Some(&mask), Point::default(), scale);
+            let bounds_model = host.window.get_mask_edge_shades();
+            assert!(bounds_model.iter().all(|shade| shade.width < 100. / scale));
+            let actual = host.window.window().take_snapshot().unwrap();
+            assert_eq!(actual.as_slice(), expected.as_slice(), "scale {scale}");
+        }
+    }
+
+    #[test]
     fn masked_controls_follow_selection_and_enter_dispatches_copy_after_closure() {
         use slint::platform::{Key, WindowEvent};
         slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
@@ -3790,26 +5245,39 @@ mod tests {
         window.set_selection_dock_right(700.);
         window.set_selection_dock_top(190.);
         window.set_selection_dock_bottom(350.);
+        assert_eq!(
+            (window.get_controls_top(), window.get_controls_bottom()),
+            (358., 412.)
+        );
         assert!(window.invoke_controls_contain(690., 366.));
         assert!(!window.invoke_controls_contain(24., 28.));
         window.set_selection_dock_bottom(590.);
+        assert_eq!(
+            (window.get_controls_top(), window.get_controls_bottom()),
+            (128., 182.)
+        );
         assert!(window.invoke_controls_contain(690., 176.));
+        window.set_selection_dock_left(400.);
+        window.set_selection_details("300 × 400 px".into());
+        window.set_shape_adjustment_available(true);
+        assert!(window.invoke_controls_contain(690., 176.));
+        for mode in [1, 2] {
+            window.set_shape_adjustment(mode);
+            assert!(!window.invoke_controls_contain(690., 176.));
+        }
+        window.set_shape_adjustment(0);
+        assert!(window.invoke_controls_contain(690., 176.));
+        window.set_selection_dock_top(190.);
+        window.set_selection_dock_bottom(350.);
+        assert!(!window.invoke_controls_contain(420., 166.));
+        assert!(!window.invoke_controls_contain(690., 420.));
+        window.set_multi_feedback("Saving…".into());
+        assert!(window.invoke_controls_contain(690., 366.));
+        assert!(!window.invoke_controls_contain(690., 420.));
 
         let actions = Rc::new(RefCell::new(Vec::new()));
         let recorded = actions.clone();
         window.on_multi_action(move |action| recorded.borrow_mut().push(action));
-        let enter = || {
-            window.window().dispatch_event(WindowEvent::KeyPressed {
-                text: Key::Return.into(),
-            });
-            window.window().dispatch_event(WindowEvent::KeyReleased {
-                text: Key::Return.into(),
-            });
-        };
-        enter();
-        window.set_polygon_closed(true);
-        window.set_mask_copy_enabled(true);
-        enter();
         let text = |value: slint::SharedString| {
             window.window().dispatch_event(WindowEvent::KeyPressed {
                 text: value.clone(),
@@ -3818,20 +5286,148 @@ mod tests {
                 .window()
                 .dispatch_event(WindowEvent::KeyReleased { text: value });
         };
-        text("`".into());
+        let non_editing_keys = || {
+            text(Key::Backspace.into());
+            text(Key::Delete.into());
+            window.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Control.into(),
+            });
+            text("z".into());
+            window.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Control.into(),
+            });
+        };
+        non_editing_keys();
+        assert!(actions.borrow().is_empty());
+        text(Key::Return.into());
+        window.set_polygon_closed(true);
+        window.set_mask_copy_enabled(true);
+        non_editing_keys();
+        assert_eq!(*actions.borrow(), [1]);
+        text(Key::Return.into());
+        text("l".into());
+        text("g".into());
+        window.set_mask_capture_enabled(true);
+        text("l".into());
+        text("g".into());
         window.window().dispatch_event(WindowEvent::KeyPressed {
             text: Key::Shift.into(),
         });
         text("C".into());
+        text("G".into());
         window.window().dispatch_event(WindowEvent::KeyReleased {
             text: Key::Shift.into(),
         });
         text(" ".into());
         window.set_mask_tools_hidden(true);
         assert!(!window.invoke_controls_contain(690., 176.));
-        enter();
-        assert_eq!(*actions.borrow(), [1, 5, 10, 8, 11, 5]);
+        text(Key::Return.into());
+        assert_eq!(*actions.borrow(), [1, 5, 12, 13, 8, 11, 5]);
     }
+
+    #[test]
+    fn mode_switch_hint_is_measured_with_the_selection_help() {
+        struct HelpPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for HelpPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(HelpPlatform(adapter.clone()))).unwrap();
+        let window = OcrSelectionWindow::new().unwrap();
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(640., 360.));
+        window.show().unwrap();
+        window.set_screenshot_mode(true);
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 640 * 360];
+        let mut measure = || {
+            // Flush conditional rows through the same layout pass as a visible host.
+            window.window().request_redraw();
+            assert!(adapter.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 640);
+            }));
+            (
+                window.get_measured_help_width(),
+                window.get_measured_help_height(),
+            )
+        };
+        let rectangle = measure();
+
+        for (mode, next) in [(0, 4), (4, 2), (2, 1), (1, 0)] {
+            window.set_selection_mode(mode);
+            window.set_next_mode_shortcut(-1);
+            let instructions = measure();
+            assert!(instructions.1 >= 3. * 22.);
+
+            window.set_next_mode_shortcut(next);
+            let with_shortcut = measure();
+            // The shortcut can widen the panel and reflow its existing rows.
+            assert!(
+                with_shortcut.0 > instructions.0 || with_shortcut.1 > instructions.1,
+                "mode {mode}: {instructions:?} -> {with_shortcut:?}"
+            );
+
+            window.set_selecting(true);
+            assert_eq!(measure(), instructions);
+            window.set_selecting(false);
+        }
+
+        window.set_selection_mode(0);
+        window.set_next_mode_shortcut(-1);
+        assert_eq!(measure(), rectangle);
+    }
+
+    #[test]
+    fn frozen_cursor_preview_survives_discarding_the_initial_desktop_frames() {
+        use lexift_core::domain::{
+            screenshot::ScreenshotPhase,
+            screenshot_cursor::{Cursor, Pixels},
+        };
+
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        init(|_| PassiveWindowPreparation::Ready, lifecycle());
+        sync(73, HostPhase::Capturing);
+        set_screenshot(true);
+        let mut state = ScreenshotState {
+            session: 73,
+            phase: ScreenshotPhase::Selecting,
+            cursor: Some(Arc::new(Cursor {
+                bounds: Rect {
+                    left: 15,
+                    top: 20,
+                    right: 17,
+                    bottom: 22,
+                },
+                hotspot: Point { x: 15, y: 20 },
+                pixels: Pixels::Alpha(vec![255; 16]),
+            })),
+            ..Default::default()
+        };
+        show_screenshot_with_candidates(&state, frames(), None, Vec::new(), None, false);
+        prepare(73);
+
+        let cursor_width = || {
+            STATE.with(|slot| {
+                let slot = slot.borrow();
+                let r = slot.as_ref().unwrap();
+                assert!(r.frames.is_none());
+                assert!(r.normal_mode_frames.is_none());
+                assert_eq!(r.cursor_patches[0].pixels.len(), 16);
+                r.windows[1].window.get_frozen_cursor_width()
+            })
+        };
+        assert_eq!(cursor_width(), 0.);
+        state.include_cursor = true;
+        sync_multi(&state);
+        assert_eq!(cursor_width(), 2.);
+        state.include_cursor = false;
+        sync_multi(&state);
+        assert_eq!(cursor_width(), 0.);
+        close();
+    }
+
     fn lifecycle() -> WindowLifecycleCallbacks {
         let mut lifecycle = WindowLifecycleCallbacks::new(
             |_, _| true,
@@ -3847,6 +5443,88 @@ mod tests {
         lifecycle.prepare_screen_window = Rc::new(|_, _, _| PassiveWindowPreparation::Ready);
         lifecycle.complete_region_frame = Rc::new(|_| true);
         lifecycle
+    }
+
+    #[test]
+    fn polygon_adjustment_retains_confirmed_outline_until_commit() {
+        use lexift_core::domain::{
+            screenshot::{ScreenshotEvent, ScreenshotPhase},
+            screenshot_combine::Mode,
+            screenshot_polygon::{Edit, Polygon},
+        };
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        init(|_| PassiveWindowPreparation::Ready, lifecycle());
+        sync(71, HostPhase::Capturing);
+        set_screenshot(true);
+        let frames = frames();
+        let layout = frames.iter().map(|f| f.bounds).collect();
+        show(71, frames);
+        let mut app = lexift_core::AppState::default();
+        app.screenshot.session = 71;
+        app.screenshot.phase = ScreenshotPhase::Selecting;
+        app.screenshot.layout = layout;
+        app.screenshot.polygon_radius =
+            lexift_core::domain::screenshot_polygon::CornerRadius::new(0);
+        app.screenshot.polygon = Some(Polygon::default());
+        let dispatch = |app: &mut lexift_core::AppState, event| {
+            app.reduce(lexift_core::AppEvent::Screenshot(event));
+            sync_multi(&app.screenshot);
+        };
+        let draw = |app: &mut lexift_core::AppState, points: [(i32, i32); 4]| {
+            for (x, y) in points {
+                dispatch(
+                    app,
+                    ScreenshotEvent::PolygonEdit(71, Edit::Add(Point { x, y })),
+                );
+            }
+        };
+        let paths = || {
+            STATE.with(|state| {
+                let state = state.borrow();
+                let host = &state.as_ref().unwrap().windows[1].window;
+                (host.get_mask_boundary(), host.get_live_outline().path)
+            })
+        };
+        draw(&mut app, [(10, 10), (70, 10), (70, 70), (10, 70)]);
+        dispatch(&mut app, ScreenshotEvent::PolygonEdit(71, Edit::Close));
+        let (original, draft) = paths();
+        assert!(!original.is_empty());
+        assert!(draft.is_empty());
+
+        dispatch(
+            &mut app,
+            ScreenshotEvent::ShapeAdjustment(71, Some(Mode::Remove)),
+        );
+        let hole = [(25, 25), (45, 25), (45, 45), (25, 45)];
+        draw(&mut app, hole);
+        let (confirmed, draft) = paths();
+        assert_eq!(confirmed, original);
+        assert!(!draft.is_empty());
+        STATE.with(|state| {
+            let state = state.borrow();
+            let host = &state.as_ref().unwrap().windows[1];
+            let outline = host.window.get_live_outline();
+            assert!(outline.width < (host.bounds.right - host.bounds.left) as f32);
+            assert!(outline.height < (host.bounds.bottom - host.bounds.top) as f32);
+        });
+        dispatch(&mut app, ScreenshotEvent::ShapeAdjustment(71, None));
+        assert_eq!(paths(), (original.clone(), "".into()));
+
+        dispatch(
+            &mut app,
+            ScreenshotEvent::ShapeAdjustment(71, Some(Mode::Remove)),
+        );
+        draw(&mut app, hole);
+        dispatch(&mut app, ScreenshotEvent::PolygonEdit(71, Edit::Close));
+        let (combined, draft) = paths();
+        assert_ne!(combined, original);
+        assert!(draft.is_empty());
+        assert_eq!(
+            combined.matches('M').count(),
+            8,
+            "outer contour and hole: {combined}"
+        );
+        close();
     }
     #[test]
     fn fast_cross_screen_submission_preserves_input_screen_and_cancels_queued_activation() {
@@ -3887,7 +5565,7 @@ mod tests {
         );
         assert!(submission_live(focus));
         CALLS.set(0);
-        activate(501, screen, true);
+        activate(501, Some(screen));
         assert_eq!(
             CALLS.get(),
             0,
@@ -3980,6 +5658,10 @@ mod tests {
             diagnostic_feedback(session);
             assert_eq!(ACTIVATIONS.get(), expected);
             assert_eq!(FRONT.get(), if expected == 1 { 101 } else { 900 });
+            if expected == 1 {
+                activate(session, Some(frames()[1].bounds));
+                assert_eq!(ACTIVATIONS.get(), expected);
+            }
             assert_eq!(retired.get(), before + 1);
             diagnostic_feedback(session);
             assert_eq!(retired.get(), before + 1);
@@ -4008,6 +5690,7 @@ mod tests {
                 session,
                 host,
                 request,
+                ..
             } => requests.borrow_mut().push((session, host, request)),
             _ => {}
         }));
@@ -4127,10 +5810,12 @@ mod tests {
             1.,
             PopupPointerInput::FramePresented,
         );
-        assert_eq!(calls(), 1);
+        assert_eq!(calls(), 0);
         STATE.with(|s| assert_eq!(s.borrow().as_ref().unwrap().presented_hosts.len(), 2));
         feedback_presented(31, frames()[1].bounds, weak[1].clone());
+        assert_eq!(calls(), 1);
         feedback_presented(31, frames()[1].bounds, weak[1].clone());
+        assert_eq!(calls(), 1);
         STATE.with(|s| assert_eq!(s.borrow().as_ref().unwrap().feedback_hosts.len(), 2));
         sync(32, HostPhase::Capturing);
         show_with_origin(32, frames(), Some(Some(WindowToken(99))));
@@ -4148,7 +5833,7 @@ mod tests {
         );
         assert_eq!(calls(), 1);
         STATE.with(|s| assert_eq!(s.borrow().as_ref().unwrap().presented_hosts.len(), 1));
-        activate(32, frames()[1].bounds, true);
+        activate(32, Some(frames()[1].bounds));
         assert_eq!(calls(), 2);
         set_screenshot(false);
         show(32, frames());
@@ -4390,6 +6075,7 @@ mod tests {
                 y: 20.,
                 delta_x: dx,
                 delta_y: dy,
+                message_ms: 0,
             })
         };
         send(PopupPointerInput::Moved { x: 0., y: 20. });
@@ -4749,7 +6435,7 @@ mod tests {
             let r = slot.as_ref().unwrap();
             let w = &r.windows[0].window;
             assert!(w.get_size_visible());
-            assert_eq!(w.get_size_text(), "200 × 200 px");
+            assert_eq!(w.get_size_text(), "201 × 201 px");
             assert!(w.get_picker_visible());
             assert!(w.get_help_visible());
         });
@@ -5037,6 +6723,41 @@ mod tests {
         assert_eq!(visible(), vec![b]);
         pointer(40, a, 1., PopupPointerInput::Moved { x: 600., y: 100. });
         assert_eq!(visible(), vec![b]);
+
+        STATE.with(|s| {
+            let mut slot = s.borrow_mut();
+            let r = slot.as_mut().unwrap();
+            r.polygon = Some(Default::default());
+            r.mode_available = true;
+            r.mode_selecting = true;
+            sync_mode_controls(r);
+        });
+        pointer(41, a, 1., PopupPointerInput::Moved { x: 600., y: 100. });
+        assert_eq!(visible(), vec![a]);
+        let (x, y) = STATE.with(|s| {
+            let s = s.borrow();
+            let h = &s.as_ref().unwrap().windows[0];
+            (h.window.get_help_left() + 3., h.window.get_help_top() + 3.)
+        });
+        pointer(41, a, 1., PopupPointerInput::Moved { x, y });
+        assert!(visible().is_empty());
+        pointer(41, a, 1., PopupPointerInput::Moved { x: 1000., y: 100. });
+        assert_eq!(visible(), vec![b]);
+        pointer(41, a, 1., PopupPointerInput::Exited);
+        assert_eq!(visible(), vec![b]);
+
+        STATE.with(|s| {
+            let mut slot = s.borrow_mut();
+            let r = slot.as_mut().unwrap();
+            r.polygon = None;
+            sync_mode_controls(r);
+            sync_help(r);
+        });
+        let (x, y) = STATE.with(|s| {
+            let s = s.borrow();
+            let h = &s.as_ref().unwrap().windows[1];
+            (h.window.get_help_left() + 3., h.window.get_help_top() + 3.)
+        });
         pointer(41, b, 1., PopupPointerInput::LeftPressed { x, y });
         pointer(41, b, 1., PopupPointerInput::Moved { x: 700., y: 100. });
         assert!(
@@ -5088,7 +6809,7 @@ mod tests {
                     .filter(|h| h.window.get_size_visible())
                     .collect::<Vec<_>>();
                 assert_eq!(labels.len(), 1);
-                assert_eq!(labels[0].window.get_size_text(), "60 × 60 px");
+                assert_eq!(labels[0].window.get_size_text(), "61 × 61 px");
             });
         }
         let count = events.borrow().len();

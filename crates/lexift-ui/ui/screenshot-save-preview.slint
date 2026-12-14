@@ -1,0 +1,483 @@
+import { Colors } from "design/colors.slint";
+import { Spacing } from "design/spacing.slint";
+import { LineEdit } from "annotation-fields.slint";
+import { SettingsButton, SettingsSelectField, SettingsSelectMenu, SettingsSwitch } from "settings-controls.slint";
+import { SettingsScrollArea } from "settings-scroll-area.slint";
+import { SettingsHintOverlay, SettingsHintTarget } from "settings-hint.slint";
+
+export component ScreenshotSavePreviewWindow inherits Window {
+    title: @tr("Save image");
+    always-on-top: true;
+    background: Colors.surface;
+    preferred-width: 900px;
+    preferred-height: 628px;
+    min-width: 680px;
+    min-height: 560px;
+    in property <image> preview;
+    in property <string> original-size;
+    in property <[string]> presets;
+    in-out property <int> preset-index: 0;
+    in-out property <string> width-text;
+    in-out property <string> height-text;
+    in-out property <bool> locked: true;
+    in property <bool> percent;
+    in property <bool> valid: true;
+    in-out property <string> file-name;
+    in property <string> directory;
+    in property <string> file-feedback;
+    in property <bool> allow-jpeg: true;
+    in property <bool> jpeg;
+    in property <bool> replace;
+    in property <bool> busy;
+    in property <[string]> paths;
+    in property <int> path-index: -1;
+    out property <bool> tag-open;
+    in property <bool> tag-editing;
+    in property <bool> tag-busy;
+    in-out property <string> tag-name;
+    in property <string> tag-directory;
+    in property <string> tag-feedback;
+    private property <bool> paths-open;
+    private property <bool> confirm-remove;
+    private property <bool> menu-open;
+    in property <bool> preset-manager-open;
+    in property <float> output-ratio: 1.0;
+    callback edited(int);
+    callback change-unit(bool);
+    callback file-name-edited();
+    callback paste-destination() -> bool;
+    callback browse();
+    callback select-path(int);
+    callback browse-tag();
+    callback save-tag();
+    callback remove-tag();
+    callback switch-format(bool);
+    callback lock-changed(bool);
+    callback select-preset(int);
+    callback reset();
+    callback submit();
+    callback cancel();
+    in property <bool> mode-offer-open;
+    forward-focus: keys;
+
+    public function open-tag-editor() {
+        self.tag-open = true;
+        self.confirm-remove = false;
+        tag-name-field.focus-and-select();
+    }
+    public function close-tag-editor() {
+        self.tag-open = false;
+        self.confirm-remove = false;
+        path-field.focus-field();
+    }
+
+    keys := FocusScope {
+        forward-focus: name-field;
+        capture-key-pressed(event) => {
+            if root.preset-manager-open || root.busy || root.tag-busy || root.mode-offer-open { return accept; }
+            if event.text == Key.Escape { return accept; }
+            return reject;
+        }
+        capture-key-released(event) => {
+            if root.preset-manager-open || root.busy || root.tag-busy || root.mode-offer-open { return accept; }
+            if event.text == Key.Escape {
+                if root.tag-open {
+                    if root.confirm-remove { root.confirm-remove = false; }
+                    else { root.close-tag-editor(); }
+                }
+                else if root.paths-open { root.paths-open = false; path-field.focus-field(); }
+                else if root.menu-open { root.menu-open = false; preset-field.focus-field(); }
+                else { root.cancel(); }
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: Spacing.large;
+            spacing: Spacing.medium;
+            Text {
+                text: @tr("Save image");
+                color: Colors.foreground;
+                font-size: 20px;
+                font-weight: 600;
+            }
+            HorizontalLayout {
+                spacing: Spacing.large;
+                vertical-stretch: 1;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Colors.outline;
+                    background: Colors.image-workspace;
+                    accessible-role: groupbox;
+                    accessible-label: @tr("Preview");
+                    Rectangle {
+                        background: root.jpeg ? white : transparent;
+                        width: min(parent.width - 2 * Spacing.medium, (parent.height - 2 * Spacing.medium) * root.output-ratio);
+                        height: self.width / root.output-ratio;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        Image { width: parent.width; height: parent.height; source: root.preview; image-fit: fill; }
+                    }
+                }
+                SettingsScrollArea {
+                    width: 272px;
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: form.preferred-height;
+                    scrolled => {
+                        if root.paths-open {
+                            root.paths-open = false;
+                            path-field.focus-field();
+                        }
+                        if root.menu-open {
+                            root.menu-open = false;
+                            preset-field.focus-field();
+                        }
+                    }
+                    form := VerticalLayout {
+                        width: parent.width - Spacing.medium;
+                        height: self.preferred-height;
+                        alignment: start;
+                        spacing: Spacing.small;
+                        Text {
+                            text: @tr("File name");
+                            color: Colors.foreground;
+                            font-size: 15px;
+                            font-weight: 600;
+                        }
+                        name-field := LineEdit {
+                            text <=> root.file-name;
+                            input-label: @tr("File name");
+                            enabled: !root.tag-open;
+                            wrap-long-text: true;
+                            confirm => {
+                                if root.valid && !root.busy && root.directory != "" && root.file-name != "" {
+                                    root.submit();
+                                }
+                            }
+                            edited => { root.file-name-edited(); }
+                            handle-paste => { return root.paste-destination(); }
+                        }
+                        Text {
+                            text: @tr("Save location");
+                            color: Colors.secondary-foreground;
+                            font-size: 13px;
+                        }
+                        HorizontalLayout {
+                            spacing: Spacing.small;
+                            location := Rectangle {
+                                horizontal-stretch: 1;
+                                accessible-role: text;
+                                accessible-label: root.directory;
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.directory;
+                                    color: Colors.foreground;
+                                    font-size: 13px;
+                                    horizontal-alignment: left;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                path-hover := TouchArea {}
+                                SettingsHintTarget {
+                                    active: path-hover.has-hover && !root.busy && !root.menu-open;
+                                    text: root.directory;
+                                    anchor-x: location.absolute-position.x;
+                                    anchor-y: location.absolute-position.y;
+                                    anchor-height: location.height;
+                                }
+                            }
+                            SettingsButton {
+                                compact: true;
+                                label: @tr("Browse");
+                                enabled: !root.tag-open;
+                                clicked => { root.browse(); }
+                            }
+                        }
+                        path-field := SettingsSelectField {
+                            height: 36px;
+                            accessible-label: @tr("Path tags");
+                            enabled: !root.tag-open;
+                            value: @tr("Path tags");
+                            opened: root.paths-open;
+                            clicked => {
+                                root.paths-open = !root.paths-open;
+                                if root.paths-open { path-menu.focus-menu(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Spacing.small;
+                            Text {
+                                text: @tr("Image format");
+                                color: Colors.secondary-foreground;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            if root.allow-jpeg: SettingsButton {
+                                compact: true;
+                                label: "PNG";
+                                enabled: !root.tag-open;
+                                primary: !root.jpeg;
+                                accessible-checkable: true;
+                                accessible-checked: !root.jpeg;
+                                clicked => { root.switch-format(false); }
+                            }
+                            if root.allow-jpeg: SettingsButton {
+                                compact: true;
+                                label: "JPEG";
+                                enabled: !root.tag-open;
+                                primary: root.jpeg;
+                                accessible-checkable: true;
+                                accessible-checked: root.jpeg;
+                                clicked => { root.switch-format(true); }
+                            }
+                            if !root.allow-jpeg: Text {
+                                text: "PNG";
+                                color: Colors.foreground;
+                                font-size: 13px;
+                            }
+                        }
+                        Rectangle { height: 1px; background: Colors.outline; }
+                        Text {
+                            text: @tr("Size");
+                            color: Colors.foreground;
+                            font-size: 15px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: @tr("Original size") + " · " + root.original-size;
+                            color: Colors.secondary-foreground;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: Spacing.small;
+                            VerticalLayout {
+                                spacing: Spacing.small;
+                                Text { text: @tr("Width"); color: Colors.secondary-foreground; font-size: 13px; }
+                                LineEdit {
+                                    text <=> root.width-text;
+                                    input-label: @tr("Width");
+                                    enabled: !root.tag-open;
+                                    edited => { root.edited(0); }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: Spacing.small;
+                                Text { text: @tr("Height"); color: Colors.secondary-foreground; font-size: 13px; }
+                                LineEdit {
+                                    text <=> root.height-text;
+                                    input-label: @tr("Height");
+                                    enabled: !root.tag-open;
+                                    edited => { root.edited(1); }
+                                }
+                            }
+                            Text { text: root.percent ? "%" : "px"; color: Colors.secondary-foreground; vertical-alignment: bottom; }
+                        }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: Spacing.small;
+                            Text { text: @tr("Percentage"); color: Colors.foreground; font-size: 13px; wrap: word-wrap; }
+                            SettingsSwitch {
+                                compact: true;
+                                label: @tr("Percentage");
+                                enabled: !root.tag-open;
+                                checked: root.percent;
+                                toggled(checked) => { root.change-unit(checked); }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: Spacing.small;
+                            Text { text: @tr("Lock aspect ratio"); color: Colors.foreground; font-size: 13px; wrap: word-wrap; }
+                            SettingsSwitch {
+                                compact: true;
+                                label: @tr("Lock aspect ratio");
+                                enabled: !root.tag-open;
+                                checked: root.locked;
+                                toggled(checked) => { root.lock-changed(checked); }
+                            }
+                        }
+                        preset-field := SettingsSelectField {
+                            visible: root.presets.length > 1;
+                            height: self.visible ? 36px : 0px;
+                            enabled: self.visible && !root.tag-open;
+                            accessible-label: @tr("Screenshot presets");
+                            value: root.preset-index >= 0 ? root.presets[root.preset-index] : @tr("Screenshot presets");
+                            opened: root.menu-open;
+                            clicked => {
+                                root.menu-open = !root.menu-open;
+                                if root.menu-open { preset-menu.focus-menu(); }
+                            }
+                        }
+                        SettingsButton {
+                            compact: true;
+                            label: @tr("Original size");
+                            enabled: !root.tag-open;
+                            clicked => { root.reset(); }
+                        }
+                        if !root.valid: Text {
+                            text: @tr("Invalid dimensions or position");
+                            color: Colors.error;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: Spacing.small;
+                if root.file-feedback != "": Text {
+                    text: root.file-feedback;
+                    color: Colors.error;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                SettingsButton {
+                    label: @tr("Cancel");
+                    enabled: !root.busy && !root.tag-open;
+                    clicked => { root.cancel(); }
+                }
+                SettingsButton {
+                    label: root.replace ? @tr("Replace file") : @tr("Save");
+                    primary: true;
+                    enabled: !root.busy && !root.tag-open && root.valid && root.directory != "" && root.file-name != "";
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+        TouchArea {
+            visible: root.menu-open;
+            width: parent.width; height: parent.height;
+            clicked => { root.menu-open = false; preset-field.focus-field(); }
+        }
+        preset-menu := SettingsSelectMenu {
+            visible: root.menu-open;
+            x: preset-field.absolute-position.x - keys.absolute-position.x;
+            y: min(keys.height - self.height - Spacing.small,
+                preset-field.absolute-position.y - keys.absolute-position.y + preset-field.height + Spacing.small);
+            width: preset-field.width;
+            height: min(240px, root.presets.length * 40px);
+            options: root.presets;
+            selected-index: root.preset-index;
+            selected(index) => {
+                root.menu-open = false;
+                root.select-preset(index);
+                preset-field.focus-field();
+            }
+            dismissed => { root.menu-open = false; preset-field.focus-field(); }
+        }
+        TouchArea {
+            visible: root.paths-open;
+            clicked => { root.paths-open = false; path-field.focus-field(); }
+        }
+        path-menu := SettingsSelectMenu {
+            visible: root.paths-open;
+            x: path-field.absolute-position.x - keys.absolute-position.x;
+            y: min(keys.height - self.height - Spacing.small,
+                path-field.absolute-position.y - keys.absolute-position.y + path-field.height + Spacing.small);
+            width: path-field.width;
+            height: min(240px, root.paths.length * 40px);
+            options: root.paths;
+            selected-index: root.path-index;
+            selected(index) => {
+                root.paths-open = false;
+                path-field.focus-field();
+                root.select-path(index);
+            }
+            dismissed => { root.paths-open = false; path-field.focus-field(); }
+        }
+        Rectangle {
+            visible: root.tag-open;
+            background: Colors.capture-mask;
+            TouchArea {}
+            tag-card := Rectangle {
+                width: min(440px, parent.width - 2 * Spacing.large);
+                height: tag-form.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Colors.surface;
+                border-color: Colors.outline;
+                border-width: 1px;
+                border-radius: 10px;
+                tag-form := VerticalLayout {
+                    padding: Spacing.large;
+                    spacing: Spacing.small;
+                    Text {
+                        text: root.tag-editing ? @tr("Edit path tag") : @tr("Add path tag");
+                        font-size: 17px; font-weight: 600; color: Colors.foreground;
+                    }
+                    Text { text: @tr("Path tag name"); color: Colors.secondary-foreground; }
+                    tag-name-field := LineEdit {
+                        text <=> root.tag-name;
+                        input-label: @tr("Path tag name");
+                        placeholder-text: @tr("Use folder name");
+                    }
+                    Text {
+                        text: root.tag-directory;
+                        color: Colors.secondary-foreground;
+                        font-size: 13px;
+                        wrap: char-wrap;
+                        max-height: 76px;
+                        overflow: elide;
+                    }
+                    SettingsButton {
+                        compact: true;
+                        label: @tr("Browse");
+                        clicked => { root.browse-tag(); }
+                    }
+                    if root.tag-feedback != "": Text {
+                        text: root.tag-feedback;
+                        color: Colors.error;
+                        wrap: word-wrap;
+                    }
+                    if root.confirm-remove: Text {
+                        text: @tr("Remove this path tag?");
+                        color: Colors.foreground;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: Spacing.small;
+                        if root.tag-editing: SettingsButton {
+                            compact: true;
+                            label: @tr("Delete");
+                            destructive: root.confirm-remove;
+                            clicked => {
+                                if root.confirm-remove { root.remove-tag(); }
+                                else { root.confirm-remove = true; }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        SettingsButton {
+                            compact: true;
+                            label: @tr("Cancel");
+                            clicked => {
+                                if root.confirm-remove { root.confirm-remove = false; }
+                                else { root.close-tag-editor(); }
+                            }
+                        }
+                        SettingsButton {
+                            compact: true;
+                            label: @tr("Save");
+                            primary: true;
+                            enabled: root.tag-directory != "" && !root.confirm-remove;
+                            clicked => { root.save-tag(); }
+                        }
+                    }
+                }
+            }
+        }
+        TouchArea {
+            visible: root.preset-manager-open || root.busy || root.tag-busy || root.mode-offer-open;
+            width: parent.width; height: parent.height;
+        }
+        SettingsHintOverlay { window-width: root.width; window-height: root.height; }
+    }
+}

@@ -3,7 +3,7 @@ use super::{Command as PinCommand, State as Pin};
 use crate::{
     AppCommand, AppState,
     domain::{
-        geometry::Rect,
+        geometry::{Point, Rect},
         screenshot::{ScreenshotCommand, ScreenshotPhase},
     },
     ports::screen_capture::{CapturedRegion, WindowPinPause},
@@ -17,12 +17,21 @@ pub struct State {
     pub retired: bool,
     pub finished: bool,
     pub pause: Option<WindowPinPause>,
+    return_to: ScreenshotPhase,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Start {
         session: u64,
+    },
+    StartAt {
+        session: u64,
+        point: Point,
+    },
+    StartMask {
+        session: u64,
+        version: u64,
     },
     Pause {
         source: (u64, u64),
@@ -74,26 +83,99 @@ impl Failure {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    Start { source: (u64, u64), selection: Rect },
+    Start { source: (u64, u64), target: Target },
     Stop { source: (u64, u64) },
     Install { id: u64, image: Arc<CapturedRegion> },
 }
 
-pub fn available(state: &AppState) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Selection(Rect),
+    At(Point),
+}
+
+fn can_start(state: &AppState) -> bool {
     let screenshot = &state.screenshot;
     state.live_pin.is_none()
         && state.pin_visibility.pending.is_none()
-        && screenshot.editable()
+        && screenshot.history_position.is_none()
+        && screenshot.history_request.is_none()
+        && screenshot.history_presenting.is_none()
         && screenshot.long.is_none()
         && screenshot.recording.is_none()
         && screenshot.refresh.is_none()
+}
+
+pub fn available(state: &AppState) -> bool {
+    let screenshot = &state.screenshot;
+    can_start(state)
         && screenshot.bounds.is_some()
+        && (screenshot.editable()
+            || (screenshot.phase == ScreenshotPhase::Editing
+                && !screenshot.quick_directory_pending
+                && screenshot.mask_revision.is_none()
+                && screenshot
+                    .masked_edit
+                    .as_ref()
+                    .is_some_and(|edit| !edit.preparing && !edit.freehand_presentation.hidden())))
+}
+
+pub fn available_mask(state: &AppState) -> bool {
+    can_start(state)
+        && state.screenshot.can_switch_mode()
+        && state.screenshot.has_selection_to_discard()
+        && !state.screenshot.quick_directory_pending
+}
+
+pub fn available_at(state: &AppState) -> bool {
+    let screenshot = &state.screenshot;
+    can_start(state)
+        && screenshot.can_switch_mode()
+        && matches!(
+            screenshot.selection_mode(),
+            crate::domain::screenshot::SelectionMode::Rectangle
+                | crate::domain::screenshot::SelectionMode::Windows
+        )
+        && !screenshot.has_selection_to_discard()
+        && screenshot.bounds.is_none()
+        && !screenshot.quick_directory_pending
 }
 
 pub(super) fn reduce(state: &mut AppState, event: Event) -> Vec<AppCommand> {
     let wrap = |command| AppCommand::PinnedImage(PinCommand::Live(command));
-    if let Event::Start { session } = event {
-        if !available(state) || state.screenshot.session != session {
+    if matches!(
+        event,
+        Event::Start { .. } | Event::StartAt { .. } | Event::StartMask { .. }
+    ) {
+        let (session, target) = match event {
+            Event::Start { session } if available(state) => {
+                (session, Target::Selection(state.screenshot.bounds.unwrap()))
+            }
+            Event::StartAt { session, point }
+                if available_at(state)
+                    && state
+                        .screenshot
+                        .layout
+                        .iter()
+                        .any(|bounds| bounds.contains(point)) =>
+            {
+                (session, Target::At(point))
+            }
+            Event::StartMask { session, version }
+                if available_mask(state) && version == state.screenshot.mode_version =>
+            {
+                let Some(bounds) = state
+                    .screenshot
+                    .confirmed_mask()
+                    .and_then(|mask| mask.bounds())
+                else {
+                    return vec![];
+                };
+                (session, Target::Selection(bounds))
+            }
+            _ => return vec![],
+        };
+        if state.screenshot.session != session {
             return vec![];
         }
         state.screenshot.operation = state
@@ -102,7 +184,9 @@ pub(super) fn reduce(state: &mut AppState, event: Event) -> Vec<AppCommand> {
             .checked_add(1)
             .expect("screenshot operation exhausted");
         state.screenshot.error = None;
+        state.screenshot.element_pending = None;
         let source = (session, state.screenshot.operation);
+        let return_to = state.screenshot.phase;
         state.screenshot.phase = ScreenshotPhase::Output;
         state.live_pin = Some(State {
             source,
@@ -110,11 +194,9 @@ pub(super) fn reduce(state: &mut AppState, event: Event) -> Vec<AppCommand> {
             retired: false,
             finished: false,
             pause: None,
+            return_to,
         });
-        return vec![wrap(Command::Start {
-            source,
-            selection: state.screenshot.bounds.unwrap(),
-        })];
+        return vec![wrap(Command::Start { source, target })];
     }
 
     let Some(live) = state.live_pin.as_mut() else {
@@ -161,7 +243,7 @@ pub(super) fn reduce(state: &mut AppState, event: Event) -> Vec<AppCommand> {
                 && state.screenshot.operation == source.1
                 && state.screenshot.phase == ScreenshotPhase::Output
             {
-                state.screenshot.phase = ScreenshotPhase::Editing;
+                state.screenshot.phase = live.return_to;
                 state.screenshot.error = Some(reason.message().into());
             }
             commands.push(wrap(Command::Stop { source }));
@@ -291,5 +373,121 @@ mod tests {
         assert!(state.pinned_images.is_empty());
         reduce(&mut state, Event::Retired { source: old });
         assert!(!state.live_pin.unwrap().retired);
+    }
+
+    #[test]
+    fn hovered_window_pin_can_fail_and_retry_without_creating_a_selection() {
+        let mut state = editing();
+        state.screenshot.phase = ScreenshotPhase::Selecting;
+        state.screenshot.bounds = None;
+        let last = state.screenshot.last_region.clone();
+        let point = Point { x: 1, y: 0 };
+        state.screenshot.layout = last.as_ref().unwrap().layout.clone();
+        assert!(reduce(&mut state, Event::StartAt { session: 9, point }).is_empty());
+        assert!(
+            reduce(
+                &mut state,
+                Event::StartAt {
+                    session: 10,
+                    point: Point { x: 2, y: 0 }
+                }
+            )
+            .is_empty()
+        );
+        let trigger = Event::StartAt { session: 10, point };
+        let commands = reduce(&mut state, trigger.clone());
+        let source = state.live_pin.unwrap().source;
+        assert_eq!(
+            commands,
+            vec![AppCommand::PinnedImage(PinCommand::Live(Command::Start {
+                source,
+                target: Target::At(point),
+            }))]
+        );
+        assert!(reduce(&mut state, trigger.clone()).is_empty());
+        reduce(
+            &mut state,
+            Event::Failed {
+                source,
+                reason: Failure::Selection,
+            },
+        );
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+        assert_eq!(state.screenshot.bounds, None);
+        assert!(reduce(&mut state, trigger.clone()).is_empty());
+        reduce(&mut state, Event::Retired { source });
+        state.screenshot.windows = Some(Default::default());
+        state.screenshot.windows.as_mut().unwrap().mask = state.screenshot.layout.clone();
+        assert!(reduce(&mut state, trigger.clone()).is_empty());
+        state.screenshot.windows.as_mut().unwrap().mask.clear();
+        assert_eq!(reduce(&mut state, trigger).len(), 1);
+        let current = state.live_pin.unwrap().source;
+        assert_ne!(current, source);
+        assert_eq!(
+            reduce(
+                &mut state,
+                Event::Opened {
+                    source: current,
+                    id: 3
+                }
+            )
+            .len(),
+            1
+        );
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Idle);
+        assert_eq!(state.screenshot.last_region, last);
+        assert!(state.image_history.cache.entries().is_empty());
+    }
+
+    #[test]
+    fn confirmed_shape_uses_its_current_bounds_and_keeps_the_mask_if_startup_fails() {
+        use crate::domain::{screenshot_mask::Mask, screenshot_polygon::Polygon};
+
+        let mut state = editing();
+        let bounds = state.screenshot.bounds.take().unwrap();
+        let outline = Arc::new(Mask::from(vec![bounds]));
+        state.screenshot.phase = ScreenshotPhase::Selecting;
+        state.screenshot.mode_version = 2;
+        state.screenshot.polygon = Some(Polygon {
+            points: vec![],
+            mask: Some(outline.clone()),
+        });
+        assert!(
+            reduce(
+                &mut state,
+                Event::StartMask {
+                    session: 10,
+                    version: 1
+                }
+            )
+            .is_empty()
+        );
+        let commands = reduce(
+            &mut state,
+            Event::StartMask {
+                session: 10,
+                version: 2,
+            },
+        );
+        let source = state.live_pin.unwrap().source;
+        assert_eq!(
+            commands,
+            vec![AppCommand::PinnedImage(PinCommand::Live(Command::Start {
+                source,
+                target: Target::Selection(bounds),
+            }))]
+        );
+        reduce(
+            &mut state,
+            Event::Failed {
+                source,
+                reason: Failure::Changed,
+            },
+        );
+        assert_eq!(state.screenshot.phase, ScreenshotPhase::Selecting);
+        assert!(Arc::ptr_eq(
+            &outline,
+            &state.screenshot.confirmed_mask().unwrap()
+        ));
     }
 }

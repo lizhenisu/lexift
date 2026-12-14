@@ -2,16 +2,71 @@ import { Colors } from "design/colors.slint";
 import { Metrics } from "design/metrics.slint";
 
 struct HelpRow { key: string, description: string }
+component ScreenshotHelpRow inherits Rectangle {
+    in property <string> key;
+    in property <string> description;
+    in property <length> key-width;
+    in property <float> render-scale;
+    preferred-height: row-layout.preferred-height;
+    row-layout := HorizontalLayout {
+        spacing: Metrics.screen-help-gap * root.render-scale;
+        Rectangle {
+            width: root.key-width;
+            height: max(22px * root.render-scale, description.preferred-height);
+            background: transparent;
+            Rectangle {
+                width: parent.width; height: 22px * root.render-scale;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px * root.render-scale;
+                background: Colors.screen-help-key-background;
+                Text { text: root.key; font-size: Metrics.screen-help-font-size * root.render-scale;
+                    color: Colors.screen-help-key-foreground; horizontal-alignment: center;
+                    vertical-alignment: center; width: parent.width; height: parent.height; }
+            }
+        }
+        description := Text {
+            text: root.description; wrap: word-wrap; vertical-alignment: center;
+            font-size: Metrics.screen-help-font-size * root.render-scale;
+            color: Colors.screen-help-foreground;
+        }
+    }
+}
+
 // Read-only feedback shared by the live selection host and cached editor textures.
 export component ScreenshotHelp inherits Rectangle {
     in property <bool> reuse-available;
+    in property <bool> frame-history-available;
+    in property <bool> historical-frame;
+    in property <bool> cursor-toggle-available;
+    in property <int> initial-mode: -1;
+    in property <string> next-mode-name;
     in property <int> stage;
     in property <float> render-scale: 1;
     private property <length> key-width: (root.stage == 1 ? Metrics.screen-help-key-width : Metrics.screen-help-small-key-width) * root.render-scale;
-    private property <[HelpRow]> rows: root.stage == 0 && root.reuse-available ? [
+    private property <length> inset: Metrics.screen-help-inset * root.render-scale;
+    private property <length> row-gap: 6px * root.render-scale;
+    private property <string> move-pointer: @tr("Move the mouse pointer");
+    private property <string> switch-detection: @tr("Switch between windows and elements");
+    private property <string> toggle-cursor: @tr("Include mouse pointer");
+    private property <string> reuse-region: @tr("Reuse last region");
+    private property <string> browse-frames: @tr("Browse screenshot history");
+    private property <bool> browse-available: root.stage == 0 && root.frame-history-available;
+    private property <bool> shape-reuse: root.stage == 0 && root.reuse-available
+        && (root.initial-mode == 1 || root.initial-mode == 2 || root.initial-mode == 4);
+    private property <[HelpRow]> rows: root.stage == 0 && root.initial-mode == 4 ? [
+        { key: @tr("Mouse"), description: @tr("Drag to trace the selection") },
+        { key: "Esc", description: @tr("Cancel operation or exit screenshot") },
+    ] : root.stage == 0 && root.initial-mode == 2 ? [
+        { key: @tr("Mouse"), description: @tr("Click to add vertices") },
+        { key: "Enter", description: @tr("Close polygon") },
+        { key: "Esc", description: @tr("Cancel operation or exit screenshot") },
+    ] : root.stage == 0 && root.initial-mode == 1 ? [
+        { key: @tr("Mouse"), description: @tr("Click a region, or drag to select freely") },
+        { key: "Esc", description: @tr("Cancel operation or exit screenshot") },
+    ] : root.stage == 0 && root.reuse-available ? [
         { key: @tr("Mouse"), description: @tr("Click a region, or drag to select freely") },
         { key: @tr("Wheel"), description: @tr("Scroll to switch regions") },
-        { key: "R", description: @tr("Reuse last region") },
+        { key: "R", description: root.reuse-region },
         { key: "Esc", description: @tr("Cancel, or right-click") },
     ] : root.stage == 0 ? [
         { key: @tr("Mouse"), description: @tr("Click a region, or drag to select freely") },
@@ -19,9 +74,8 @@ export component ScreenshotHelp inherits Rectangle {
         { key: "Esc", description: @tr("Cancel, or right-click") },
     ] : root.stage == 1 ? [
         { key: "← ↑ ↓ →", description: @tr("Move selection by 1px") },
-        { key: "Shift + ← ↑ ↓ →", description: @tr("Move selection by 10px") },
-        { key: "Ctrl + ← ↑ ↓ →", description: @tr("Resize selection by 1px") },
-        { key: "Ctrl+Shift+←↑↓→", description: @tr("Resize selection by 10px") },
+        { key: "Shift + ← ↑ ↓ →", description: @tr("Shrink selection by 1px") },
+        { key: "Ctrl + ← ↑ ↓ →", description: @tr("Expand selection by 1px") },
         { key: "Esc", description: @tr("Cancel adjustment or exit screenshot") },
     ] : [
         { key: @tr("Mouse"), description: @tr("Use the current annotation tool") },
@@ -29,41 +83,53 @@ export component ScreenshotHelp inherits Rectangle {
         { key: "Esc", description: @tr("Cancel operation or exit screenshot") },
     ];
     background: Colors.screen-help-background;
-    out property <length> natural-width: root.key-width + (2 * Metrics.screen-help-inset + Metrics.screen-help-gap) * root.render-scale + max(m0.preferred-width,m1.preferred-width,m2.preferred-width,m3.preferred-width,m4.preferred-width);
-    m0 := Text { visible:false; text:root.rows[0].description; font-size:Metrics.screen-help-font-size * root.render-scale; }
-    m1 := Text { visible:false; text:root.rows[1].description; font-size:Metrics.screen-help-font-size * root.render-scale; }
+    out property <length> natural-width: root.key-width + (2 * Metrics.screen-help-inset + Metrics.screen-help-gap) * root.render-scale
+        + max(m0.preferred-width, m1.preferred-width, m2.preferred-width, m3.preferred-width, m4.preferred-width, m5.preferred-width, m6.preferred-width, m7.preferred-width, m8.preferred-width, m9.preferred-width);
+    m0 := Text { visible:false; text:root.rows.length > 0 ? root.rows[0].description : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
+    m1 := Text { visible:false; text:root.rows.length > 1 ? root.rows[1].description : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
     m2 := Text { visible:false; text:root.rows.length > 2 ? root.rows[2].description : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
     m3 := Text { visible:false; text:root.rows.length > 3 ? root.rows[3].description : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
-    m4 := Text { visible:false; text:root.rows.length > 4 ? root.rows[4].description : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
+    m4 := Text { visible:false; text:root.next-mode-name; font-size:Metrics.screen-help-font-size * root.render-scale; }
+    m5 := Text { visible:false; text:root.stage == 0 && root.initial-mode >= 0 ? root.move-pointer : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
+    m6 := Text { visible:false; text:root.stage == 0 && root.initial-mode == 0 && !root.historical-frame ? root.switch-detection : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
+    m7 := Text { visible:false; text:root.cursor-toggle-available ? root.toggle-cursor : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
+    m8 := Text { visible:false; text:root.shape-reuse ? root.reuse-region : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
+    m9 := Text { visible:false; text:root.browse-available ? root.browse-frames : ""; font-size:Metrics.screen-help-font-size * root.render-scale; }
     border-radius: Metrics.screen-help-radius * root.render-scale;
-    preferred-height: body.preferred-height + 2 * Metrics.screen-help-inset * root.render-scale;
+    preferred-height: body.preferred-height + 2 * root.inset;
     body := VerticalLayout {
-        x: Metrics.screen-help-inset * root.render-scale;
-        y: Metrics.screen-help-inset * root.render-scale;
+        x: root.inset;
+        y: root.inset;
         width: parent.width - 2 * self.x;
-        height: parent.height - 2 * self.y;
-        spacing: 6px * root.render-scale;
-        for row in root.rows: HorizontalLayout {
-            spacing: Metrics.screen-help-gap * root.render-scale;
-            Rectangle {
-                width: root.key-width;
-                height: max(22px * root.render-scale, description.preferred-height);
-                background: transparent;
-                Rectangle {
-                    width: parent.width; height: 22px * root.render-scale;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 4px * root.render-scale;
-                    background: Colors.screen-help-key-background;
-                    Text { text: row.key; font-size: Metrics.screen-help-font-size * root.render-scale;
-                        color: Colors.screen-help-key-foreground; horizontal-alignment: center;
-                        vertical-alignment: center; width: parent.width; height: parent.height; }
-                }
-            }
-            description := Text {
-                text: row.description; wrap: word-wrap; vertical-alignment: center;
-                font-size: Metrics.screen-help-font-size * root.render-scale;
-                color: Colors.screen-help-foreground;
-            }
+        height: max(0px, parent.height - self.y - root.inset);
+        spacing: root.row-gap;
+        if root.stage == 0 && root.initial-mode >= 0: ScreenshotHelpRow {
+            key: "W A S D"; description: root.move-pointer;
+            key-width: root.key-width; render-scale: root.render-scale;
+        }
+        for row in root.rows: ScreenshotHelpRow {
+            key: row.key; description: row.description;
+            key-width: root.key-width; render-scale: root.render-scale;
+        }
+        if root.shape-reuse: ScreenshotHelpRow {
+            key: "R"; description: root.reuse-region;
+            key-width: root.key-width; render-scale: root.render-scale;
+        }
+        if root.stage == 0 && root.initial-mode == 0 && !root.historical-frame: ScreenshotHelpRow {
+            key: "Tab"; description: root.switch-detection;
+            key-width: root.key-width; render-scale: root.render-scale;
+        }
+        if root.browse-available: ScreenshotHelpRow {
+            key: ",  ."; description: root.browse-frames;
+            key-width: root.key-width; render-scale: root.render-scale;
+        }
+        if root.cursor-toggle-available: ScreenshotHelpRow {
+            key: "`"; description: root.toggle-cursor;
+            key-width: root.key-width; render-scale: root.render-scale;
+        }
+        if root.next-mode-name != "": ScreenshotHelpRow {
+            key: "Ctrl+Tab"; description: root.next-mode-name;
+            key-width: root.key-width; render-scale: root.render-scale;
         }
     }
 }

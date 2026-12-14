@@ -1,6 +1,15 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: fr\nPlural-Forms: nplurals=2; plural=(n != 1);\n"
 
+msgid "Screenshot size warning"
+msgstr "Avertissement sur la taille de la capture"
+
+msgid "This screenshot is very small. Pin it at its original size?"
+msgstr "Cette capture est très petite. L’épingler à sa taille d’origine ?"
+
+msgid "Could not open the screenshot size warning."
+msgstr "Impossible d’ouvrir l’avertissement sur la taille de la capture."
+
 msgid "API key removed"
 msgstr "Clé API supprimée"
 
@@ -1747,14 +1756,11 @@ msgstr "Annuler, ou clic droit"
 msgid "Move selection by 1px"
 msgstr "Déplacer la sélection de 1px"
 
-msgid "Move selection by 10px"
-msgstr "Déplacer la sélection de 10px"
+msgid "Shrink selection by 1px"
+msgstr "Réduire la sélection de 1px"
 
-msgid "Resize selection by 1px"
-msgstr "Redimensionner de 1px"
-
-msgid "Resize selection by 10px"
-msgstr "Redimensionner de 10px"
+msgid "Expand selection by 1px"
+msgstr "Agrandir la sélection de 1px"
 
 msgid "Cancel adjustment or exit screenshot"
 msgstr "Annuler le réglage ou quitter la capture"
@@ -1885,6 +1891,9 @@ msgstr "Rétablir"
 
 msgid "Crop image"
 msgstr "Recadrer l’image"
+
+msgid "Browse screenshot history"
+msgstr "Parcourir l’historique des captures"
 
 msgid "Image history"
 msgstr "Historique des images"
@@ -2334,8 +2343,8 @@ msgstr "Défilement automatique"
 msgid "Stop automatic scrolling"
 msgstr "Arrêter le défilement automatique"
 
-msgid "Focus content and move pointer inside"
-msgstr "Activez le contenu et placez-y le pointeur"
+msgid "Preparing to scroll"
+msgstr "Préparation du défilement"
 
 msgid "Automatic scrolling timed out waiting for the target."
 msgstr "Le délai d’attente de la cible est écoulé."
@@ -2529,6 +2538,18 @@ msgstr "Sélection trop complexe"
 msgid "Freehand screenshot"
 msgstr "Capture à main levée"
 
+#: ocr-selection.slint
+msgid "Freehand"
+msgstr "Main levée"
+
+#: ocr-selection.slint
+msgid "Polygon"
+msgstr "Polygone"
+
+#: ocr-selection.slint
+msgid "Multi-window"
+msgstr "Multifenêtre"
+
 msgid "Redraw contour"
 msgstr "Redessiner"
 
@@ -2714,3 +2735,147 @@ msgstr "Gérer les préréglages de capture"
 
 msgid "Custom screenshot"
 msgstr "Capture personnalisée"
+
+msgid "New preset"
+msgstr "Nouveau préréglage"
+
+msgid "Description"
+msgstr "Description"
+
+msgid "Restore default presets"
+msgstr "Rétablir les préréglages par défaut"
+
+msgid "Remove all custom screenshot presets?"
+msgstr "Supprimer tous les préréglages de capture personnalisés ?"
+
+msgid "Add to preset list"
+msgstr "Ajouter aux préréglages"
+
+msgid "Preset copy suffix"
+msgstr "copie"
+
+msgid "Set a fixed size or position"
+msgstr "Définissez une taille ou une position fixe"
+
+msgid "Enter a description with at most 256 characters"
+msgstr "Saisissez une description de 256 caractères maximum"
+
+msgid "Screenshot preset limit reached"
+msgstr "Limite de préréglages de capture atteinte"
+
+msgid "Invalid dimensions or position"
+msgstr "Dimensions ou position non valides"
+
+msgid "Percentage"
+msgstr "Pourcentage"
+
+msgid "File name"
+msgstr "Nom du fichier"
+
+msgid "A file with this name already exists."
+msgstr "Un fichier de ce nom existe déjà."
+
+msgid "Replace file"
+msgstr "Remplacer le fichier"
+
+msgid "Enter a valid file name matching the image format."
+msgstr "Saisissez un nom de fichier valide correspondant au format de l’image."
+
+msgid "Path tags"
+msgstr "Dossiers favoris"
+
+msgid "Add path tag"
+msgstr "Ajouter un dossier favori"
+
+msgid "Edit path tag"
+msgstr "Modifier le dossier favori"
+
+msgid "Path tag name"
+msgstr "Nom du favori"
+
+msgid "Use folder name"
+msgstr "Utiliser le nom du dossier"
+
+msgid "Remove this path tag?"
+msgstr "Supprimer ce dossier favori ?"
+
+msgid "Choose a valid folder"
+msgstr "Choisissez un dossier valide"
+
+msgid "The path tag no longer exists"
+msgstr "Le dossier favori n’existe plus"
+
+msgid "Enter a path tag name with at most 64 characters"
+msgstr "Saisissez un nom de 64 caractères maximum"
+
+msgid "This folder already has a path tag"
+msgstr "Ce dossier figure déjà dans les favoris"
+
+msgid "Path tag limit reached"
+msgstr "Limite de dossiers favoris atteinte"
+
+msgid "Polygon corner radius"
+msgstr "Rayon des angles du polygone"
+
+msgid "Could not save path tags"
+msgstr "Impossible d’enregistrer les dossiers favoris"
+
+msgctxt "SettingsWindow"
+msgid "Copy screenshot to clipboard when pinning"
+msgstr "Copier la capture d’écran dans le presse-papiers lors de l’épinglage"
+
+msgid "Image pinned, but copying failed"
+msgstr "Image épinglée, mais la copie a échoué"
+
+msgctxt "LongCaptureControl"
+msgid "Start long capture"
+msgstr "Démarrer la capture défilante"
+
+msgctxt "LongCaptureControl"
+msgid "Stop long capture"
+msgstr "Arrêter la capture défilante"
+
+msgid "Clear the current long screenshot?"
+msgstr "Effacer la capture défilante en cours ?"
+
+msgid "Clear long screenshot"
+msgstr "Effacer la capture défilante"
+
+msgid "Auto trim"
+msgstr "Rognage automatique"
+
+msgid "Trim automatically when reversing scroll"
+msgstr "Rogner automatiquement en défilant en sens inverse"
+
+msgid "Respond to long screenshot shortcuts"
+msgstr "Activer les raccourcis de capture défilante"
+
+msgid "When entering long screenshot"
+msgstr "À l’ouverture d’une capture défilante"
+
+msgid "Wait before capturing"
+msgstr "Attendre avant de capturer"
+
+msgid "Show start and stop button"
+msgstr "Afficher le bouton démarrer/arrêter"
+
+msgid "Start vertically"
+msgstr "Démarrer verticalement"
+
+msgid "Start horizontally"
+msgstr "Démarrer horizontalement"
+
+msgid "Move capture area"
+msgstr "Déplacer la zone de capture"
+
+msgid "Move the mouse pointer"
+msgstr "Déplacer le pointeur de la souris"
+
+msgid "Switch between windows and elements"
+msgstr "Basculer entre fenêtres et éléments"
+
+msgid "Drag to trace the selection"
+msgstr "Faire glisser pour tracer la sélection"
+
+msgid "Click to add vertices"
+msgstr "Cliquer pour ajouter des sommets"

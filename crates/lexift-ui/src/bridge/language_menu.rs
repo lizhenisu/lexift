@@ -377,6 +377,7 @@ pub(super) fn language_menu_pointer_sink(
                 y,
                 delta_x,
                 delta_y,
+                ..
             } => WindowEvent::PointerScrolled {
                 position: position(x, y),
                 delta_x: delta_x / scale,
