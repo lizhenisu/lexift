@@ -5,6 +5,7 @@
 
 pub mod clipboard;
 mod credentials;
+pub mod export;
 mod geometry;
 mod links;
 #[cfg(not(windows))]
