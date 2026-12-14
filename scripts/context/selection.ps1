@@ -4,7 +4,7 @@ using namespace System.Windows.Automation
 # All windows come from a new child. Never enumerate tabs, attach to an
 # existing browser profile, read its contents, or ask for an explicit copy.
 function Start-SelectionOwner {
-    param([Diagnostics.Process]$Child, [string]$Signal, [string]$Title)
+    param([Diagnostics.Process]$Child, [string]$Signal, [string]$Title, [switch]$IdentifyEdit)
     $start = $Child.StartInfo
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -20,6 +20,7 @@ function Start-SelectionOwner {
             '-StopEvent',$Signal,'-MonitorDpi',([string]$origin.Dpi)) {
             $start.ArgumentList.Add($option)
         }
+        if ($IdentifyEdit) { $start.ArgumentList.Add('-IdentifyEdit') }
     } else {
         $start.FileName = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
         if (-not [IO.File]::Exists($start.FileName)) { throw 'Chrome is unavailable' }
@@ -65,7 +66,11 @@ if (selected.toString() === text.data.slice(2, -2)) document.title = '$Title';
     [void]$Child.StandardError.ReadToEndAsync()
     if ($NativeSelection -eq 'Edit') {
         $ready = $Child.StandardOutput.ReadLineAsync()
-        if (-not $ready.Wait(5000) -or $ready.Result -cne 'ready') {
+        if (-not $ready.Wait(5000)) { throw 'EDIT ready timed out' }
+        if ($IdentifyEdit -and $ready.Result -cmatch '^ready (-?[1-9][0-9]{0,18})$') {
+            $script:guardedEdit = [IntPtr]([long]$Matches[1])
+            if (-not [Desktop]::Owned($Child.Id,$guardedEdit)) { throw 'unverified EDIT handle' }
+        } elseif ($IdentifyEdit -or $ready.Result -cne 'ready') {
             if ($ready.IsCompletedSuccessfully -and $ready.Result -cmatch '^failed [0-9]+ [A-Za-z]+Exception$') {
                 $script:mismatch = $ready.Result
             }
@@ -230,7 +235,7 @@ function Test-ContextSelection {
     $script:browserSandbox = $null
     $window = [IntPtr]::Zero
     try {
-        $window = Start-SelectionOwner $child $signal $title
+        $window = Start-SelectionOwner $child $signal $title -IdentifyEdit:($NativeSelection -eq 'Edit')
         Invoke-NativeSelection $child $window
         [void]$finished.Set()
         if ($NativeSelection -eq 'Browser') { [Desktop]::Close($child.Id,$window) }

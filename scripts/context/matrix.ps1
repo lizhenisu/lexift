@@ -1,8 +1,14 @@
 using namespace Lexift.Appearance
 
-$script:selectionRows = @($selectionRow) + $appRows
-$script:clipboardRows = @($clipboardRow) + $appRows
-$script:bothRows = @($selectionRow,$clipboardRow) + $appRows
+$script:selectionRows = $selectionActions + $appRows
+$script:clipboardRows = $clipboardActions + $appRows
+$script:bothRows = $selectionActions + $clipboardActions + $appRows
+$script:imageRows = @($clipboardRow,$imageSave) + $appRows
+
+function Move-PastTextGroup {
+    param([IntPtr]$Window)
+    foreach ($id in $selectionActions) { Send-Key $Window 40 }
+}
 
 function Test-EmptyPanel {
     Open-ContextPanel empty
@@ -34,6 +40,12 @@ function Test-ContextFailure {
     $feedback = if ($locale -eq 'zh') { '手动复制' } else { 'copy manually' }
     Wait-ContextState 'incomplete-backup' -Rows $requestRows -Selected 'context.acquire' -Feedback $feedback
     Save-ContextPanel 'manual-copy'
+    [Desktop]::Unicode($app.Id,$panel,'hqxzwz')
+    Wait-ContextState 'manual-lookup' -Rows @('context.acquire') -Selected 'context.acquire' -Query 'hqxzwz'
+    Send-Key $panel 13
+    Wait-ContextState 'manual-key-release' -Rows @('context.acquire') -Selected 'context.acquire' -Query 'hqxzwz' -Feedback $feedback
+    Send-Key $panel 27
+    Wait-ContextState 'manual-clear' -Rows $requestRows
     Close-ContextPanel
 
     Open-ContextPanel stale
@@ -72,7 +84,7 @@ function Test-DoubleSource {
     Wait-ContextState 'tab-collapsed' -Rows $bothRows -Selected $selectionRow
     [Threading.Thread]::Sleep(220)
     if ((Get-FileHash -LiteralPath $database).Hash -cne $hash) { throw 'collapse recorded a new success' }
-    Send-Key $panel 40
+    Move-PastTextGroup $panel
     Wait-ContextState 'down-to-clipboard' -Rows $bothRows -Selected $clipboardRow
     Send-Key $panel 13
     Wait-ContextState 'enter-clipboard' -Rows $bothRows -Selected $clipboardRow -Preview text
@@ -80,7 +92,7 @@ function Test-DoubleSource {
     Wait-ContextState 'escape-collapsed' -Rows $bothRows -Selected $clipboardRow
     Invoke-Control $panel $selectionRow
     Wait-ContextState 'click-selection' -Rows $bothRows -Selected $selectionRow -Preview selection
-    Send-Key $panel 40
+    Move-PastTextGroup $panel
     Wait-ContextState 'navigation-collapsed' -Rows $bothRows -Selected $clipboardRow
     Invoke-Control $panel $clipboardRow
     Wait-ContextState 'click-clipboard' -Rows $bothRows -Selected $clipboardRow -Preview text
@@ -121,13 +133,13 @@ function Test-SingleSource {
     Close-ContextPanel
 
     Open-ContextPanel image
-    Wait-ContextState 'image-metadata' -Rows $clipboardRows -Selected $clipboardRow -Headers image
+    Wait-ContextState 'image-metadata' -Rows $imageRows -Selected $clipboardRow -Headers image
     Save-ContextPanel 'image-hidden'
     Invoke-Control $panel $clipboardRow
-    Wait-ContextState 'show-image' -Rows $clipboardRows -Selected $clipboardRow -Preview image
+    Wait-ContextState 'show-image' -Rows $imageRows -Selected $clipboardRow -Preview image
     Save-ContextPanel 'image' -ImagePreview
     Send-Key $panel 27
-    Wait-ContextState 'hide-image' -Rows $clipboardRows -Selected $clipboardRow -Headers image
+    Wait-ContextState 'hide-image' -Rows $imageRows -Selected $clipboardRow -Headers image
     Assert-PreviewRetired 'image'
     Close-ContextPanel
 }
@@ -152,7 +164,7 @@ function Test-LateContext {
 
     Open-ContextPanel late-selection
     Wait-ContextState 'early-navigate' -Rows $clipboardRows -Selected $clipboardRow -Timeout 650
-    Send-Key $panel 40
+    Move-PastTextGroup $panel
     Wait-ContextState 'moved-before-arrival' -Rows $clipboardRows -Selected 'app.settings' -Timeout 650
     Wait-ContextState 'preserve-navigation' -Rows $bothRows -Selected 'app.settings' -Headers text
     Close-ContextPanel
@@ -179,16 +191,20 @@ function Test-LateContext {
 }
 
 function Test-ContextCommands {
-    Open-ContextPanel dual
-    Wait-ContextState 'before-theme' -Rows $bothRows -Selected $selectionRow -Headers text
+    Open-ContextPanel selection
+    Wait-ContextState 'before-theme' -Rows $selectionRows -Selected $selectionRow -Headers text
     Send-Key $panel 9
-    Wait-ContextState 'preview-before-command' -Rows $bothRows -Selected $selectionRow -Preview selection
+    Wait-ContextState 'preview-before-command' -Rows $selectionRows -Selected $selectionRow -Preview selection
     Invoke-Control $panel 'app.toggle-theme'
     $newTheme = if ($theme -eq 'dark') { 'light' } else { 'dark' }
     Wait-TestValue ('theme = "' + $newTheme + '"')
-    Wait-ContextState 'command-collapses-preview' -Rows $bothRows -Selected 'app.toggle-theme'
+    Wait-ContextState 'command-collapses-preview' -Rows $selectionRows -Selected 'app.toggle-theme'
     Invoke-Control $panel $selectionRow
-    Wait-ContextState 'same-source-after-theme' -Rows $bothRows -Selected $selectionRow -Preview selection
+    Wait-ContextState 'same-source-after-theme' -Rows $selectionRows -Selected $selectionRow -Preview selection
+    Send-Key $panel 27
+    Close-ContextPanel
+    Open-ContextPanel dual
+    Wait-ContextState 'dual-after-theme' -Rows $bothRows -Selected $selectionRow
     [Desktop]::Unicode($app.Id,$panel,'settings')
     Wait-ContextState 'settings-from-dual' -Rows @('app.settings') -Query 'settings'
     Send-Key $panel 13

@@ -3,12 +3,22 @@ using namespace System.Windows.Automation
 
 $script:selectionRow = 'selection-context.preview'
 $script:clipboardRow = 'clipboard-context.preview'
+$script:selectionCopy = 'selection-text.copy-plain'
+$script:selectionCount = 'selection-text.count'
+$script:clipboardCopy = 'clipboard-text.copy-plain'
+$script:clipboardTrim = 'clipboard-text.trim'
+$script:imageSave = 'clipboard-image.save-png'
+$script:selectionActions = @($selectionRow,$selectionCopy,$selectionCount)
+$script:clipboardActions = @($clipboardRow,$clipboardCopy,$clipboardTrim)
+$script:countFields = @('count-words','count-characters','count-nonspace','count-lines')
 $script:appRows = @('app.settings','app.toggle-theme','app.guide','app.quit')
-$script:knownRows = @($selectionRow,$clipboardRow,'context.acquire') + $appRows
-$script:contextIds = $knownRows + @('panel-search','panel-preview','panel-feedback','source-selection','source-clipboard','source-app')
+$script:knownRows = $selectionActions + $clipboardActions + @($imageSave,'context.acquire') + $appRows
+$script:contextIds = $knownRows + $countFields + @('panel-search','panel-preview','panel-feedback','source-selection','source-clipboard','source-app')
 $script:selectionToken = 'SEL-7K3-ABCD'
 $script:selectionCharacters = 12
 $script:clipboardToken = 'CLIP-8M4-ABCDEFGHI'
+$script:plainBody = "Lexift demo`r`n示例 文本`t42"
+$script:richText = ([char]0x3000).ToString() + '  ' + $plainBody + '  ' + [char]0x3000
 $script:imageSize = '300 × 180'
 $script:longText = $selectionToken + ((1..40 | ForEach-Object {
     [char]10 + ('Line {0:d2} ABCDEFGHIJKLMNOPQRSTUVWXYZ' -f $_)
@@ -27,7 +37,8 @@ function Assert-PrivateField {
     if (($Id -cne 'panel-preview' -or $Field -cne 'name') -and
         ($Text.Contains($selectionToken.Trim()) -or $Text.Contains($clipboardToken) -or
          $Text.Contains('SEL-7K3') -or $Text.Contains('CLIP-8M4') -or
-         $Text.Contains('CLIP-NEW-') -or $Text.Contains('ABCDEFGHIJKLMNOPQRST'))) {
+         $Text.Contains('CLIP-NEW-') -or $Text.Contains('ABCDEFGHIJKLMNOPQRST') -or
+         $Text.Contains('Lexift demo') -or $Text.Contains('示例 文本') -or $Text.Contains('测试 β'))) {
         throw 'source text exposed outside the preview'
     }
 }
@@ -57,14 +68,21 @@ function Read-ContextTree {
         if ($contextIds -cnotcontains $id) { continue }
         if ($tree.ContainsKey($id)) { throw 'duplicate context id' }
         $selected = $node.GetCachedPropertyValue([SelectionItemPattern]::IsSelectedProperty,$true)
+        $bounds = $info.BoundingRectangle
+        if ($null -eq $bounds -or $null -eq $bounds.PSObject.Properties['IsEmpty']) {
+            # A disappearing row can lose its rectangle while UIA builds the
+            # cache. Retire the entire snapshot and require a complete one.
+            Write-Record 'transitions.jsonl' @{test=$stage; id=$id; event='provider-removed-bounds'}
+            throw [ElementNotAvailableException]::new()
+        }
         $tree[$id] = @{
             name = $info.Name
             value = $value
             selected = ($selected -is [bool] -and $selected)
             enabled = $info.IsEnabled
             focused = $info.HasKeyboardFocus
-            visible = (-not $info.IsOffscreen -and -not $info.BoundingRectangle.IsEmpty)
-            bounds = $info.BoundingRectangle
+            visible = (-not $info.IsOffscreen -and -not $bounds.IsEmpty)
+            bounds = $bounds
         }
     }
     return $tree
@@ -73,7 +91,7 @@ function Read-ContextTree {
 function Get-ContextMismatch {
     param(
         [hashtable]$Tree, [string[]]$Rows, [string]$Selected, [string]$Query,
-        [string]$Preview, [string]$Feedback, [string]$Headers
+        [string]$Preview, [string]$Feedback, [string]$Headers, [int[]]$Counts
     )
     if (-not $Tree.ContainsKey('panel-search')) { return 'missing-search' }
     $search = $Tree['panel-search']
@@ -89,6 +107,16 @@ function Get-ContextMismatch {
     if ($Tree.ContainsKey('app.settings')) {
         $expected = if ($locale -eq 'zh') { '打开设置…' } else { 'Open settings…' }
         if ($Tree['app.settings'].name -cne $expected) { return 'settings-locale' }
+    }
+    $labels = if ($locale -eq 'zh') {
+        @('复制为纯文本 · 选中文字','统计字数 · 选中文字','复制为纯文本 · 剪贴板','去除首尾空白并复制 · 剪贴板','另存为 PNG… · 剪贴板')
+    } else {
+        @('Copy as plain text · Selection','Count words · Selection','Copy as plain text · Clipboard','Trim and copy · Clipboard','Save as PNG… · Clipboard')
+    }
+    $actions = @($selectionCopy,$selectionCount,$clipboardCopy,$clipboardTrim,$imageSave)
+    for ($i=0; $i -lt $actions.Count; ++$i) {
+        $row = $Tree[$actions[$i]]
+        if ($null -ne $row -and $row.name -cne $labels[$i]) { return 'command-source-label' }
     }
     if ($Query) {
         foreach ($id in 'source-selection','source-clipboard','source-app') {
@@ -113,29 +141,53 @@ function Get-ContextMismatch {
         if ($Rows -contains $selectionRow) {
             $label = if ($locale -eq 'zh') { '选中文字' } else { 'Selection' }
             $header = $Tree['source-selection']
-            $expectedLength = if ($Headers -eq 'long') { $longText.Length } else { $selectionCharacters }
+            $expectedLength = switch ($Headers) {
+                long { $longText.Length }
+                mixed { 8 }
+                default { $selectionCharacters }
+            }
             if (-not $header -or $header.name -notlike "*$label*" -or $header.name -notmatch "(?<!\d)$expectedLength(?!\d)" -or
                 $header.bounds.Top -ge $Tree[$selectionRow].bounds.Top) { return 'selection-header' }
         }
         if ($Rows -contains $clipboardRow) {
             $label = if ($locale -eq 'zh') { '剪贴板' } else { 'Clipboard' }
             $header = $Tree['source-clipboard']
-            $size = if ($Headers -eq 'image') { $imageSize } else { '(?<!\d)18(?!\d)' }
+            $size = switch ($Headers) {
+                image { $imageSize }
+                rich { "(?<!\d)$($richText.Length - 1)(?!\d)" }
+                changed { '(?<!\d)15(?!\d)' }
+                whitespace { '(?<!\d)4(?!\d)' }
+                default { '(?<!\d)18(?!\d)' }
+            }
             if (-not $header -or $header.name -notlike "*$label*" -or $header.name -notmatch $size -or
                 $header.bounds.Top -ge $Tree[$clipboardRow].bounds.Top) { return 'clipboard-header' }
         }
     }
+    if ($Preview -eq 'statistics') {
+        if ($Counts.Count -ne 4 -or -not $Tree.ContainsKey('panel-preview') -or
+            $Tree['panel-preview'].name -notin '字数统计','Word count') { return 'missing-counts' }
+        for ($i=0; $i -lt 4; ++$i) {
+            $field = $Tree[$countFields[$i]]
+            if ($null -eq $field -or -not $field.visible -or
+                $field.name -notmatch " $($Counts[$i])$") { return $countFields[$i] }
+        }
+        return ''
+    }
+    foreach ($id in $countFields) {
+        if ($Tree.ContainsKey($id)) { return 'stale-statistics' }
+    }
     if ($Preview) {
         if (-not $Tree.ContainsKey('panel-preview') -or -not $Tree['panel-preview'].visible) { return 'missing-preview' }
         $name = $Tree['panel-preview'].name
+        $expectedClipboard = if ($Headers -eq 'rich') { $richText } else { $clipboardToken }
         if ($name.Contains($selectionToken) -ne ($Preview -eq 'selection') -or
-            $name.Contains($clipboardToken) -ne ($Preview -eq 'text') -or
+            $name.Contains($expectedClipboard) -ne ($Preview -eq 'text') -or
             $name.Contains($imageSize) -ne ($Preview -eq 'image')) { return 'preview-source' }
         $text = if ($Headers -eq 'long') { $longText.Substring(0,1024) } else { $selectionToken }
         if ($Preview -eq 'selection' -and -not $name.EndsWith("  $text",[StringComparison]::Ordinal)) {
             return 'selection-range'
         }
-        if ($Preview -eq 'text' -and -not $name.EndsWith("  $clipboardToken",[StringComparison]::Ordinal)) {
+        if ($Preview -eq 'text' -and -not $name.EndsWith("  $expectedClipboard",[StringComparison]::Ordinal)) {
             return 'clipboard-range'
         }
     } elseif ($Tree.ContainsKey('panel-preview')) { return 'unexpected-preview' }
@@ -156,10 +208,13 @@ function Get-GeometryMismatch {
     if ([Math]::Abs($client.Left + $client.Right - $display.Work.Left - $display.Work.Right) -gt 3) {
         return 'horizontal-placement'
     }
-    if ($client.Top + $client.Bottom -gt $display.Work.Top + $display.Work.Bottom + 2) {
+    # The four application commands initially occupy 332 DIPs. Content grows
+    # downward from that rectangle; the search origin must never be recentered.
+    $top = $display.Work.Top + [Math]::Round(($display.Work.Height - $display.Scale(332)) * 0.23)
+    if ([Math]::Abs($client.Top - $top) -gt 1) {
         return 'vertical-placement'
     }
-    foreach ($id in @('panel-search',$Selected,'panel-preview','panel-feedback')) {
+    foreach ($id in (@('panel-search',$Selected,'panel-preview','panel-feedback') + $countFields)) {
         if (-not $id -or -not $Tree.ContainsKey($id)) { continue }
         $rect = $Tree[$id].bounds
         if ($rect.Width -lt 1 -or $rect.Height -lt 1 -or $rect.Left -lt $client.Left - 1 -or
@@ -177,8 +232,9 @@ function Wait-ContextState {
     param(
         [Parameter(Mandatory)][string]$Check,
         [string[]]$Rows = $appRows, [string]$Selected = 'app.settings',
-        [string]$Query = '', [ValidateSet('','selection','text','image')][string]$Preview = '',
-        [string]$Feedback = '', [ValidateSet('','text','image','long')][string]$Headers = '',
+        [string]$Query = '', [ValidateSet('','selection','text','image','statistics')][string]$Preview = '',
+        [int[]]$Counts=@(),
+        [string]$Feedback = '', [ValidateSet('','text','image','long','rich','changed','mixed','whitespace')][string]$Headers = '',
         [int]$Timeout = 3200
     )
     $script:stage = "$scene/$Check"
@@ -192,7 +248,7 @@ function Wait-ContextState {
                 preview = $tree.ContainsKey('panel-preview')
                 feedback = $tree.ContainsKey('panel-feedback')
             }
-            $script:mismatch = Get-ContextMismatch $tree $Rows $Selected $Query $Preview $Feedback $Headers
+            $script:mismatch = Get-ContextMismatch $tree $Rows $Selected $Query $Preview $Feedback $Headers $Counts
             if (-not $mismatch) { $script:mismatch = Get-GeometryMismatch $tree $Selected }
             if (-not $mismatch) {
                 $client = [Desktop]::Client($app.Id,$panel)

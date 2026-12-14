@@ -60,7 +60,7 @@ function Get-BodyFingerprint {
 function Save-SyntheticText {
     param([string]$Check)
     $script:stage = "$scene/capture-$Check"
-    if ($NativeSelection -ne 'None' -or $scene -notin 'selection','text','long' -or
+    if ($NativeSelection -ne 'None' -or $scene -notin 'selection','text','long','rich' -or
         [IO.File]::ReadAllText((Join-Path $directory 'context')).Trim() -cne $scene) {
         throw 'preview capture only permitted for synthetic scenarios'
     }
@@ -70,6 +70,7 @@ function Save-SyntheticText {
     $content = switch ($scene) {
         selection { 'SEL-7K3-ABCD' }
         text { 'CLIP-8M4-ABCDEFGHI' }
+        rich { $richText }
         long { $longText.Substring(0,1024) }
     }
     $metadata = $tree['panel-preview']

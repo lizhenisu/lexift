@@ -2,7 +2,8 @@ using namespace Lexift.Appearance
 using namespace Lexift.Background
 
 function Set-ContextScene {
-    param([ValidateSet('dual','selection','text','image','long','empty','late-selection','late-clipboard','stale','unavailable')][string]$Name)
+    param([ValidateSet('dual','selection','text','image','long','empty','late-selection','late-clipboard',
+        'stale','unavailable','late-image','rich','mixed','write-busy','write-fail','write-stale','whitespace')][string]$Name)
     if ($app.HasExited -or [IO.File]::ReadAllText((Join-Path $directory 'ready')) -cne [string]$app.Id) {
         throw 'missing test profile handshake'
     }
@@ -43,7 +44,7 @@ function Close-ContextPanel {
 }
 
 function Save-ContextPanel {
-    param([string]$Check, [switch]$ImagePreview)
+    param([string]$Check, [switch]$ImagePreview, [switch]$Statistics)
     $script:stage = "$scene/capture-$Check"
     $stem = "$locale-$($display.Dpi)-$Check"
     [Threading.Thread]::Sleep(200)
@@ -52,7 +53,8 @@ function Save-ContextPanel {
         throw 'capture requires a synthetic profile'
     }
     $tree = Read-ContextTree
-    if ($tree.ContainsKey('panel-preview') -ne [bool]$ImagePreview -or
+    if ($tree.ContainsKey('panel-preview') -ne ($ImagePreview -or $Statistics) -or
+        ($Statistics -and $tree['panel-preview'].name -notin '字数统计','Word count') -or
         ($ImagePreview -and -not $tree['panel-preview'].name.Contains($imageSize))) {
         throw 'unexpected preview while capturing'
     }
@@ -76,9 +78,13 @@ function Measure-ImagePreview {
     # UIA container. Check aspect, orientation and the transparent interior.
     $blue = '3B6BD8'
     $green = '1FA688'
+    # The leftmost 8 source pixels are half-transparent pink. These are the
+    # straight-alpha composites over the two known preview backgrounds.
+    $pink = if ($theme -eq 'light') { 'F4AABF' } else { '8C435A' }
     $xs = for ($x = 0; $x -lt $Pixels.Width; ++$x) {
         if ($Pixels.CountRegion($blue,6,$x,0,1,$Pixels.Height) -gt 6 -or
-            $Pixels.CountRegion($green,6,$x,0,1,$Pixels.Height) -gt 6) { $x }
+            $Pixels.CountRegion($green,6,$x,0,1,$Pixels.Height) -gt 6 -or
+            $Pixels.CountRegion($pink,10,$x,0,1,$Pixels.Height) -gt 24) { $x }
     }
     $ys = for ($y = 0; $y -lt $Pixels.Height; ++$y) {
         if ($Pixels.CountRegion($blue,6,0,$y,$Pixels.Width,1) -gt 6 -and
@@ -91,6 +97,8 @@ function Measure-ImagePreview {
     if ([Math]::Abs($w - ($h * 300 / 180)) -gt 5) { throw 'image aspect ratio changed' }
     $left = $Pixels.CountRegion($blue,6,$xs[0],$ys[0],[int]($w / 2),$h)
     $right = $Pixels.CountRegion($green,6,$xs[0] + [int]($w / 2),$ys[0],[int]($w / 2),$h)
+    $stripe = $Pixels.CountRegion($pink,10,$xs[0],$ys[0],[int]($w * 8 / 300),$h)
+    if ($stripe -lt ($w * 8 / 300 - 1.5) * $h) { throw 'missing partial alpha on left edge' }
     foreach ($count in $left,$right) {
         $fraction = $count / ($w * $h)
         if ($fraction -lt 0.40 -or $fraction -gt 0.47) { throw 'unexpected color, orientation or alpha area' }
@@ -105,7 +113,7 @@ function Measure-ImagePreview {
         [Math]::Abs($color.R - $color.B) -gt 40 -or [Math]::Abs($color.G - $color.B) -gt 40) {
         throw 'transparent center not composited on theme'
     }
-    return @{width=$w; height=$h; blue=$left; green=$right; center_tone=$tone}
+    return @{width=$w; height=$h; blue=$left; green=$right; half_alpha=$stripe; center_tone=$tone}
 }
 
 function Assert-ContextHistory {
@@ -131,7 +139,8 @@ function Assert-ContextHistory {
         $bytes = [IO.File]::ReadAllBytes($file)
         foreach ($encoding in [Text.Encoding]::UTF8,[Text.Encoding]::Unicode) {
             $text = $encoding.GetString($bytes)
-            if ($text.Contains($selectionToken) -or $text.Contains($clipboardToken)) {
+            if ($text.Contains($selectionToken) -or $text.Contains($clipboardToken) -or
+                $text.Contains('Lexift demo') -or $text.Contains('示例 文本') -or $text.Contains('测试 β')) {
                 throw 'source text persisted'
             }
         }

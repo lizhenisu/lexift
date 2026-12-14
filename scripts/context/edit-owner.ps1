@@ -1,11 +1,12 @@
 #Requires -Version 7.4
 using namespace Lexift.Appearance
 # A separate process owns the EDIT and pumps its UIA messages continuously.
-# Only an event name and requested display scale cross the process boundary.
+# The optional control handle travels only through a private child stdout pipe.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^Local\\LexiftContext-[0-9a-f]{32}$')][string]$StopEvent,
-    [Parameter(Mandatory)][ValidateSet(96,120)][int]$MonitorDpi
+    [Parameter(Mandatory)][ValidateSet(96,120)][int]$MonitorDpi,
+    [switch]$IdentifyEdit
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -26,10 +27,12 @@ try {
         [Desktop]::Place($PID,$owner.Root,$screen,570,190)
         $owner.Select('plain')
     } finally { [Desktop]::Release($launch) }
-    [Console]::Out.WriteLine('ready')
+    if ($IdentifyEdit) { [Console]::Out.WriteLine("ready $($owner.Edit.ToInt64())") }
+    else { [Console]::Out.WriteLine('ready') }
     $limit = [Diagnostics.Stopwatch]::StartNew()
+    $timeout = if ($IdentifyEdit) { 160 } else { 45 }
     while (-not $finished.WaitOne(0)) {
-        if ($limit.Elapsed.TotalSeconds -gt 45) { throw 'fixture controller timed out' }
+        if ($limit.Elapsed.TotalSeconds -gt $timeout) { throw 'fixture controller timed out' }
         $owner.Wait()
     }
 } finally {

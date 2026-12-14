@@ -4,14 +4,14 @@ using namespace Lexift.Background
 
 <#
 .SYNOPSIS
-    Runs the M5 desktop matrix against an isolated native-tests Release build.
+    Runs the M5 and M6 desktop matrices against an isolated native-tests Release build.
 .DESCRIPTION
     Requires an unlocked desktop, Alt+Space, Python and the requested displays.
     All input targets are owned test windows. Synthetic context is supplied by
     the native-tests profile, without reading or changing the real clipboard.
     Evidence in target/context contains only metadata and checked app clients.
 .EXAMPLE
-    pwsh -NoProfile -File scripts/context/run.ps1 -Binary target/m5/lexift-next-native.exe
+    pwsh -NoProfile -File scripts/context/run.ps1 -Binary target/m6/lexift-next-native.exe
 .EXAMPLE
     pwsh -NoProfile -File scripts/context/run.ps1 -Languages zh -Dpi 120
 .EXAMPLE
@@ -23,7 +23,8 @@ using namespace Lexift.Background
 #>
 [CmdletBinding()]
 param(
-    [string]$Binary = 'target/m5/lexift-next-native.exe',
+    [string]$Binary = 'target/m6/lexift-next-native.exe',
+    [ValidateSet('All','Context','Tools')][string]$Suite='All',
     [ValidateSet('en','zh')][string[]]$Languages = @('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi = @(96,120),
     [ValidateRange(0,500)][int]$Samples = 0,
@@ -34,6 +35,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($Samples -and $NativeSelection -ne 'None') { throw 'run the two probes separately' }
+if ($Suite -ne 'All' -and ($Samples -or $NativeSelection -ne 'None')) { throw 'suite applies to synthetic tests only' }
 if (($ForceAccessibility -or $BrowserDiagnostic) -and $NativeSelection -ne 'Browser') { throw 'browser diagnostic only' }
 if ($Samples) {
     . (Join-Path $PSScriptRoot '../resident/load.ps1')
@@ -43,6 +45,7 @@ if ($Samples) {
 . (Join-Path $PSScriptRoot 'inspect.ps1')
 . (Join-Path $PSScriptRoot 'fixture.ps1')
 . (Join-Path $PSScriptRoot 'matrix.ps1')
+. (Join-Path $PSScriptRoot 'tools.ps1')
 if ($NativeSelection -ne 'None') { . (Join-Path $PSScriptRoot 'selection.ps1') }
 elseif (-not $Samples) { . (Join-Path $PSScriptRoot 'preview.ps1') }
 if ($BrowserDiagnostic) { . (Join-Path $PSScriptRoot 'browser-focus.ps1') }
@@ -62,6 +65,7 @@ $stage = 'initialization'
 $observed = @{}
 $mismatch = ''
 $lastTree = @{}
+$profiles = 0
 $app = $null
 $source = $null
 $cursor = $null
@@ -74,7 +78,7 @@ try {
     $digest = (Get-FileHash -LiteralPath $executable).Hash
     Write-Record 'session.json' @{
         release_sha256=$digest; languages=$Languages; dpis=$Dpi; native_windows=$true
-        synthetic=($NativeSelection -eq 'None'); selection=$NativeSelection; samples=$Samples
+        synthetic=($NativeSelection -eq 'None'); selection=$NativeSelection; samples=$Samples; suite=$Suite
         system_clipboard=$false; real_ime=$false
     }
     foreach ($requestedDpi in $Dpi) {
@@ -87,6 +91,7 @@ try {
             $stage = "start-$locale-$requestedDpi"
             $display = $displays | Where-Object Dpi -eq $requestedDpi | Select-Object -First 1
             Set-TestProfile "c$locale$requestedDpi"
+            ++$profiles
             if (Test-Path -LiteralPath $directory) { throw 'profile collision' }
             if ((Get-FileHash -LiteralPath $executable).Hash -ne $digest) { throw 'binary changed during run' }
             if ($Samples) {
@@ -98,10 +103,21 @@ try {
             $theme = if (($requestedDpi -eq 96) -eq ($locale -eq 'en')) { 'light' } else { 'dark' }
             Set-PreferenceLayout $settings $requestedDpi $theme
             if ($NativeSelection -ne 'None') { Test-ContextSelection }
-            else {
+            elseif ($Suite -ne 'Tools') {
                 $split = -not $display.Work.Contains([Desktop]::Client($PID,$source.Window))
                 Write-Record 'checks.jsonl' @{test='monitors'; locale=$locale; dpi=$requestedDpi; source_on_other_display=$split}
                 Test-ContextMatrix
+            }
+            if ($NativeSelection -eq 'None' -and $Suite -ne 'Context') {
+                if ($Suite -eq 'All') {
+                    $stage = "tools-$locale-$requestedDpi"
+                    Set-TestProfile "t$locale$requestedDpi"
+                    ++$profiles
+                    if (Test-Path -LiteralPath $directory) { throw 'tools profile collision' }
+                    $settings = Start-PreferenceProcess -Language $locale
+                    Set-PreferenceLayout $settings $requestedDpi $theme
+                }
+                Test-ToolMatrix
             }
             Write-Host "Passed $locale $requestedDpi DPI $theme"
         }
@@ -132,4 +148,4 @@ try {
         }
     }
 }
-Write-Record 'result.json' @{status='passed'; profiles=$Languages.Count * $Dpi.Count; released=$true}
+Write-Record 'result.json' @{status='passed'; profiles=$profiles; released=$true}
