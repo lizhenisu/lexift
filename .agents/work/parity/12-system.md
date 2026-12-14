@@ -6,13 +6,13 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| W-01 | 当前用户安装，单实例与托盘按产品区分 | 保留 Windows 首发，重建独立 Next 身份 | 检查进程映像、产品 ID、互斥体、通知消息、窗口类、图标、安装目录及卸载键均与 Lexift 分离。两个启动顺序各跑一次，重复启动退出新进程，不激活已有窗口。旧版样本配置、资源和凭证引用保持不变 | `windows/instance.rs` `windows/tray.rs` `packager.toml` 计划 | 待验 |
+| W-01 | 当前用户安装，单实例与托盘按产品区分 | 保留 Windows 首发，重建独立 Next 身份 | 检查进程映像、产品 ID、互斥体、通知消息、窗口类、图标、安装目录及卸载键均与 Lexift 分离。两个启动顺序各跑一次，重复启动退出新进程，不激活已有窗口。旧版样本配置、资源和凭证引用保持不变 | `windows/instance.rs` `windows/tray.rs` `packager.toml` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
 | W-02 | 托盘主操作原为打开主页，右键菜单独立请求 | 合并主页到指南，单击唤出面板，右键保留可用命令 | 核验从通知区和溢出面板用鼠标、Win+B、Shift+F10 或菜单键进入。旧入口逐一映射指南、设置、图片历史、打开图片、剪贴板图像及文字贴图、取消全部穿透、隐藏／恢复、恢复上次关闭、管理贴图、截图预设、退出。按能力可用，未接线项不露出 | `lexift-ui/src/tray_menu.rs` `ui/tray-menu.slint` `windows/tray.rs` | 待验 |
 | W-03 | 菜单方向键、Home／End、Enter／空格、Esc、首字符、外部关闭 | 保留本地化、焦点恢复和一次请求一次动作 | 鼠标锚点及 Shell 图标真实键盘范围分别测，长标签按工作区夹紧。首字符唯一执行、重名循环。显式取消且仍有焦点才回通知区，外点不抢焦点。两屏各鼠标与键盘至少 20 轮，快速重开不受旧代回调影响，菜单关闭后再执行 | `platform/tray-menu.md` `releases/tray-menu-stability.md` | 待验 |
 | W-04 | Explorer 重建通知区图标 | 保留故障恢复，区分消息注入和真实重启 | 隔离桌面实际重启 Shell，图标应重新登记一次，键鼠操作仍有效，旧版与新版图标不相互覆盖。注入添加或版本设置失败，清理半注册状态。托盘与热键均失败时设置中心可重试或退出 | `windows/tray.rs` 计划 | 待验 |
 | W-05 | 现有翻译 Alt+X、标注 Alt+A、OCR Alt+T、截图 Alt+S，另有固定 Alt+1 和录制期间两键 | 保留独立入口，增加 Alt+Space，统一热键录制及冲突检查 | 验证 Ctrl、Alt、Shift、Win 与 A–Z、数字、F1 至 F12、空格及按 Shift 后改变的字形。单修饰键、无修饰键、多主键、重复、固定键冲突和系统占用明确拒绝。截图内 Alt+W 等局部键不滥注册为全局 | `domain/runtime_config.rs` `windows/hotkey.rs` `domain/recording_hotkeys.rs` 计划 | 待验 |
 | W-06 | 设置录制、取消、注册、替换及回滚 | 保留实际键优先，保护用户原热键归属 | 按 Esc 取消、失焦、重复改键、系统占用、旧版占键和落盘失败各一轮。旧组合仍能触发原实例，失败保留草稿和反馈。成功后旧键释放，指南与提示同步，重启复核。退出后由夹具重新占用全部已释放键 | `runtime/hotkey_manager.rs` `windows/hotkey.rs` `releases/screenshot-hotkey.md` | 待验 |
-| W-07 | 登录自启动，关闭启动项及安装路径变更后修正 | 保留用户级选择，独立值名和正确引号 | 默认不注册。开关后检查仅 Next 的 Run 值变化，带空格和非 ASCII 路径正确。隔离账户实际注销登录验证静默后台与热键，升级后检查路径，权限拒绝保留前值，卸载仅清自己的值 | `windows/autostart.rs` `releases/release-checklist.md` | 待验 |
+| W-07 | 登录自启动，关闭启动项及安装路径变更后修正 | 保留用户级选择，独立值名和正确引号 | 默认不注册。开关后检查仅 Next 的 Run 值变化，带空格和非 ASCII 路径正确。隔离账户实际注销登录验证静默后台与热键，升级后检查路径，权限拒绝保留前值，卸载仅清自己的值 | `windows/autostart.rs` `releases/release-checklist.md` | [自动化通过](../m7-results.md)、[原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
 
 ## 平台服务与资源
 
@@ -30,10 +30,10 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| W-15 | 旧版 NSIS 当前用户安装，独立产品元数据与本地化 | 重做为单一 Next 安装包，按已确认计划不交付便携包 | 干净账户无管理员权限安装，确认开始菜单、桌面选项、EXE 图标、卸载条目、版本、语言、普通启动、二次启动和退出。核对安装器与可执行文件实际路径，排除错误命中开发版。模型和旧版文件不被误用 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | 待验 |
-| W-16 | 同产品升级与启动项路径变更，旧版降级保护 | 保留独立 Next 升级链 | 用同一 Next 产品 ID 前序测试包先写隔离配置、命令历史和测试凭证，升级后读回。安装目录或权限变化、运行中升级、取消、失败后仍能安全启动原版。禁止把旧 Lexift 当作同一产品卸载。变更前后核对登记项差异 | `packager.toml` `packaging/windows/installer.nsi` `releases/release-checklist.md` | 待验 |
-| W-17 | 卸载默认保留数据，明确删除另行选择 | 保留安全默认，限定删除作用域 | 只在隔离安装环境分别卸载新、旧两版，逐次重测另一版启动、配置及快捷键。确认当前版本的程序、卸载键、启动项、快捷方式和对应托盘登记消失。默认保留及明确清除合成数据各测。拒绝空路径、链接越界和目录归属不明时递归删除 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | 待验 |
-| W-18 | 正式候选完整性、校验和、许可证与回退 | 重做为可复核的版本对应关系 | 格式、严格 Clippy、单元、集成、实机、Release 各自退出码与跳过数齐备。比对 Cargo、PE、安装与关于版本。按最终安装器字节复算 SHA256、签名状态、第三方许可、禁止数据及构建摘要。仅推送已验证新版提交，保留旧标签与回退包。主分支切换及公开发布单独授权 | `scripts/package-release.ps1` `scripts/sign-windows.ps1` `releases/release-checklist.md` 计划 | 待验 |
+| W-15 | 旧版 NSIS 当前用户安装，独立产品元数据与本地化 | 重做为单一 Next 安装包，按已确认计划不交付便携包 | 干净账户无管理员权限安装，确认开始菜单、桌面选项、EXE 图标、卸载条目、版本、语言、普通启动、二次启动和退出。核对安装器与可执行文件实际路径，排除错误命中开发版。模型和旧版文件不被误用 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
+| W-16 | 同产品升级与启动项路径变更，旧版降级保护 | 保留独立 Next 升级链 | 用同一 Next 产品 ID 前序测试包先写隔离配置、命令历史和测试凭证，升级后读回。安装目录或权限变化、运行中升级、取消、失败后仍能安全启动原版。禁止把旧 Lexift 当作同一产品卸载。变更前后核对登记项差异 | `packager.toml` `packaging/windows/installer.nsi` `releases/release-checklist.md` | [自动化通过](../m7-results.md)、[原生通过](../m7-results.md) |
+| W-17 | 卸载默认保留数据，明确删除另行选择 | 保留安全默认，限定删除作用域 | 只在隔离安装环境分别卸载新、旧两版，逐次重测另一版启动、配置及快捷键。确认当前版本的程序、卸载键、启动项、快捷方式和对应托盘登记消失。默认保留及明确清除合成数据各测。拒绝空路径、链接越界和目录归属不明时递归删除 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
+| W-18 | 正式候选完整性、校验和、许可证与回退 | 重做为可复核的版本对应关系 | 格式、严格 Clippy、单元、集成、实机、Release 各自退出码与跳过数齐备。比对 Cargo、PE、安装与关于版本。按最终安装器字节复算 SHA256、签名状态、第三方许可、禁止数据及构建摘要。仅推送已验证新版提交，保留旧标签与回退包。主分支切换及公开发布单独授权 | `scripts/package-release.ps1` `scripts/sign-windows.ps1` `releases/release-checklist.md` 计划 | [自动化通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
 
 ## 旧版隔离核对
 
