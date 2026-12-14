@@ -1,0 +1,34 @@
+# 翻译服务离线验证
+
+在工作树根目录使用 PowerShell 7.4+。入口执行格式检查、严格 Clippy、单元测试和 HTTP 集成测试。加上 Release 选项后使用相同夹具重跑优化构建。整个套件不需要真实服务账户、用户配置、模型、API 密钥或管理员权限。
+
+~~~powershell
+pwsh -NoProfile -File scripts/translation-service/run.ps1 -Release -Jobs 4
+~~~
+
+## 证据范围
+
+- [服务实现](../../crates/translation/src/lib.rs)仅接收调用方传入的配置目录。Store::isolated 在进程内使用有界临时凭证库，克隆可共享，重新创建不会读取系统凭据或环境变量。只允许数字 IPv4/IPv6 回环地址。DeepL 的隔离端口只能通过 with_deepl_fixture 指定，使用 127.0.0.1，正式 Store 拒绝夹具端口。测试夹具只使用临时目录和随机合成值。
+- [回环集成测试](../../crates/translation/tests/service.rs)直接解析真实 HTTP 请求。检查 DeepL 用量与翻译分离、自动源和地区目标码、非成功状态映射、重定向拒绝、无自动重试、过大或中断的响应、取消。三种模型服务各自覆盖原生、Chat Completions、Responses 端点、流式与非流式消息。对照[四类模型及设置验收项](../../.agents/work/parity/03-translation.md)的 T-08 至 T-21。
+- [协议测试](../../crates/translation/src/client/tests.rs)使用单字节切分，验证 UTF-8、换行和空白，拒绝截断、工具调用、拒答、结果不一致与非助手消息。实际回环套件按块写入，TCP 接收端可合并分片。固定短句的模型检测不发送选区、用户提示词或历史。批次串行，单项失败继续，取消后停止下一项。
+- [Windows 证书测试](../../crates/translation/tests/certificate.rs)按需启动 [一次性回环 TLS 服务](untrusted.ps1)。证书及私钥仅存于进程内存。服务无用户数据，不写入信任库。Windows SChannel 须在发送任何 HTTP 字节前拒绝未受信任的证书。
+- [存储测试](../../crates/translation/src/store/tests.rs)使用真实临时文件，覆盖 Windows 文件锁、损坏或未来配置、并发冲突、模型停用和恢复、旧目录结果、两阶段凭据故障。凭据服务使用内存替身注入读写和删除失败。[恢复测试](../../crates/translation/src/store/tests/recovery.rs)在配置替换前后中断事务，用新 Store 与同一个临时凭据库重开，验证锁文件篡改、跨目录移植、凭证丢失、冲突和清理重试。它不模拟真实断电的硬件持久性。
+- 未覆盖真实模型的译文质量、在线额度和网络策略、真实用户凭证或旧版存储。UI、原生选区和历史排除复制分别验收。此脚本不启动桌面应用。
+
+## 调用与安全边界
+
+Store 和 Client 都可克隆，调用方应复用同一实例，在有界工作线程上执行同步 API。Client 构造时不启动线程，实际请求使用按需创建的当前线程运行时，每个共享 Client 最多四项并发，超过上限直接返回 Busy。连接、目录、生成分别限制在 5、10、120 秒，DeepL 翻译最长 20 秒。禁用隐式 HTTP 重试和重定向。隔离、回环及本地模型服务绕过系统代理。远程地址携带密钥或自定义头时须使用 HTTPS。响应总量上限为 8 MiB，单次发现最多 256 个模型，持久目录最多 1536 项，TOML 最多 2 MiB。
+
+prepare 和 prepare_connection 固定本轮配置、认证及请求头，服务停用或版本冲突时拒绝创建新请求。取消信号可中断正在等待的 HTTP 操作。增量回调只携带新增内容，窗口层仍须核对窗口、会话和请求身份，最终返回成功才可复制为完整译文。自动认证的 DeepSeek 只有在显式打开设置、没有已保存引用并发起该服务的请求时才考虑 LEXIFT_NEXT_DEEPSEEK_API_KEY。旧变量和 .env 文件不参与解析，查看、复制或删除接口不返回环境来源的值。
+
+DeepL 采用[官方认证与用量端点](https://developers.deepl.com/api-reference/usage-and-quota/check-usage-and-limits)和[翻译接口](https://developers.deepl.com/api-reference/translate/request-translation)。模型参数以[Ollama 聊天接口](https://docs.ollama.com/api/chat)、[LM Studio 原生聊天](https://lmstudio.ai/docs/developer/rest/chat)、[DeepSeek 模型目录](https://api-docs.deepseek.com/api/list-models/)和[Chat Completions 的采样限制](https://api-docs.deepseek.com/api/create-chat-completion/)为核对依据。DeepSeek 默认保留旧版思考模式的采样限制，deepseek-v4-pro 单独处理，思考时禁用无效的 Top-P，非思考时可设 0.01 至 1。
+
+## 凭据轮换与 M16 显式清除契约
+
+**当前默认卸载保留配置和凭据。以下清除步骤供后续卸载集成使用，本套件没有执行卸载。**
+
+1. 只处理本版本经核验的 %LOCALAPPDATA%\LexiftNext。确认进程已退出，取得本版本的独占权，按安装事务的文件身份检查拒绝非本产品文件、重解析点和链接。不枚举凭据，不读取 %LOCALAPPDATA%\Lexift 或 %APPDATA%\Lexift，不匹配旧版 Lexift/ 路径。任何保留或升级流程都不得清除。
+2. 在已经选择“同时删除数据”的前提下，共用[配置解析](../../crates/translation/src/store/file.rs)与[恢复逻辑](../../crates/translation/src/store/journal.rs)，先取得 translation.lock 的独占锁。正常空锁不含资料，启用、语言切换和首次打开不会写凭据。轮换时它只保存精确引用、变更前后文件 SHA256、版本和 HMAC-SHA256 验证码，最长 32 KiB。只有当前文件摘要、HMAC、引用作用域和活跃集合均正确时才能回收失效引用。出现篡改、版本不兼容、缺少验证密钥或冲突时原样保留并报告，禁止凭猜测继续。
+3. [系统适配器](../../crates/platform/src/windows/credentials.rs)只接受 ServiceKey 并自动加 LexiftNext.Service.v1/。作用域是目录规范路径经 Windows 小写化和 UTF-8 编码后 SHA256 前 32 个小写十六进制字符，复用 scope 函数。仅取已验证 translation.toml 中的服务 key 和各协议 headers.reference。格式为 translation.<provider>.<key 或 header>.<作用域前 12 位><随机 24 位>。provider 仅允许 deepl、ollama、lmstudio、deepseek。禁止用 TOML 传入完整本机凭据名或按前缀批量操作。
+4. 只有首次主动保存密钥或自定义头值才创建独立的 translation.recovery.<32 位作用域> 验证密钥。它不进入 TOML，在删除某项业务密钥后仍保留供同一配置未来轮换使用。待显式清除时先按上述精确引用回收本版本业务密钥，最后清除这个作用域的验证密钥。禁止修改进程或操作系统环境变量。若删除失败保留恢复所需的文件与引用，使后续重试能识别剩余项。
+5. 凭证和文件的显式清除须接入统一回滚事务。精确文件名为 translation.toml、translation.lock，锁文件只能在确认已清空并核对文件身份后退役。保留未知文件与其他应用资料，禁止递归清空。另行验证默认保留、显式清除、中途失败、重试、快照回滚和双方安装顺序，不以单元测试代替安装包共存结论。
