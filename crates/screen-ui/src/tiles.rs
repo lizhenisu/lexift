@@ -65,7 +65,7 @@ impl Surface {
     pub fn presented(&self) -> bool {
         self.state.load(Ordering::Acquire) == 1
     }
-    pub(super) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
         let scale = window.scale_factor();
         let pixels = |n: usize| px(n as f32 / scale);
         let mut ok = true;
@@ -80,7 +80,7 @@ impl Surface {
         }
         self.state.store(if ok { 1 } else { 2 }, Ordering::Release);
     }
-    pub(super) fn retire(&self, cx: &mut App) {
+    pub fn retire(&self, cx: &mut App) {
         for tile in self.tiles.iter() {
             cx.drop_image(tile.image.clone(), None);
         }

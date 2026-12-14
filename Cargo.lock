@@ -4435,6 +4435,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-studio-ui"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "image",
+ "lexift-annotation",
+ "lexift-annotation-ui",
+ "lexift-capture",
+ "lexift-commands",
+ "lexift-screen-ui",
+ "lexift-ui",
+]
+
+[[package]]
 name = "lexift-tools"
 version = "0.1.0-alpha.1"
 dependencies = [
