@@ -166,3 +166,18 @@ fn an_unavailable_window_cannot_be_shown_or_configured() {
     }
     assert!(NativeWindow::prepare(&Unavailable, WindowRole::Panel).is_err());
 }
+
+#[test]
+fn provider_cleanup_runs_once_at_destruction_not_at_borrow_end() {
+    let initial = accessibility::RETIRED.with(|count| count.get());
+    {
+        let owner = Hidden::new();
+        NativeWindow::prepare(&owner, WindowRole::Panel).unwrap();
+        NativeWindow::prepare(&owner, WindowRole::Panel).unwrap();
+        assert_eq!(accessibility::RETIRED.with(|count| count.get()), initial);
+    }
+    assert_eq!(
+        accessibility::RETIRED.with(|count| count.get()),
+        initial + 1
+    );
+}

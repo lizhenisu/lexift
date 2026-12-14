@@ -168,11 +168,40 @@ function Test-Keyboard {
 function Test-LinkedWindow {
     param([IntPtr]$Settings, [Desktop+Display]$Destination, [string]$Accent, [string]$Prefix)
     $script:stage = "open linked panel $Prefix"
-    [Desktop]::Move(($Destination.Work.Left + 40), ($Destination.Work.Top + 40))
+    $x = $Destination.Work.Left + 40
+    $y = $Destination.Work.Top + 40
+    $origin = [Desktop]::Cursor()
+    $attempts = 0
+    do {
+        $attempts++
+        [Desktop]::Move($x,$y)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            [Threading.Thread]::Sleep(8)
+            $before = [Desktop]::Cursor()
+            if ($before.X -eq $x -and $before.Y -eq $y) { break }
+            if ($before.X -ne $origin.X -or $before.Y -ne $origin.Y) {
+                throw 'unexpected input while moving to destination'
+            }
+        } while ($clock.ElapsedMilliseconds -lt 160)
+        if ($before.X -eq $x -and $before.Y -eq $y) { break }
+    } while ($attempts -lt 3)
+    if ($before.X -ne $x -or $before.Y -ne $y) { throw 'pointer did not reach destination' }
     Send-Key $Settings 0x4b 0x11
     $panel = Wait-Window 'Lexift Next'
+    $after = [Desktop]::Cursor()
+    $actual = [Desktop]::Client($app.Id,$panel)
+    Write-Record 'placement.jsonl' ([ordered]@{
+        case = $Prefix
+        pointer_attempts = $attempts
+        target_dpi = $Destination.Dpi
+        actual_dpi = [Desktop]::GetDpiForWindow($panel)
+        inside = $Destination.Work.Contains($actual)
+        pointer_unchanged = $after.X -eq $before.X -and $after.Y -eq $before.Y
+        window = $actual
+    })
     if ([Desktop]::GetDpiForWindow($panel) -ne $Destination.Dpi -or
-        -not $Destination.Work.Contains([Desktop]::Client($app.Id, $panel))) {
+        -not $Destination.Work.Contains($actual)) {
         throw 'panel did not open on cursor display'
     }
     Save-PanelState $panel 'light' $Accent "$Prefix-light"

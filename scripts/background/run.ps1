@@ -4,7 +4,7 @@ using namespace Lexift.Background
 [CmdletBinding()]
 param(
     [string]$Binary='target/m3/lexift-next-native.exe',
-    [ValidateSet('all','normal','recovery','tray','config','rapid','host')][string]$Case='all',
+    [ValidateSet('all','normal','recovery','tray','config','rapid','host','held')][string]$Case='all',
     [ValidateRange(1,100)][int]$Rounds=10
 )
 
@@ -233,6 +233,44 @@ function Test-HostFailure {
     Write-Record 'checks.jsonl' @{test='host'; retry=$true; effective_key=$true; released=$true}
 }
 
+function Test-HeldSettings {
+    $script:stage = 'two live accessibility windows'
+    Set-TestProfile 'held'
+    Start-Background -Settings -Language en
+    $settings = Wait-Window $settingsTitle
+    $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'open-panel')
+    Wait-Controls $settings @('open-panel') | Out-Null
+    $rootElement = [Windows.Automation.AutomationElement]::FromHandle($settings)
+    $control = $rootElement.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+    $label = $control.Current.Name
+    for ($i=1; $i -le $Rounds; $i++) {
+        $script:stage = "retire panel alongside settings $i"
+        $panel = Open-HotPanel 32 $settings
+        Send-Key $panel 27
+        Wait-Window 'Lexift Next' -Closed
+        if ((Wait-Window $settingsTitle) -ne $settings) { throw 'settings replaced during test' }
+        [Threading.Thread]::Sleep(36)
+        if ($control.Current.Name -cne $label -or -not $control.Current.IsEnabled) {
+            throw 'live settings accessibility reference lost'
+        }
+    }
+    [Desktop]::Close($app.Id,$settings)
+    Wait-Window $settingsTitle -Closed
+    [Threading.Thread]::Sleep(230)
+    # Cached UIA clients must continue to work on new windows after retirement.
+    Set-TestFocus
+    for ($i=1; $i -le 25; $i++) {
+        $script:stage = "retire panel alone $i"
+        $panel = Open-HotPanel
+        Send-Key $panel 27
+        Wait-Window 'Lexift Next' -Closed
+        Wait-TestFocus
+        [Threading.Thread]::Sleep(40)
+    }
+    Quit-FromPanel
+    Write-Record 'checks.jsonl' @{test='held'; rounds=$Rounds; reference_retained=$true; independent_reopens=25}
+}
+
 function Test-Rapid {
     $script:stage = 'rapid interactions'
     Set-TestProfile 'rapid'
@@ -288,6 +326,7 @@ try {
     if ($Case -in 'recovery','all') { Test-Recovery }
     if ($Case -in 'tray','all') { Test-TrayFailure }
     if ($Case -in 'config','all') { Test-BadConfig }
+    if ($Case -eq 'held') { Test-HeldSettings }
     if ($Case -in 'host','all') { Test-HostFailure }
     if ($Case -in 'rapid','all') { Test-Rapid }
     Write-Record 'result.json' @{status='passed'; case=$Case}

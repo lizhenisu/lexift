@@ -2,6 +2,8 @@
 
 mod desktop;
 mod entry;
+#[cfg(feature = "heap-stats")]
+mod memory;
 mod profile;
 mod surface;
 

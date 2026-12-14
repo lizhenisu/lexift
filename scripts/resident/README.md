@@ -1,0 +1,58 @@
+# Lexift Next 后台启动和面板性能
+
+早期实测、失败证据和后续定位项见 [M3 后台内存定位记录](diagnosis.md)。
+
+在仓库根目录使用 64 位 Windows 和 PowerShell 7.4 或更新版本。先构建启用 `native-tests` 的 Release 可执行文件，复制到 `target/m3/lexift-next-native.exe`。该构建启用独立测试配置和后台就绪、渲染休眠与回收驻留页的进程标记。测试会实际使用前台、鼠标和键盘，需要可独占操作的双屏桌面，两屏分别为 100% 与 125% 缩放。
+
+```powershell
+pwsh -NoProfile -File scripts/resident/check.ps1
+pwsh -NoProfile -File scripts/resident/run.ps1 -Binary target/m3/lexift-next-native.exe -Quick
+pwsh -NoProfile -File scripts/resident/run.ps1 -Binary target/m3/lexift-next-native.exe
+pwsh -NoProfile -File scripts/resident/run.ps1 -Binary target/m3/lexift-next-native.exe -Rounds 500 -NoSuspend
+```
+
+`check.ps1` 只检查语法、原生辅助代码编译、计时器、PID 校验和合成统计。小样执行一次启动、四轮重开和短时空闲观测，跳过休眠恢复。完整运行包含五次独立进程启动及首次唤出，最后一个进程再交替双屏重开 100 轮，观察自动休眠和恢复。每个进程以快捷面板搜索退出命令并按 Enter 正常退出。退出的英文别名还可模糊匹配主题命令的拼音，因此核对精确命令排名与退出结果。
+
+`-Rounds` 可将轮数设为 100 到 1000。加 `-NoSuspend` 只做一次启动、连续重开和短时空闲观测，适合单独复核增长趋势。该模式与小样的状态均为 `diagnostic`。每 50 次关闭的资源中位数、相对上一组的变化和末轮值见 `reopen.batches`。统计在进程退出后完成，避免额外采样中断连续操作。
+
+以下选项用于定位增长来源，结果同样标为 `diagnostic`。可独立启用或组合使用。
+
+- `-NoUia` 不访问 UIA 控件。根据 M3 面板尺寸、实际屏幕背景和焦点验证显示状态，用 `native_frame_ms` 单独记录。搜索后验证尺寸收缩，再点击唯一主题结果并核对屏幕和配置。未读取的可编辑状态、文本与结果行耗时保持空值。脚本启动时 PowerShell 可能已预加载 UIAutomationClient，另记装载状态和实际访问次数。
+- `-NoToggle` 每轮仅唤出和 Escape 关闭，跳过主题查询、点击与写入。最终仍通过搜索退出命令结束进程。
+- `-CollectObserver` 每 50 轮和末轮只对测试端 PowerShell 执行 .NET 垃圾回收与终结器等待，用于检查自动化客户端保留的对象。此过程会影响批次间隔。测试端与应用进程按 PID 独立计数，前者的私有内存、工作集、托管内存、线程、句柄和回收次数记录在 `observer.jsonl`。
+
+## 隔离与证据
+
+每次启动使用新的 `target/m3/profiles/perf-<GUID>`。初始语言为英文，主题为浅色，已记录首启提示。启动前先尝试注册并释放 Ctrl+F9。只有收到测试进程双入口就绪标记、确认该键已注册，且受控窗口位于前台，才发送该组合键。输入、点击和取样都校验所属进程和窗口。关闭面板后须自动回到原受控窗口，进程退出后须能重新注册原键。
+
+每次运行单独保留 `target/resident/<UTC>/`。其中 `session.json` 记录可执行文件 SHA256、系统版本、显示器和等待精度，`profiles.jsonl` 关联测试配置，`startup.jsonl`、`trials.jsonl`、`samples.jsonl`、`idle.jsonl`、`quit.jsonl` 记录原始结果，`report.json` 汇总统计。失败保留已有证据并写入 `failure.json`，不会产出完整报告。脚本不保存窗口正文、屏幕图像和剪贴板。
+
+若启动时受控窗口失焦，`focus.jsonl` 只记归属类别及是否有新输入。存在新输入时停止。只有子进程无可见窗口且未发生新输入时才重新建立首次受控前台，并将该次启动列入复核。重开面板与关闭回焦的验证不主动重设前台。
+
+## 读数口径
+
+| 字段 | 计时或判定 |
+| --- | --- |
+| `startup_ms` | 从调用启动助手到读到本进程双入口注册完成的 PID 标记，包括创建进程和文件观测开销。随后确认没有可见应用窗口。 |
+| `foreground_ms`、`editable_ms` | 从发送真实热键到面板成为前台，再到 UIA 观察到搜索框可见、可用、聚焦且初值为空。 |
+| `hotkey_to_value_ms` | 从热键按下到通过真实 Unicode 输入事件填入固定查询并由 UIA 回读相同值。包含中间检查和发送文本耗时。 |
+| `input_to_value_ms`、`input_to_result_ms`、`input_to_flush_ms` | 从输入查询到回读匹配值、观察到唯一目标结果、完成一次 DWM 同步。另检查面板高度随结果收缩。同步时间是呈现的间接观测，不能精确定位显示器扫描时刻。 |
+| `click_to_theme_ms` | 按下与释放鼠标到已验证面板内部固定背景点出现反向明暗值，包括 GetPixel 读回开销。移入和悬停在计时前完成，之后再单独核对主题持久化。 |
+| `dismiss_to_source_ms` | 先用 Escape 清空文本并核对焦点，再从第二次 Escape 计到面板不可见且焦点返回受控窗口。75 ms 后重新检查并采集进程数据。 |
+| `field_read_ms`、`tree_read_ms`、`sleep_one_ms` | 在稳定状态复读输入框与结果树，另测私有高精度定时器请求等待 1 ms 的实际时间。报告保留这些观测成本，不扣除估计值。 |
+
+各组单独计算中位数和最近秩 P95。进程首次唤出和常规重开分开统计，后者按显示器拆分。资源沿用 `scripts/lifecycle` 的 PDH 与 Win32 计数器。缺少 GPU 计数器实例时字节值保留为 `null`。排除首轮后比较五个时间段的中位数，持续增长的项目列入 `review_rising` 并结合原始样本复核。
+
+最后一次关闭约 1 秒后开始测量 15 秒热待机 CPU。等待约 60 秒的自动休眠标记并核对 PID，先在 `untrimmed.json` 记录 GPU 释放后的工作集、私有内存及 GPU 读数。继续空闲 5 秒后程序只调用一次系统驻留页回收，检查 `pages` 标记。再测量 15 秒休眠 CPU，分别报告单核占比及按逻辑处理器数归一的整机占比。恢复使用同一受控热键和完整搜索、点击、关闭路径。初始版本只测本地命令，选区和剪贴板上下文延迟需在接入双来源后另测。
+
+## 诊断构建
+
+使用 `heap-stats` 单独统计 Rust System 分配器的活跃字节。每 25 次关窗在独立 profile 记录指定大小的数量和大对象合计，未采集内存内容、参数或指针。该模式带额外开销，普通构建和 `native-tests` 均不启用。命令从仓库根目录执行。
+
+```powershell
+cargo build -p lexift-next --release --locked --features heap-stats --bin lexift-next
+pwsh -NoProfile -File scripts/resident/run.ps1 -Binary target/release/lexift-next.exe -Rounds 500
+python -I -B scripts/resident-allocations.py <本次输出的时间戳目录名>
+```
+
+分析结果写入测量目录的 `allocations.json`。解释内存时须结合 Windows 进程私有字节、工作集、GPU 分池计数器和 UIA 客户端状态。与 `-NoUia`、`-NoToggle` 等用例分开记录。用 `pwsh -NoProfile -File scripts/lifecycle/reclaim.ps1 -Pairs 20` 比较同一探针子进程有无回收驻留页的设备重建耗时。该对照不包含显示窗口和实际按键，不用于衡量面板首帧。

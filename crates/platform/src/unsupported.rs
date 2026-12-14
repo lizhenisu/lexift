@@ -11,6 +11,12 @@ use raw_window_handle::HasWindowHandle;
 
 use crate::{Monitor, Rect, ShellEvent, ShellStatus, TrayIcon, TrayLabels, WindowRole};
 
+pub fn retire_accessibility() {}
+
+pub fn release_idle_pages() -> Result<()> {
+    Err(ErrorKind::Unsupported.into())
+}
+
 pub(crate) mod credentials {
     use crate::{CredentialError, Secret, ServiceKey};
 

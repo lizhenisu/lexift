@@ -17,7 +17,7 @@ pub use credentials::{CredentialError, CredentialStore, Secret, ServiceKey};
 pub use geometry::{Monitor, Rect};
 pub use native::{
     Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut, data_directory,
-    enable_per_monitor_dpi,
+    enable_per_monitor_dpi, release_idle_pages, retire_accessibility,
 };
 pub use shell::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels};
 

@@ -1,0 +1,147 @@
+using namespace Lexift.Appearance
+
+function Write-ObserverSample {
+    param([int]$Round, [string]$Phase)
+    $observer = [Diagnostics.Process]::GetCurrentProcess()
+    try {
+        if ($null -ne $app -and $observer.Id -eq $app.Id) { throw 'invalid observer PID' }
+        $loaded = [AppDomain]::CurrentDomain.GetAssemblies().GetName().Name -contains 'UIAutomationClient'
+        Write-Evidence 'observer.jsonl' ([ordered]@{
+            round = $Round
+            phase = $Phase
+            elapsed_ms = $sessionClock.Elapsed.TotalMilliseconds
+            uia_client_loaded = $loaded
+            working_set_bytes = $observer.WorkingSet64
+            private_bytes = $observer.PrivateMemorySize64
+            handles = $observer.HandleCount
+            threads = $observer.Threads.Count
+            managed_bytes = [GC]::GetTotalMemory($false)
+            major_collections = [GC]::CollectionCount(2)
+        })
+    } finally { $observer.Dispose() }
+}
+
+function Measure-ResidentLatency {
+    param([object[]]$Samples)
+    $result = [ordered]@{}
+    foreach ($metric in 'foreground_ms', 'native_frame_ms', 'editable_ms', 'hotkey_to_value_ms',
+        'input_to_value_ms', 'input_to_result_ms', 'input_to_flush_ms',
+        'click_to_theme_ms', 'dismiss_to_source_ms', 'field_read_ms', 'tree_read_ms') {
+        $result[$metric] = Measure-Series @($Samples | ForEach-Object { $_[$metric] })
+    }
+    return $result
+}
+
+function Measure-ResidentCycles {
+    param([object[]]$Trials, [object[]]$Active, [object[]]$Closed)
+    $timing = [ordered]@{}
+    foreach ($monitor in 'primary', 'secondary') {
+        $timing[$monitor] = Measure-ResidentLatency @($Trials | Where-Object display -eq $monitor)
+    }
+    $metrics = @('top_level_windows', 'visible_windows', 'threads', 'handles',
+        'gdi', 'user', 'working_set_bytes', 'private_bytes', 'gpu_committed_bytes',
+        'gpu_dedicated_bytes', 'gpu_shared_bytes')
+    $trend = [ordered]@{}
+    foreach ($metric in $metrics) {
+        $trend[$metric] = Measure-RetiredSeries $Closed $metric
+    }
+    # Aggregate after shutdown. Adding delays every 50 rounds would give the
+    # allocator and graphics drivers extra time to retire objects mid-test.
+    $batches = [Collections.Generic.List[object]]::new()
+    $prior = $null
+    for ($start = 0; $start -lt $Closed.Count; $start += 50) {
+        $end = [math]::Min($start + 50, $Closed.Count) - 1
+        $span = $Closed[$start..$end]
+        $batch = [ordered]@{
+            first = $Closed[$start].round
+            last = $Closed[$end].round
+            median = [ordered]@{}
+            change_from_previous_median = [ordered]@{}
+            final_sample = [ordered]@{}
+        }
+        foreach ($metric in $metrics) {
+            $values = Measure-Series @($span | ForEach-Object { $_[$metric] })
+            $batch.median[$metric] = $values.median
+            $batch.final_sample[$metric] = $Closed[$end][$metric]
+            $batch.change_from_previous_median[$metric] = if ($null -ne $prior -and
+                $null -ne $prior[$metric] -and $null -ne $values.median) {
+                $values.median - $prior[$metric]
+            } else { $null }
+        }
+        $prior = $batch.median
+        $batches.Add($batch)
+    }
+    return [ordered]@{
+        rounds = $Trials.Count
+        focus_restored = $Trials.Count
+        latency = Measure-ResidentLatency $Trials
+        by_display = $timing
+        trend = $trend
+        batches = $batches.ToArray()
+        active_gpu_bytes = Measure-Series @($Active | ForEach-Object { $_['gpu_committed_bytes'] })
+        active_gpu_pct = Measure-Series @($Active | ForEach-Object { $_['gpu_busiest_engine_pct'] })
+        graphics = Measure-GraphicsLifecycle $Active $Closed $Trials
+        review_rising = @($trend.Keys | Where-Object { $trend[$_].sustained_rise })
+    }
+}
+
+function Get-QuietSample {
+    param([string]$Phase)
+    $sample = Get-ProcessSnapshot 0 $Phase $null
+    if ($sample.visible_windows -ne 0 -or [Desktop]::GetForegroundWindow() -ne $source.Window) {
+        throw 'foreground changed or a window appeared during idle measurement'
+    }
+    return $sample
+}
+
+function Measure-QuietInterval {
+    param([string]$Phase, [int]$Seconds)
+    $start = Get-QuietSample "$Phase-start"
+    [Threading.Thread]::Sleep($Seconds * 1000)
+    $end = Get-QuietSample "$Phase-end"
+    $usage = Get-IdleUsage $start $end ([Environment]::ProcessorCount)
+    $usage.gpu_memory_instances = $end.gpu_memory_instances
+    $usage.gpu_engine_instances = $end.gpu_engine_instances
+    $usage.gpu_busiest_engine_pct = $end.gpu_busiest_engine_pct
+    Write-Evidence 'idle.jsonl' ([ordered]@{ phase = $Phase; usage = $usage })
+    return $usage
+}
+
+function Measure-ResidentIdle {
+    param([switch]$Quick)
+    $result = [ordered]@{ headless_after_ms = $null; headless = $null; recovery = $null }
+    # Let pending writes and UIA disconnects finish before observing idle CPU.
+    [Threading.Thread]::Sleep(1000)
+    $result.warm = Measure-QuietInterval 'warm' $(if ($Quick) { 1 } else { 15 })
+    if ($Quick) { return $result }
+    $script:step = 'wait for automatic headless transition'
+    # Any earlier transition than 60 s, allowing 1 s for the last dismissal,
+    # is unexpected. Do not treat a stale marker as a successful suspension.
+    if (Test-ResidentMarker 'headless') { throw 'unexpected early suspension' }
+    while (-not (Test-ResidentMarker 'headless')) {
+        if ($app.HasExited -or $lastClose.Elapsed.TotalSeconds -gt 75) { throw 'missing suspension marker' }
+        [Threading.Thread]::Sleep(100)
+    }
+    $result.headless_after_ms = $lastClose.Elapsed.TotalMilliseconds
+    if ($result.headless_after_ms -lt 59000) { throw 'suspended before the configured timeout' }
+    Write-Host 'Headless transition observed, measuring idle CPU and recovery'
+    [Threading.Thread]::Sleep(1600)
+    $before = Get-QuietSample 'untrimmed'
+    if ($before.gpu_dedicated_bytes -gt 0 -or $before.gpu_shared_bytes -gt 0) { throw 'GPU pages remain before working set release' }
+    $result.untrimmed = [ordered]@{
+        working_set_mib = [Math]::Round($before.working_set_bytes / 1MB,3)
+        private_mib = [Math]::Round($before.private_bytes / 1MB,3)
+        gpu_committed_bytes = $before.gpu_committed_bytes
+        gpu_dedicated_bytes = $before.gpu_dedicated_bytes
+        gpu_shared_bytes = $before.gpu_shared_bytes
+        handles = $before.handles
+        threads = $before.threads
+    }
+    Write-Evidence 'untrimmed.json' $result.untrimmed
+    if (Test-ResidentMarker 'pages') { throw 'unexpected working set operation before graphics retirement sample' }
+    [Threading.Thread]::Sleep(4800)
+    $result.idle_pages_offered = Test-ResidentMarker 'pages'
+    $result.headless = Measure-QuietInterval 'headless' 15
+    $result.recovery = Invoke-ResidentTrial 1 0 'recovery'
+    return $result
+}

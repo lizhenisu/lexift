@@ -1,3 +1,4 @@
+mod accessibility;
 pub(crate) mod credentials;
 mod focus;
 mod identity;
@@ -6,6 +7,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
+pub use accessibility::retire_accessibility;
 pub use focus::Foreground;
 pub use identity::{Instance, data_directory};
 pub use monitor::enable_per_monitor_dpi;
@@ -29,8 +31,8 @@ use crate::{Rect, WindowRole};
 const FRAME_ONLY: SET_WINDOW_POS_FLAGS =
     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER;
 
-/// Borrows a top-level HWND owned by the current UI thread. No subclass, hook,
-/// callback or task survives this borrow. GPUI remains the sole renderer.
+/// Borrows a top-level HWND owned by the current UI thread. GPUI owns its
+/// rendering and lifetime. A stateless UIA cleanup callback belongs to the HWND.
 pub struct NativeWindow<'a> {
     hwnd: HWND,
     _owner: WindowHandle<'a>,
@@ -85,6 +87,7 @@ impl<'a> NativeWindow<'a> {
             ));
         }
 
+        accessibility::install(window.hwnd)?;
         let extended = window.style(GWL_EXSTYLE)?;
         let (style, extended) = role_styles(role, style, extended);
         window.set_style(GWL_STYLE, style)?;
@@ -292,6 +295,17 @@ fn style_call(call: impl FnOnce() -> i32) -> Result<u32> {
         }
     }
     Ok(value as u32)
+}
+
+/// Offer inactive pages of this process to Windows, once after actual graphics
+/// teardown. This does not free live allocations and is never a leak test.
+pub fn release_idle_pages() -> Result<()> {
+    use windows_sys::Win32::System::{
+        ProcessStatus::K32EmptyWorkingSet, Threading::GetCurrentProcess,
+    };
+    // SAFETY: The pseudo-handle refers only to the calling process and must
+    // not be closed. Neither an external process nor any memory is inspected.
+    unsafe { check(K32EmptyWorkingSet(GetCurrentProcess())) }
 }
 
 fn check(success: i32) -> Result<()> {

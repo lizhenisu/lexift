@@ -10,7 +10,9 @@ Status: implemented
 
 应用的 `surface` 模块以 `show = false` 和 `focus = false` 创建窗口。每个窗口使用一个 GPUI Kit Base Root。透明画布在此实例上覆盖根背景，保留 Kit 的插件和焦点行为，其他窗口不受影响。Windows 适配层在同一 UI 线程短暂借用句柄，先准备原生角色和物理边界，再显示并仅为允许激活的角色请求一次前台。同步定位后通知 GPUI 更新缩放与视口。发生错误时移除窗口。归还前台前校验来源进程、线程、窗口可见性与当前前台。
 
-窗口拥有自己的任务、回调和渲染表面。连续帧至多保留一个正在准备的图像和待替换的当前图像，替换时归还旧图像给框架。调用者用窗口和请求代次阻止过期帧更新。进程级图形会话另行管理。无窗口时可通过 `request_windowing(Headless)` 卸载图形设备，下一次打开前按需恢复。每次实测将窗口退役数据、常驻空闲数据、图形会话暂停后的数据分开报告。M1 由验证协议显式控制暂停。[后台应用](2026-12-14-entry-settings-transactions.md)在连续 60 秒无窗口时发出一次暂停请求，重新打开窗口会取消等待。
+窗口拥有自己的任务、回调和渲染表面。连续帧至多保留一个正在准备的图像和待替换的当前图像，替换时归还旧图像给框架。调用者用窗口和请求代次阻止过期帧更新。进程级图形会话另行管理。无窗口时可通过 `request_windowing(Headless)` 卸载图形设备，下一次打开前按需恢复。每次实测将窗口退役数据、常驻空闲数据、图形会话暂停后的数据分开报告。M1 由验证协议显式控制暂停。[后台应用](2026-12-14-entry-settings-transactions.md)在连续 60 秒无窗口时发出一次暂停请求。复用同一个底层计时器，重开时清除空闲起点。到期后按新的起点重新核对。空闲状态继续 5 秒后仅为当前进程向 Windows 提交一次驻留页回收请求，不改变提交的内存分配量。
+
+应用给自己的原生窗口安装一项不引用任何视图的 UIA 清理回调。在 WM_DESTROY 通知 UI Automation 撤销该 HWND 的事件映射，WM_NCDESTROY 时移除回调。在消息处理之外，只有 GPUI 窗口与受管 HWND 全部退役才断开当前进程的 UIA 提供程序连接。正在使用的设置窗口或编辑器继续保留无障碍连接。详见 [UiaReturnRawElementProvider](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiareturnrawelementprovider) 和 [UiaDisconnectAllProviders](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiadisconnectallproviders)。
 
 ## Alternatives considered
 
@@ -22,6 +24,10 @@ Status: implemented
 
 **关闭最后一窗立即卸载设备。** 卸载可回收 GPU 资源，但设备重建使紧接着的重开明显变慢。保留明确的暂停与恢复接口，允许后台服务在空闲时机调用。
 
+**每次关窗都取消并重新申请定时任务。** 当前 GPUI Windows 调度器直到到期才释放底层回调。重复开关在一分钟内可留下数百个无用等待。单一截止时间保留一样的用户行为。
+
+**在任一窗口销毁时全局断开无障碍连接。** 这可能破坏其他窗口中读屏软件正在使用的引用。仅在所有窗口消失后执行全局清理，单窗销毁时只清理该 HWND 的事件映射。
+
 ## Consequences
 
-每次升级 GPUI Kit 必须复测隐藏创建、双屏切换、捕获排除前后图像、焦点保护与资源趋势。测试仅覆盖本次 Windows 图形栈。无窗口时的设备内存和短期缓存需要单独解释。GPU 暂停后的冷恢复耗时必须纳入发布测量。工作集修剪不能证明设备释放。见[验证记录](../../../work/verification.md)。
+每次升级 GPUI Kit 必须复测隐藏创建、双屏切换、捕获排除前后图像、焦点保护与资源趋势。测试仅覆盖本次 Windows 图形栈。无窗口时的设备内存和短期缓存需要单独解释。GPU 暂停后的冷恢复耗时必须纳入发布测量。使用 [EmptyWorkingSet](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset) 的代价是后续页面可能需要重新调入。工作集修剪不能证明设备释放。每次同时报告请求前后的实际工作集、私有字节及 GPU 计数器，并用不含驻留页回收操作的对照测量重建代价。见[验证记录](../../../work/verification.md)。

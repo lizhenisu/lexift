@@ -1,6 +1,7 @@
 //! One bounded dispatcher serializes desktop commands and preference commits.
 //! Disk work is delegated to the background executor. Native entry points are
 //! owned independently, so a missing hotkey cannot strand a usable tray.
+mod idle;
 mod windows;
 use crate::{
     entry::{self, Target},
@@ -34,6 +35,7 @@ enum ActionRequest {
     Shortcut(ShortcutEvent),
     Closed,
     Suspend,
+    ReleasePages,
 }
 type Dispatch = async_channel::Sender<ActionRequest>;
 
@@ -48,7 +50,7 @@ struct Desktop {
     shell: Option<Connection>,
     standalone: bool,
     profile: Profile,
-    idle: Option<Task<()>>,
+    idle: idle::Idle,
 }
 
 struct Connection {
@@ -107,7 +109,7 @@ pub(super) fn run(
         shell,
         standalone,
         profile,
-        idle: None,
+        idle: idle::Idle::default(),
     };
     cx.spawn(async move |cx| {
         if desktop.start(target, cx).await.is_err() {
@@ -120,7 +122,14 @@ pub(super) fn run(
             desktop.profile.mark("ready", cx).await;
         }
         desktop.track_idle(cx);
+        #[cfg(feature = "heap-stats")]
+        let mut closed = 0;
         while let Ok(action) = receive.recv().await {
+            #[cfg(feature = "heap-stats")]
+            if matches!(action, ActionRequest::Closed) {
+                closed += 1;
+                crate::memory::sample(&desktop.profile, closed, cx).await;
+            }
             if desktop.perform(action, cx).await.is_err() {
                 desktop.report_failure(cx);
             }
@@ -148,17 +157,7 @@ impl Desktop {
 
     fn track_idle(&mut self, cx: &mut AsyncApp) {
         let idle = cx.update(|cx| cx.windows().is_empty() && cx.graphical_environment().is_some());
-        if !idle {
-            self.idle = None;
-        } else if self.idle.is_none() {
-            let dispatch = self.dispatch.clone();
-            self.idle = Some(cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(Duration::from_secs(60))
-                    .await;
-                let _ = dispatch.send(ActionRequest::Suspend).await;
-            }));
-        }
+        self.idle.observe(idle, &self.dispatch, cx);
     }
 
     fn report_failure(&self, cx: &mut AsyncApp) {
@@ -181,6 +180,7 @@ impl Desktop {
             action,
             ActionRequest::Closed
                 | ActionRequest::Suspend
+                | ActionRequest::ReleasePages
                 | ActionRequest::Native(ShellEvent::StatusChanged(_))
         ) {
             self.hide_tip(cx);
@@ -235,11 +235,22 @@ impl Desktop {
                 });
             }
             ActionRequest::Suspend => {
-                self.idle = None;
-                if cx.update(|cx| cx.windows().is_empty()) {
+                if self.idle.fired() && cx.update(|cx| cx.windows().is_empty()) {
                     surface::set_rendering(cx, false).await?;
                     #[cfg(feature = "native-tests")]
                     self.profile.mark("headless", cx).await;
+                    self.idle.suspended(&self.dispatch, cx);
+                }
+            }
+            ActionRequest::ReleasePages => {
+                if cx.update(|cx| cx.windows().is_empty() && cx.graphical_environment().is_none()) {
+                    let _result = cx
+                        .background_spawn(async { lexift_platform::release_idle_pages() })
+                        .await;
+                    #[cfg(feature = "native-tests")]
+                    if _result.is_ok() {
+                        self.profile.mark("pages", cx).await;
+                    }
                 }
             }
         }

@@ -12,6 +12,7 @@ workspace = true
 
 [features]
 native-tests = ["lexift-platform/native-tests"]
+heap-stats = ["native-tests"]
 
 [[bin]]
 name = "lexift-next-probe"
