@@ -159,6 +159,20 @@ impl ImageHistory {
             cx.emit(action);
         }
     }
+    fn activate(
+        &mut self,
+        ticket: Ticket,
+        event: &ClickEvent,
+        action: ImageEvent,
+        cx: &mut Context<Self>,
+    ) {
+        // The toolbar survives an update of the selected origin. A press
+        // made before the replacement must never act on its newer version.
+        if matches!(event, ClickEvent::Mouse(_)) && self.pressed.take() != Some(ticket) {
+            return;
+        }
+        self.action(action, cx);
+    }
     fn clear(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(status) = cx.try_global::<ImageStatus>() else {
             return;
@@ -273,6 +287,11 @@ impl ImageHistory {
         let size = dimensions(row);
         let time = timestamp(row.updated, self.offset);
         let description = format!("{title} · {size} · {time}");
+        let title = if compact && row.kind == images::Kind::LongImage {
+            Label::CompactScrolling.get(cx)
+        } else {
+            title
+        };
         let mut item = h_flex()
             .id(id.clone())
             .test_support()
@@ -295,6 +314,9 @@ impl ImageHistory {
             item = item.hover(|s| s.bg(cx.theme().muted));
         }
         let thumb = if compact { 44. } else { 64. };
+        if compact {
+            item = item.py_1();
+        }
         if let Some(image) = self.thumbnails.get(&ticket) {
             item = item.child(
                 h_flex()
@@ -316,12 +338,23 @@ impl ImageHistory {
             .child(
                 div()
                     .text_sm()
+                    .line_height(px(if compact { 20. } else { 22. }))
                     .font_weight(FontWeight::MEDIUM)
                     .truncate()
                     .child(title),
             )
-            .child(caption(size, cx).text_xs().truncate())
-            .child(caption(time, cx).text_xs().truncate());
+            .child(
+                caption(size, cx)
+                    .text_xs()
+                    .line_height(px(if compact { 16. } else { 20. }))
+                    .truncate(),
+            )
+            .child(
+                caption(time, cx)
+                    .text_xs()
+                    .line_height(px(if compact { 16. } else { 20. }))
+                    .truncate(),
+            );
         item.child(detail)
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.pressed = Some(ticket)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -399,6 +432,7 @@ impl ImageHistory {
     ) -> Div {
         let ticket = row.ticket;
         let mut bar = h_flex()
+            .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.pressed = Some(ticket)))
             .w_full()
             .flex_shrink_0()
             .h(px(56.))
@@ -410,7 +444,9 @@ impl ImageHistory {
             .primary()
             .icon(icon(IconName::Pencil))
             .disabled(status.busy || status.editing)
-            .on_click(cx.listener(move |this, _, _, cx| this.action(ImageEvent::Edit(ticket), cx)));
+            .on_click(cx.listener(move |this, e, _, cx| {
+                this.activate(ticket, e, ImageEvent::Edit(ticket), cx)
+            }));
         bar = bar.child(edit);
         for (id, label, mark, event) in [
             (
@@ -437,11 +473,10 @@ impl ImageHistory {
             } else {
                 button(id, label, cx).ghost().icon(icon(mark))
             };
-            bar = bar.child(
-                control
-                    .disabled(status.busy || status.editing)
-                    .on_click(cx.listener(move |this, _, _, cx| this.action(event, cx))),
-            );
+            bar =
+                bar.child(control.disabled(status.busy || status.editing).on_click(
+                    cx.listener(move |this, e, _, cx| this.activate(ticket, e, event, cx)),
+                ));
         }
         if status.busy {
             bar = bar.child(Spinner::new().small());
@@ -449,9 +484,9 @@ impl ImageHistory {
         bar.child(div().flex_1()).child(
             glyph("images-delete", Label::Delete, IconName::Trash, cx)
                 .disabled(status.busy)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.action(ImageEvent::Delete(ticket), cx)),
-                ),
+                .on_click(cx.listener(move |this, e, _, cx| {
+                    this.activate(ticket, e, ImageEvent::Delete(ticket), cx)
+                })),
         )
     }
 }

@@ -93,7 +93,7 @@ fn perform(
         if !endpoint.active() {
             return Err(Error::UnsupportedTarget);
         }
-        if expected == 0 || endpoint.current() != Some(expected) {
+        if !lexift_platform::clipboard::version_matches(expected, endpoint.current()) {
             return Err(Error::Changed);
         }
         Ok(())

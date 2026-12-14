@@ -1,13 +1,22 @@
 use super::*;
 use controls::{alert, button, caption, empty, glyph, icon, window_shell};
 use gpui_kit::base::A11yDisabledExt;
-use std::{ops::Range, time::Duration};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Feedback {
     Copied(EntryId),
     Confirm(EntryId),
     Failure(Failure),
+}
+
+impl Feedback {
+    fn timer(self) -> usize {
+        usize::from(!matches!(self, Self::Copied(_)))
+    }
 }
 
 pub struct ClipboardHistory {
@@ -18,7 +27,8 @@ pub struct ClipboardHistory {
     pressed: Option<(EntryId, u64)>,
     pending: Option<Request>,
     feedback: Option<Feedback>,
-    timer: Option<Task<()>>,
+    timers: [Option<Task<()>>; 2],
+    until: Option<Instant>,
     controller: Option<AnyEntity>,
     _subscriptions: [Subscription; 2],
 }
@@ -48,7 +58,7 @@ impl ClipboardHistory {
                 && !valid(id)
             {
                 this.feedback = None;
-                this.timer = None;
+                this.until = None;
             }
             cx.notify();
         });
@@ -60,7 +70,8 @@ impl ClipboardHistory {
             pressed: None,
             pending: None,
             feedback: None,
-            timer: None,
+            timers: [None, None],
+            until: None,
             controller: None,
             _subscriptions: [appearance, state],
         }
@@ -81,27 +92,44 @@ impl ClipboardHistory {
     }
     fn close(&mut self, cx: &mut Context<Self>) {
         self.cancel();
-        self.timer = None;
+        self.timers = [None, None];
+        self.until = None;
         self.feedback = None;
         cx.emit(ClipboardEvent::Close);
     }
     fn inform(&mut self, feedback: Feedback, cx: &mut Context<Self>) {
         self.feedback = Some(feedback);
-        let ms = if matches!(feedback, Feedback::Copied(_)) {
-            1500
-        } else {
-            5000
-        };
-        self.timer = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(ms))
-                .await;
-            let _ = view.update(cx, |this, cx| {
-                this.feedback = None;
-                this.timer = None;
-                cx.notify();
-            });
-        }));
+        let slot = feedback.timer();
+        let mut deadline =
+            cx.background_executor().now() + Duration::from_millis([1500, 5000][slot]);
+        self.until = Some(deadline);
+        // At most one timer per duration. Repeated clicks only extend that
+        // deadline. A short receipt never waits for a prior long notice.
+        if self.timers[slot].is_none() {
+            self.timers[slot] = Some(cx.spawn(async move |view, cx| {
+                loop {
+                    let delay = deadline.saturating_duration_since(cx.background_executor().now());
+                    cx.background_executor().timer(delay).await;
+                    let Ok(Some(next)) = view.update(cx, |this, cx| {
+                        if this.feedback.is_some_and(|visible| visible.timer() == slot) {
+                            if let Some(end) = this.until
+                                && end > cx.background_executor().now()
+                            {
+                                return Some(end);
+                            }
+                            this.feedback = None;
+                            this.until = None;
+                            cx.notify();
+                        }
+                        this.timers[slot] = None;
+                        None
+                    }) else {
+                        break;
+                    };
+                    deadline = next;
+                }
+            }));
+        }
         cx.notify();
     }
     pub fn complete(
@@ -161,7 +189,7 @@ impl ClipboardHistory {
             cancel: Arc::new(AtomicBool::new(false)),
         };
         self.feedback = None;
-        self.timer = None;
+        self.until = None;
         self.pending = Some(request.clone());
         cx.emit(ClipboardEvent::Transfer(request));
         cx.notify();
@@ -172,7 +200,7 @@ impl ClipboardHistory {
         }
         if self.feedback == Some(Feedback::Confirm(id)) {
             self.feedback = None;
-            self.timer = None;
+            self.until = None;
             cx.emit(ClipboardEvent::Delete(id));
             cx.notify();
         } else {
@@ -573,7 +601,7 @@ impl Render for ClipboardHistory {
                     glyph("clipboard-dismiss", Label::Dismiss, IconName::X, cx).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.feedback = None;
-                            this.timer = None;
+                            this.until = None;
                             cx.notify();
                         }),
                     ),

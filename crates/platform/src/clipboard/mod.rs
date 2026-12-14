@@ -77,7 +77,13 @@ impl Backup {
 }
 
 fn current(saved: u32, expected: u32, stamp: Option<u32>) -> bool {
-    expected != 0 && saved == expected && stamp == Some(expected)
+    saved == expected && version_matches(expected, stamp)
+}
+
+/// Compare versions captured at a guard boundary without accessing USER32.
+/// A missing or zero sequence never establishes ownership of the clipboard.
+pub fn version_matches(expected: u32, observed: Option<u32>) -> bool {
+    expected != 0 && observed == Some(expected)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -213,6 +213,30 @@ fn row_receipts_and_delete_confirmation_are_bound_to_entry_identity(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn repeated_receipts_extend_without_clearing_a_newer_prompt(cx: &mut TestAppContext) {
+    records(cx);
+    let f = Text::open(cx, (420., 420.), ClipboardHistory::new);
+    f.click("clipboard-delete-1", cx);
+    for _ in 0..4 {
+        let request = f.transfer("copy", 2, cx);
+        f.finish(request, Ok(()), cx);
+        f.advance(900, cx);
+        f.frame(cx, |window, _| {
+            assert_eq!(window.find("clipboard-copy-2").label(), Some("Copied"))
+        });
+    }
+    f.advance(620, cx);
+    f.frame(cx, |window, _| {
+        assert_eq!(window.find("clipboard-copy-2").label(), Some("Copy"))
+    });
+    f.click("clipboard-delete-1", cx);
+    f.advance(950, cx);
+    f.click("clipboard-delete-1", cx);
+    assert!(matches!(f.events.borrow().as_slice(),[ClipboardEvent::Delete(id)] if id.value()==1));
+    f.close(cx);
+}
+
+#[gpui_kit::test]
 fn pinning_controls_paste_dismissal_and_error_timer_does_not_escape_the_window(
     cx: &mut TestAppContext,
 ) {
@@ -398,6 +422,42 @@ fn image_selection_tracks_origin_and_keyboard_actions_require_current_version(
     assert_eq!(f.events.borrow().last(), Some(&ImageEvent::Close));
     f.close(cx);
 }
+#[gpui_kit::test]
+fn same_origin_replacement_while_button_is_held_never_acts_on_the_new_row(cx: &mut TestAppContext) {
+    let mut h = pictures(cx);
+    let f = Images::open(cx, (800., 600.), ImageHistory::new);
+    for action in [
+        "images-save",
+        "images-edit",
+        "images-pin",
+        "images-copy",
+        "images-delete",
+    ] {
+        let mut at = None;
+        f.frame(cx, |window, cx| {
+            let point = window.find(action).bounds().center();
+            window.pointer_down(point, MouseButton::Left, cx);
+            at = Some(point);
+        });
+        let ticket = h.begin(h.entries()[0].ticket().origin()).unwrap();
+        h.complete(ticket, item());
+        cx.set_global(ImageStatus {
+            snapshot: h.snapshot(),
+            ..Default::default()
+        });
+        f.frame(cx, |window, cx| {
+            window.pointer_up(at.unwrap(), MouseButton::Left, cx)
+        });
+        assert!(f.events.borrow().is_empty());
+    }
+    f.click("images-delete", cx);
+    assert_eq!(
+        *f.events.borrow(),
+        [ImageEvent::Delete(h.entries()[0].ticket())]
+    );
+    f.close(cx);
+}
+
 #[gpui_kit::test]
 fn editing_allows_browsing_and_removal_in_a_narrow_dark_window(cx: &mut TestAppContext) {
     let h = pictures(cx);

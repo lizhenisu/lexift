@@ -202,6 +202,11 @@ fn backlog_shutdown_and_duplicate_shutdown_cannot_revive_a_removed_record() {
         .unwrap();
     service.delete(id).unwrap();
     service.insert_sample(16, "last".into()).unwrap();
+    service.stop_accepting();
+    assert_eq!(
+        service.insert_sample(17, "late".into()),
+        Err(Error::Unavailable)
+    );
     let other = service.clone();
     let shutdown = std::thread::spawn(move || other.shutdown());
     service.shutdown().unwrap();

@@ -55,7 +55,7 @@ trait Access {
     fn prepare(&self, id: u32, kind: Kind, max: usize) -> Result<Prepared, Error>;
     fn check(&self, expected: u32) -> Result<(), Error> {
         let stamp = self.stamp().ok_or(Error::Unavailable)?;
-        if stamp != expected || stamp == 0 {
+        if !super::version_matches(expected, Some(stamp)) {
             return Err(Error::Changed);
         }
         Ok(())

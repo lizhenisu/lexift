@@ -110,6 +110,11 @@ impl Gate {
         let epoch = self.epoch.load(Ordering::Acquire);
         self.active.load(Ordering::Acquire).then_some(epoch)
     }
+    /// Shutdown closes admission immediately, while the writer can still
+    /// drain the last accepted epoch until its command queue becomes empty.
+    pub fn receiving_epoch(&self) -> Option<u64> {
+        self.epoch().filter(|_| !self.queue.is_closed())
+    }
     pub fn deliver(&self, epoch: u64, sequence: u32, text: String) -> Result<()> {
         let text = Zeroizing::new(text);
         if sequence == 0 || text.is_empty() || text.contains('\0') {
@@ -119,7 +124,7 @@ impl Gate {
             return Err(Error::TooLarge);
         }
         let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        if self.epoch() != Some(epoch) || state.excluded.contains(&sequence) {
+        if self.receiving_epoch() != Some(epoch) || state.excluded.contains(&sequence) {
             return Ok(());
         }
         let sample = Sample { epoch, text };

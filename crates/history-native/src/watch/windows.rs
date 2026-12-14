@@ -23,11 +23,13 @@ pub(crate) struct Watch {
 }
 
 fn sample(gate: &Gate, last: &mut Option<u32>) {
-    let Some(epoch) = gate.epoch() else { return };
+    let Some(epoch) = gate.receiving_epoch() else {
+        return;
+    };
     let Some(seq) = clipboard::version() else {
         return;
     };
-    if *last == Some(seq) {
+    if clipboard::version_matches(seq, *last) || gate.receiving_epoch() != Some(epoch) {
         return;
     }
     let status = match clipboard::history_text(seq, MAX_ENTRY_BYTES) {
@@ -76,7 +78,7 @@ impl Watch {
                         let mut last = None;
                         sample(&gate, &mut last);
                         let mut message = MSG::default();
-                        while gate.epoch().is_some()
+                        while gate.receiving_epoch().is_some()
                             && GetMessageW(&mut message, null_mut(), 0, 0) > 0
                         {
                             if message.hwnd == hwnd && message.message == WM_CLIPBOARDUPDATE {

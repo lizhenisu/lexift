@@ -260,7 +260,7 @@ impl Service {
         if !self.isolated {
             return Err(Error::Unavailable);
         }
-        let epoch = self.gate.epoch().ok_or(Error::Unavailable)?;
+        let epoch = self.gate.receiving_epoch().ok_or(Error::Unavailable)?;
         self.gate.deliver(epoch, sequence, text)
     }
     /// Close the queue immediately without waiting on the UI thread.

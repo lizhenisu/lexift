@@ -62,3 +62,23 @@ pub(super) fn prepare(image: &Image, cancel: &AtomicBool) -> Result<Preview> {
         large: preview(image, 960, 720, cancel)?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lexift_capture::Rect;
+
+    #[test]
+    fn transparent_colours_never_tint_adjacent_edges_or_change_the_original_rgba() {
+        let rgba = [
+            250, 0, 0, 0, 14, 72, 120, 255, 14, 0, 0, 51, 255, 0, 0, 204, 1, 2, 3, 0, 90, 80, 70, 0,
+        ];
+        let raw = Image::new(Rect::new(-7, -6, -1, -5), rgba.to_vec()).unwrap();
+        let small = preview(&raw, 3, 1, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            small.as_raw().as_slice(),
+            [120, 72, 14, 128, 0, 0, 207, 128, 0, 0, 0, 0]
+        );
+        assert_eq!(raw.pixels.as_ref(), rgba);
+    }
+}

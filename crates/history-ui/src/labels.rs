@@ -72,6 +72,7 @@ labels! {
     PinImage=>("贴图","Pin image"),
     Screenshot=>("截图","Screenshot"),
     Scrolling=>("长截图","Scrolling capture"),
+    CompactScrolling=>("长截图","Long image"),
     Imported=>("导入图片","Imported image"),
     Editing=>("请先结束当前编辑，再操作历史图片。","Finish the current edit to use this image."),
     Preview=>("图片预览","Image preview"),
