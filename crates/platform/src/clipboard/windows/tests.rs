@@ -20,6 +20,63 @@ const RICH: u32 = 0xc002;
 const PIC: u32 = 0xc003;
 const PID: u32 = 42;
 
+#[test]
+fn history_never_materializes_excluded_text_or_any_image() {
+    for (kind, data) in [
+        (Kind::Excluded, vec![1]),
+        (Kind::Permission, vec![0; 4]),
+        (Kind::Permission, vec![1]),
+    ] {
+        let mut store = Fixture::new(vec![text("synthetic"), (HTML, kind, data)]);
+        store.fail_on = Some(UNICODE);
+        assert_eq!(history_bytes(&store, 77, 50).err(), Some(Error::Sensitive));
+    }
+    let mut image = Fixture::new(vec![(PIC, Kind::Png, vec![42])]);
+    image.fail_on = Some(PIC);
+    assert!(history_bytes(&image, 77, 50).unwrap().is_none());
+    assert_eq!(image.reads.get(), 0);
+    let mut text_only = Fixture::new(rich());
+    let bytes = history_bytes(&text_only, 77, 150).unwrap();
+    assert!(history_decode(bytes, 150).unwrap().is_some());
+    assert_eq!(text_only.reads.get(), 1);
+    text_only.changed_on = Some(UNICODE);
+    assert_eq!(
+        history_bytes(&text_only, 77, 150).err(),
+        Some(Error::Changed)
+    );
+}
+
+#[test]
+fn history_accepts_padded_allocations_but_never_truncates_utf16_or_utf8() {
+    let mut padded = text("文").2;
+    padded.resize(1024 * 1024, 0xf1);
+    let memory = Prepared::global(UNICODE, &padded).unwrap();
+    let bytes = medium::unicode_prefix(memory.raw(), 3).unwrap();
+    assert_eq!(bytes.len(), 4);
+    assert!(history_decode(Some(bytes), 3).unwrap().is_some());
+    let bytes = medium::unicode_prefix(memory.raw(), 2).unwrap();
+    assert_eq!(history_decode(Some(bytes), 2).err(), Some(Error::TooLarge));
+    let too_long = Prepared::global(UNICODE, &text("one two").2).unwrap();
+    assert_eq!(
+        medium::unicode_prefix(too_long.raw(), 3).err(),
+        Some(Error::TooLarge)
+    );
+}
+
+#[cfg(feature = "native-tests")]
+#[test]
+fn history_and_image_writes_are_closed_to_interactive_tests() {
+    assert_eq!(history_text(77, 20).err(), Some(Error::Unavailable));
+    assert_eq!(
+        write_text_if_checked(77, "synthetic", || panic!()).err(),
+        Some(Error::Unavailable)
+    );
+    assert_eq!(
+        write_image_if_checked(77, 1, 1, &[0; 4], &[], || panic!()).err(),
+        Some(Error::Unavailable)
+    );
+}
+
 fn text(value: &str) -> Item {
     let encoded = value
         .encode_utf16()

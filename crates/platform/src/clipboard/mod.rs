@@ -10,8 +10,8 @@ pub use image::Image;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    backup, copied_text, copied_version, snapshot, version, write_secret_if_current,
-    write_text_if_active, write_text_if_current,
+    backup, copied_text, copied_version, history_text, snapshot, version, write_image_if_checked,
+    write_secret_if_current, write_text_if_active, write_text_if_checked, write_text_if_current,
 };
 
 /// Maximum UTF-16 code units before the terminating NUL.
@@ -136,12 +136,34 @@ pub fn write_secret_if_current(_: u32, _: &str) -> Result<u32, Error> {
 }
 
 #[cfg(not(windows))]
+pub fn write_image_if_checked(
+    _: u32,
+    _: u32,
+    _: u32,
+    _: &[u8],
+    _: &[u8],
+    _: impl Fn() -> bool,
+) -> Result<u32, Error> {
+    Err(Error::Unavailable)
+}
+
+#[cfg(not(windows))]
+pub fn write_text_if_checked(_: u32, _: &str, _: impl Fn() -> bool) -> Result<u32, Error> {
+    Err(Error::Unavailable)
+}
+
+#[cfg(not(windows))]
 pub fn write_text_if_current(_: u32, _: &str) -> Result<u32, Error> {
     Err(Error::Unavailable)
 }
 
 #[cfg(not(windows))]
 pub fn write_text_if_active(_: u32, _: &str, _: crate::Foreground) -> Result<u32, Error> {
+    Err(Error::Unavailable)
+}
+
+#[cfg(not(windows))]
+pub fn history_text(_: u32, _: usize) -> Result<Option<String>, Error> {
     Err(Error::Unavailable)
 }
 

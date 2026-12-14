@@ -1,7 +1,8 @@
 //! A provider can block inside COM, even when its client has a deadline. A
 //! short-lived process in a private, kill-on-close job bounds that lifetime.
 use super::{
-    Error, MAX_RECTS, MAX_UNITS, Operation, SelectionSnapshot, SelectionTarget, allowed, provider,
+    Error, MAX_RECTS, MAX_RUNTIME, MAX_UNITS, Operation, SelectionSnapshot, SelectionTarget,
+    allowed, provider,
 };
 use crate::Rect;
 use std::{
@@ -112,6 +113,7 @@ fn decode(bytes: [u8; REQUEST_BYTES]) -> Option<(SelectionTarget, Operation)> {
         1 => Operation::Inspect,
         2 => Operation::ConfirmFocus,
         4 => Operation::ReadBounds,
+        5 => Operation::Editable,
         _ => return None,
     };
     let target = SelectionTarget {
@@ -203,6 +205,42 @@ pub(super) fn run_full(
     target: SelectionTarget,
     operation: Operation,
 ) -> Result<Option<SelectionSnapshot>, Error> {
+    execute(target, operation, decode_reply)
+}
+
+pub(super) fn editable(target: SelectionTarget) -> Result<Vec<i32>, Error> {
+    execute(target, Operation::Editable, decode_identity)
+}
+
+fn decode_identity(bytes: &[u8], operation: Operation) -> Result<Vec<i32>, Error> {
+    if operation != Operation::Editable {
+        return Err(Error::Unavailable);
+    }
+    match bytes {
+        [9, n, payload @ ..]
+            if (1..=MAX_RUNTIME).contains(&usize::from(*n))
+                && payload.len() == usize::from(*n) * 4 =>
+        {
+            Ok(payload
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(i32::from_le_bytes)
+                .collect())
+        }
+        [2] => Err(Error::Protected),
+        [4] => Err(Error::Stale),
+        [5] => Err(Error::Timeout),
+        _ => Err(Error::Unavailable),
+    }
+}
+
+fn execute<T>(
+    target: SelectionTarget,
+    operation: Operation,
+    decode: fn(&[u8], Operation) -> Result<T, Error>,
+) -> Result<T, Error> {
     #[cfg(feature = "native-tests")]
     if !crate::native::fixture::permits(target.process, operation == Operation::ReadBounds) {
         return Err(Error::Protected);
@@ -227,6 +265,7 @@ pub(super) fn run_full(
         encode(target, operation),
         operation,
         clock,
+        decode,
     );
     if result.is_err() {
         let _ = child.kill();
@@ -239,13 +278,14 @@ pub(super) fn run_full(
     result
 }
 
-fn exchange(
+fn exchange<T>(
     child: &mut Child,
     job: &OwnedHandle,
     request: [u8; REQUEST_BYTES],
     operation: Operation,
     clock: Instant,
-) -> Result<Option<SelectionSnapshot>, Error> {
+    decode: fn(&[u8], Operation) -> Result<T, Error>,
+) -> Result<T, Error> {
     // SAFETY: Both handles remain owned through the call. No request is sent
     // until assignment succeeds. A parent crash before this closes stdin.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
@@ -294,7 +334,7 @@ fn exchange(
             if !status.is_some_and(|code| code.success()) {
                 return Err(Error::Unavailable);
             }
-            return decode_reply(&output, operation);
+            return decode(&output, operation);
         }
         // SAFETY: Only wait on our process handle, for at most a few ms at a
         // time so a reply larger than the OS pipe buffer can make progress.
@@ -380,8 +420,31 @@ pub(super) fn serve() -> io::Result<()> {
         crate::enable_per_monitor_dpi()?;
     }
     let current = || {
-        allowed(target, parent) && (operation != Operation::ReadBounds || target.is_foreground())
+        allowed(target, parent)
+            && (!matches!(operation, Operation::ReadBounds | Operation::Editable)
+                || target.is_foreground())
     };
+    if operation == Operation::Editable {
+        let mut stdout = io::stdout().lock();
+        let result = if current() {
+            provider::editable(target)
+        } else {
+            Err(Error::Stale)
+        };
+        match result {
+            Ok(words) if current() && (1..=MAX_RUNTIME).contains(&words.len()) => {
+                stdout.write_all(&[9, words.len() as u8])?;
+                for word in words {
+                    stdout.write_all(&word.to_le_bytes())?;
+                }
+            }
+            Err(Error::Protected) => stdout.write_all(&[2])?,
+            Err(Error::Timeout) => stdout.write_all(&[5])?,
+            Err(Error::Stale) | Ok(_) => stdout.write_all(&[4])?,
+            _ => stdout.write_all(&[6])?,
+        }
+        return stdout.flush();
+    }
     let result = if current() {
         provider::query(target, parent, operation)
     } else {
@@ -468,6 +531,7 @@ mod tests {
             Operation::Inspect,
             Operation::ConfirmFocus,
             Operation::ReadBounds,
+            Operation::Editable,
         ] {
             assert_eq!(decode(encode(target, check)), Some((target, check)));
         }
@@ -477,6 +541,31 @@ mod tests {
         packet[32] = 0;
         packet[3] = b'2';
         assert_eq!(decode(packet), None);
+    }
+
+    #[test]
+    fn editable_identity_rejects_text_empty_truncated_or_cross_operation_frames() {
+        let mut packet = vec![9, 2];
+        for word in [19i32, -4] {
+            packet.extend(word.to_le_bytes());
+        }
+        for n in 0..packet.len() {
+            assert!(decode_identity(&packet[..n], Operation::Editable).is_err());
+        }
+        assert_eq!(
+            decode_identity(&packet, Operation::Editable),
+            Ok(vec![19, -4])
+        );
+        assert!(decode_identity(&packet, Operation::Read).is_err());
+        assert!(decode_reply(&packet, Operation::Read).is_err());
+        packet.push(0);
+        for sample in [&[0][..], &[9, 0], &[1, 97], &packet, &vec![9; 4 * 129 + 2]] {
+            assert!(decode_identity(sample, Operation::Editable).is_err());
+        }
+        assert_eq!(
+            decode_identity(&[2], Operation::Editable),
+            Err(Error::Protected)
+        );
     }
 
     #[test]

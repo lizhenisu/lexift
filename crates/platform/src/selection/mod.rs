@@ -16,6 +16,14 @@ pub struct SelectionSnapshot {
     pub rects: Vec<crate::Rect>,
 }
 
+/// Opaque provider identity for comparing two explicit editability checks.
+/// No text, pointer, control name or transferable system handle.
+#[derive(Clone, Eq, PartialEq)]
+pub struct EditableIdentity {
+    target: SelectionTarget,
+    runtime: Vec<i32>,
+}
+
 #[cfg(windows)]
 mod windows;
 
@@ -111,6 +119,21 @@ impl SelectionTarget {
 
     pub fn process_id(self) -> u32 {
         self.process
+    }
+
+    /// Background work only. Require this exact active, focused element to
+    /// be editable and unprotected. Never read text or change focus.
+    pub fn editable_identity(self) -> Result<EditableIdentity, Error> {
+        #[cfg(windows)]
+        {
+            let runtime = windows::editable(self)?;
+            Ok(EditableIdentity {
+                target: self,
+                runtime,
+            })
+        }
+        #[cfg(not(windows))]
+        Err(Error::Unsupported)
     }
 
     pub fn read(self) -> Result<Option<String>, Error> {

@@ -16,6 +16,7 @@ pub(super) mod live;
 mod medium;
 #[cfg(all(test, feature = "native-tests"))]
 mod native;
+mod publish_image;
 mod restore;
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,10 @@ trait Access {
     fn source(&self) -> Option<u32>;
     fn formats(&self) -> Result<Vec<(u32, Kind)>, Error>;
     fn bytes(&self, id: u32, max: usize) -> Result<Vec<u8>, Error>;
+    #[cfg(any(not(feature = "native-tests"), test))]
+    fn bounded_unicode(&self, id: u32, limit: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
+        self.bytes(id, (limit + 1) * 2).map(Zeroizing::new)
+    }
     fn prepare(&self, id: u32, kind: Kind, max: usize) -> Result<Prepared, Error>;
     fn check(&self, expected: u32) -> Result<(), Error> {
         let stamp = self.stamp().ok_or(Error::Unavailable)?;
@@ -160,6 +165,10 @@ impl Access for Open {
     fn bytes(&self, id: u32, max: usize) -> Result<Vec<u8>, Error> {
         medium::global_bytes(self.handle(id)?, max)
     }
+    #[cfg(any(not(feature = "native-tests"), test))]
+    fn bounded_unicode(&self, id: u32, limit: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
+        medium::unicode_prefix(self.handle(id)?, limit)
+    }
     fn prepare(&self, id: u32, kind: Kind, max: usize) -> Result<Prepared, Error> {
         Prepared::capture(id, kind, self.handle(id)?, max)
     }
@@ -265,6 +274,53 @@ fn text_bytes(guard: &impl Access, id: u32) -> Result<Zeroizing<Vec<u8>>, Error>
         .map(Zeroizing::new)
 }
 
+/// For an explicitly enabled text-history service only. Never materialize
+/// image data or request text until all exclusion formats have been checked.
+/// UTF-8 length is bounded separately from the backing UTF-16 allocation.
+pub fn history_text(expected: u32, limit: usize) -> Result<Option<String>, Error> {
+    #[cfg(feature = "native-tests")]
+    {
+        let _ = (expected, limit);
+        Err(Error::Unavailable)
+    }
+    #[cfg(not(feature = "native-tests"))]
+    {
+        let bytes = history_bytes(&Open::acquire(null_mut())?, expected, limit)?;
+        history_decode(bytes, limit)
+    }
+}
+
+#[cfg(any(not(feature = "native-tests"), test))]
+fn history_bytes(
+    guard: &impl Access,
+    expected: u32,
+    limit: usize,
+) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
+    if !(1..=MAX_TEXT_UNITS).contains(&limit) {
+        return Err(Error::TooLarge);
+    }
+    guard.check(expected)?;
+    let formats = guard.inspect()?;
+    let text = formats
+        .iter()
+        .find(|(_, kind)| *kind == Kind::Text)
+        .map(|(id, _)| guard.bounded_unicode(*id, limit))
+        .transpose()?;
+    guard.check(expected)?;
+    Ok(text)
+}
+
+#[cfg(any(not(feature = "native-tests"), test))]
+fn history_decode(data: Option<Zeroizing<Vec<u8>>>, limit: usize) -> Result<Option<String>, Error> {
+    let Some(bytes) = data else { return Ok(None) };
+    let text = decode_text(&bytes)?;
+    if text.as_ref().is_some_and(|s| s.len() > limit) {
+        let _discard = Zeroizing::new(text.unwrap_or_default());
+        return Err(Error::TooLarge);
+    }
+    Ok(text)
+}
+
 fn decode_text(bytes: &[u8]) -> Result<Option<String>, Error> {
     let units = bytes
         .as_chunks::<2>()
@@ -343,7 +399,50 @@ pub fn backup(expected: u32) -> Result<Backup, Error> {
 /// Replace a known version by plain Unicode text, retaining exact line
 /// endings, whitespace and valid surrogate pairs. Run off the UI thread.
 pub fn write_text_if_current(expected: u32, text: &str) -> Result<u32, Error> {
-    write_plain_text(expected, text, None)
+    write_plain_text(expected, text, || true)
+}
+
+/// One explicit user action. A cheap check of focus, identity and cancellation
+/// runs under the clipboard lock after rollback preparation, just before commit.
+/// Use no COM, I/O, clipboard reads or waiting in check.
+pub fn write_text_if_checked(
+    expected: u32,
+    text: &str,
+    check: impl Fn() -> bool,
+) -> Result<u32, Error> {
+    #[cfg(feature = "native-tests")]
+    {
+        let _ = (expected, text, check);
+        Err(Error::Unavailable)
+    }
+    #[cfg(not(feature = "native-tests"))]
+    {
+        if !check() {
+            return Err(Error::Changed);
+        }
+        write_plain_text(expected, text, check)
+    }
+}
+
+/// Publish a known version's straight RGBA and PNG only for the current
+/// operation. Interactive test profiles have no image publication capability.
+pub fn write_image_if_checked(
+    expected: u32,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    png: &[u8],
+    check: impl Fn() -> bool,
+) -> Result<u32, Error> {
+    #[cfg(feature = "native-tests")]
+    {
+        let _ = (expected, width, height, rgba, png, check);
+        Err(Error::Unavailable)
+    }
+    #[cfg(not(feature = "native-tests"))]
+    {
+        publish_image::write(expected, width, height, rgba, png, check)
+    }
 }
 
 /// Explicit copy from a focused credential editor. The exclusion formats
@@ -400,14 +499,12 @@ pub fn write_text_if_active(
     text: &str,
     owner: crate::Foreground,
 ) -> Result<u32, Error> {
-    write_plain_text(expected, text, Some(owner))
+    write_plain_text(expected, text, || {
+        crate::Foreground::capture() == Some(owner)
+    })
 }
 
-fn write_plain_text(
-    expected: u32,
-    text: &str,
-    active: Option<crate::Foreground>,
-) -> Result<u32, Error> {
+fn write_plain_text(expected: u32, text: &str, check: impl FnOnce() -> bool) -> Result<u32, Error> {
     #[cfg(feature = "native-tests")]
     let mut items = live::write_prefix(expected, text)?;
     #[cfg(not(feature = "native-tests"))]
@@ -417,9 +514,7 @@ fn write_plain_text(
     let mut guard = Open::acquire(owner.0)?;
     #[cfg(feature = "native-tests")]
     live::before_write(expected, text)?;
-    let result = restore::write_if(&mut guard, expected, &mut items, || {
-        active.is_none_or(|owner| crate::Foreground::capture() == Some(owner))
-    });
+    let result = restore::write_if(&mut guard, expected, &mut items, check);
     #[cfg(feature = "native-tests")]
     live::after_write(&guard, owner.0, expected, &result)?;
     #[cfg(feature = "native-tests")]

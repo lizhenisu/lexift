@@ -6,6 +6,7 @@ use super::{
 };
 mod bounds;
 mod chromium;
+mod editable;
 use windows::{
     Win32::{
         Foundation::HWND,
@@ -128,6 +129,28 @@ fn still_active(target: SelectionTarget, owner: u32, geometry: bool) -> bool {
     }
 }
 
+pub(super) fn editable(target: SelectionTarget) -> Result<Vec<i32>, Error> {
+    editable::check(target)
+}
+
+fn client() -> Result<(Apartment, IUIAutomation), Error> {
+    // SAFETY: The dedicated process owns a single MTA for this query. The
+    // returned guard is held until every local COM interface has dropped.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .map_err(classify)?;
+        let apartment = Apartment;
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_INPROC_SERVER)
+                .or_else(|_| {
+                    CoCreateInstance(&CUIAutomation, None::<&IUnknown>, CLSCTX_INPROC_SERVER)
+                })
+                .map_err(classify)?;
+        Ok((apartment, automation))
+    }
+}
+
 pub(super) fn query(
     target: SelectionTarget,
     owner: u32,
@@ -144,18 +167,9 @@ pub(super) fn query(
     // SAFETY: The isolated worker has not initialized COM elsewhere. All
     // obtained interfaces are local variables dropped before Apartment.
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .map_err(classify)?;
-        let _apartment = Apartment;
         // The newer proxy exposes TextPattern for standard Win32 EDIT. Keep
         // the legacy client only for systems missing the newer COM class.
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_INPROC_SERVER)
-                .or_else(|_| {
-                    CoCreateInstance(&CUIAutomation, None::<&IUnknown>, CLSCTX_INPROC_SERVER)
-                })
-                .map_err(classify)?;
+        let (_apartment, automation) = client()?;
         // Resolve the original native root first. Some Chromium providers
         // become available only after their top-level HWND has been probed.
         let root = automation

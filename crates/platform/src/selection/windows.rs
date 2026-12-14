@@ -102,6 +102,7 @@ pub(super) fn can_return(guard: CopyReturn) -> bool {
 
 const MAX_UNITS: usize = 65_536;
 const MAX_RECTS: usize = 256;
+const MAX_RUNTIME: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Operation {
@@ -109,6 +110,7 @@ enum Operation {
     Inspect,
     ConfirmFocus,
     ReadBounds = 4,
+    Editable = 5,
 }
 
 fn background_focus_matches(target: SelectionTarget) -> bool {
@@ -133,6 +135,17 @@ fn allowed(target: SelectionTarget, owner: u32) -> bool {
 
 pub(super) fn read(target: SelectionTarget) -> Result<Option<String>, Error> {
     worker::run(target, Operation::Read)
+}
+
+pub(super) fn editable(target: SelectionTarget) -> Result<Vec<i32>, Error> {
+    if !target.is_foreground() {
+        return Err(Error::Stale);
+    }
+    let runtime = worker::editable(target)?;
+    if !target.is_foreground() {
+        return Err(Error::Stale);
+    }
+    Ok(runtime)
 }
 
 pub(super) fn read_with_bounds(
