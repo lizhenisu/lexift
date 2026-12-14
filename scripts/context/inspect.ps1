@@ -1,0 +1,209 @@
+using namespace Lexift.Appearance
+using namespace System.Windows.Automation
+
+$script:selectionRow = 'selection-context.preview'
+$script:clipboardRow = 'clipboard-context.preview'
+$script:appRows = @('app.settings','app.toggle-theme','app.guide','app.quit')
+$script:knownRows = @($selectionRow,$clipboardRow,'context.acquire') + $appRows
+$script:contextIds = $knownRows + @('panel-search','panel-preview','panel-feedback','source-selection','source-clipboard','source-app')
+$script:selectionToken = 'SEL-7K3-ABCD'
+$script:selectionCharacters = 12
+$script:clipboardToken = 'CLIP-8M4-ABCDEFGHI'
+$script:imageSize = '300 × 180'
+$script:longText = $selectionToken + ((1..40 | ForEach-Object {
+    [char]10 + ('Line {0:d2} ABCDEFGHIJKLMNOPQRSTUVWXYZ' -f $_)
+}) -join '')
+
+function New-ContextCache {
+    $cache = New-Cache
+    $cache.Add([ValuePattern]::ValueProperty)
+    $cache.Add([AutomationElement]::HelpTextProperty)
+    $cache.Add([AutomationElement]::ItemStatusProperty)
+    return $cache
+}
+
+function Assert-PrivateField {
+    param([string]$Id, [string]$Field, [string]$Text)
+    if (($Id -cne 'panel-preview' -or $Field -cne 'name') -and
+        ($Text.Contains($selectionToken.Trim()) -or $Text.Contains($clipboardToken) -or
+         $Text.Contains('SEL-7K3') -or $Text.Contains('CLIP-8M4') -or
+         $Text.Contains('CLIP-NEW-') -or $Text.Contains('ABCDEFGHIJKLMNOPQRST'))) {
+        throw 'source text exposed outside the preview'
+    }
+}
+
+function Read-ContextTree {
+    # Limit every read to our foreground process. Check private content even on
+    # unnamed descendants. Do not copy a UIA name or value into diagnostics.
+    if (-not [Desktop]::Owned($app.Id,$panel) -or [Desktop]::GetForegroundWindow() -ne $panel) {
+        throw 'lost panel focus'
+    }
+    $provider = [AutomationElement]::FromHandle($panel)
+    if ($provider.Current.ProcessId -ne $app.Id) { throw 'incorrect UIA provider' }
+    $active = $contextCache.Activate()
+    try {
+        $nodes = $provider.FindAll([TreeScope]::Subtree,[Condition]::TrueCondition)
+    } finally { $active.Dispose() }
+    $tree = @{}
+    foreach ($node in $nodes) {
+        $info = $node.Cached
+        $id = $info.AutomationId
+        $value = $node.GetCachedPropertyValue([ValuePattern]::ValueProperty,$true)
+        Assert-PrivateField $id 'name' $info.Name
+        Assert-PrivateField $id 'id' $id
+        Assert-PrivateField $id 'help' $info.HelpText
+        Assert-PrivateField $id 'status' $info.ItemStatus
+        if ($value -is [string]) { Assert-PrivateField $id 'value' $value }
+        if ($contextIds -cnotcontains $id) { continue }
+        if ($tree.ContainsKey($id)) { throw 'duplicate context id' }
+        $selected = $node.GetCachedPropertyValue([SelectionItemPattern]::IsSelectedProperty,$true)
+        $tree[$id] = @{
+            name = $info.Name
+            value = $value
+            selected = ($selected -is [bool] -and $selected)
+            enabled = $info.IsEnabled
+            focused = $info.HasKeyboardFocus
+            visible = (-not $info.IsOffscreen -and -not $info.BoundingRectangle.IsEmpty)
+            bounds = $info.BoundingRectangle
+        }
+    }
+    return $tree
+}
+
+function Get-ContextMismatch {
+    param(
+        [hashtable]$Tree, [string[]]$Rows, [string]$Selected, [string]$Query,
+        [string]$Preview, [string]$Feedback, [string]$Headers
+    )
+    if (-not $Tree.ContainsKey('panel-search')) { return 'missing-search' }
+    $search = $Tree['panel-search']
+    if (-not $search.focused -or -not $search.enabled -or -not $search.visible) { return 'input-focus' }
+    if ($search.value -isnot [string] -or $search.value -cne $Query) { return 'input-value' }
+    foreach ($id in $knownRows) {
+        if ($Tree.ContainsKey($id) -ne ($Rows -contains $id)) { return 'available-rows' }
+        if (-not $Tree.ContainsKey($id)) { continue }
+        $row = $Tree[$id]
+        if ($row.selected -ne ($Selected -eq $id)) { return 'selected-target' }
+        if ($row.selected -and (-not $row.visible -or -not $row.enabled)) { return 'active-row' }
+    }
+    if ($Tree.ContainsKey('app.settings')) {
+        $expected = if ($locale -eq 'zh') { '打开设置…' } else { 'Open settings…' }
+        if ($Tree['app.settings'].name -cne $expected) { return 'settings-locale' }
+    }
+    if ($Query) {
+        foreach ($id in 'source-selection','source-clipboard','source-app') {
+            if ($Tree.ContainsKey($id)) { return 'filtered-header' }
+        }
+        if ($Rows -contains $selectionRow) {
+            $label = if ($locale -eq 'zh') { '预览内容 · 选中文字' } else { 'Preview content · Selection' }
+            if ($Tree[$selectionRow].name -cne $label) { return 'selection-name' }
+        }
+        if ($Rows -contains $clipboardRow) {
+            $label = if ($locale -eq 'zh') { '预览内容 · 剪贴板' } else { 'Preview content · Clipboard' }
+            if ($Tree[$clipboardRow].name -cne $label) { return 'clipboard-name' }
+        }
+    }
+    if ($Headers) {
+        $lastY = $search.bounds.Top
+        foreach ($id in $Rows) {
+            $y = $Tree[$id].bounds.Top
+            if ($lastY -ge $y) { return 'group-order' }
+            $lastY = $y
+        }
+        if ($Rows -contains $selectionRow) {
+            $label = if ($locale -eq 'zh') { '选中文字' } else { 'Selection' }
+            $header = $Tree['source-selection']
+            $expectedLength = if ($Headers -eq 'long') { $longText.Length } else { $selectionCharacters }
+            if (-not $header -or $header.name -notlike "*$label*" -or $header.name -notmatch "(?<!\d)$expectedLength(?!\d)" -or
+                $header.bounds.Top -ge $Tree[$selectionRow].bounds.Top) { return 'selection-header' }
+        }
+        if ($Rows -contains $clipboardRow) {
+            $label = if ($locale -eq 'zh') { '剪贴板' } else { 'Clipboard' }
+            $header = $Tree['source-clipboard']
+            $size = if ($Headers -eq 'image') { $imageSize } else { '(?<!\d)18(?!\d)' }
+            if (-not $header -or $header.name -notlike "*$label*" -or $header.name -notmatch $size -or
+                $header.bounds.Top -ge $Tree[$clipboardRow].bounds.Top) { return 'clipboard-header' }
+        }
+    }
+    if ($Preview) {
+        if (-not $Tree.ContainsKey('panel-preview') -or -not $Tree['panel-preview'].visible) { return 'missing-preview' }
+        $name = $Tree['panel-preview'].name
+        if ($name.Contains($selectionToken) -ne ($Preview -eq 'selection') -or
+            $name.Contains($clipboardToken) -ne ($Preview -eq 'text') -or
+            $name.Contains($imageSize) -ne ($Preview -eq 'image')) { return 'preview-source' }
+        $text = if ($Headers -eq 'long') { $longText.Substring(0,1024) } else { $selectionToken }
+        if ($Preview -eq 'selection' -and -not $name.EndsWith("  $text",[StringComparison]::Ordinal)) {
+            return 'selection-range'
+        }
+        if ($Preview -eq 'text' -and -not $name.EndsWith("  $clipboardToken",[StringComparison]::Ordinal)) {
+            return 'clipboard-range'
+        }
+    } elseif ($Tree.ContainsKey('panel-preview')) { return 'unexpected-preview' }
+
+    if ($Feedback) {
+        if (-not $Tree.ContainsKey('panel-feedback') -or -not $Tree['panel-feedback'].visible -or
+            $Tree['panel-feedback'].name -notlike "*$Feedback*") { return 'feedback' }
+    }
+    return ''
+}
+
+function Get-GeometryMismatch {
+    param([hashtable]$Tree, [string]$Selected)
+    $client = [Desktop]::Client($app.Id,$panel)
+    if (-not $display.Work.Contains($client) -or [Desktop]::GetDpiForWindow($panel) -ne $display.Dpi) {
+        return 'wrong-work-area'
+    }
+    if ([Math]::Abs($client.Left + $client.Right - $display.Work.Left - $display.Work.Right) -gt 3) {
+        return 'horizontal-placement'
+    }
+    if ($client.Top + $client.Bottom -gt $display.Work.Top + $display.Work.Bottom + 2) {
+        return 'vertical-placement'
+    }
+    foreach ($id in @('panel-search',$Selected,'panel-preview','panel-feedback')) {
+        if (-not $id -or -not $Tree.ContainsKey($id)) { continue }
+        $rect = $Tree[$id].bounds
+        if ($rect.Width -lt 1 -or $rect.Height -lt 1 -or $rect.Left -lt $client.Left - 1 -or
+            $rect.Right -gt $client.Right + 1 -or $rect.Top -lt $client.Top - 1 -or
+            $rect.Bottom -gt $client.Bottom + 1) { return 'clipped-control' }
+    }
+    $inputRect = $Tree['panel-search'].bounds
+    if ($null -eq $script:anchor) { $script:anchor = $inputRect }
+    if ([Math]::Abs($anchor.Left - $inputRect.Left) -gt 1 -or
+        [Math]::Abs($anchor.Top - $inputRect.Top) -gt 1) { return 'search-moved' }
+    return ''
+}
+
+function Wait-ContextState {
+    param(
+        [Parameter(Mandatory)][string]$Check,
+        [string[]]$Rows = $appRows, [string]$Selected = 'app.settings',
+        [string]$Query = '', [ValidateSet('','selection','text','image')][string]$Preview = '',
+        [string]$Feedback = '', [ValidateSet('','text','image','long')][string]$Headers = '',
+        [int]$Timeout = 3200
+    )
+    $script:stage = "$scene/$Check"
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $tree = Read-ContextTree
+            $script:observed = @{
+                rows = @($knownRows | Where-Object { $tree.ContainsKey($_) })
+                selected = @($knownRows | Where-Object { $tree.ContainsKey($_) -and $tree[$_].selected })
+                preview = $tree.ContainsKey('panel-preview')
+                feedback = $tree.ContainsKey('panel-feedback')
+            }
+            $script:mismatch = Get-ContextMismatch $tree $Rows $Selected $Query $Preview $Feedback $Headers
+            if (-not $mismatch) { $script:mismatch = Get-GeometryMismatch $tree $Selected }
+            if (-not $mismatch) {
+                $client = [Desktop]::Client($app.Id,$panel)
+                Write-Record 'checks.jsonl' @{
+                    test=$stage; locale=$locale; dpi=$display.Dpi; focused=$true; verified=$observed
+                    width=$client.Width; height=$client.Height; from_hotkey_ms=$sinceKey.ElapsedMilliseconds
+                }
+                return
+            }
+        } catch [ElementNotAvailableException] { $script:mismatch = 'provider-replaced' }
+        [Threading.Thread]::Sleep(20)
+    } while ($timer.ElapsedMilliseconds -lt $Timeout)
+    throw 'context state did not settle'
+}

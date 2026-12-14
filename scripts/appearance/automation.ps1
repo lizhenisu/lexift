@@ -112,7 +112,7 @@ function Read-Controls {
             if ($info.Name -in '取消','Cancel','继续编辑','Keep editing' -and $id -ne 'shortcut-cancel') { $id = 'dialog-cancel' }
             if ($info.Name -in '清空记录','Clear history','恢复默认','Restore defaults','放弃更改','Discard changes','放弃并退出','Discard and quit') { $id = 'dialog-ok' }
         }
-        if ($id -notmatch '^(shortcut-[a-z-]+|tray-error|tip-status|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-(search|show-recent|recent-limit|limit-error|show-error|retry)|(?:recent-)?app\.(toggle-theme|settings|guide|quit)|nav-(general|appearance|panel|shortcuts|privacy|guide|about)|open-panel|zh-CN|en|startup(?:-retry)?|history-(count|clear)|preferences-reset|app-feedback|startup-description|history-description|reset-description|reset-progress|guide-(shortcuts|key|access|type|select|run|escape|tray)|about-(project|feedback|license)|product-version|dialog-(ok|cancel))$') {
+        if ($id -notmatch '^(shortcut-[a-z-]+|tray-error|tip-status|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-(search|show-recent|recent-limit|limit-error|show-error|retry)|(?:recent-)?app\.(toggle-theme|settings|guide|quit)|nav-(general|appearance|panel|shortcuts|privacy|guide|about)|open-panel|zh-CN|en|startup(?:-retry)?|history-(count|clear)|preferences-reset|app-feedback|panel-(preview|feedback)|source-(selection|clipboard|app)|context\.acquire|(?:selection|clipboard)-context\.preview|startup-description|history-description|reset-description|reset-progress|guide-(shortcuts|key|access|type|select|run|escape|tray)|about-(project|feedback|license)|product-version|dialog-(ok|cancel))$') {
             continue
         }
         if ($items.ContainsKey($id)) { throw "duplicate id $id" }
