@@ -147,6 +147,12 @@ impl PendingHotkey {
 }
 
 impl Monitor {
+    pub(crate) fn cursor_position() -> Result<(i32, i32)> {
+        unsupported()
+    }
+    pub fn at_point(_: i32, _: i32) -> Result<Self> {
+        unsupported()
+    }
     pub fn at_cursor() -> Result<Self> {
         unsupported()
     }
@@ -168,8 +174,20 @@ impl Foreground {
 }
 
 pub struct NativeWindow<'a>(Infallible, PhantomData<&'a ()>);
+pub struct DismissWatcher(Infallible);
+impl DismissWatcher {
+    pub fn opacity(&self) -> async_channel::Receiver<u8> {
+        match self.0 {}
+    }
+    pub fn events(&self) -> async_channel::Receiver<crate::DismissReason> {
+        match self.0 {}
+    }
+}
 
 impl<'a> NativeWindow<'a> {
+    pub fn watch_dismissal(&self) -> Result<DismissWatcher> {
+        match self.0 {}
+    }
     pub fn from_window(_: &'a (impl HasWindowHandle + ?Sized)) -> Result<Self> {
         unsupported()
     }
@@ -177,6 +195,18 @@ impl<'a> NativeWindow<'a> {
         unsupported()
     }
     pub fn show(&self) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn configure_translation(&self, _: u32, _: u32) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn set_topmost(&self, _: bool) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn activate_for_edit(&self) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn start_drag(&self) -> Result<()> {
         match self.0 {}
     }
     pub fn place(&self, _: Rect) -> Result<()> {

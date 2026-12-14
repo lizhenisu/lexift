@@ -22,6 +22,10 @@ pub struct Shortcut {
 }
 
 impl Shortcut {
+    pub(crate) fn parts(self) -> (u32, u32) {
+        (self.modifiers, self.key)
+    }
+
     pub fn new(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> Result<Self> {
         let modifiers = [
             (ctrl, MOD_CONTROL),

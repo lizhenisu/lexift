@@ -1,6 +1,6 @@
 //! Chromium can attach its virtual Document only after the initial root
 //! probe. Resolve a single visible document inside that exact native window.
-use super::{Error, SelectionTarget, allowed, classify, screen, selection};
+use super::{Error, SelectionSnapshot, SelectionTarget, classify, screen, selection, still_active};
 use std::{thread, time::Duration};
 use windows::Win32::{
     System::Variant::VARIANT,
@@ -97,7 +97,8 @@ pub(super) fn read(
     root: &IUIAutomationElement,
     target: SelectionTarget,
     owner: u32,
-) -> Result<Option<String>, Error> {
+    geometry: bool,
+) -> Result<Option<SelectionSnapshot>, Error> {
     // SAFETY: All interfaces stay in the worker MTA. Revalidate native
     // identity and document membership both before and after reading.
     unsafe {
@@ -114,7 +115,7 @@ pub(super) fn read(
             if attempt > 0 {
                 thread::sleep(Duration::from_millis(40));
             }
-            if !allowed(target, owner) {
+            if !still_active(target, owner, geometry) {
                 return Err(Error::Stale);
             }
             if let Some(doc) = document(root, &condition, target)? {
@@ -122,12 +123,15 @@ pub(super) fn read(
                 let pattern = doc
                     .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                     .map_err(classify)?;
-                let text = selection(&pattern, |range| {
+                let text = selection(&pattern, geometry, |range| {
                     let enclosing = range.GetEnclosingElement().map_err(classify)?;
-                    verify_path(automation, enclosing, &doc, target)
+                    verify_path(automation, enclosing, &doc, target)?;
+                    still_active(target, owner, geometry)
+                        .then_some(())
+                        .ok_or(Error::Stale)
                 })?;
                 let current = document(root, &condition, target)?.ok_or(Error::Stale)?;
-                if !allowed(target, owner)
+                if !still_active(target, owner, geometry)
                     || !automation
                         .CompareElements(&doc, &current)
                         .map_err(classify)?

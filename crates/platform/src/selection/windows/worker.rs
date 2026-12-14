@@ -1,6 +1,9 @@
 //! A provider can block inside COM, even when its client has a deadline. A
 //! short-lived process in a private, kill-on-close job bounds that lifetime.
-use super::{Error, MAX_UNITS, Operation, SelectionTarget, allowed, provider};
+use super::{
+    Error, MAX_RECTS, MAX_UNITS, Operation, SelectionSnapshot, SelectionTarget, allowed, provider,
+};
+use crate::Rect;
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -37,7 +40,7 @@ use windows_sys::Win32::{
 use zeroize::Zeroizing;
 
 const REQUEST_BYTES: usize = 33;
-const REPLY_BYTES: usize = 1 + 3 * MAX_UNITS;
+const REPLY_BYTES: usize = 3 + 16 * MAX_RECTS + 3 * MAX_UNITS;
 const DEADLINE: Duration = Duration::from_millis(800);
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -108,6 +111,7 @@ fn decode(bytes: [u8; REQUEST_BYTES]) -> Option<(SelectionTarget, Operation)> {
         0 => Operation::Read,
         1 => Operation::Inspect,
         2 => Operation::ConfirmFocus,
+        4 => Operation::ReadBounds,
         _ => return None,
     };
     let target = SelectionTarget {
@@ -127,13 +131,7 @@ fn decode(bytes: [u8; REQUEST_BYTES]) -> Option<(SelectionTarget, Operation)> {
 fn response(bytes: &[u8]) -> Result<Option<String>, Error> {
     match bytes {
         [0] => Ok(None),
-        [1, data @ ..] if !data.is_empty() && !data.contains(&0) => {
-            let value = std::str::from_utf8(data).map_err(|_| Error::Unavailable)?;
-            if value.encode_utf16().count() > MAX_UNITS {
-                return Err(Error::TooLarge);
-            }
-            Ok(Some(value.to_owned()))
-        }
+        [1, data @ ..] if !data.is_empty() && !data.contains(&0) => decode_text(data).map(Some),
         [2] => Err(Error::Protected),
         [3] => Err(Error::TooLarge),
         [4] => Err(Error::Stale),
@@ -142,7 +140,73 @@ fn response(bytes: &[u8]) -> Result<Option<String>, Error> {
     }
 }
 
+fn decode_text(bytes: &[u8]) -> Result<String, Error> {
+    if bytes.is_empty() || bytes.contains(&0) {
+        return Err(Error::Unavailable);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)?;
+    if text.encode_utf16().count() > MAX_UNITS {
+        return Err(Error::TooLarge);
+    }
+    Ok(text.to_owned())
+}
+
+fn decode_reply(bytes: &[u8], op: Operation) -> Result<Option<SelectionSnapshot>, Error> {
+    if let [8, lo, hi, payload @ ..] = bytes {
+        if op != Operation::ReadBounds {
+            return Err(Error::Unavailable);
+        }
+        let n = usize::from(u16::from_le_bytes([*lo, *hi]));
+        if n == 0 || n > MAX_RECTS || payload.len() <= 16 * n {
+            return Err(Error::Unavailable);
+        }
+        let (geometry, text) = payload.split_at(n * 16);
+        let mut rects = Vec::with_capacity(n);
+        for raw in geometry.as_chunks::<16>().0 {
+            let mut v = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(i32::from_le_bytes);
+            let (x, y, w, h) = (
+                v.next().unwrap(),
+                v.next().unwrap(),
+                v.next().unwrap(),
+                v.next().unwrap(),
+            );
+            if w <= 0 || h <= 0 || x.checked_add(w).is_none() || y.checked_add(h).is_none() {
+                return Err(Error::Unavailable);
+            }
+            rects.push(Rect::new(x, y, w, h));
+        }
+        return Ok(Some(SelectionSnapshot {
+            text: decode_text(text)?,
+            rects,
+        }));
+    }
+    match response(bytes)? {
+        None => Ok(None),
+        Some(text) if op == Operation::Read => Ok(Some(SelectionSnapshot {
+            text,
+            rects: Vec::new(),
+        })),
+        _ => Err(Error::Unavailable),
+    }
+}
+
 pub(super) fn run(target: SelectionTarget, operation: Operation) -> Result<Option<String>, Error> {
+    Ok(run_full(target, operation)?.map(|data| data.text))
+}
+
+pub(super) fn run_full(
+    target: SelectionTarget,
+    operation: Operation,
+) -> Result<Option<SelectionSnapshot>, Error> {
+    #[cfg(feature = "native-tests")]
+    if !crate::native::fixture::permits(target.process, operation == Operation::ReadBounds) {
+        return Err(Error::Protected);
+    }
     let _slot = Slot::claim()?;
     if !allowed(target, process::id()) {
         return Err(Error::Stale);
@@ -157,7 +221,13 @@ pub(super) fn run(target: SelectionTarget, operation: Operation) -> Result<Optio
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| Error::Unavailable)?;
-    let result = exchange(&mut child, &job, encode(target, operation), clock);
+    let result = exchange(
+        &mut child,
+        &job,
+        encode(target, operation),
+        operation,
+        clock,
+    );
     if result.is_err() {
         let _ = child.kill();
     }
@@ -173,8 +243,9 @@ fn exchange(
     child: &mut Child,
     job: &OwnedHandle,
     request: [u8; REQUEST_BYTES],
+    operation: Operation,
     clock: Instant,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<SelectionSnapshot>, Error> {
     // SAFETY: Both handles remain owned through the call. No request is sent
     // until assignment succeeds. A parent crash before this closes stdin.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
@@ -223,7 +294,7 @@ fn exchange(
             if !status.is_some_and(|code| code.success()) {
                 return Err(Error::Unavailable);
             }
-            return response(&output);
+            return decode_reply(&output, operation);
         }
         // SAFETY: Only wait on our process handle, for at most a few ms at a
         // time so a reply larger than the OS pipe buffer can make progress.
@@ -302,16 +373,41 @@ pub(super) fn serve() -> io::Result<()> {
     let Some((target, operation)) = decode(request) else {
         return Ok(());
     };
-    let result = if allowed(target, parent) {
+    // This is a fresh process. It does not inherit the UI parent's DPI
+    // awareness, and the helper entry point precedes the main event loop.
+    // Standard EDIT providers otherwise return virtualized coordinates.
+    if operation == Operation::ReadBounds {
+        crate::enable_per_monitor_dpi()?;
+    }
+    let current = || {
+        allowed(target, parent) && (operation != Operation::ReadBounds || target.is_foreground())
+    };
+    let result = if current() {
         provider::query(target, parent, operation)
     } else {
         Err(Error::Stale)
     };
     let mut stdout = io::stdout().lock();
     let code = match result {
-        Ok(Some(text)) if operation == Operation::Read && allowed(target, parent) => {
-            let text = Zeroizing::new(text);
-            stdout.write_all(&[1])?;
+        Ok(Some(snapshot))
+            if matches!(operation, Operation::Read | Operation::ReadBounds) && current() =>
+        {
+            let text = Zeroizing::new(snapshot.text);
+            if operation == Operation::ReadBounds {
+                let n = snapshot.rects.len();
+                if n == 0 || n > MAX_RECTS {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let [lo, hi] = (n as u16).to_le_bytes();
+                stdout.write_all(&[8, lo, hi])?;
+                for r in snapshot.rects {
+                    for field in [r.x(), r.y(), r.width(), r.height()] {
+                        stdout.write_all(&field.to_le_bytes())?;
+                    }
+                }
+            } else {
+                stdout.write_all(&[1])?;
+            }
             stdout.write_all(text.as_bytes())?;
             return stdout.flush();
         }
@@ -331,6 +427,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn geometry_reply_requires_a_complete_valid_requested_packet() {
+        let mut packet = vec![8, 2, 0];
+        for word in [-5_i32, 6, 7, 8, 9, 10, 11, 12] {
+            packet.extend(word.to_le_bytes());
+        }
+        for n in 0..=packet.len() {
+            assert!(decode_reply(&packet[..n], Operation::ReadBounds).is_err());
+        }
+        packet.extend("fixture".as_bytes());
+        let data = decode_reply(&packet, Operation::ReadBounds)
+            .unwrap()
+            .unwrap();
+        assert!(data.text == "fixture");
+        assert_eq!(
+            data.rects,
+            [Rect::new(-5, 6, 7, 8), Rect::new(9, 10, 11, 12)]
+        );
+        for operation in [Operation::Read, Operation::Inspect, Operation::ConfirmFocus] {
+            assert!(decode_reply(&packet, operation).is_err());
+        }
+        assert!(decode_reply(&[1, 65], Operation::ReadBounds).is_err());
+        packet[3..7].copy_from_slice(&i32::MAX.to_le_bytes());
+        assert!(decode_reply(&packet, Operation::ReadBounds).is_err());
+        packet[1..3].copy_from_slice(&257_u16.to_le_bytes());
+        assert!(decode_reply(&packet, Operation::ReadBounds).is_err());
+    }
+
+    #[test]
     fn request_requires_its_version_and_exact_operation() {
         let target = SelectionTarget {
             root: 0x1234,
@@ -339,7 +463,12 @@ mod tests {
             thread: 13,
             focus_thread: 14,
         };
-        for check in [Operation::Read, Operation::Inspect, Operation::ConfirmFocus] {
+        for check in [
+            Operation::Read,
+            Operation::Inspect,
+            Operation::ConfirmFocus,
+            Operation::ReadBounds,
+        ] {
             assert_eq!(decode(encode(target, check)), Some((target, check)));
         }
         let mut packet = encode(target, Operation::Read);

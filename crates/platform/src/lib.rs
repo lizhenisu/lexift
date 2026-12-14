@@ -6,6 +6,7 @@
 pub mod clipboard;
 mod credentials;
 pub mod export;
+mod feature_keys;
 mod geometry;
 mod links;
 #[cfg(not(windows))]
@@ -16,17 +17,28 @@ mod native;
 mod native;
 pub mod selection;
 mod shell;
+mod speech;
 
 pub use credentials::{CredentialError, CredentialStore, Secret, ServiceKey};
+pub use feature_keys::{FeatureHotkeyEvent, FeatureHotkeys, FeatureKey, PendingFeatureHotkey};
 pub use geometry::{Monitor, Rect};
 pub use links::ProjectLink;
+#[cfg(all(windows, feature = "native-tests"))]
+pub use native::fixture::{restrict_pointer_for_test, restrict_selection_for_test};
 pub use native::{
-    Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut, Startup,
-    data_directory, enable_per_monitor_dpi, release_idle_pages, retire_accessibility,
+    DismissWatcher, Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut,
+    Startup, data_directory, enable_per_monitor_dpi, release_idle_pages, retire_accessibility,
 };
 #[cfg(windows)]
 pub use native::{ProviderBatch, provider_retirements};
 pub use shell::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels};
+pub use speech::{Speech, SpeechError, SpeechEvent, SpeechSide, SpeechState};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DismissReason {
+    PointerOutside,
+    ForegroundChanged,
+}
 
 /// A window's shell identity is independent of the content it renders.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,4 +52,8 @@ pub enum WindowRole {
     Hint,
     /// A frameless drawing surface with switchable hit testing.
     Overlay,
+    /// A passive floating result window, activated by a deliberate click.
+    Translation,
+    /// An interactive toolbar that leaves focus in the original application.
+    SelectionToolbar,
 }

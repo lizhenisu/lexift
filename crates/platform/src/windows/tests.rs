@@ -57,6 +57,8 @@ fn roles_are_assigned_before_showing_and_do_not_own_the_window() -> Result<()> {
         WindowRole::Panel,
         WindowRole::Hint,
         WindowRole::Overlay,
+        WindowRole::Translation,
+        WindowRole::SelectionToolbar,
     ] {
         let owner = Hidden::new();
         let window = NativeWindow::prepare(&owner, role)?;
@@ -67,10 +69,20 @@ fn roles_are_assigned_before_showing_and_do_not_own_the_window() -> Result<()> {
         assert_eq!(ex & WS_EX_APPWINDOW != 0, role == WindowRole::Settings);
         assert_eq!(ex & WS_EX_TOOLWINDOW != 0, role != WindowRole::Settings);
         assert_eq!(ex & WS_EX_TOPMOST != 0, role != WindowRole::Settings);
-        assert_eq!(ex & WS_EX_NOACTIVATE != 0, role == WindowRole::Hint);
+        assert_eq!(
+            ex & WS_EX_NOACTIVATE != 0,
+            matches!(role, WindowRole::Hint | WindowRole::SelectionToolbar)
+        );
         if role != WindowRole::Settings {
             assert_ne!(style & WS_POPUP, 0);
-            assert_eq!(style & WS_OVERLAPPEDWINDOW, 0);
+            assert_eq!(
+                style & WS_OVERLAPPEDWINDOW,
+                if role == WindowRole::Translation {
+                    WS_THICKFRAME
+                } else {
+                    0
+                }
+            );
         }
         if let Some(previous) = Foreground::capture() {
             assert!(!previous.restore_if_owned(&window)?);

@@ -21,11 +21,21 @@ png = "0.18.1"
 [target.'cfg(windows)'.dependencies]
 accesskit_windows = "=0.35.3"
 windows-core = "0.62.2"
+windows-future = "0.3.2"
 tempfile = "3.27"
 windows = { version = "0.62.2", features = [
+    "Foundation",
+    "Media_Core",
+    "Media_Playback",
+    "Media_SpeechSynthesis",
+    "Storage_Streams",
+    "Win32_Media_Audio",
+    "Win32_Media_Speech",
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_WinRT",
     "Win32_System_Ole",
     "Win32_System_Threading",
     "Win32_System_Variant",
@@ -36,6 +46,7 @@ windows = { version = "0.62.2", features = [
 ] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",

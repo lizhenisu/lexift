@@ -55,6 +55,10 @@ mod shortcut {
     }
 }
 
+fn default_translation(value: &Hotkey) -> bool {
+    *value == Hotkey::translation()
+}
+
 // Even an older binary seeing newer fields with the same version must not erase them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +69,14 @@ struct Fields {
     accent: Accent,
     #[serde(with = "shortcut")]
     hotkey: Hotkey,
+    #[serde(
+        default = "Hotkey::translation",
+        with = "shortcut",
+        skip_serializing_if = "default_translation"
+    )]
+    translation_hotkey: Hotkey,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    selection_toolbar: bool,
     first_tip_shown: bool,
     show_recent: bool,
     recent_limit: u8,
@@ -81,6 +93,8 @@ pub enum Change {
     Theme(Theme),
     Accent(Accent),
     Hotkey(Hotkey),
+    TranslationHotkey(Hotkey),
+    SelectionToolbar(bool),
     FirstTipShown(bool),
     ShowRecent(bool),
     RecentLimit(u8),
@@ -99,6 +113,8 @@ impl Settings {
             theme: Theme::System,
             accent: Accent::Lavender,
             hotkey: Hotkey::default(),
+            translation_hotkey: Hotkey::translation(),
+            selection_toolbar: false,
             first_tip_shown: false,
             show_recent: true,
             recent_limit: 5,
@@ -120,6 +136,12 @@ impl Settings {
     pub const fn hotkey(self) -> Hotkey {
         self.0.hotkey
     }
+    pub const fn translation_hotkey(self) -> Hotkey {
+        self.0.translation_hotkey
+    }
+    pub const fn selection_toolbar(self) -> bool {
+        self.0.selection_toolbar
+    }
     pub const fn first_tip_shown(self) -> bool {
         self.0.first_tip_shown
     }
@@ -137,6 +159,8 @@ impl Settings {
             Change::Theme(value) => self.0.theme = value,
             Change::Accent(value) => self.0.accent = value,
             Change::Hotkey(value) => self.0.hotkey = value,
+            Change::TranslationHotkey(value) => self.0.translation_hotkey = value,
+            Change::SelectionToolbar(value) => self.0.selection_toolbar = value,
             Change::FirstTipShown(value) => self.0.first_tip_shown = value,
             Change::ShowRecent(value) => self.0.show_recent = value,
             Change::RecentLimit(value) => self.0.recent_limit = value,
@@ -276,6 +300,30 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_translation_fields_round_trip_and_reset_to_legacy_safe_defaults() {
+        let base = Settings::defaults(Language::English);
+        let initial = toml::to_string(&base.0).unwrap();
+        assert!(!initial.contains("selection_toolbar") && !initial.contains("translation_hotkey"));
+        let key = "Ctrl+F8".parse().unwrap();
+        let enabled = Settings::decode(initial.as_bytes())
+            .unwrap()
+            .changed(Change::SelectionToolbar(true), Language::English)
+            .unwrap()
+            .changed(Change::TranslationHotkey(key), Language::English)
+            .unwrap();
+        let updated = toml::to_string(&enabled.0).unwrap();
+        let loaded = Settings::decode(updated.as_bytes()).unwrap();
+        assert!(loaded.selection_toolbar());
+        assert_eq!(loaded.translation_hotkey(), key);
+        assert_eq!(
+            loaded.changed(Change::Reset, Language::English).unwrap(),
+            base
+        );
+        assert_eq!(base.translation_hotkey().to_string(), "Alt+X");
+        assert!(!base.selection_toolbar());
+    }
 
     #[test]
     fn publication_detects_external_replacement_before_rename() {

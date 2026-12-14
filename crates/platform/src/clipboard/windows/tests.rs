@@ -617,3 +617,39 @@ fn native_detached_gdi_bitmap_and_palette_survive_source_release() {
         assert_eq!((entry.peRed, entry.peGreen, entry.peBlue), (20, 80, 100));
     }
 }
+
+#[test]
+fn private_copy_prepares_all_exclusions_before_any_credential_bytes() {
+    let mut staged = private_text("only a fixture").unwrap();
+    assert_eq!(staged.len(), 4);
+    let ids = staged.iter().map(|b| b.id).collect::<Vec<_>>();
+    assert!(ids[..3].iter().all(|&id| id >= 0xc000));
+    assert_ne!(ids[0], ids[1]);
+    assert_ne!(ids[1], ids[2]);
+    assert_eq!(ids[3], UNICODE);
+    let mut memory = Fixture::new(rich());
+    restore::write(&mut memory, 77, &mut staged).unwrap();
+    memory.assert_equivalent(&[
+        (ids[0], Kind::Excluded, 1u32.to_le_bytes().to_vec()),
+        (ids[1], Kind::Permission, 0u32.to_le_bytes().to_vec()),
+        (ids[2], Kind::Permission, 0u32.to_le_bytes().to_vec()),
+        text("only a fixture"),
+    ]);
+    for invalid in ["", "in\0valid", &"x".repeat(2561)] {
+        assert!(matches!(private_text(invalid), Err(Error::Invalid)));
+    }
+}
+
+#[test]
+fn private_copy_failure_in_each_format_rolls_back_without_exposing_text() {
+    for index in 0..4 {
+        let mut staged = private_text("synthetic").unwrap();
+        let mut memory = Fixture::new(rich());
+        memory.fail_item_once = Some(staged[index].id);
+        assert_eq!(
+            restore::write(&mut memory, 77, &mut staged),
+            Err(Error::WriteFailed)
+        );
+        memory.assert_equivalent(&rich());
+    }
+}

@@ -2,7 +2,7 @@ mod copy;
 mod provider;
 mod worker;
 
-use super::{CopyReturn, CopyTarget, Error, Foreground, SelectionTarget};
+use super::{CopyReturn, CopyTarget, Error, Foreground, SelectionSnapshot, SelectionTarget};
 pub(super) use copy::{last_input, request};
 use std::{io, mem::size_of, process};
 use windows_sys::Win32::{
@@ -57,6 +57,10 @@ fn valid(target: SelectionTarget) -> bool {
 
 pub(super) fn capture(source: Foreground) -> Option<SelectionTarget> {
     let (root, process, thread) = source.identity();
+    #[cfg(feature = "native-tests")]
+    if !crate::native::fixture::permits(process, false) {
+        return None;
+    }
     if process == process::id() || Foreground::capture()? != source {
         return None;
     }
@@ -97,12 +101,14 @@ pub(super) fn can_return(guard: CopyReturn) -> bool {
 }
 
 const MAX_UNITS: usize = 65_536;
+const MAX_RECTS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Operation {
     Read,
     Inspect,
     ConfirmFocus,
+    ReadBounds = 4,
 }
 
 fn background_focus_matches(target: SelectionTarget) -> bool {
@@ -127,6 +133,19 @@ fn allowed(target: SelectionTarget, owner: u32) -> bool {
 
 pub(super) fn read(target: SelectionTarget) -> Result<Option<String>, Error> {
     worker::run(target, Operation::Read)
+}
+
+pub(super) fn read_with_bounds(
+    target: SelectionTarget,
+) -> Result<Option<SelectionSnapshot>, Error> {
+    if !target.is_foreground() {
+        return Err(Error::Stale);
+    }
+    let result = worker::run_full(target, Operation::ReadBounds)?;
+    if !target.is_foreground() {
+        return Err(Error::Stale);
+    }
+    Ok(result)
 }
 
 pub(super) fn serve() -> io::Result<()> {

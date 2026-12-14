@@ -1,9 +1,14 @@
 mod accessibility;
 mod browser;
 pub(crate) mod credentials;
+mod dismissal;
+#[cfg(feature = "native-tests")]
+pub(crate) mod fixture;
 mod focus;
 mod identity;
 mod monitor;
+pub(crate) mod pointer;
+mod popup;
 mod shell;
 mod startup;
 #[cfg(test)]
@@ -11,6 +16,7 @@ mod tests;
 
 pub use accessibility::{ProviderBatch, provider_retirements, retire_accessibility};
 pub(crate) use browser::open_link;
+pub use dismissal::DismissWatcher;
 pub use focus::Foreground;
 pub use identity::{Instance, data_directory};
 pub use monitor::enable_per_monitor_dpi;
@@ -92,6 +98,7 @@ impl<'a> NativeWindow<'a> {
         }
 
         accessibility::install(window.hwnd)?;
+        popup::install(window.hwnd, role)?;
         let extended = window.style(GWL_EXSTYLE)?;
         let (style, extended) = role_styles(role, style, extended);
         window.set_style(GWL_STYLE, style)?;
@@ -123,7 +130,8 @@ impl<'a> NativeWindow<'a> {
     /// Show at the prepared location. A hint or a click-through surface never
     /// requests focus. Active windows request focus once, respecting OS refusal.
     pub fn show(&self) -> Result<()> {
-        let activate = self.style(GWL_EXSTYLE)? & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) == 0;
+        let activate = !popup::passive(self.hwnd)
+            && self.style(GWL_EXSTYLE)? & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) == 0;
         // SAFETY: This is a temporary borrow on the owning UI thread. Keep
         // showing separate from activation, including the process's first HWND.
         unsafe {
@@ -278,8 +286,13 @@ fn role_styles(role: WindowRole, style: u32, extended: u32) -> (u32, u32) {
     }
     // Preserve the backend's DirectComposition (NOREDIRECTIONBITMAP) choice.
     let style = (style & !WS_OVERLAPPEDWINDOW) | WS_POPUP;
+    let style = if role == WindowRole::Translation {
+        style | WS_THICKFRAME
+    } else {
+        style
+    };
     let mut extended = extended | WS_EX_TOOLWINDOW;
-    if role == WindowRole::Hint {
+    if matches!(role, WindowRole::Hint | WindowRole::SelectionToolbar) {
         extended |= WS_EX_NOACTIVATE;
     }
     (style, extended)

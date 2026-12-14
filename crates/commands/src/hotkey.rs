@@ -29,6 +29,13 @@ impl Default for Hotkey {
 }
 
 impl Hotkey {
+    pub const fn translation() -> Self {
+        Self {
+            modifiers: ALT,
+            key: "X",
+        }
+    }
+
     /// Turn a keyboard event into the same validated representation as TOML.
     /// Shifted number-row symbols are reported by some keyboard layouts.
     pub fn from_key(

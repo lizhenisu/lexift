@@ -59,12 +59,22 @@ impl TryFrom<RECT> for Rect {
 impl Monitor {
     /// Return the monitor containing the pointer, independent of keyboard focus.
     pub fn at_cursor() -> Result<Self> {
+        let (x, y) = Self::cursor_position()?;
+        Self::at_point(x, y)
+    }
+
+    pub(crate) fn cursor_position() -> Result<(i32, i32)> {
         let mut point = POINT::default();
         // SAFETY: The output pointer is writable until GetCursorPos returns.
-        unsafe {
-            check(GetCursorPos(&mut point))?;
-            Self::read(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST))
-        }
+        check(unsafe { GetCursorPos(&mut point) })?;
+        Ok((point.x, point.y))
+    }
+
+    /// Use the originally observed physical point, even if the pointer
+    /// moved to another screen during an asynchronous provider call.
+    pub fn at_point(x: i32, y: i32) -> Result<Self> {
+        // SAFETY: The point contains no pointers. Copy the geometry now.
+        unsafe { Self::read(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST)) }
     }
 
     /// Enumerate the current desktop, preserving negative virtual origins.

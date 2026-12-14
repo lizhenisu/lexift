@@ -346,6 +346,53 @@ pub fn write_text_if_current(expected: u32, text: &str) -> Result<u32, Error> {
     write_plain_text(expected, text, None)
 }
 
+/// Explicit copy from a focused credential editor. The exclusion formats
+/// precede the text so that a failed metadata write can never expose a key.
+/// Tests use their isolated vault and never publish credentials to USER32.
+pub fn write_secret_if_current(expected: u32, text: &str) -> Result<u32, Error> {
+    #[cfg(feature = "native-tests")]
+    {
+        let _ = (expected, text);
+        Err(Error::Unavailable)
+    }
+    #[cfg(not(feature = "native-tests"))]
+    {
+        let foreground = crate::Foreground::capture()
+            .filter(|front| front.identity().1 == std::process::id())
+            .ok_or(Error::Changed)?;
+        let mut items = private_text(text)?;
+        let owner = restore::Owner::new()?;
+        let mut guard = Open::acquire(owner.0)?;
+        restore::write_if(&mut guard, expected, &mut items, || {
+            crate::Foreground::capture() == Some(foreground)
+        })
+    }
+}
+
+#[cfg(any(not(feature = "native-tests"), test))]
+fn private_text(text: &str) -> Result<Vec<Prepared>, Error> {
+    use windows_sys::core::w;
+    if text.is_empty() || text.len() > 2560 || text.contains('\0') {
+        return Err(Error::Invalid);
+    }
+    let mut staged = Vec::with_capacity(4);
+    for (name, value) in [
+        (w!("ExcludeClipboardContentFromMonitorProcessing"), 1u32),
+        (w!("CanIncludeInClipboardHistory"), 0),
+        (w!("CanUploadToCloudClipboard"), 0),
+    ] {
+        // SAFETY: The static names are NUL-terminated. Registration does not
+        // read or modify the contents of the clipboard.
+        let id = unsafe { RegisterClipboardFormatW(name) };
+        if id < 0xc000 {
+            return Err(Error::Unavailable);
+        }
+        staged.push(Prepared::global(id, &value.to_le_bytes())?);
+    }
+    staged.push(restore::unicode(text)?);
+    Ok(staged)
+}
+
 /// Revalidate the active window after any delayed clipboard rendering,
 /// immediately before committing the prepared replacement.
 pub fn write_text_if_active(

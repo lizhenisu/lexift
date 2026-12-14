@@ -1,6 +1,10 @@
 //! UIA interfaces are created, consumed and released on the helper's MTA
 //! thread. Nothing in this module writes to the clipboard or changes focus.
-use super::{Error, Foreground, MAX_UNITS, Operation, SelectionTarget, allowed, copy, identity};
+use super::{
+    Error, Foreground, MAX_UNITS, Operation, SelectionSnapshot, SelectionTarget, allowed, copy,
+    identity,
+};
+mod bounds;
 mod chromium;
 use windows::{
     Win32::{
@@ -69,8 +73,9 @@ fn screen(element: &IUIAutomationElement, target: SelectionTarget) -> Result<(),
 
 fn selection(
     pattern: &IUIAutomationTextPattern,
+    geometry: bool,
     validate: impl Fn(&IUIAutomationTextRange) -> Result<(), Error>,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<SelectionSnapshot>, Error> {
     // SAFETY: COM owns the collection. The count and each returned BSTR are
     // bounded before conversion. A failed range invalidates the entire result.
     unsafe {
@@ -84,6 +89,7 @@ fn selection(
         }
         let mut remaining = MAX_UNITS;
         let mut value = String::new();
+        let mut bounds = bounds::Bounds::default();
         for index in 0..count {
             let range = ranges.GetElement(index).map_err(classify)?;
             validate(&range)?;
@@ -91,6 +97,9 @@ fn selection(
             let text = range.GetText((remaining + 2) as i32).map_err(classify)?;
             if text.is_empty() {
                 continue;
+            }
+            if geometry {
+                bounds.capture(&range)?;
             }
             let newline = usize::from(!value.is_empty());
             remaining = remaining
@@ -104,7 +113,18 @@ fn selection(
             }
             value.push_str(&String::from_utf16(&text).map_err(|_| Error::Unavailable)?);
         }
-        Ok((!value.is_empty()).then_some(value))
+        Ok((!value.is_empty()).then_some(SelectionSnapshot {
+            text: value,
+            rects: bounds.finish()?,
+        }))
+    }
+}
+
+fn still_active(target: SelectionTarget, owner: u32, geometry: bool) -> bool {
+    if geometry {
+        target.is_foreground()
+    } else {
+        allowed(target, owner)
     }
 }
 
@@ -112,8 +132,9 @@ pub(super) fn query(
     target: SelectionTarget,
     owner: u32,
     operation: Operation,
-) -> Result<Option<String>, Error> {
-    let check_only = operation != Operation::Read;
+) -> Result<Option<SelectionSnapshot>, Error> {
+    let geometry = operation == Operation::ReadBounds;
+    let check_only = !matches!(operation, Operation::Read | Operation::ReadBounds);
     let standard = copy::plain_edit(target)?;
     if check_only && !standard && chromium::supported(target) {
         // A virtual document found below a browser widget is never a
@@ -142,7 +163,7 @@ pub(super) fn query(
             .map_err(classify)?;
         screen(&root, target)?;
         if !check_only && chromium::supported(target) {
-            return chromium::read(&automation, &root, target, owner);
+            return chromium::read(&automation, &root, target, owner, geometry);
         }
         let anchor = automation
             .ElementFromHandle(HWND(target.focus as _))
@@ -151,7 +172,7 @@ pub(super) fn query(
         if check_only && !standard {
             validate_copy_control(&automation, &anchor, target, operation)?;
         }
-        if !allowed(target, owner) {
+        if !still_active(target, owner, geometry) {
             return Err(Error::Stale);
         }
         let mut element = anchor.clone();
@@ -185,11 +206,19 @@ pub(super) fn query(
                 .map_err(classify)?
                 .as_bool()
             {
-                if !anchored || !allowed(target, owner) {
+                if !anchored || !still_active(target, owner, geometry) {
                     return Err(Error::Stale);
                 }
                 return match candidate {
-                    Some(pattern) => selection(&pattern, |_| Ok(())),
+                    Some(pattern) => selection(&pattern, geometry, |range| {
+                        if geometry {
+                            screen(&range.GetEnclosingElement().map_err(classify)?, target)?;
+                            if !target.is_foreground() {
+                                return Err(Error::Stale);
+                            }
+                        }
+                        Ok(())
+                    }),
                     None if check_only => Ok(None),
                     None => Err(Error::Unavailable),
                 };

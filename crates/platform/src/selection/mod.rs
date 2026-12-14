@@ -4,6 +4,18 @@
 use crate::{Foreground, NativeWindow};
 use std::{fmt, io};
 
+mod monitor;
+mod placement;
+pub use monitor::{SelectionGesture, SelectionMonitor};
+pub use placement::{toolbar_bounds, toolbar_opacity};
+
+/// A read-only UIA selection. Rectangles use physical desktop coordinates.
+/// No Debug implementation: text and geometry may be private.
+pub struct SelectionSnapshot {
+    pub text: String,
+    pub rects: Vec<crate::Rect>,
+}
+
 #[cfg(windows)]
 mod windows;
 
@@ -82,6 +94,10 @@ impl CopyReturn {
 }
 
 impl SelectionTarget {
+    /// Recheck before presenting an asynchronous result or accepting an action.
+    pub fn is_foreground(self) -> bool {
+        Foreground::capture().and_then(Self::capture) == Some(self)
+    }
     /// Sample only native identities before the panel takes focus.
     pub fn capture(source: Foreground) -> Option<Self> {
         #[cfg(windows)]
@@ -100,6 +116,15 @@ impl SelectionTarget {
     pub fn read(self) -> Result<Option<String>, Error> {
         #[cfg(windows)]
         return windows::read(self);
+        #[cfg(not(windows))]
+        Err(Error::Unsupported)
+    }
+
+    /// For a passive toolbar. Refuse stale foreground, missing geometry,
+    /// password fields and invalid measurements. Never request a copy.
+    pub fn read_with_bounds(self) -> Result<Option<SelectionSnapshot>, Error> {
+        #[cfg(windows)]
+        return windows::read_with_bounds(self);
         #[cfg(not(windows))]
         Err(Error::Unsupported)
     }

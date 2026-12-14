@@ -7,6 +7,7 @@ use crate::{Foreground, Monitor, selection::SelectionTarget};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Invocation {
     source: Option<Foreground>,
+    cursor: Option<(i32, i32)>,
     monitor: Option<Monitor>,
     selection: Option<SelectionTarget>,
 }
@@ -14,15 +15,21 @@ pub struct Invocation {
 impl Invocation {
     pub fn capture() -> Self {
         let source = Foreground::capture();
+        let cursor = Monitor::cursor_position().ok();
         Self {
             source,
-            monitor: Monitor::at_cursor().ok(),
+            cursor,
+            monitor: cursor.and_then(|(x, y)| Monitor::at_point(x, y).ok()),
             selection: source.and_then(SelectionTarget::capture),
         }
     }
 
     pub fn source(self) -> Option<Foreground> {
         self.source
+    }
+    /// One physical pointer sample shared with the monitor lookup.
+    pub fn cursor(self) -> Option<(i32, i32)> {
+        self.cursor
     }
     pub fn monitor(self) -> Option<Monitor> {
         self.monitor

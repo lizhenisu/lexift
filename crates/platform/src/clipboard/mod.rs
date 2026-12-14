@@ -10,8 +10,8 @@ pub use image::Image;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    backup, copied_text, copied_version, snapshot, version, write_text_if_active,
-    write_text_if_current,
+    backup, copied_text, copied_version, snapshot, version, write_secret_if_current,
+    write_text_if_active, write_text_if_current,
 };
 
 /// Maximum UTF-16 code units before the terminating NUL.
@@ -128,6 +128,11 @@ impl fmt::Debug for Snapshot {
 #[cfg(not(windows))]
 pub fn version() -> Option<u32> {
     None
+}
+
+#[cfg(not(windows))]
+pub fn write_secret_if_current(_: u32, _: &str) -> Result<u32, Error> {
+    Err(Error::Unavailable)
 }
 
 #[cfg(not(windows))]
