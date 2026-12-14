@@ -11,6 +11,7 @@ pwsh -NoProfile -File scripts/lifecycle/run.ps1 -Rounds 2 -IdleSeconds 2 -Launch
 pwsh -NoProfile -File scripts/lifecycle/run.ps1
 pwsh -NoProfile -File scripts/lifecycle/run.ps1 -Rounds 300 -CheckSuspension
 pwsh -NoProfile -File scripts/lifecycle/batches.ps1
+pwsh -NoProfile -File scripts/lifecycle/device.ps1
 ```
 
 `check.ps1` 只检查统计、协议和计数器，不启动应用。两轮短测仅供诊断。默认运行启动 5 次新进程，最后一次保持运行，主副屏交替进行 100 轮。每轮先检查面板能接收输入，再同时打开提示、设置和透明画布，最后反序关闭。每种角色各经历 100 次创建和销毁。脚本要求探针移除所有视图、回调和输入对象，累计创建与析构数相等，窗口枚举中不再有该进程的可见窗口。退役后留 60 ms 供框架完成异步销毁，再测一次。最后 15 秒只从外部读取计数器，不向应用发消息。
@@ -18,6 +19,8 @@ pwsh -NoProfile -File scripts/lifecycle/batches.ps1
 `-CheckSuspension` 在常规轮次和空闲测量结束后，要求 GPUI 切换到无窗口模式，等待显示同步线程退出后再次采样。接着打开面板，测量从重建图形设备至接受真实输入的完整时间，关闭并再次挂起。最后单独测量显式恢复及重新挂起。额外面板计入 `suspension.created` 和 `suspension.released`，常规轮次汇总不受影响。
 
 `batches.ps1` 单独测量设备释放后的进程占用。先在副屏上热身一轮并挂起，然后运行 6 组，每组从无窗口模式自动恢复并完成 50 轮。各组均以主屏开始、副屏结束，便于比较同一缩放下的资源。热身和各组末尾均等待约 2 秒后记录挂起状态，最后另测挂起期间 15 秒空闲值。总计 301 轮，含热身共创建 1204 个视图。原先的整段测量保留，另见 `batches.recovery` 的 6 次设备重建和输入耗时。
+
+`device.ps1` 提供不创建应用窗口、不发送输入的对照。默认反复恢复和挂起共享图形设备 60 次，每次恢复后、挂起 200 ms 后及最后一次挂起再等 6 秒后分别采样。可用 `-Probe` 指定仓库内已核对 SHA256 的探针副本。
 
 每次运行独立写入 `target/lifecycle/<UTC 时间戳>/`。保留失败目录，修复后重新运行。
 

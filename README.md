@@ -8,7 +8,7 @@
 - [工程规范](AGENTS.md)
 - [决策记录规则](.agents/notes/README.md)
 
-当前处于 M1，正在验证 Windows 窗口、输入和渲染。详见[执行记录](.agents/work/README.md)和[验收进度](.agents/work/verification.md)。关键能力实测通过后再开发正式页面。
+M1 的关键 Windows 能力已实测通过，正在开发 M2 外观页和快捷面板。详见[执行记录](.agents/work/README.md)、[验收进度](.agents/work/verification.md)和[十二类功能对照](.agents/work/parity/README.md)。
 
 ## 工作树
 
