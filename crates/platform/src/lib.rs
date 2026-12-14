@@ -7,6 +7,7 @@ pub mod clipboard;
 mod credentials;
 pub mod export;
 mod feature_keys;
+pub mod freeze;
 mod geometry;
 mod links;
 #[cfg(not(windows))]
