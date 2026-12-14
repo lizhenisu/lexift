@@ -164,14 +164,14 @@ function Get-GuardedWritePlan {
         trim {
             return @{
                 mode='live-clipboard'; initial=$clipboardCopy
-                available=@($clipboardCopy,$clipboardRow,$clipboardTrim) + $appRows
+                available=@($clipboardCopy,$clipboardRow,$clipboardTrim,$clipboardTranslation) + $appRows
                 term='trim'; matches=@($clipboardTrim); chosen=$clipboardTrim
             }
         }
         selection {
             return @{
                 mode='live-passive'; initial=$selectionCopy
-                available=@($selectionCopy,$selectionRow,$selectionCount,$clipboardTrim,$clipboardCopy,$clipboardRow) + $appRows
+                available=@($selectionCopy,$selectionRow,$selectionCount,$selectionTranslation,$clipboardTrim,$clipboardCopy,$clipboardRow,$clipboardTranslation) + $appRows
                 term='copy as plain text'; matches=@($selectionCopy,$clipboardCopy); chosen=$selectionCopy
             }
         }

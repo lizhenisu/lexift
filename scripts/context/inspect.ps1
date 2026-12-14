@@ -8,10 +8,12 @@ $script:selectionCount = 'selection-text.count'
 $script:clipboardCopy = 'clipboard-text.copy-plain'
 $script:clipboardTrim = 'clipboard-text.trim'
 $script:imageSave = 'clipboard-image.save-png'
-$script:selectionActions = @($selectionRow,$selectionCopy,$selectionCount)
-$script:clipboardActions = @($clipboardRow,$clipboardCopy,$clipboardTrim)
+$script:selectionTranslation = 'selection-translate.text'
+$script:clipboardTranslation = 'clipboard-translate.text'
+$script:selectionActions = @($selectionRow,$selectionCopy,$selectionCount,$selectionTranslation)
+$script:clipboardActions = @($clipboardRow,$clipboardCopy,$clipboardTrim,$clipboardTranslation)
 $script:countFields = @('count-words','count-characters','count-nonspace','count-lines')
-$script:appRows = @('app.settings','app.toggle-theme','app.guide','app.quit')
+. (Join-Path $PSScriptRoot '../panel-catalog.ps1')
 $script:knownRows = $selectionActions + $clipboardActions + @($imageSave,'context.acquire') + $appRows
 $script:contextIds = $knownRows + $countFields + @('panel-search','panel-preview','panel-feedback','source-selection','source-clipboard','source-app')
 $script:selectionToken = 'SEL-7K3-ABCD'
@@ -208,9 +210,9 @@ function Get-GeometryMismatch {
     if ([Math]::Abs($client.Left + $client.Right - $display.Work.Left - $display.Work.Right) -gt 3) {
         return 'horizontal-placement'
     }
-    # The four application commands initially occupy 332 DIPs. Content grows
-    # downward from that rectangle; the search origin must never be recentered.
-    $top = $display.Work.Top + [Math]::Round(($display.Work.Height - $display.Scale(332)) * 0.23)
+    # Content grows down from the original app-only client. The search
+    # origin remains stable as additional context becomes available.
+    $top = $display.Work.Top + [Math]::Round(($display.Work.Height - $display.Scale($panelInitialHeight)) * 0.23)
     if ([Math]::Abs($client.Top - $top) -gt 1) {
         return 'vertical-placement'
     }

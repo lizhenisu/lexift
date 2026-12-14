@@ -1,6 +1,8 @@
 using namespace System.Windows.Automation
 using namespace Lexift.Appearance
 
+. (Join-Path $PSScriptRoot '../panel-catalog.ps1')
+
 function Test-ResidentMarker {
     param([string]$Name)
     $file = Join-Path $directory $Name
@@ -178,7 +180,7 @@ function Open-ResidentPanel {
     $Trial.foreground_ms = $clock.Elapsed.TotalMilliseconds
     if ($NoUia) {
         $script:step = 'observe native panel without UIA'
-        $client = Wait-NativePanel $panel $Display @(332)
+        $client = Wait-NativePanel $panel $Display @($panelInitialHeight)
         $Trial.native_frame_ms = $clock.Elapsed.TotalMilliseconds
     } else {
         $script:step = 'observe editable panel'
@@ -197,7 +199,7 @@ function Open-ResidentPanel {
     $lookup = [Diagnostics.Stopwatch]::StartNew()
     [Desktop]::Unicode($app.Id, $panel, $text)
     if ($NoUia) {
-        # Four commands occupy 568x332 DIPs. One result is 176 DIPs high. The quit
+        # One result occupies a 176 DIP client. The quit
         # alias can also match a second row, producing a 228 DIP client.
         $heights = if ($quit) { @(176,228) } else { @(176) }
         $visible = Wait-NativePanel $panel $Display $heights
@@ -258,7 +260,7 @@ function Invoke-ResidentTrial {
         Wait-SavedTheme $theme
         $script:step = 'clear query'
         [Desktop]::Key($app.Id, $panel, 27, 0)
-        if ($NoUia) { $null = Wait-NativePanel $panel $display @(332) }
+        if ($NoUia) { $null = Wait-NativePanel $panel $display @($panelInitialHeight) }
         else { Wait-EditableField $panel '' }
     }
     $script:step = 'restore source'

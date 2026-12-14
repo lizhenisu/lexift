@@ -66,6 +66,9 @@ namespace Lexift.Appearance
         [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(uint pid);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window,uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr SendMessageW(IntPtr window,uint message,IntPtr first,IntPtr last);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
@@ -125,12 +128,14 @@ namespace Lexift.Appearance
             return owner == pid && IsWindowVisible(window) && !IsIconic(window);
         }
 
-        public static IntPtr Find(int pid, string title)
+        public static IntPtr Find(int pid, string title) => FindExcept(pid, title, IntPtr.Zero);
+
+        public static IntPtr FindExcept(int pid, string title, IntPtr except)
         {
             IntPtr found = IntPtr.Zero;
             bool unique = EnumWindows((window, _) =>
             {
-                if (!Owned(pid, window)) return true;
+                if (window == except || !Owned(pid, window)) return true;
                 var value = new StringBuilder(128);
                 GetWindowTextW(window, value, value.Capacity);
                 if (!String.Equals(value.ToString(), title, StringComparison.Ordinal)) return true;
@@ -210,6 +215,45 @@ namespace Lexift.Appearance
             Move(x, y);
             Thread.Sleep(25);
             ClickAt(window, x, y);
+        }
+
+        public static void ActivateEdit(int pid, IntPtr root, IntPtr edit, int from, int to)
+        {
+            if (!Owned(pid, root) || !Owned(pid, edit) || GetAncestor(edit, 2) != root ||
+                from < 0 || to < from || to > 14)
+                throw new InvalidOperationException("invalid owned editor");
+            var transition = PrepareLaunch();
+            try {
+                if (root != GetForegroundWindow()) SetForegroundWindow(root);
+            } finally { Release(transition); }
+            Thread.Sleep(90);
+            if (root != GetForegroundWindow() || !Owned(pid, edit))
+                throw new InvalidOperationException("editor did not activate");
+            SendMessageW(edit,0xB1,(IntPtr)from,(IntPtr)to);
+        }
+
+        public static void Drag(int pid, IntPtr window, int x, int y, int dx, int dy)
+        {
+            if (!Owned(pid, window) || GetAncestor(window, 2) != GetForegroundWindow())
+                throw new InvalidOperationException("lost drag owner");
+            Move(x,y);
+            Thread.Sleep(45);
+            CheckInput();
+            if (WindowFromPoint(Cursor()) != window || !Owned(pid, window))
+                throw new InvalidOperationException("lost drag origin");
+            Send(new[] { new Input { MouseFlags = 2 } });
+            try {
+                Thread.Sleep(85);
+                for (int n=1; n<=10; ++n) {
+                    if (GetAncestor(window, 2) != GetForegroundWindow() || !Owned(pid, window))
+                        throw new InvalidOperationException("lost drag focus");
+                    Move(x+dx*n/10,y+dy*n/10);
+                    Thread.Sleep(18);
+                }
+            } finally {
+                Send(new[] { new Input { MouseFlags = 4 } });
+            }
+            Thread.Sleep(190);
         }
 
         public static void Key(int pid, IntPtr window, ushort key, ushort modifier)

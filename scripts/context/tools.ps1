@@ -46,7 +46,7 @@ function Test-Statistics {
     Send-Key $panel 27
     Wait-ContextState 'hide-stats' -Rows @($selectionCount) -Selected $selectionCount -Query $term
     Send-Key $panel 27
-    $recent = @($selectionCount,$selectionRow,$selectionCopy) + $appRows
+    $recent = @($selectionCount,$selectionRow,$selectionCopy,$selectionTranslation) + $appRows
     Wait-ContextState 'stats-recommended' -Rows $recent -Selected $selectionCount -Headers text
     Close-ContextPanel
 
@@ -164,7 +164,7 @@ function Test-CopyRetries {
     $term = if ($locale -eq 'zh') { '复制为纯文本' } else { 'copy as plain text' }
     $matches = @($selectionCopy,$clipboardCopy)
     Open-ContextPanel write-busy
-    $recent = @($selectionCount,$selectionRow,$selectionCopy) + $clipboardRows
+    $recent = @($selectionCount,$selectionRow,$selectionCopy,$selectionTranslation) + $clipboardRows
     Wait-ContextState 'fresh-source' -Rows $recent -Selected $selectionCount -Headers rich
     [Desktop]::Unicode($app.Id,$panel,$term)
     Wait-ContextState 'copy-selection' -Query $term -Rows $matches -Selected $selectionCopy

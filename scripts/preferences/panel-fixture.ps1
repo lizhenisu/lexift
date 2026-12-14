@@ -108,7 +108,8 @@ function Set-PanelLanguage {
 
 function Assert-RecentRows {
     param([IntPtr]$Panel, [string[]]$Expected, [string]$Label)
-    $commands = @('app.settings','app.toggle-theme','app.guide','app.quit')
+    . (Join-Path $PSScriptRoot '../panel-catalog.ps1')
+    $commands = $appRows
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $stable = 0
     do {

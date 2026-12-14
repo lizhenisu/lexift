@@ -11,9 +11,10 @@ param([string]$Binary='target/m4/lexift-next-native.exe',[switch]$Smoke)
 
 $registry = [ordered]@{
     appearance = $choices
-    general = @('startup','startup-description','en','zh-CN')
+    general = @('startup','startup-description','en','zh-CN','selection-toolbar','selection-description')
     panel = @('panel-show-recent','panel-recent-limit')
-    shortcuts = @('shortcut-current','shortcut-record')
+    translation = @('services-source','services-target','services-select')
+    shortcuts = @('shortcut-current','shortcut-record','translate-shortcut-current','translate-shortcut-record')
     privacy = @('history-count','history-clear','preferences-reset','history-description','reset-description')
     guide = @('guide-key','guide-shortcuts','guide-access','guide-type','guide-select','guide-run','guide-escape','guide-tray')
     about = @('product-version','about-project','about-feedback','about-license')
@@ -90,7 +91,7 @@ function Test-Gallery {
     }
     $script:stage = 'shutdown'
     Close-PreferenceProcess $window
-    $expected = if ($Smoke) { 14 } else { 112 }
+    $expected = $registry.Count * $(if ($Smoke) { 2 } else { 16 })
     $records = Get-Content -LiteralPath (Join-Path $evidence 'pages.jsonl') | ConvertFrom-Json
     if (@($records.capture | Sort-Object -Unique).Count -ne $expected) { throw 'incomplete gallery' }
 }
