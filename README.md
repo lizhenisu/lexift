@@ -8,9 +8,9 @@
 - [工程规范](AGENTS.md)
 - [决策记录规则](.agents/notes/README.md)
 
-M1 关键窗口能力与 M2 外观页、快捷面板已有双屏实测，正在开发 M3 后台与存储。详见[执行记录](.agents/work/README.md)、[界面实测](.agents/work/m2-results.md)和[十二类功能对照](.agents/work/parity/README.md)。
+M1 关键窗口能力、M2 外观页和 [M3 后台与存储](.agents/work/m3-results.md)和 [M4 设置中心](.agents/work/m4-results.md)已有双屏实测，正在开发 [M5 智能快捷面板](.agents/work/m5-results.md)。详见[执行记录](.agents/work/README.md)、[界面实测](.agents/work/m2-results.md)和[十二类功能对照](.agents/work/parity/README.md)。
 
-Windows x64 使用 `cargo build --release --locked` 构建，运行 `target/release/lexift-next.exe`。独立的 `lexift-next-probe.exe --probe` 仅供 M1 原生脚本使用。
+Windows x64 使用 `cargo build --release --locked` 构建，运行 `target/release/lexift-next.exe`。程序在托盘驻留，默认按 Alt+Space 打开快捷面板，右键托盘图标可进入设置和退出。独立的 `lexift-next-probe.exe --probe` 仅供 M1 原生脚本使用。
 
 ## 工作树
 
