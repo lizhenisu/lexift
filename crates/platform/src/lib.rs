@@ -19,6 +19,8 @@ pub use native::{
     Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut, data_directory,
     enable_per_monitor_dpi, release_idle_pages, retire_accessibility,
 };
+#[cfg(windows)]
+pub use native::{ProviderBatch, provider_retirements};
 pub use shell::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels};
 
 /// A window's shell identity is independent of the content it renders.

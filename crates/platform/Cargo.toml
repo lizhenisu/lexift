@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-native-tests = []
+native-tests = ["accesskit_windows/retirement-stats"]
 
 [dependencies]
 async-channel.workspace = true
@@ -18,6 +18,7 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
+accesskit_windows = "=0.35.3"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

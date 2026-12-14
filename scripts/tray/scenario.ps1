@@ -31,7 +31,14 @@ function Start-Background {
     $proc.StartInfo.CreateNoWindow = $true
     $proc.StartInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
     foreach ($arg in '--test-profile', $profileId, "--$locale") { $proc.StartInfo.ArgumentList.Add($arg) }
+    $fixture = [Desktop]::Client($PID,$source.Window)
+    [Desktop]::Move(($fixture.Left+30),($fixture.Top+20))
+    $launcher = [Desktop]::PrepareLaunch()
+    try {
+        if (-not $source.Active()) { throw 'controlled source unavailable' }
+    } finally { [Desktop]::Release($launcher) }
     $previousForeground = [Desktop]::GetForegroundWindow()
+    if ($previousForeground -ne $source.Window) { throw 'initial foreground guard failed' }
     if (-not $proc.Start()) { throw 'child launch failed' }
     $script:app = $proc
     $script:stage = 'passive-tip'
@@ -42,8 +49,8 @@ function Start-Background {
         if ($window -ne [IntPtr]::Zero) { break }
         [Threading.Thread]::Sleep(25)
     } while ($timer.ElapsedMilliseconds -lt 7000)
-    if (-not [TrayProbe]::IsPassiveHint($app.Id, $window) -or
-        [Desktop]::GetForegroundWindow() -ne $previousForeground) { throw 'missing or activating tip' }
+    if (-not [TrayProbe]::IsPassiveHint($app.Id, $window)) { throw 'missing tip or incorrect native styles' }
+    if ([Desktop]::GetForegroundWindow() -ne $previousForeground) { throw 'foreground changed on launch' }
     $started = $timer.ElapsedMilliseconds
     $script:trayHost = [TrayProbe]::Host($app.Id)
     if ($trayHost -eq [IntPtr]::Zero) { throw 'hidden notification host missing' }

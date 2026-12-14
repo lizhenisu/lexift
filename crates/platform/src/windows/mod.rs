@@ -7,7 +7,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
-pub use accessibility::retire_accessibility;
+pub use accessibility::{ProviderBatch, provider_retirements, retire_accessibility};
 pub use focus::Foreground;
 pub use identity::{Instance, data_directory};
 pub use monitor::enable_per_monitor_dpi;

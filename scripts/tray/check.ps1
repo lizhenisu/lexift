@@ -13,6 +13,7 @@ foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File
 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing.Common
 Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
+    (Join-Path $PSScriptRoot '../background/Entry.cs'),
     (Join-Path $PSScriptRoot '../appearance/Pixels.cs'), (Join-Path $PSScriptRoot 'TrayProbe.cs')
 . (Join-Path $PSScriptRoot '../appearance/automation.ps1')
 . (Join-Path $PSScriptRoot 'notification.ps1')

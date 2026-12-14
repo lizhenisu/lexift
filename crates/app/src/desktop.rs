@@ -51,6 +51,8 @@ struct Desktop {
     standalone: bool,
     profile: Profile,
     idle: idle::Idle,
+    #[cfg(windows)]
+    _providers: Option<Task<()>>,
 }
 
 struct Connection {
@@ -110,6 +112,21 @@ pub(super) fn run(
         standalone,
         profile,
         idle: idle::Idle::default(),
+        #[cfg(windows)]
+        _providers: lexift_platform::provider_retirements().map(|providers| {
+            cx.spawn(async move |cx| {
+                while let Ok(mut batch) = providers.recv().await {
+                    // Never release a COM object from AccessKit's callback or
+                    // while holding any GPUI entity, window or App borrow.
+                    while let Err(retry) = batch.disconnect() {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(12))
+                            .await;
+                        batch = retry;
+                    }
+                }
+            })
+        }),
     };
     cx.spawn(async move |cx| {
         if desktop.start(target, cx).await.is_err() {

@@ -246,10 +246,29 @@ function Test-HeldSettings {
     for ($i=1; $i -le $Rounds; $i++) {
         $script:stage = "retire panel alongside settings $i"
         $panel = Open-HotPanel 32 $settings
+        $panelElement = [Windows.Automation.AutomationElement]::FromHandle($panel)
+        $searchId = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'panel-search')
+        $oldField = $panelElement.FindFirst([Windows.Automation.TreeScope]::Descendants,$searchId)
+        if (-not $oldField.Current.HasKeyboardFocus) { throw 'old field not active before close' }
+        if ($i % 5 -eq 0) {
+            # Retire and reintroduce the same command via a filtered query.
+            [Desktop]::Unicode($app.Id,$panel,'theme')
+            Wait-Absent $panel @('app.settings')
+            Wait-Controls $panel @('app.toggle-theme') | Out-Null
+            Send-Key $panel 27
+            Wait-Controls $panel @('app.settings','app.toggle-theme') | Out-Null
+        }
         Send-Key $panel 27
         Wait-Window 'Lexift Next' -Closed
         if ((Wait-Window $settingsTitle) -ne $settings) { throw 'settings replaced during test' }
         [Threading.Thread]::Sleep(36)
+        try {
+            if ($oldField.Current.IsEnabled -or $oldField.Current.HasKeyboardFocus) {
+                throw 'retired panel control remains accessible'
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] {
+            # The expected result for a retired provider.
+        }
         if ($control.Current.Name -cne $label -or -not $control.Current.IsEnabled) {
             throw 'live settings accessibility reference lost'
         }

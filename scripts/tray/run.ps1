@@ -14,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or [IntPtr]::Size -ne 8) { throw '64-bit Windows required' }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing.Common
 Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
+    (Join-Path $PSScriptRoot '../background/Entry.cs'),
     (Join-Path $PSScriptRoot '../appearance/Pixels.cs'), (Join-Path $PSScriptRoot 'TrayProbe.cs')
 . (Join-Path $PSScriptRoot '../appearance/automation.ps1')
 . (Join-Path $PSScriptRoot 'notification.ps1')
@@ -39,7 +40,9 @@ $script:tipImages = 0
 $completed = 0
 $previous = [Desktop]::UsePhysicalCoordinates()
 $cursor = [Desktop]::Cursor()
+$source = $null
 try {
+    $source = [Lexift.Background.Source]::new()
     Write-Record 'session.json' ([ordered]@{
         release_sha256 = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash
         os = [Environment]::OSVersion.Version.Build
@@ -102,6 +105,7 @@ try {
                 $app.Dispose()
             }
         } finally {
+            if ($null -ne $source) { $source.Dispose() }
             [Desktop]::Move($cursor.X, $cursor.Y)
             [Desktop]::RestoreCoordinates($previous)
         }

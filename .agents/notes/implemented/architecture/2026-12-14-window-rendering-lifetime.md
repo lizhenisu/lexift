@@ -12,7 +12,7 @@ Status: implemented
 
 窗口拥有自己的任务、回调和渲染表面。连续帧至多保留一个正在准备的图像和待替换的当前图像，替换时归还旧图像给框架。调用者用窗口和请求代次阻止过期帧更新。进程级图形会话另行管理。无窗口时可通过 `request_windowing(Headless)` 卸载图形设备，下一次打开前按需恢复。每次实测将窗口退役数据、常驻空闲数据、图形会话暂停后的数据分开报告。M1 由验证协议显式控制暂停。[后台应用](2026-12-14-entry-settings-transactions.md)在连续 60 秒无窗口时发出一次暂停请求。复用同一个底层计时器，重开时清除空闲起点。到期后按新的起点重新核对。空闲状态继续 5 秒后仅为当前进程向 Windows 提交一次驻留页回收请求，不改变提交的内存分配量。
 
-应用给自己的原生窗口安装一项不引用任何视图的 UIA 清理回调。在 WM_DESTROY 通知 UI Automation 撤销该 HWND 的事件映射，WM_NCDESTROY 时移除回调。在消息处理之外，只有 GPUI 窗口与受管 HWND 全部退役才断开当前进程的 UIA 提供程序连接。正在使用的设置窗口或编辑器继续保留无障碍连接。详见 [UiaReturnRawElementProvider](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiareturnrawelementprovider) 和 [UiaDisconnectAllProviders](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiadisconnectallproviders)。
+应用给自己的原生窗口安装一项不引用任何视图的 UIA 清理回调。使用 [AccessKit Windows 的局部补丁](../../../../third_party/accesskit_windows/PATCH.md)取得该 HWND 已发布的提供程序。在 WM_DESTROY 首先禁止重入的 WM_GETOBJECT 请求，检查当前不处于同步跨线程消息中，在窗口和宿主上下文均有效时逐一断开。随后通知 UI Automation 撤销该 HWND 的事件映射，WM_NCDESTROY 时移除回调。窗口保持打开时，已移除的节点在原有事件发出之后按批次投递到容量 128 的队列。应用在 UI 任务中检查 ID 仍未复用，避免断开重新出现的控件。在消息处理之外，只有 GPUI 窗口与受管 HWND 全部退役才断开当前进程的 UIA 提供程序连接。正在使用的设置窗口或编辑器继续保留无障碍连接。详见 [UiaReturnRawElementProvider](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiareturnrawelementprovider) 和 [UiaDisconnectAllProviders](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiadisconnectallproviders)。
 
 ## Alternatives considered
 
@@ -26,7 +26,9 @@ Status: implemented
 
 **每次关窗都取消并重新申请定时任务。** 当前 GPUI Windows 调度器直到到期才释放底层回调。重复开关在一分钟内可留下数百个无用等待。单一截止时间保留一样的用户行为。
 
-**在任一窗口销毁时全局断开无障碍连接。** 这可能破坏其他窗口中读屏软件正在使用的引用。仅在所有窗口消失后执行全局清理，单窗销毁时只清理该 HWND 的事件映射。
+**仅在窗口完全销毁后清理提供程序。** 此时 AccessKit 无法解析原始宿主及完整 RuntimeId。实测会使原生断开失败。保留补丁直到上游提供等效能力，升级时复测 [Windows 官方示例](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/UIAutomationCleanShutdown/cpp/UiaCleanShutdownControl/UiaCleanShutdownControl.cpp#L133-L167)中的销毁顺序和 [UiaDisconnectProvider 的限制](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiadisconnectprovider)。
+
+**在任一窗口销毁时全局断开无障碍连接。** 这可能破坏其他窗口中读屏软件正在使用的引用。仅在所有窗口消失后执行全局清理，单窗销毁时只清理该 HWND 的提供程序和事件映射。
 
 ## Consequences
 

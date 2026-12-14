@@ -90,7 +90,12 @@ pub(super) async fn sample(
             .enumerate()
             .filter(|(_, n)| **n != 0)
             .collect();
+        #[cfg(windows)]
+        let providers = lexift_platform::ProviderBatch::stats();
+        #[cfg(not(windows))]
+        let providers = ();
         let row = serde_json::json!({
+            "providers":providers,
             "closed":closed, "bytes":bytes, "large_bytes":large_bytes,
             "large_count":counts[OVERFLOW], "sizes":sizes,
         });

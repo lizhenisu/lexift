@@ -102,7 +102,15 @@ function Wait-Absent {
     param([IntPtr]$Window, [string[]]$Ids)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $script:lastTree = Read-Controls $Window
+        try {
+            $script:lastTree = Read-Controls $Window
+        } catch [Windows.Automation.ElementNotAvailableException] {
+            # The previous UIA provider can disappear while traversing a
+            # filtered list. Require a fresh, complete tree from the same HWND.
+            if (-not [Desktop]::Owned($app.Id,$Window)) { throw }
+            [Threading.Thread]::Sleep(15)
+            continue
+        }
         if (@($Ids | Where-Object { $lastTree.ContainsKey($_) }).Count -eq 0) { return }
         [Threading.Thread]::Sleep(40)
     } while ($timer.ElapsedMilliseconds -lt 3500)
