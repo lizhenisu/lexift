@@ -1,0 +1,17 @@
+[package]
+name = "lexift-annotation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lexift-capture = { path = "../capture" }
+tiny-skia = { version = "0.12", default-features = false, features = ["std","simd"] }
+fontdb = { version = "0.24", default-features = false, features = ["fs"] }
+ab_glyph = "0.2.32"
+time = { version = "0.3.55", features = ["local-offset"] }
