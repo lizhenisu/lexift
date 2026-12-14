@@ -16,6 +16,8 @@
 
 ## 验证与交付
 
+- 应用入口负责跨窗口、进程和关闭次序验证。平台层用受控 Win32 夹具检查原生语义，公共 UI 层检查主题、图标与组件。各功能 crate 覆盖自己的纯业务规则、异步状态机与界面交互。原生验证脚本按前台需求串行执行。
+- `node scripts/check-workspace.mjs` 检查工程边界、Slint 隔离及项目文档链接。GPUI Kit 是唯一的 GPUI 入口。涉及窗口或渲染时同时查看[生命周期决策](.agents/notes/implemented/architecture/2026-12-14-window-rendering-lifetime.md)与[验证记录](.agents/work/verification.md)。
 - M1 关键能力全部实测通过后进入 M2。按影响运行格式、严格 Clippy、相关测试和 Windows Release 验证。记录实际失败、复测结果和环境未覆盖项。纯文档改动核对链接及适用的校验脚本。
 - 新增架构决策遵守 [.agents 记录规则](.agents/notes/README.md)。验证证据放在 target/，安装包放在 dist/。
 - 保留用户改动。未获明确授权禁止暂存、提交、合入、推送或改写历史。禁止提交凭证、个人数据、生成的样本及构建产物。

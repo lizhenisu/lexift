@@ -1,0 +1,43 @@
+// Validate the local dependency direction and documentation used to resume
+// development. Cargo itself checks the package graph for cycles.
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join, dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const read = path => readFileSync(join(root, path), 'utf8')
+const run = (exe, ...args) => execFileSync(exe, args, { cwd: root, encoding: 'utf8' }).trim()
+const workspace = JSON.parse(run('cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'))
+const local = new Set(workspace.packages.map(p => p.name))
+const errors = []
+if (/^name = "(?:i-)?slint(?:-|")/m.test(read('Cargo.lock'))) errors.push('Slint in the dependency graph')
+
+for (const pkg of workspace.packages) {
+  for (const dep of pkg.dependencies) {
+    if (!local.has(dep.name)) continue
+    if (dep.name === 'lexift-next') errors.push(pkg.name + ' depends on the application shell')
+    if (['lexift-ui', 'lexift-platform'].includes(pkg.name) &&
+        !['lexift-commands', 'lexift-model'].includes(dep.name)) {
+      errors.push(pkg.name + ' depends on ' + dep.name)
+    }
+  }
+}
+
+const records = '.agents/work'
+const documents = ['README.md', 'AGENTS.md', ...readdirSync(join(root, records), { recursive: true })
+  .filter(file => file.endsWith('.md')).map(file => join(records, file))]
+for (const file of documents) {
+  const prose = read(file).replace(/```[\s\S]*?```/g, '')
+  for (const [, url] of prose.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
+    const path = url.split('#')[0]
+    if (!path || /^https?:/.test(path)) continue
+    if (!existsSync(resolve(root, dirname(file), path))) errors.push(file + ' missing link ' + path)
+  }
+}
+if (errors.length) {
+  console.error(errors.join('\n'))
+  process.exitCode = 1
+} else {
+  console.log('Checked %d workspace packages and %d project documents', local.size, documents.length)
+}
