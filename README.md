@@ -8,7 +8,7 @@
 - [工程规范](AGENTS.md)
 - [决策记录规则](.agents/notes/README.md)
 
-当前处于 M0，已建立独立工作树。首次提交和旧版归档状态以 Git 记录为准。M1 建立 Cargo Workspace 并验证 Windows 窗口、输入和渲染，关键能力通过后再开发正式页面。
+当前处于 M1，正在验证 Windows 窗口、输入和渲染。详见[执行记录](.agents/work/README.md)和[验收进度](.agents/work/verification.md)。关键能力实测通过后再开发正式页面。
 
 ## 工作树
 
