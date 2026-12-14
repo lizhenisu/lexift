@@ -22,6 +22,33 @@ function Assert-Background {
         [Desktop]::Find($app.Id, $settingsTitle) -ne [IntPtr]::Zero) { throw 'unexpected background state' }
 }
 
+function Save-TestSurface {
+    param([IntPtr]$Window, [ValidateSet('tip', 'guide')][string]$Surface, [string]$Stem)
+    $script:stage = "$Surface-capture"
+    $shield = [IntPtr]::Zero
+    try {
+        # A visible UIA tree can precede the compositor's final frame.
+        # Hold a neutral backing through the opening animation as well as
+        # the shared helper's pre/post checks. Never capture through a gap.
+        $bounds = [Desktop]::Client($app.Id, $Window)
+        $shield = [Desktop]::Backdrop($Window, $bounds)
+        [Threading.Thread]::Sleep(350)
+        [void][Desktop]::DwmFlush()
+        [Desktop]::EnsureClear($app.Id, $Window, $bounds)
+        if (-not [TrayProbe]::Shielded($Window, $shield, $bounds)) {
+            Write-Step $stage @{ captured = $false; reason = 'backdrop' }
+            return $false
+        }
+        Save-Client $Window $Stem | Out-Null
+        Write-Step $stage @{ captured = $true; dpi = [Desktop]::GetDpiForWindow($Window) }
+        return $true
+    } catch {
+        if ($_.Exception.GetBaseException().Message -cne 'another window obscures the capture') { throw }
+        Write-Step $stage @{ captured = $false; reason = 'occluded' }
+        return $false
+    } finally { if ($shield -ne [IntPtr]::Zero) { [Desktop]::Release($shield) } }
+}
+
 function Start-Background {
     $script:stage = 'launch'
     $proc = [Diagnostics.Process]::new()
@@ -56,22 +83,14 @@ function Start-Background {
     if ($trayHost -eq [IntPtr]::Zero) { throw 'hidden notification host missing' }
     $script:stage = 'tip-status'
     $tree = Wait-Controls $window @('tip-status')
+    $ready = if ($locale -eq 'zh') { 'Lexift Next 已就绪' } else { 'Lexift Next is ready' }
+    $script:hotkeyActive = $tree['tip-status'].name -ceq $ready
     if ($Conflict) {
         $expected = if ($locale -eq 'zh') { '面板快捷键已被占用' } else { 'Panel shortcut already in use' }
         if ($tree['tip-status'].name -cne $expected) { throw 'tip failed to identify conflict' }
     }
-    $script:stage = 'tip-capture'
     $stem = if ($Conflict) { "$locale-conflict-tip" } else { "$locale-tip" }
-    try {
-        # A neutral surface shields translucent corners. The shared capture
-        # helper rejects occlusion both before and after copying the client.
-        Save-Client $window $stem | Out-Null
-        $script:tipImages++
-        Write-Step 'tip-capture' @{ captured = $true; dpi = [Desktop]::GetDpiForWindow($window) }
-    } catch {
-        if ($_.Exception.GetBaseException().Message -cne 'another window obscures the capture') { throw }
-        Write-Step 'tip-capture' @{ captured = $false; reason = 'occluded' }
-    }
+    if (Save-TestSurface $window 'tip' $stem) { $script:tipImages++ }
     $script:stage = 'tip-dismiss'
     while ([Desktop]::Owned($app.Id, $window)) {
         if ([Desktop]::GetForegroundWindow() -ne $previousForeground) { throw 'foreground changed during tip' }
@@ -120,6 +139,7 @@ function Test-TrayRound {
     Test-Panel 'menu'
     Select-Command (Open-Popup 'keyboard') 0
     Assert-Background
+    Test-Guide
     Select-Command (Open-Popup 'right') 2
     $script:stage = 'settings'
     $settings = Wait-Window $settingsTitle
@@ -131,6 +151,7 @@ function Test-TrayRound {
     $again = Wait-Window $settingsTitle
     if ($again -ne $settings) { throw 'duplicate settings window' }
     Wait-Controls $again @('nav-shortcuts') | Out-Null
+    Test-Guide $again
     $script:stage = 'close-settings'
     Send-Key $again 0x73 0x12
     Wait-Window $settingsTitle -Closed

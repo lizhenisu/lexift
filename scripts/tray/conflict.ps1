@@ -25,6 +25,7 @@ recent_limit = 5
 function Start-Conflict {
     $script:stage = 'reserve-hotkey'
     foreach ($key in Get-TestKeys) {
+        if ($AlternateKey -and $key.Name -ceq 'Alt+Space') { continue }
         if (-not [TrayProbe]::TryReserve($key.Modifiers, $key.Key)) { continue }
         $script:reserved = $true
         $script:binding = $key
@@ -75,6 +76,7 @@ function Test-Recovery {
                 [TrayProbe]::ReleaseReservation()
                 throw 'active shortcut not registered'
             }
+            $script:hotkeyActive = $true
             Write-Step 'recovered' @{ shortcut = $shortcut; retryMs = $timer.ElapsedMilliseconds }
             return
         }

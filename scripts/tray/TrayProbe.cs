@@ -62,6 +62,8 @@ namespace Lexift.TrayTest
         [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Desktop.Point point);
         [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flag);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Desktop.Rect bounds);
         [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr window, int index);
         [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint tid, ref GuiThread info);
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
@@ -132,6 +134,22 @@ namespace Lexift.TrayTest
                 && (GetWindowLongW(window, -20) & (tool | noActivate | app)) == (tool | noActivate);
         }
 
+        public static bool Shielded(IntPtr window, IntPtr shield, Desktop.Rect client)
+        {
+            // Topmost windows can have another topmost surface between the
+            // translucent client and its backing. Stop on any overlap.
+            for (int i = 0; i < 4096; i++)
+            {
+                window = GetWindow(window, 2); // GW_HWNDNEXT
+                if (window == IntPtr.Zero) return false;
+                if (!IsWindowVisible(window)) continue;
+                if (!GetWindowRect(window, out var bounds)) return false;
+                if (window == shield) return bounds.Contains(client);
+                if (bounds.Overlaps(client)) return false;
+            }
+            return false;
+        }
+
         public static Desktop.Rect Registered(int pid, IntPtr host)
         {
             if (!IsHost(pid, host)) return default;
@@ -183,10 +201,16 @@ namespace Lexift.TrayTest
         {
             if (!Hit(window, x, y)) return false;
             IntPtr menu = MenuHandle(window);
-            if (menu == IntPtr.Zero || GetMenuItemCount(menu) != 4) return false;
+            if (menu == IntPtr.Zero || GetMenuItemCount(menu) != 5) return false;
             int index = MenuItemFromPoint(IntPtr.Zero, menu, new Desktop.Point { X = x, Y = y });
-            return index >= 0 && GetMenuItemID(menu, index) == id;
+            // Panel, settings, guide, separator, quit. Verify the real HMENU
+            // order as well as the command at the mouse point.
+            var separator = new ItemInfo { Size = (uint)Marshal.SizeOf<ItemInfo>(), Mask = 0x100 }; // MIIM_FTYPE
+            return GetMenuItemInfoW(menu, 3, true, ref separator) && (separator.Type & 0x800) != 0 &&
+                index == Position(id) && GetMenuItemID(menu, index) == id;
         }
+
+        private static int Position(uint id) => id == 4 ? 4 : (int)id - 1;
 
         private const int TestHotkey = 0x4931;
 
@@ -220,7 +244,7 @@ namespace Lexift.TrayTest
         public static uint BarState(IntPtr window, uint id)
         {
             var info = new MenuInfo { Size = (uint)Marshal.SizeOf<MenuInfo>() };
-            return GetMenuBarInfo(window, -4, (int)id, ref info) ? info.Flags : 0;
+            return GetMenuBarInfo(window, -4, Position(id) + 1, ref info) ? info.Flags : 0;
         }
 
         public static bool MenuActive(int pid, IntPtr host, IntPtr window)

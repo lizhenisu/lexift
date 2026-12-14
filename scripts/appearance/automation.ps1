@@ -100,7 +100,19 @@ function Read-Controls {
         if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '通用','General') { $id = 'nav-general' }
         if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '外观','Appearance') { $id = 'nav-appearance' }
         if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '快捷键','Shortcuts') { $id = 'nav-shortcuts' }
-        if ($id -notmatch '^(shortcut-[a-z-]+|tray-error|tip-status|nav-shortcuts|app\.quit|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-search|app\.(toggle-theme|settings)|nav-(general|appearance)|open-panel|zh-CN|en)$') {
+        if ($info.ControlType -eq [ControlType]::TreeItem) {
+            if ($info.Name -in '快捷面板','Command panel','Panel') { $id = 'nav-panel' }
+            if ($info.Name -in '隐私与数据','Privacy & data') { $id = 'nav-privacy' }
+            if ($info.Name -in '使用指南','User guide') { $id = 'nav-guide' }
+            if ($info.Name -in '关于','About') { $id = 'nav-about' }
+        }
+        if ($info.ControlType -in [ControlType]::Button,[ControlType]::CheckBox) {
+            if ($info.Name -in '登录时启动 Lexift Next','Start Lexift Next at sign-in') { $id = 'startup' }
+            if ($info.Name -in '显示最近使用的命令','Show recently used commands') { $id = 'panel-show-recent' }
+            if ($info.Name -in '取消','Cancel','继续编辑','Keep editing' -and $id -ne 'shortcut-cancel') { $id = 'dialog-cancel' }
+            if ($info.Name -in '清空记录','Clear history','恢复默认','Restore defaults','放弃更改','Discard changes','放弃并退出','Discard and quit') { $id = 'dialog-ok' }
+        }
+        if ($id -notmatch '^(shortcut-[a-z-]+|tray-error|tip-status|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-(search|show-recent|recent-limit|limit-error|show-error|retry)|(?:recent-)?app\.(toggle-theme|settings|guide|quit)|nav-(general|appearance|panel|shortcuts|privacy|guide|about)|open-panel|zh-CN|en|startup(?:-retry)?|history-(count|clear)|preferences-reset|app-feedback|startup-description|history-description|reset-description|reset-progress|guide-(shortcuts|key|access|type|select|run|escape|tray)|about-(project|feedback|license)|product-version|dialog-(ok|cancel))$') {
             continue
         }
         if ($items.ContainsKey($id)) { throw "duplicate id $id" }

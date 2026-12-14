@@ -7,11 +7,13 @@ param(
     [string]$Binary = 'target/release/lexift-next.exe',
     [ValidateSet('en','zh')][string[]]$Languages = @('en','zh'),
     [ValidateRange(1,100)][int]$Rounds = 1,
-    [switch]$Conflict
+    [switch]$Conflict,
+    [switch]$AlternateKey
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or [IntPtr]::Size -ne 8) { throw '64-bit Windows required' }
+if ($AlternateKey -and -not $Conflict) { throw 'AlternateKey requires Conflict' }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing.Common
 Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
     (Join-Path $PSScriptRoot '../background/Entry.cs'),
@@ -20,12 +22,13 @@ Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
 . (Join-Path $PSScriptRoot 'notification.ps1')
 . (Join-Path $PSScriptRoot 'menu.ps1')
 . (Join-Path $PSScriptRoot 'conflict.ps1')
+. (Join-Path $PSScriptRoot 'guide.ps1')
 . (Join-Path $PSScriptRoot 'scenario.ps1')
 
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $executable = [IO.Path]::GetFullPath($Binary, $root)
 $relative = [IO.Path]::GetRelativePath($root, $executable).Replace('\','/')
-if ($relative -cnotmatch '^target/(?:release|m3)/lexift-next(?:-native|-round[0-9]+)?\.exe$' -or
+if ($relative -cnotmatch '^target/(?:release|m3|m4)/lexift-next(?:-native|-round[0-9]+)?\.exe$' -or
     -not [IO.File]::Exists($executable)) { throw 'expected a workspace native-tests release executable' }
 $run = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss.fffffff'Z'")
 $evidence = Join-Path $root "target/tray/$run"
@@ -37,6 +40,7 @@ $script:app = $null
 $script:reserved = $false
 $script:stage = 'session'
 $script:tipImages = 0
+$script:guideImages = 0
 $completed = 0
 $previous = [Desktop]::UsePhysicalCoordinates()
 $cursor = [Desktop]::Cursor()
@@ -49,6 +53,7 @@ try {
         languages = $Languages
         rounds = $Rounds
         conflict = $Conflict.IsPresent
+        alternate_key = $AlternateKey.IsPresent
     })
     foreach ($locale in $Languages) {
         $script:stage = 'profile'
@@ -58,6 +63,7 @@ try {
         if (Test-Path -LiteralPath $profileDir) { throw 'test profile already exists' }
         $settingsTitle = if ($locale -eq 'zh') { 'Lexift Next · 设置' } else { 'Lexift Next · Settings' }
         $script:shortcut = 'Alt+Space'
+        $script:hotkeyActive = $false
         $script:trayHost = [IntPtr]::Zero
         $clock = [Diagnostics.Stopwatch]::StartNew()
         if ($Conflict) { Start-Conflict }
@@ -76,6 +82,7 @@ try {
         languages = $Languages
         completed = $completed
         tip_images = $tipImages
+        guide_images = $guideImages
         visual_review = 'separate'
     }
     Write-Record 'result.json' $result

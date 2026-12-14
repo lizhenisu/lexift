@@ -164,6 +164,17 @@ function Test-Recovery {
             if ((Wait-Window $settingsTitle) -ne $settings) { throw 'failed edit duplicated recovery window' }
         } finally { $extra.Dispose() }
         Invoke-Control $settings 'shortcut-quit'
+        $dialog = Wait-Controls $settings @('dialog-ok','dialog-cancel')
+        if ($dialog['dialog-ok'].name -cne 'Discard and quit') { throw 'quit did not guard draft' }
+        [Threading.Thread]::Sleep(220)
+        Invoke-Control $settings 'dialog-cancel'
+        Wait-Absent $settings @('dialog-cancel')
+        $restored = Wait-Controls $settings ($required + 'shortcut-candidate' + 'shortcut-apply')
+        if (-not $restored['shortcut-apply'].enabled) { throw 'cancel left the editor locked' }
+        Invoke-Control $settings 'shortcut-quit'
+        Wait-Controls $settings @('dialog-ok') | Out-Null
+        [Threading.Thread]::Sleep(220)
+        Invoke-Control $settings 'dialog-ok'
         Confirm-Exit
         $script:stage = 'double failure restart, then one restored'
         [Desktop]::Move(($displays[1].Work.Left+370),375)

@@ -34,10 +34,13 @@ function New-Launch {
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $start.RedirectStandardError = $true
     $start.ArgumentList.Add('--test-profile')
     $start.ArgumentList.Add($identity)
     foreach ($option in $Options) { $start.ArgumentList.Add($option) }
     if (-not $proc.Start()) { throw 'test launch failed' }
+    $stderr = $proc.StandardError.ReadToEndAsync()
+    Add-Member -InputObject $proc -NotePropertyName FixtureError -NotePropertyValue $stderr
     [void][Desktop]::AllowSetForegroundWindow($proc.Id)
     return $proc
 }

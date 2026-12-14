@@ -19,6 +19,7 @@ Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
 . (Join-Path $PSScriptRoot 'notification.ps1')
 . (Join-Path $PSScriptRoot 'menu.ps1')
 . (Join-Path $PSScriptRoot 'conflict.ps1')
+. (Join-Path $PSScriptRoot 'guide.ps1')
 . (Join-Path $PSScriptRoot 'scenario.ps1')
 
 $cache = New-Cache
@@ -52,14 +53,18 @@ foreach ($locale in 'en','zh') {
             (Test-IconName 'Lexift' $locale) -or (Test-IconName 'Lexift Next' $locale)) {
             throw 'notification predicate'
         }
-        foreach ($id in 1,2,4) {
+        foreach ($id in 1..4) {
             if (-not (Test-MenuCaption $captions[$locale][$id] $id)) { throw 'caption mismatch' }
         }
         if (-not (Test-MenuCaption ($caption + [char]9 + $shortcut) 1) -or
             (Test-MenuCaption "$caption Extra" 1) -or (Test-MenuCaption $caption 4)) { throw 'unexpected caption' }
+        if (-not (Test-GuideShortcut @() '') -or -not (Test-GuideShortcut @($shortcut) $shortcut) -or
+            (Test-GuideShortcut @($shortcut) '') -or (Test-GuideShortcut @() $shortcut) -or
+            (Test-GuideShortcut @($shortcut,$shortcut) $shortcut) -or
+            (Test-GuideShortcut @('Ctrl+Alt+F16') $shortcut)) { throw 'effective guide key' }
         $text = New-ConflictConfig $locale $shortcut
         if ($text -cnotmatch '(?m)^first_tip_shown = false\r?$' -or
             -not $text.Contains('hotkey = "' + $shortcut + '"')) { throw 'conflict config' }
     }
 }
-Write-Output 'Tray script syntax, native probe compilation, UIA predicates, coordinates and fixtures passed.'
+Write-Output 'Tray script syntax, native probe compilation, guide key, UIA predicates, coordinates and fixtures passed.'

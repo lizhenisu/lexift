@@ -65,20 +65,52 @@ function Get-SelectionColor {
     return $channels -join ''
 }
 
+function Read-AccentRings {
+    param([Pixels]$Frame, $Tree, [string]$Mode, [int]$Dpi)
+    $scale = $Dpi / 96.0
+    $counts = @{}
+    foreach ($name in $accents) {
+        $node = $Tree["accent-$name"]
+        $hue = $palette[$Mode].primary[$accents.IndexOf($name)]
+        # The fill has a 16 DIP radius. Only an active 22 DIP ring can
+        # have opaque swatch-colored pixels out here, above the caption.
+        $center = $node.x + $node.width / 2.0
+        $x = [int][Math]::Ceiling($center + 17.5 * $scale)
+        $w = [int][Math]::Ceiling(6 * $scale)
+        $h = [int][Math]::Floor(55 * $scale)
+        $counts[$name] = $Frame.CountRegion($hue,6,$x,$node.y,$w,$h)
+    }
+    return $counts
+}
+
 function Save-SettingsState {
     param([IntPtr]$Window, [string]$Theme, [string]$Accent, [string]$Stem)
     $script:stage = "settings $Stem"
-    $tree = Wait-Controls $Window $choices @("theme-$Theme", "accent-$Accent")
+    $first = Wait-Controls $Window $choices @("theme-$Theme", "accent-$Accent")
+    # FindAll caches nodes one by one. The click can commit between reading
+    # two adjacent swatches. Retain mixed reads and independently require
+    # two consistent, exclusive selections after presentation.
+    $observed = @($choices | Where-Object { $first[$_].selected })
+    if ($observed.Count -ne 2) {
+        Write-Record 'transitions.jsonl' @{shot=$Stem; selected=$observed; phase='before-DwmFlush'}
+    }
     $mode = if ($Theme -eq 'system') { Get-SystemChoice } else { $Theme }
     $shot = Save-Client $Window "$Stem-settings"
+    $tree = Read-Controls $Window
+    $script:lastTree = $tree
     Test-Controls $Window $tree $Theme $Accent
+    [void][Desktop]::DwmFlush()
+    $script:lastTree = Read-Controls $Window
+    Test-Controls $Window $lastTree $Theme $Accent
     if ($mode -eq 'unknown') { throw 'system appearance unavailable' }
     $expected = $palette[$mode]
     $color = $expected.primary[$accents.IndexOf($Accent)]
     $background = $shot.Count($expected.background, 2)
     $thumbnail = Measure-Choice $shot $tree["theme-$Theme"] $color
     $swatch = Measure-Choice $shot $tree["accent-$Accent"] $color
+    $rings = Read-AccentRings $shot $tree $mode ([Desktop]::GetDpiForWindow($Window))
     Write-Record 'settings.jsonl' ([ordered]@{
+        ring_pixels = $rings
         shot = "$Stem-settings.png"
         language = $language
         dpi = [Desktop]::GetDpiForWindow($Window)
@@ -95,6 +127,11 @@ function Save-SettingsState {
     })
     if ($background -lt $shot.Width * $shot.Height * 0.1) { throw 'settings background color mismatch' }
     if ($thumbnail -lt 16 -or $swatch -lt 24) { throw 'settings accent not rendered' }
+    foreach ($name in $accents) {
+        if ($name -eq $Accent) {
+            if ($rings[$name] -lt 5) { throw 'selected ring is missing' }
+        } elseif ($rings[$name] -ne 0) { throw 'another color has a selection ring' }
+    }
     $script:settingsCount++
 }
 
