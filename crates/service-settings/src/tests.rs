@@ -350,6 +350,9 @@ fn seed_provider(store: &Store, p: Provider) {
             assert!(since.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(10));
         };
+        // On Windows accept can inherit the listener's nonblocking mode.
+        // A bounded blocking read must also work before the first byte arrives.
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();

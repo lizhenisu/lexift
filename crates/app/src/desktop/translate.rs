@@ -9,11 +9,9 @@ use super::*;
 use gpui_kit::base::Root;
 use lexift_panel::{Panel, PanelRequest};
 use lexift_platform::{
-    DismissWatcher, FeatureHotkeyEvent, FeatureHotkeys, FeatureKey, Monitor, NativeWindow, Rect,
-    WindowRole, clipboard,
+    DismissWatcher, Monitor, NativeWindow, Rect, WindowRole, clipboard,
     selection::{SelectionGesture, SelectionMonitor, SelectionTarget},
 };
-use lexift_settings::shortcuts::TranslationStatus;
 use lexift_translate_ui::{
     self as ui, Document, Event, Notice, SelectionAction, SelectionBar, Side, Translator,
 };
@@ -23,9 +21,6 @@ use voice::Voice;
 
 #[derive(Clone, Copy)]
 pub(super) enum Input {
-    Key(FeatureHotkeyEvent),
-    KeysLost(u64),
-    Shortcut(ShortcutEvent),
     Toolbar(bool),
     Selection(u64, SelectionGesture),
     Ready(u64),
@@ -37,12 +32,6 @@ pub(super) enum Input {
 }
 
 type WindowIdHandle = WindowHandle<Root>;
-struct External {
-    native: FeatureHotkeys,
-    _events: Task<()>,
-    _shutdown: Subscription,
-}
-
 struct MonitorFeed {
     _monitor: SelectionMonitor,
     _events: Task<()>,
@@ -54,9 +43,6 @@ struct OpenDocument {
 }
 
 pub(super) struct Hub {
-    physical: bool,
-    keys: Option<External>,
-    keys_id: u64,
     feed: Option<MonitorFeed>,
     feed_id: u64,
     documents: Vec<OpenDocument>,
@@ -68,15 +54,8 @@ pub(super) struct Hub {
 }
 
 impl Hub {
-    pub(super) fn new(profile: &Profile, cx: &mut App) -> Self {
-        #[cfg(feature = "native-tests")]
-        let physical = profile.test_selection;
-        #[cfg(not(feature = "native-tests"))]
-        let physical = !profile.translations.is_isolated();
+    pub(super) fn new(cx: &mut App) -> Self {
         Self {
-            physical,
-            keys: None,
-            keys_id: 0,
             feed: None,
             feed_id: 0,
             documents: Vec::new(),
@@ -103,6 +82,9 @@ impl Hub {
         }
     }
 
+    pub(super) fn cancel_lookup(&mut self) {
+        self.pending = None;
+    }
     fn next(&mut self) -> u64 {
         self.serial = self.serial.wrapping_add(1);
         self.serial
@@ -123,20 +105,12 @@ impl Desktop {
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         match input {
-            Input::Key(event) if event.key == FeatureKey::Translate && !self.is_recording(cx) => {
-                self.read_selection(event.invocation, cx);
-            }
-            Input::KeysLost(id) if self.translation.keys_id == id => {
-                self.translation.keys = None;
-                self.publish_translation(Some(ShortcutError::Unavailable), cx);
-            }
             Input::Selection(id, gesture)
                 if self.translation.feed_id == id && self.translation.feed.is_some() =>
             {
                 self.gesture(gesture, cx)
             }
-            Input::Key(_) | Input::KeysLost(_) | Input::Selection(..) => {}
-            Input::Shortcut(event) => self.translation_shortcut(event, cx).await,
+            Input::Selection(..) => {}
             Input::Toolbar(enabled) => self.toggle_toolbar(enabled, cx).await,
             Input::Ready(id) => self.selection_ready(id, cx).await?,
             Input::Bar(owner) => self.open_from_bar(owner, cx).await?,
@@ -197,6 +171,22 @@ impl Desktop {
         cx.background_spawn(async move { store.load() })
             .await
             .unwrap_or_default()
+    }
+
+    pub(super) async fn translate_recognized(
+        &mut self,
+        text: String,
+        monitor: Monitor,
+        at: Option<(i32, i32)>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        self.translation.pending = None;
+        let config = self.translation_defaults(cx).await;
+        self.open_translation(doc(&config, text, None), monitor, at, cx)
+            .await
     }
 
     pub(super) async fn manual_translation(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {

@@ -30,6 +30,11 @@ lexift-tools.workspace = true
 lexift-translation.workspace = true
 lexift-translate-ui.workspace = true
 lexift-service-settings.workspace = true
+lexift-ocr.workspace = true
+lexift-ocr-settings.workspace = true
+lexift-ocr-ui.workspace = true
+lexift-screen-ui.workspace = true
+lexift-capture.workspace = true
 sha2 = { version = "0.10.9", optional = true }
 sys-locale = "0.3"
 anyhow.workspace = true

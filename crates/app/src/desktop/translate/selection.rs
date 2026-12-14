@@ -30,7 +30,7 @@ struct BarAction {
 }
 
 impl Desktop {
-    pub(super) fn close_bar(&mut self, cx: &mut AsyncApp) {
+    pub(in crate::desktop) fn close_bar(&mut self, cx: &mut AsyncApp) {
         if let Some(bar) = self.translation.bar.take() {
             let _ = bar.window.update(cx, |_, window, _| window.remove_window());
         }
@@ -69,7 +69,8 @@ impl Desktop {
         });
     }
 
-    pub(super) fn read_selection(&mut self, invocation: Invocation, cx: &mut AsyncApp) {
+    pub(in crate::desktop) fn read_selection(&mut self, invocation: Invocation, cx: &mut AsyncApp) {
+        let invocation = self.replace_ocr(invocation, cx);
         self.close_bar(cx);
         self.lookup(
             move || {

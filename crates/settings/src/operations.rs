@@ -94,7 +94,10 @@ impl Settings {
     pub fn has_draft(&self, cx: &App) -> bool {
         self.shortcuts.read(cx).has_draft()
             || self.panel.read(cx).has_draft()
-            || self.translation_shortcut.read(cx).has_draft()
+            || self
+                .feature_shortcuts
+                .iter()
+                .any(|e| e.read(cx).has_draft())
             || self
                 .services
                 .as_ref()
@@ -103,8 +106,9 @@ impl Settings {
 
     pub fn reset_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts.update(cx, |edit, cx| edit.reset_editor(cx));
-        self.translation_shortcut
-            .update(cx, |edit, cx| edit.reset_editor(cx));
+        for editor in &self.feature_shortcuts {
+            editor.update(cx, |edit, cx| edit.reset_editor(cx));
+        }
         if let Some(services) = &self.services {
             services.update(cx, |edit, cx| edit.discard(window, cx));
         }

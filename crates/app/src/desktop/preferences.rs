@@ -211,16 +211,22 @@ impl Desktop {
             None if self.standalone => None,
             None => return Err(Failure::Registration),
         };
-        let translate = self
-            .reserve_translation(Hotkey::translation(), cx)
-            .await
-            .map_err(|e| {
-                if e == ShortcutError::Conflict {
-                    Failure::Occupied
-                } else {
-                    Failure::Registration
-                }
-            })?;
+        let mut features = Vec::with_capacity(Feature::ALL.len());
+        for feature in Feature::ALL {
+            if let Some(reservation) = self
+                .reserve_feature(feature, feature.hotkey(), cx)
+                .await
+                .map_err(|e| {
+                    if e == ShortcutError::Conflict {
+                        Failure::Occupied
+                    } else {
+                        Failure::Registration
+                    }
+                })?
+            {
+                features.push(reservation);
+            }
+        }
         // Startup is authoritative in the native service. On a rejected
         // preferences replacement, restore the confirmed startup value.
         let undo_startup = if self.profile.startup.is_some() {
@@ -255,13 +261,20 @@ impl Desktop {
         } else {
             false
         };
-        let translation_failed = if let Some(key) = translate {
-            key.commit().await.is_err()
-        } else {
-            false
-        };
+        let mut feature_failed = false;
+        for reservation in features {
+            feature_failed |= reservation.commit().await.is_err();
+        }
         self.stop_selection_monitor(cx);
-        self.publish_translation(translation_failed.then_some(ShortcutError::Unavailable), cx);
+        self.publish_toolbar(cx);
+        for feature in Feature::ALL {
+            self.publish_feature(
+                feature,
+                feature_failed.then_some(ShortcutError::Unavailable),
+                cx,
+            );
+        }
+        self.publish_ocr(None, None, cx);
         if host_failed {
             self.shell = None;
         }
@@ -271,7 +284,7 @@ impl Desktop {
         });
         self.reset_editors(cx);
         self.publish(None, cx).await;
-        if host_failed || translation_failed {
+        if host_failed || feature_failed {
             let _ = self.open_settings(Some(Page::Shortcuts), cx).await;
             return Err(Failure::HostLost);
         }

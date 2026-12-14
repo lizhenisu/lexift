@@ -15,11 +15,24 @@ const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lexift-next.ico"))
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Target {
+    #[cfg(feature = "native-tests")]
+    TestResult(OcrFixture),
     Background,
     Panel,
     Settings,
     Translation,
     TranslationSettings,
+    OcrSettings,
+    Ocr,
+}
+
+#[cfg(feature = "native-tests")]
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum OcrFixture {
+    Ready,
+    Long,
+    Failed,
+    Busy,
 }
 
 pub(super) struct Launch {
@@ -45,6 +58,10 @@ pub(super) struct Launch {
     translation_port: Option<u16>,
     #[cfg(feature = "native-tests")]
     selection_source: Option<u32>,
+    #[cfg(feature = "native-tests")]
+    ocr_source: Option<(u32, Vec<isize>)>,
+    #[cfg(feature = "native-tests")]
+    ocr_archives: Option<PathBuf>,
 }
 
 impl Launch {
@@ -72,6 +89,10 @@ impl Launch {
             translation_port: None,
             #[cfg(feature = "native-tests")]
             selection_source: None,
+            #[cfg(feature = "native-tests")]
+            ocr_source: None,
+            #[cfg(feature = "native-tests")]
+            ocr_archives: None,
         };
         #[cfg(feature = "native-tests")]
         let mut wants_profile = false;
@@ -79,7 +100,48 @@ impl Launch {
         let mut wants_port = false;
         #[cfg(feature = "native-tests")]
         let mut wants_source = false;
+        #[cfg(feature = "native-tests")]
+        let mut wants_desktop = false;
+        #[cfg(feature = "native-tests")]
+        let mut wants_archives = false;
+        #[cfg(feature = "native-tests")]
+        let mut wants_result = false;
         for value in std::env::args().skip(1) {
+            #[cfg(feature = "native-tests")]
+            if wants_result {
+                launch.target = Target::TestResult(match value.as_str() {
+                    "ready" => OcrFixture::Ready,
+                    "long" => OcrFixture::Long,
+                    "failed" => OcrFixture::Failed,
+                    "busy" => OcrFixture::Busy,
+                    _ => anyhow::bail!("invalid OCR fixture"),
+                });
+                wants_result = false;
+                continue;
+            }
+            #[cfg(feature = "native-tests")]
+            if wants_archives {
+                launch.ocr_archives = Some(PathBuf::from(value));
+                wants_archives = false;
+                continue;
+            }
+            #[cfg(feature = "native-tests")]
+            if wants_desktop {
+                let (process, windows) = value
+                    .split_once(',')
+                    .ok_or_else(|| anyhow::anyhow!("missing source list"))?;
+                let windows = windows
+                    .split(',')
+                    .map(str::parse::<isize>)
+                    .collect::<Result<Vec<_>, _>>()?;
+                anyhow::ensure!(
+                    (1..=64).contains(&windows.len()) && !windows.contains(&0),
+                    "invalid test windows"
+                );
+                launch.ocr_source = Some((process.parse()?, windows));
+                wants_desktop = false;
+                continue;
+            }
             #[cfg(feature = "native-tests")]
             if wants_source {
                 launch.selection_source = Some(value.parse()?);
@@ -103,6 +165,14 @@ impl Launch {
                 "--panel" => launch.target = Target::Panel,
                 "--translate" => launch.target = Target::Translation,
                 "--translation-settings" => launch.target = Target::TranslationSettings,
+                "--ocr-settings" => launch.target = Target::OcrSettings,
+                "--ocr" => launch.target = Target::Ocr,
+                #[cfg(feature = "native-tests")]
+                "--test-ocr-source" => wants_desktop = true,
+                #[cfg(feature = "native-tests")]
+                "--test-ocr-result" => wants_result = true,
+                #[cfg(feature = "native-tests")]
+                "--test-ocr-archives" => wants_archives = true,
                 #[cfg(feature = "native-tests")]
                 "--test-translation-port" => wants_port = true,
                 #[cfg(feature = "native-tests")]
@@ -132,6 +202,25 @@ impl Launch {
         #[cfg(feature = "native-tests")]
         {
             anyhow::ensure!(!wants_profile, "missing test profile");
+            anyhow::ensure!(
+                !wants_result
+                    && (!matches!(launch.target, Target::TestResult(_))
+                        || (launch.test_profile.is_some()
+                            && !launch.preview
+                            && !launch.live_clipboard
+                            && launch.ocr_source.is_none())),
+                "isolate OCR result tests"
+            );
+            anyhow::ensure!(
+                !wants_archives
+                    && !wants_desktop
+                    && ((launch.ocr_archives.is_none() && launch.ocr_source.is_none())
+                        || (launch.test_profile.is_some()
+                            && !launch.live_clipboard
+                            && !launch.preview
+                            && launch.selection_source.is_none())),
+                "isolate OCR test inputs"
+            );
             anyhow::ensure!(
                 !wants_source
                     && launch.selection_source != Some(0)
@@ -192,8 +281,11 @@ impl Launch {
             if let Some(id) = &self.test_profile {
                 // The per-test mutex validated this plain name before any path operation.
                 return Ok(Some(
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../target/m3/profiles")
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .ancestors()
+                        .nth(2)
+                        .ok_or(io::ErrorKind::InvalidInput)?
+                        .join("target/m3/profiles")
                         .join(id),
                 ));
             }
@@ -205,12 +297,24 @@ impl Launch {
         let system = profile::store_language(self.language);
         let directory = self.directory()?;
         let translations = self.translations(directory.clone().unwrap_or_default())?;
+        let ocr_root = directory
+            .as_ref()
+            .map(|dir| dir.join("ocr"))
+            .unwrap_or_default();
+        let ocr = lexift_ocr::LocalOcr::new(ocr_root);
         let store = directory.map(|path| Store::new(path, system));
-        let profile = Profile::load(store, system, self.startup().ok(), translations);
+        let profile = Profile::load(store, system, self.startup().ok(), translations, ocr);
         #[cfg(feature = "native-tests")]
         if self.test_profile.is_some() {
             let mut profile = profile;
             profile.evidence = self.directory()?;
+            profile.ocr_archives = self.ocr_archives.clone();
+            #[cfg(windows)]
+            if let Some((pid, windows)) = &self.ocr_source {
+                lexift_platform::freeze::restrict_desktop_for_test(*pid, windows)?;
+                lexift_platform::restrict_selection_for_test(*pid)?;
+                profile.test_selection = true;
+            }
             #[cfg(windows)]
             if let Some(process) = self.selection_source {
                 lexift_platform::restrict_selection_for_test(process)?;
@@ -320,6 +424,7 @@ pub(super) fn catalog() -> Catalog {
     lexift_panel::register(&mut catalog).expect("valid panel command metadata");
     lexift_tools::register(&mut catalog).expect("valid local tool metadata");
     lexift_translate_ui::register(&mut catalog).expect("valid translation metadata");
+    lexift_screen_ui::register(&mut catalog).expect("valid screen metadata");
     catalog
 }
 

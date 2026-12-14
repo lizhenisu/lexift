@@ -29,6 +29,28 @@ pub(crate) async fn open<V: Render>(
     base: WindowOptions,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> anyhow::Result<WindowHandle<Root>> {
+    let handle = prepare(cx, role, title, bounds, base, build).await?;
+    handle.update(cx, |_, window, _| {
+        let result = NativeWindow::from_window(window).and_then(|native| native.show());
+        if result.is_err() {
+            window.remove_window();
+        }
+        window.refresh();
+        result
+    })??;
+    Ok(handle)
+}
+
+/// Multi-monitor clients must be prepared and rendered as one group before
+/// any member can appear. The caller is responsible for rollback and reveal.
+pub(crate) async fn prepare<V: Render>(
+    cx: &mut AsyncApp,
+    role: WindowRole,
+    title: &'static str,
+    bounds: Rect,
+    base: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> anyhow::Result<WindowHandle<Root>> {
     set_rendering(cx, true).await?;
     let auxiliary = role != WindowRole::Settings;
     let clear = role == WindowRole::Overlay
@@ -77,8 +99,7 @@ pub(crate) async fn open<V: Render>(
             }
             native.place(bounds)?;
             window.bounds_changed(cx);
-            NativeWindow::from_window(window)?.show()?;
-            window.refresh();
+
             Ok::<_, std::io::Error>(())
         })();
         if result.is_err() {

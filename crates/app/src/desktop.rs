@@ -2,7 +2,9 @@
 //! Disk work is delegated to the background executor. Native entry points are
 //! owned independently, so a missing hotkey cannot strand a usable tray.
 mod context;
+mod features;
 mod idle;
+mod ocr;
 mod preferences;
 mod translate;
 mod windows;
@@ -20,9 +22,12 @@ use gpui_kit::{
     *,
 };
 use lexift_commands::{
-    Catalog, CommandId, Hotkey, InFlight, OPEN_GUIDE, OPEN_SETTINGS, QUIT, Source, TOGGLE_THEME,
+    Catalog, CommandId, Feature, Hotkey, InFlight, OPEN_GUIDE, OPEN_SETTINGS, QUIT, Source,
+    TOGGLE_THEME,
 };
-use lexift_platform::{Foreground, Invocation, NativeShell, ShellEvent};
+use lexift_platform::{
+    FeatureHotkeyEvent, FeatureKey, Foreground, Invocation, NativeShell, ShellEvent,
+};
 use lexift_settings::{
     Operation, Page, SystemState,
     panel_preferences::{PanelEvent as PreferenceEvent, PanelStatus},
@@ -44,6 +49,10 @@ enum ActionRequest {
     Preference(PreferenceEvent),
     Shortcut(ShortcutEvent),
     Translation(translate::Input),
+    FeatureKey(FeatureHotkeyEvent),
+    KeysLost(u64),
+    FeatureShortcut(Feature, ShortcutEvent),
+    Ocr(ocr::Input),
     Closed,
     Suspend,
     ReleasePages,
@@ -60,6 +69,8 @@ struct Desktop {
     active: InFlight,
     shell: Option<Connection>,
     translation: translate::Hub,
+    features: features::Host,
+    ocr: ocr::Hub,
     standalone: bool,
     profile: Profile,
     idle: idle::Idle,
@@ -133,7 +144,9 @@ pub(super) fn run(
         dispatch,
         active: InFlight::default(),
         shell,
-        translation: translate::Hub::new(&profile, cx),
+        translation: translate::Hub::new(cx),
+        features: features::Host::new(&profile),
+        ocr: ocr::Hub::new(&profile, cx),
         standalone,
         profile,
         idle: idle::Idle::default(),
@@ -183,6 +196,8 @@ pub(super) fn run(
 
 impl Desktop {
     async fn start(&mut self, target: Target, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        self.initialize_ocr(cx).await;
+        self.start_features(cx).await;
         self.start_translations(cx).await;
         let status = self.publish(None, cx).await;
         if status.needs_recovery() {
@@ -190,6 +205,10 @@ impl Desktop {
         }
         match target {
             Target::Settings => self.open_settings(None, cx).await,
+            #[cfg(feature = "native-tests")]
+            Target::TestResult(sample) => self.test_ocr_result(sample, cx).await,
+            Target::OcrSettings => self.open_settings(Some(Page::Ocr), cx).await,
+            Target::Ocr => self.toggle_ocr(Invocation::capture(), cx).await,
             Target::TranslationSettings => self.open_settings(Some(Page::Translation), cx).await,
             Target::Translation => self.command(None, lexift_translate_ui::MANUAL, cx).await,
             Target::Panel => self.open_panel(Invocation::capture(), cx).await,
@@ -227,6 +246,20 @@ impl Desktop {
             self.hide_tip(cx);
         }
         match action {
+            ActionRequest::FeatureKey(event) => {
+                if !self.is_recording(cx) {
+                    match event.key {
+                        FeatureKey::Translate => self.read_selection(event.invocation, cx),
+                        FeatureKey::Ocr => self.toggle_ocr(event.invocation, cx).await?,
+                        _ => {}
+                    }
+                }
+            }
+            ActionRequest::KeysLost(id) => self.feature_outage(id, cx),
+            ActionRequest::FeatureShortcut(feature, event) => {
+                self.feature_shortcut(feature, event, cx).await
+            }
+            ActionRequest::Ocr(input) => self.ocr_input(input, cx).await?,
             ActionRequest::Translation(input) => self.translation_input(input, cx).await?,
             ActionRequest::Disconnected => {
                 self.shell = None;
@@ -295,10 +328,12 @@ impl Desktop {
                 self.save(change, cx).await;
             }
             ActionRequest::Closed => {
+                self.ocr_closed(cx);
                 cx.update(|cx| {
                     self.translation.prune(cx);
                     if self.settings.is_some_and(|w| w.read(cx).is_err()) {
                         self.settings = None;
+                        self.ocr.resources_busy = false;
                     }
                     if self.panel.is_some_and(|w| w.read(cx).is_err()) {
                         self.panel = None;
@@ -347,6 +382,12 @@ impl Desktop {
                 || !cx.update(|cx| cx.windows().contains(&window)))
         {
             return Ok(());
+        }
+        if id == lexift_screen_ui::OCR_TRANSLATE {
+            if owner.is_some() {
+                self.dismiss_panel(cx);
+            }
+            return self.toggle_ocr(Invocation::capture(), cx).await;
         }
         if id == QUIT && self.confirm_quit(cx).await? {
             return Ok(());
@@ -497,7 +538,10 @@ impl Desktop {
     }
 
     async fn rebind(&mut self, key: Hotkey, cx: &mut AsyncApp) -> Result<(), ShortcutError> {
-        if key == self.profile.saved.translation_hotkey() {
+        if Feature::ALL
+            .into_iter()
+            .any(|feature| self.profile.saved.feature_hotkey(feature) == key)
+        {
             return Err(ShortcutError::Conflict);
         }
         let Some(shell) = &self.shell else {

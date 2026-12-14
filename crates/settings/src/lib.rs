@@ -7,8 +7,10 @@ pub use operations::{Operation, Resource, SystemState};
 use panel_preferences::{PanelEvent, PanelPreferences, PanelStatus};
 pub mod shortcuts;
 use gpui_kit::prelude::FluentBuilder as _;
+use lexift_commands::Feature;
+use lexift_ocr_settings::{OcrEvent, OcrSettings};
 use lexift_service_settings::ServiceSettings;
-use shortcuts::{ShortcutEvent, Shortcuts, TranslationStatus};
+use shortcuts::{FeatureStatus, ShortcutEvent, Shortcuts};
 #[cfg(test)]
 mod tests;
 use gpui_kit::{
@@ -39,6 +41,7 @@ pub enum Page {
     Appearance,
     Panel,
     Translation,
+    Ocr,
     Shortcuts,
     Privacy,
     Guide,
@@ -52,6 +55,7 @@ impl Page {
             Self::Appearance => language.label(Msg::PageAppearance),
             Self::Panel => language.label(Msg::CommandPanel),
             Self::Translation => language.label(Msg::PageTranslation),
+            Self::Ocr => language.label(Msg::PageOcr),
             Self::Privacy => language.label(Msg::PagePrivacy),
             Self::Guide => language.label(Msg::PageGuide),
             Self::About => language.label(Msg::PageAbout),
@@ -65,7 +69,8 @@ pub enum SettingsEvent {
     OpenPanel,
     Appearance(Appearance),
     Shortcut(ShortcutEvent),
-    TranslationShortcut(ShortcutEvent),
+    FeatureShortcut(Feature, ShortcutEvent),
+    Ocr(OcrEvent),
     SelectionToolbar(bool),
     Operation(Operation),
     Panel(PanelEvent),
@@ -76,10 +81,11 @@ pub struct Settings {
     resetting: bool,
     focus: FocusHandle,
     shortcuts: Entity<Shortcuts>,
-    translation_shortcut: Entity<Shortcuts>,
+    feature_shortcuts: Vec<Entity<Shortcuts>>,
+    ocr: Option<Entity<OcrSettings>>,
     services: Option<Entity<ServiceSettings>>,
     panel: Entity<PanelPreferences>,
-    _subscriptions: [Subscription; 9],
+    _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for Settings {}
 impl Focusable for Settings {
@@ -100,6 +106,7 @@ fn icon(name: IconName) -> Icon {
 struct PageLayout {
     narrow: bool,
     compact: bool,
+    height: Pixels,
     sidebar: Rems,
     inset: Rems,
     available: Pixels,
@@ -119,6 +126,7 @@ impl PageLayout {
             - inset.to_pixels(rem) * 2.;
         Self {
             narrow,
+            height: size.height,
             compact: narrow || size.height < rem * 34.,
             sidebar,
             inset,
@@ -148,8 +156,8 @@ impl Settings {
         if cx.try_global::<PanelStatus>().is_none() {
             cx.set_global(PanelStatus::default());
         }
-        if cx.try_global::<TranslationStatus>().is_none() {
-            cx.set_global(TranslationStatus::default());
+        if cx.try_global::<FeatureStatus>().is_none() {
+            cx.set_global(FeatureStatus::default());
         }
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -169,11 +177,18 @@ impl Settings {
         let shortcut = cx.subscribe(&shortcuts, |_, _, event, cx| {
             cx.emit(SettingsEvent::Shortcut(*event))
         });
-        let translation_shortcut = cx.new(Shortcuts::translation);
-        let translation = cx.subscribe(&translation_shortcut, |_, _, event, cx| {
-            cx.emit(SettingsEvent::TranslationShortcut(*event))
-        });
-        let translation_status = cx.observe_global::<TranslationStatus>(|_, cx| cx.notify());
+        let mut subscriptions = Vec::with_capacity(12);
+        let feature_shortcuts = Feature::ALL
+            .into_iter()
+            .map(|feature| {
+                let editor = cx.new(|cx| Shortcuts::feature(feature, cx));
+                subscriptions.push(cx.subscribe(&editor, move |_, _, event, cx| {
+                    cx.emit(SettingsEvent::FeatureShortcut(feature, *event))
+                }));
+                editor
+            })
+            .collect();
+        let translation_status = cx.observe_global::<FeatureStatus>(|_, cx| cx.notify());
         let panel = cx.new(|cx| PanelPreferences::new(window, cx));
         let panel_edit = cx.subscribe(&panel, |_, _, event, cx| {
             cx.emit(SettingsEvent::Panel(*event))
@@ -186,38 +201,49 @@ impl Settings {
                 .update(cx, |view, cx| view.allow_close(window, cx))
                 .unwrap_or(true)
         });
+        subscriptions.extend([
+            appearance,
+            activation,
+            shortcut,
+            panel_edit,
+            state,
+            guide,
+            fallback,
+            translation_status,
+        ]);
         Self {
             page,
             resetting: false,
             shortcuts,
-            translation_shortcut,
+            feature_shortcuts,
+            ocr: None,
             services: None,
             panel,
             focus,
-            _subscriptions: [
-                appearance,
-                activation,
-                shortcut,
-                panel_edit,
-                state,
-                guide,
-                fallback,
-                translation,
-                translation_status,
-            ],
+            _subscriptions: subscriptions,
         }
     }
 
     pub fn is_recording(&self, cx: &App) -> bool {
-        self.shortcuts.read(cx).is_recording() || self.translation_shortcut.read(cx).is_recording()
+        self.shortcuts.read(cx).is_recording()
+            || self
+                .feature_shortcuts
+                .iter()
+                .any(|e| e.read(cx).is_recording())
     }
 
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if !self.resetting && self.page != page {
             self.shortcuts
                 .update(cx, |editor, cx| editor.cancel_recording(cx));
-            self.translation_shortcut
-                .update(cx, |editor, cx| editor.cancel_recording(cx));
+            for editor in &self.feature_shortcuts {
+                editor.update(cx, |editor, cx| editor.cancel_recording(cx));
+            }
+            if self.page == Page::Ocr
+                && let Some(ocr) = &self.ocr
+            {
+                ocr.update(cx, |editor, cx| editor.left_page(window, cx));
+            }
             if self.page == Page::Translation
                 && let Some(services) = &self.services
             {
@@ -239,45 +265,53 @@ impl Settings {
             (Page::Appearance, "appearance", IconName::Palette),
             (Page::Panel, "panel-options", IconName::PanelsTopLeft),
             (Page::Translation, "translation", IconName::Languages),
+            (Page::Ocr, "ocr", IconName::ScanText),
             (Page::Shortcuts, "shortcuts", IconName::Keyboard),
             (Page::Privacy, "privacy", IconName::ShieldCheck),
             (Page::Guide, "guide", IconName::BookOpen),
             (Page::About, "about", IconName::Info),
         ];
-        let menu = SidebarMenu::new().children(entries.map(|(page, id, symbol)| {
-            let name = page.label(language);
-            let visible = match (layout.narrow, page) {
-                (true, Page::Panel) => language.label(Msg::PagePanelShort),
-                (true, Page::Privacy) => language.label(Msg::PagePrivacyShort),
-                _ => name,
-            };
-            SidebarMenuItem::new(visible)
-                .id(id)
-                .accessibility_label(name)
-                .icon(icon(symbol).size_4())
-                .min_h(if layout.compact {
-                    rems(2.15)
-                } else {
-                    rems(2.5)
-                })
-                .px_3()
-                .gap_3()
-                .active(self.page == page)
-                .on_click(cx.listener(move |this, _, window, cx| this.show(page, window, cx)))
-        }));
+        // Reserve the title bar, footer and list insets before choosing row
+        // density. Keep the footer separately reachable at the smallest size.
+        let available = layout.height.as_f32() / layout.rem.as_f32() - 7.75;
+        let preferred = entries.len() as f32 * 2.82 - 0.5;
+        let roomy = available >= preferred + 3.25;
+        let header = available >= entries.len() as f32 * 2.25 + 3.0;
+        let menu = SidebarMenu::new()
+            .gap(if roomy { rems(0.5) } else { rems(0.25) })
+            .children(entries.map(|(page, id, symbol)| {
+                let name = page.label(language);
+                let visible = match (layout.narrow, page) {
+                    (true, Page::Ocr) => "OCR",
+                    (true, Page::Panel) => language.label(Msg::PagePanelShort),
+                    (true, Page::Privacy) => language.label(Msg::PagePrivacyShort),
+                    _ => name,
+                };
+                SidebarMenuItem::new(visible)
+                    .id(id)
+                    .accessibility_label(name)
+                    .icon(icon(symbol).size_4())
+                    .min_h(if roomy { rems(2.32) } else { rems(2.) })
+                    .px_3()
+                    .gap_3()
+                    .active(self.page == page)
+                    .on_click(cx.listener(move |this, _, window, cx| this.show(page, window, cx)))
+            }));
         let open_panel = language.label(Msg::OpenPanel);
         Sidebar::new("settings-navigation")
             .collapsible(false)
             .w(layout.sidebar)
-            .header(
-                div()
-                    .px_2()
-                    .py_2()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.label(Msg::SettingsTitle)),
-            )
+            .when(header, |sidebar| {
+                sidebar.header(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(language.label(Msg::SettingsTitle)),
+                )
+            })
             .child(menu)
             .footer(
                 Button::new("open-panel")
@@ -386,13 +420,24 @@ impl Render for Settings {
                 .w_full()
                 .gap_5()
                 .child(self.shortcuts.clone())
-                .child(
+                .children(self.feature_shortcuts.iter().map(|editor| {
                     div()
                         .border_t_1()
                         .border_color(cx.theme().border)
                         .pt_5()
-                        .child(self.translation_shortcut.clone()),
-                )
+                        .child(editor.clone())
+                }))
+                .into_any_element(),
+            Page::Ocr => self
+                .ocr
+                .get_or_insert_with(|| {
+                    let page = cx.new(|cx| OcrSettings::new(window, cx));
+                    self._subscriptions.push(
+                        cx.subscribe(&page, |_, _, event, cx| cx.emit(SettingsEvent::Ocr(*event))),
+                    );
+                    page
+                })
+                .clone()
                 .into_any_element(),
             Page::Translation => self
                 .services
@@ -430,7 +475,7 @@ impl Render for Settings {
                                     .w_full()
                                     .max_w(PageLayout::MAX_WIDTH)
                                     .map(|body| {
-                                        if self.page == Page::Translation {
+                                        if matches!(self.page, Page::Translation | Page::Ocr) {
                                             body.flex_1().min_h_0()
                                         } else {
                                             body.flex_shrink_0()
@@ -448,7 +493,7 @@ impl Render for Settings {
                                     .child(content),
                             )
                             .map(|body| {
-                                if self.page == Page::Translation {
+                                if matches!(self.page, Page::Translation | Page::Ocr) {
                                     body.into_any_element()
                                 } else {
                                     body.overflow_y_scrollbar().into_any_element()

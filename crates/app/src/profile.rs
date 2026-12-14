@@ -117,6 +117,9 @@ pub(super) struct Profile {
     system: data::Language,
     pub(super) saved: Settings,
     pub(super) translations: lexift_translation::Store,
+    pub(super) ocr: lexift_ocr::LocalOcr,
+    #[cfg(feature = "native-tests")]
+    pub(super) ocr_archives: Option<std::path::PathBuf>,
     pub(super) read_error: Option<data::Error>,
     pub(super) startup: Option<Startup>,
     pub(super) startup_enabled: Option<bool>,
@@ -139,6 +142,7 @@ impl Profile {
         system: data::Language,
         startup: Option<Startup>,
         translations: lexift_translation::Store,
+        ocr: lexift_ocr::LocalOcr,
     ) -> Self {
         let recent = match &mut store {
             None => Some(Vec::new()),
@@ -157,6 +161,9 @@ impl Profile {
             system,
             saved,
             translations,
+            ocr,
+            #[cfg(feature = "native-tests")]
+            ocr_archives: None,
             read_error: loaded.err(),
             recent,
             startup,
@@ -293,6 +300,7 @@ mod tests {
             data::Language::English,
             None,
             lexift_translation::Store::isolated(Default::default()),
+            lexift_ocr::LocalOcr::new(Default::default()),
         );
         let id = lexift_commands::OPEN_GUIDE;
         profile.recent = Some(vec![None, Some(id), None]);

@@ -1,7 +1,7 @@
 use super::{
     Page, Settings, SettingsEvent, icon,
     operations::{Confirmation, Operation, Resource, SystemState},
-    shortcuts::{ShortcutStatus, TranslationStatus},
+    shortcuts::{FeatureStatus, ShortcutStatus},
 };
 use gpui_kit::{
     assets::IconName,
@@ -54,7 +54,7 @@ impl Settings {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let state = *cx.global::<TranslationStatus>();
+        let state = *cx.global::<FeatureStatus>();
         let name = lang.label(Msg::SelectionToolbar);
         let message = if state.failed {
             Msg::SelectionToolbarFailed
@@ -316,7 +316,9 @@ impl Settings {
                             .gap_3()
                             .child(heading(lang.label(Msg::TranslateSelection)))
                             .when_some(
-                                cx.global::<TranslationStatus>().shortcut.active(),
+                                cx.global::<FeatureStatus>()
+                                    .get(lexift_commands::Feature::Translation)
+                                    .active(),
                                 |row, key| row.child(Kbd::label(key.to_string())),
                             ),
                     )

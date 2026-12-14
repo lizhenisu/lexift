@@ -111,9 +111,12 @@ impl Desktop {
                                     ActionRequest::Panel(Invocation::capture())
                                 }
                                 SettingsEvent::Shortcut(event) => ActionRequest::Shortcut(event),
-                                SettingsEvent::TranslationShortcut(event) => {
-                                    ActionRequest::Translation(translate::Input::Shortcut(event))
+                                SettingsEvent::FeatureShortcut(feature, event) => {
+                                    ActionRequest::FeatureShortcut(feature, event)
                                 }
+                                SettingsEvent::Ocr(event) => ActionRequest::Ocr(
+                                    ocr::Input::Settings(window.window_handle(), event),
+                                ),
                                 SettingsEvent::SelectionToolbar(value) => {
                                     ActionRequest::Translation(translate::Input::Toolbar(value))
                                 }
@@ -140,15 +143,18 @@ impl Desktop {
                                         .with_error(Some(request));
                                     cx.set_global(status);
                                 }
-                                if matches!(event, SettingsEvent::TranslationShortcut(_)) {
-                                    use lexift_settings::shortcuts::TranslationStatus;
-                                    let mut state = *cx.global::<TranslationStatus>();
-                                    let key = state.shortcut;
-                                    state.shortcut = ShortcutStatus::new(
-                                        key.configured(),
-                                        key.active(),
-                                        Some(ShortcutError::Unavailable),
-                                        None,
+                                if let SettingsEvent::FeatureShortcut(feature, _) = *event {
+                                    use lexift_settings::shortcuts::FeatureStatus;
+                                    let mut state = *cx.global::<FeatureStatus>();
+                                    let key = state.get(feature);
+                                    state.set(
+                                        feature,
+                                        ShortcutStatus::new(
+                                            key.configured(),
+                                            key.active(),
+                                            Some(ShortcutError::Unavailable),
+                                            None,
+                                        ),
                                     );
                                     cx.set_global(state);
                                 }
@@ -270,6 +276,7 @@ impl Desktop {
         invocation: Invocation,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        let invocation = self.replace_ocr(invocation, cx);
         if show_existing(self.panel, cx)? {
             return Ok(());
         }

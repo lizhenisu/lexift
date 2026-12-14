@@ -16,7 +16,7 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use lexift_commands::{Hotkey, HotkeyError};
+use lexift_commands::{Feature, Hotkey, HotkeyError};
 use lexift_ui::{Appearance, Language, Msg};
 
 use super::icon;
@@ -99,18 +99,20 @@ impl ShortcutStatus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TranslationStatus {
-    pub shortcut: ShortcutStatus,
+pub struct FeatureStatus {
+    shortcuts: [ShortcutStatus; Feature::ALL.len()],
     pub toolbar: bool,
     pub failed: bool,
     pub pending: Option<bool>,
 }
-impl Global for TranslationStatus {}
-impl Default for TranslationStatus {
+impl Global for FeatureStatus {}
+impl Default for FeatureStatus {
     fn default() -> Self {
-        let key = Hotkey::translation();
         Self {
-            shortcut: ShortcutStatus::new(key, Some(key), None, None),
+            shortcuts: Feature::ALL.map(|feature| {
+                let key = feature.hotkey();
+                ShortcutStatus::new(key, Some(key), None, None)
+            }),
             toolbar: false,
             failed: false,
             pending: None,
@@ -118,17 +120,27 @@ impl Default for TranslationStatus {
     }
 }
 
+impl FeatureStatus {
+    pub fn get(&self, feature: Feature) -> ShortcutStatus {
+        self.shortcuts[feature as usize]
+    }
+    pub fn set(&mut self, feature: Feature, status: ShortcutStatus) {
+        self.shortcuts[feature as usize] = status;
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Binding {
     Panel,
-    Translation,
+    Action(Feature),
 }
 
 macro_rules! scoped {
     ($editor:expr, $id:literal) => {
         match $editor.binding {
             Binding::Panel => $id,
-            Binding::Translation => concat!("translate-", $id),
+            Binding::Action(Feature::Translation) => concat!("translate-", $id),
+            Binding::Action(Feature::Ocr) => concat!("ocr-", $id),
         }
     };
 }
@@ -165,14 +177,14 @@ impl Shortcuts {
         Self::for_binding(Binding::Panel, cx)
     }
 
-    pub(super) fn translation(cx: &mut Context<Self>) -> Self {
-        Self::for_binding(Binding::Translation, cx)
+    pub(super) fn feature(feature: Feature, cx: &mut Context<Self>) -> Self {
+        Self::for_binding(Binding::Action(feature), cx)
     }
 
     fn status(&self, cx: &App) -> ShortcutStatus {
         match self.binding {
             Binding::Panel => *cx.global::<ShortcutStatus>(),
-            Binding::Translation => cx.global::<TranslationStatus>().shortcut,
+            Binding::Action(feature) => cx.global::<FeatureStatus>().get(feature),
         }
     }
 
@@ -183,7 +195,7 @@ impl Shortcuts {
         };
         let status = match binding {
             Binding::Panel => cx.observe_global::<ShortcutStatus>(changed),
-            Binding::Translation => cx.observe_global::<TranslationStatus>(changed),
+            Binding::Action(_) => cx.observe_global::<FeatureStatus>(changed),
         };
         let appearance = cx.observe_global::<Appearance>(|_, cx| cx.notify());
         Self {
@@ -400,7 +412,8 @@ impl Shortcuts {
                             .child(
                                 icon(match self.binding {
                                     Binding::Panel => IconName::Keyboard,
-                                    Binding::Translation => IconName::Languages,
+                                    Binding::Action(Feature::Translation) => IconName::Languages,
+                                    Binding::Action(Feature::Ocr) => IconName::ScanText,
                                 })
                                 .size_5()
                                 .text_color(cx.theme().muted_foreground),
@@ -408,7 +421,10 @@ impl Shortcuts {
                             .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(
                                 language.label(match self.binding {
                                     Binding::Panel => Msg::CommandPanel,
-                                    Binding::Translation => Msg::TranslateSelection,
+                                    Binding::Action(Feature::Translation) => {
+                                        Msg::TranslateSelection
+                                    }
+                                    Binding::Action(Feature::Ocr) => Msg::TranslateRegion,
                                 }),
                             )),
                     )

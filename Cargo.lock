@@ -4222,9 +4222,14 @@ dependencies = [
  "gpui-kit",
  "ico",
  "image",
+ "lexift-capture",
  "lexift-commands",
+ "lexift-ocr",
+ "lexift-ocr-settings",
+ "lexift-ocr-ui",
  "lexift-panel",
  "lexift-platform",
+ "lexift-screen-ui",
  "lexift-service-settings",
  "lexift-settings",
  "lexift-storage",
@@ -4330,6 +4335,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "gpui-kit",
  "lexift-commands",
+ "lexift-ocr-settings",
  "lexift-service-settings",
  "lexift-ui",
 ]

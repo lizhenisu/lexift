@@ -1,5 +1,5 @@
 use crate::{Error, Result, Store};
-use lexift_commands::Hotkey;
+use lexift_commands::{Feature, Hotkey};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -59,6 +59,59 @@ fn default_translation(value: &Hotkey) -> bool {
     *value == Hotkey::translation()
 }
 
+fn default_ocr(value: &Hotkey) -> bool {
+    *value == Hotkey::ocr()
+}
+fn enabled() -> bool {
+    true
+}
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
+struct OcrLanguage(Option<&'static str>);
+impl OcrLanguage {
+    fn parse(code: &str) -> Option<Self> {
+        let canonical = [
+            "interface",
+            "auto",
+            "zh-CN",
+            "zh-TW",
+            "en-US",
+            "en-GB",
+            "ja",
+            "ko",
+            "de",
+            "fr",
+            "es",
+            "it",
+            "pt-BR",
+            "pt-PT",
+        ]
+        .into_iter()
+        .find(|lang| lang.eq_ignore_ascii_case(code))?;
+        Some(Self((canonical != "interface").then_some(canonical)))
+    }
+    fn auto() -> Self {
+        Self(Some("auto"))
+    }
+    fn is_auto(&self) -> bool {
+        *self == Self::auto()
+    }
+}
+impl Serialize for OcrLanguage {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.0.unwrap_or("interface"))
+    }
+}
+impl<'de> Deserialize<'de> for OcrLanguage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Self::parse(&String::deserialize(d)?)
+            .ok_or_else(|| serde::de::Error::custom("invalid recognition language"))
+    }
+}
+
 // Even an older binary seeing newer fields with the same version must not erase them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +130,21 @@ struct Fields {
     translation_hotkey: Hotkey,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     selection_toolbar: bool,
+    #[serde(
+        default = "Hotkey::ocr",
+        with = "shortcut",
+        skip_serializing_if = "default_ocr"
+    )]
+    ocr_hotkey: Hotkey,
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    ocr_enabled: bool,
+    #[serde(
+        default = "OcrLanguage::auto",
+        skip_serializing_if = "OcrLanguage::is_auto"
+    )]
+    ocr_language: OcrLanguage,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ocr_korean_auto: bool,
     first_tip_shown: bool,
     show_recent: bool,
     recent_limit: u8,
@@ -93,7 +161,10 @@ pub enum Change {
     Theme(Theme),
     Accent(Accent),
     Hotkey(Hotkey),
-    TranslationHotkey(Hotkey),
+    FeatureHotkey(Feature, Hotkey),
+    OcrEnabled(bool),
+    OcrLanguage(Option<&'static str>),
+    OcrKoreanAuto(bool),
     SelectionToolbar(bool),
     FirstTipShown(bool),
     ShowRecent(bool),
@@ -115,6 +186,10 @@ impl Settings {
             hotkey: Hotkey::default(),
             translation_hotkey: Hotkey::translation(),
             selection_toolbar: false,
+            ocr_hotkey: Hotkey::ocr(),
+            ocr_enabled: true,
+            ocr_language: OcrLanguage::auto(),
+            ocr_korean_auto: false,
             first_tip_shown: false,
             show_recent: true,
             recent_limit: 5,
@@ -139,6 +214,21 @@ impl Settings {
     pub const fn translation_hotkey(self) -> Hotkey {
         self.0.translation_hotkey
     }
+    pub const fn feature_hotkey(self, feature: Feature) -> Hotkey {
+        match feature {
+            Feature::Translation => self.0.translation_hotkey,
+            Feature::Ocr => self.0.ocr_hotkey,
+        }
+    }
+    pub const fn ocr_enabled(self) -> bool {
+        self.0.ocr_enabled
+    }
+    pub const fn ocr_language(self) -> Option<&'static str> {
+        self.0.ocr_language.0
+    }
+    pub const fn ocr_korean_auto(self) -> bool {
+        self.0.ocr_korean_auto
+    }
     pub const fn selection_toolbar(self) -> bool {
         self.0.selection_toolbar
     }
@@ -159,7 +249,14 @@ impl Settings {
             Change::Theme(value) => self.0.theme = value,
             Change::Accent(value) => self.0.accent = value,
             Change::Hotkey(value) => self.0.hotkey = value,
-            Change::TranslationHotkey(value) => self.0.translation_hotkey = value,
+            Change::FeatureHotkey(Feature::Translation, value) => self.0.translation_hotkey = value,
+            Change::FeatureHotkey(Feature::Ocr, value) => self.0.ocr_hotkey = value,
+            Change::OcrEnabled(value) => self.0.ocr_enabled = value,
+            Change::OcrKoreanAuto(value) => self.0.ocr_korean_auto = value,
+            Change::OcrLanguage(code) => {
+                self.0.ocr_language =
+                    OcrLanguage::parse(code.unwrap_or("interface")).ok_or(Error::InvalidChange)?
+            }
             Change::SelectionToolbar(value) => self.0.selection_toolbar = value,
             Change::FirstTipShown(value) => self.0.first_tip_shown = value,
             Change::ShowRecent(value) => self.0.show_recent = value,
@@ -311,7 +408,10 @@ mod tests {
             .unwrap()
             .changed(Change::SelectionToolbar(true), Language::English)
             .unwrap()
-            .changed(Change::TranslationHotkey(key), Language::English)
+            .changed(
+                Change::FeatureHotkey(Feature::Translation, key),
+                Language::English,
+            )
             .unwrap();
         let updated = toml::to_string(&enabled.0).unwrap();
         let loaded = Settings::decode(updated.as_bytes()).unwrap();
@@ -323,6 +423,39 @@ mod tests {
         );
         assert_eq!(base.translation_hotkey().to_string(), "Alt+X");
         assert!(!base.selection_toolbar());
+    }
+
+    #[test]
+    fn ocr_distinguishes_new_auto_and_explicit_interface_and_rejects_unknown_locales() {
+        let system = Language::SimplifiedChinese;
+        let defaults = Settings::defaults(system);
+        assert_eq!(defaults.ocr_language(), Some("auto"));
+        assert!(defaults.ocr_enabled() && !defaults.ocr_korean_auto());
+        let raw = toml::to_string(&defaults.0).unwrap();
+        assert!(!raw.contains("ocr_"));
+        assert_eq!(
+            Settings::decode(raw.as_bytes()).unwrap().ocr_language(),
+            Some("auto")
+        );
+        for code in [None, Some("ko"), Some("pt-BR"), Some("zh-TW"), Some("auto")] {
+            let settings = defaults
+                .changed(Change::OcrLanguage(code), system)
+                .unwrap()
+                .changed(Change::OcrKoreanAuto(true), system)
+                .unwrap()
+                .changed(Change::OcrEnabled(false), system)
+                .unwrap();
+            let bytes = toml::to_string(&settings.0).unwrap();
+            let current = Settings::decode(bytes.as_bytes()).unwrap();
+            assert!(!current.ocr_enabled() && current.ocr_korean_auto());
+            assert_eq!(current.ocr_language(), code);
+            assert_eq!(current.changed(Change::Reset, system).unwrap(), defaults);
+        }
+        assert_eq!(
+            defaults.changed(Change::OcrLanguage(Some("other")), system),
+            Err(Error::InvalidChange)
+        );
+        assert_eq!(defaults.feature_hotkey(Feature::Ocr).to_string(), "Alt+T");
     }
 
     #[test]
