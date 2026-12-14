@@ -1,6 +1,8 @@
 //! GPUI Kit presentation shared by Lexift Next windows.
 
 mod appearance;
+mod confirmation;
+pub use confirmation::Confirmation;
 mod messages;
 mod tip;
 pub use appearance::{Accent, Appearance, Mode, Palette};
@@ -58,13 +60,34 @@ icon_assets!(
         Clipboard,
         ClipboardType,
         ScanText,
+        Download,
         TextCursorInput,
         Image,
         Loader,
         Copy,
         Hash,
         Scissors,
-        ImageDown
+        ImageDown,
+        ChevronRight,
+        ArrowLeft,
+        Plus,
+        EyeOff,
+        X,
+        Pencil,
+        Undo2,
+        ArrowRight,
+        ArrowLeftRight,
+        ChevronDown,
+        ArrowUpRight,
+        Pin,
+        PinOff,
+        Volume2,
+        Square,
+        CircleX,
+        Ellipsis,
+        WandSparkles,
+        Globe,
+        TextSearch
     ]
 );
 

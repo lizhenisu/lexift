@@ -161,6 +161,18 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::PanelRun => "执行",
         Msg::PanelSearchPlaceholder => "搜索命令…",
         Msg::PanelSearch => "搜索命令",
+        Msg::PageTranslation => "翻译",
+        Msg::TranslateSelection => "翻译选区",
+        Msg::SelectionToolbar => "划词工具条",
+        Msg::SelectionToolbarHelp => "在其他应用中选中文字后，显示翻译和复制按钮。",
+        Msg::SelectionToolbarFailed => "划词工具条未启动。请关闭后重新开启。",
+        Msg::SelectionToolbarSaveFailed => "未能更新划词工具条，原设置已保留。",
+        Msg::GuideTranslation => {
+            "先在“翻译”中选择服务。选中文字后按快捷键翻译，在空白窗口中按 Ctrl+Enter 提交。"
+        }
+        Msg::TranslationSettings => "翻译设置",
+        Msg::TranslationFailed => "无法打开翻译窗口，请重试。",
+        Msg::TranslationWindow => "Lexift Next · 翻译",
         Msg::CopySucceeded => "已复制纯文本",
         Msg::TrimSucceeded => "已去除首尾空白并复制",
         Msg::SaveSucceeded => "已保存 PNG 图片",

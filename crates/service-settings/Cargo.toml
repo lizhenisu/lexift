@@ -1,0 +1,20 @@
+[package]
+name = "lexift-service-settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+lexift-ui.workspace = true
+lexift-platform.workspace = true
+lexift-translation.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile = "3.27"

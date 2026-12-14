@@ -4215,6 +4215,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-service-settings"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "lexift-platform",
+ "lexift-translation",
+ "lexift-ui",
+ "tempfile",
+]
+
+[[package]]
 name = "lexift-settings"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -4242,6 +4253,16 @@ dependencies = [
  "lexift-commands",
  "png 0.18.1",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "lexift-translate-ui"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "lexift-commands",
+ "lexift-translation",
+ "lexift-ui",
 ]
 
 [[package]]

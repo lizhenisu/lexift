@@ -14,7 +14,10 @@ impl Render for Receipt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = cx.global::<Appearance>().language().label(self.0);
         let theme = cx.theme();
-        let warning = self.0 == Msg::HistorySaveFailed;
+        let warning = matches!(
+            self.0,
+            Msg::HistorySaveFailed | Msg::CopyFailed | Msg::SourceChanged
+        );
         let (icon, color) = if warning {
             (IconName::TriangleAlert, theme.warning)
         } else {

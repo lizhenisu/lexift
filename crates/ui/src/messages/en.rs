@@ -183,6 +183,22 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::PanelRun => "Run",
         Msg::PanelSearchPlaceholder => "Search commands…",
         Msg::PanelSearch => "Search commands",
+        Msg::PageTranslation => "Translation",
+        Msg::TranslateSelection => "Translate selection",
+        Msg::SelectionToolbar => "Selection toolbar",
+        Msg::SelectionToolbarHelp => "Show Translate and Copy when you select text in another app.",
+        Msg::SelectionToolbarFailed => {
+            "The selection toolbar is unavailable. Turn it off and on to retry."
+        }
+        Msg::SelectionToolbarSaveFailed => {
+            "Couldn’t update the selection toolbar. Your previous setting was kept."
+        }
+        Msg::GuideTranslation => {
+            "Choose a service in Translation. Use the shortcut on a selection or press Ctrl+Enter to translate typed text."
+        }
+        Msg::TranslationSettings => "Translation settings",
+        Msg::TranslationFailed => "Couldn’t open the translator. Try again.",
+        Msg::TranslationWindow => "Lexift Next · Translation",
         Msg::CopySucceeded => "Plain text copied",
         Msg::TrimSucceeded => "Trimmed text copied",
         Msg::SaveSucceeded => "PNG image saved",
