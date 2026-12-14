@@ -1,7 +1,8 @@
 use super::Panel;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, KeyUpEvent, MouseButton, ParentElement as _,
-    Render, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, h_flex,
@@ -16,6 +17,7 @@ use gpui_kit::{
     rems,
 };
 use lexift_commands::Command;
+use lexift_ui::Msg;
 
 const ROW: f32 = 3.;
 const GAP: f32 = 0.25;
@@ -45,6 +47,7 @@ impl Panel {
         let id = command.id();
         let label = self.language.text(command.zh(), command.en());
         let selected = self.results.selected() == Some(id);
+        let recent = self.recents.contains(&id);
         let theme = cx.theme();
         let icon_color = if selected {
             theme.primary
@@ -55,6 +58,9 @@ impl Panel {
             .accessibility_id(id.as_str())
             .role(Role::ListBoxOption)
             .accessibility_label(label)
+            .when(recent, |item| {
+                item.aria_description(self.language.label(Msg::PanelRecentDescription))
+            })
             .aria_selected(selected)
             .selected(selected)
             .h(rems(ROW))
@@ -84,13 +90,35 @@ impl Panel {
                             .truncate()
                             .child(label),
                     )
-                    .when(selected, |row| {
+                    .when(recent, |row| {
+                        let marker: SharedString = format!("recent-{}", id.as_str()).into();
+                        let text = self.language.label(Msg::PanelRecent);
                         row.child(
+                            div()
+                                .id(marker.clone())
+                                .test_support()
+                                .role(Role::Label)
+                                .accessibility_id(marker)
+                                // The Windows adapter reads a Label's name from its value.
+                                .aria_value(text)
+                                .flex_none()
+                                .text_xs()
+                                .text_color(if selected {
+                                    theme.accent_foreground
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(text),
+                        )
+                    })
+                    // Selection moves only the return glyph, never the metadata.
+                    .child(div().size_4().flex_none().when(selected, |slot| {
+                        slot.child(
                             Icon::new(IconName::CornerDownLeft)
                                 .size_4()
                                 .text_color(icon_color),
                         )
-                    }),
+                    })),
             )
             // A pointer activation must leave the input ready for more typing.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -102,7 +130,7 @@ impl Panel {
         v_flex()
             .id("panel-results")
             .role(Role::ListBox)
-            .aria_label(self.language.text("可用命令", "Available commands"))
+            .aria_label(self.language.label(Msg::PanelCommands))
             .flex_none()
             .px_4()
             .pb_3()
@@ -114,10 +142,7 @@ impl Panel {
                     .filter_map(|id| self.catalog.get(*id).map(|command| self.row(command, cx))),
             )
             .when(empty, |list| {
-                let message = self.language.text(
-                    "没有匹配的命令，试试其他关键词。",
-                    "No matching commands. Try another keyword.",
-                );
+                let message = self.language.label(Msg::PanelNoResultsHint);
                 list.child(
                     h_flex()
                         .id("panel-empty")
@@ -141,7 +166,7 @@ impl Panel {
             .selected()
             .and_then(|id| self.catalog.get(id))
             .map(|command| self.language.text(command.zh(), command.en()))
-            .unwrap_or_else(|| self.language.text("没有匹配的命令", "No matching commands"));
+            .unwrap_or_else(|| self.language.label(Msg::PanelNoResults));
         // Keep keyboard focus on the editable field while announcing navigation.
         LiveRegion::new("panel-selection", label)
             .absolute()
@@ -153,9 +178,9 @@ impl Panel {
         let language = self.language;
         let theme = cx.theme();
         let escape = if self.input.read(cx).value().is_empty() {
-            language.text("关闭", "Close")
+            language.label(Msg::PanelClose)
         } else {
-            language.text("清空搜索", "Clear search")
+            language.label(Msg::PanelClearSearch)
         };
         h_flex()
             .flex_1()
@@ -179,7 +204,7 @@ impl Panel {
                                 .child(Icon::new(IconName::ArrowUp).size_3())
                                 .child(Icon::new(IconName::ArrowDown).size_3()),
                         )
-                        .child(language.text("选择", "Select")),
+                        .child(language.label(Msg::PanelSelect)),
                 )
             })
             .when(self.results.selected().is_some(), |hints| {
@@ -187,7 +212,7 @@ impl Panel {
                     h_flex()
                         .gap_2()
                         .child(Kbd::label("Enter"))
-                        .child(language.text("执行", "Run")),
+                        .child(language.label(Msg::PanelRun)),
                 )
             })
             .child(div().flex_1())
@@ -200,7 +225,7 @@ impl Render for Panel {
         let field = Input::new(&self.input)
             .id("panel-search")
             .accessibility_id("panel-search")
-            .aria_label(self.language.text("搜索命令", "Search commands"))
+            .aria_label(self.language.label(Msg::PanelSearch))
             .large()
             .px_3()
             .gap_2()

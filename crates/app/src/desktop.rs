@@ -2,6 +2,7 @@
 //! Disk work is delegated to the background executor. Native entry points are
 //! owned independently, so a missing hotkey cannot strand a usable tray.
 mod idle;
+mod preferences;
 mod windows;
 use crate::{
     entry::{self, Target},
@@ -10,19 +11,23 @@ use crate::{
 };
 use gpui_kit::{
     base::Root,
-    component::{ActiveTheme, WindowExt, notification::Notification},
+    component::{
+        ActiveTheme, WindowExt,
+        notification::{Notification, NotificationType},
+    },
     *,
 };
 use lexift_commands::{
-    Catalog, CommandId, Hotkey, InFlight, OPEN_SETTINGS, QUIT, Source, TOGGLE_THEME,
+    Catalog, CommandId, Hotkey, InFlight, OPEN_GUIDE, OPEN_SETTINGS, QUIT, Source, TOGGLE_THEME,
 };
 use lexift_platform::{Foreground, Invocation, NativeShell, ShellEvent};
 use lexift_settings::{
-    Page,
+    Operation, Page, SystemState,
+    panel_preferences::{PanelEvent as PreferenceEvent, PanelStatus},
     shortcuts::{ShortcutError, ShortcutEvent, ShortcutStatus},
 };
 use lexift_storage::Change;
-use lexift_ui::{Appearance, Mode};
+use lexift_ui::{Appearance, Mode, Msg};
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Copy)]
@@ -32,6 +37,8 @@ enum ActionRequest {
     Panel(Invocation),
     Command(Option<AnyWindowHandle>, CommandId),
     Edit(profile::Edit),
+    Manage(AnyWindowHandle, Operation),
+    Preference(PreferenceEvent),
     Shortcut(ShortcutEvent),
     Closed,
     Suspend,
@@ -93,6 +100,15 @@ pub(super) fn run(
     cx: &mut App,
 ) {
     cx.set_global(profile::Pending::default());
+    cx.set_global(SystemState {
+        startup: profile.startup_enabled,
+        history_count: profile.recent.as_ref().map(Vec::len),
+        pending: None,
+    });
+    cx.set_global(PanelStatus::new(
+        profile.saved.show_recent(),
+        profile.saved.recent_limit(),
+    ));
     let (dispatch, receive) = async_channel::bounded(32);
     let closed = dispatch.clone();
     cx.on_window_closed(move |_, _| {
@@ -178,11 +194,7 @@ impl Desktop {
     }
 
     fn report_failure(&self, cx: &mut AsyncApp) {
-        notify(
-            cx,
-            "无法完成操作，请重试。",
-            "Couldn’t finish the action. Try again.",
-        );
+        notify(cx, Msg::ActionFailed);
         cx.update(|cx| {
             if cx.windows().is_empty()
                 && (self.shell.is_none() || cx.global::<ShortcutStatus>().needs_recovery())
@@ -216,7 +228,7 @@ impl Desktop {
                 }
                 ShellEvent::OpenPanel(invocation) => self.open_panel(invocation, cx).await?,
                 ShellEvent::OpenSettings => self.command(None, OPEN_SETTINGS, cx).await?,
-                ShellEvent::OpenGuide => self.open_settings(None, cx).await?,
+                ShellEvent::OpenGuide => self.command(None, OPEN_GUIDE, cx).await?,
                 ShellEvent::Quit => self.command(None, QUIT, cx).await?,
                 ShellEvent::StatusChanged(_) => {
                     // Sample the current state. A late Explorer notification must
@@ -230,6 +242,8 @@ impl Desktop {
             ActionRequest::Panel(invocation) => self.open_panel(invocation, cx).await?,
             ActionRequest::Command(owner, id) => self.command(owner, id, cx).await?,
             ActionRequest::Shortcut(event) => self.shortcut(event, cx).await?,
+            ActionRequest::Manage(owner, op) => self.manage(owner, op, cx).await?,
+            ActionRequest::Preference(event) => self.panel_preference(event, cx).await,
             ActionRequest::Edit(change) => {
                 self.save(change, cx).await;
             }
@@ -286,6 +300,9 @@ impl Desktop {
         {
             return Ok(());
         }
+        if id == QUIT && self.confirm_quit(cx).await? {
+            return Ok(());
+        }
         let source = Source::App;
         if !self
             .catalog
@@ -298,6 +315,7 @@ impl Desktop {
             return Ok(());
         };
         let result = match id {
+            OPEN_GUIDE => self.open_settings(Some(Page::Guide), cx).await,
             OPEN_SETTINGS => {
                 let page = cx.update(|cx| {
                     let status = cx.global::<ShortcutStatus>();
@@ -329,18 +347,17 @@ impl Desktop {
             _ => Err(anyhow::anyhow!("command unavailable")),
         };
         if self.active.finish(request) && result.is_ok() {
-            if id == OPEN_SETTINGS
+            if matches!(id, OPEN_SETTINGS | OPEN_GUIDE)
                 && let Some(owner) = owner
             {
                 let _ = owner.update(cx, |_, window, _| window.remove_window());
             }
             if self.profile.record(id, cx).await.is_err() {
-                notify(
-                    cx,
-                    "操作已完成，最近使用记录未保存。",
-                    "Action completed. Couldn’t save recent activity.",
-                );
+                notify(cx, Msg::HistorySaveFailed);
+            } else if id == TOGGLE_THEME {
+                self.update_recents(cx);
             }
+            self.sync_system(None, cx);
             if id == QUIT {
                 cx.update(|cx| cx.quit());
             }
@@ -359,26 +376,10 @@ impl Desktop {
                 profile::rollback(current, self.profile.saved, change).install(cx);
             });
             match reason {
-                lexift_storage::Error::UnsupportedVersion => notify(
-                    cx,
-                    "设置文件来自更新版本，已保留原文件。请升级 Lexift Next。",
-                    "Newer settings detected. Update Lexift Next to edit them.",
-                ),
-                lexift_storage::Error::InvalidConfig => notify(
-                    cx,
-                    "设置文件格式有误，已保留原文件。",
-                    "The settings file is invalid and has been left unchanged.",
-                ),
-                lexift_storage::Error::ConfigChanged => notify(
-                    cx,
-                    "设置文件已更改。请重试。",
-                    "Settings changed on disk. Try again.",
-                ),
-                _ => notify(
-                    cx,
-                    "设置未能保存。请检查文件权限后重试。",
-                    "Couldn’t save this setting. Check file permissions and try again.",
-                ),
+                lexift_storage::Error::UnsupportedVersion => notify(cx, Msg::SettingsNewer),
+                lexift_storage::Error::InvalidConfig => notify(cx, Msg::SettingsInvalid),
+                lexift_storage::Error::ConfigChanged => notify(cx, Msg::SettingsChanged),
+                _ => notify(cx, Msg::SettingsSaveFailed),
             }
             return false;
         }
@@ -417,8 +418,11 @@ impl Desktop {
     }
 
     async fn shortcut(&mut self, event: ShortcutEvent, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        if event == ShortcutEvent::Quit {
+            return self.command(None, QUIT, cx).await;
+        }
         cx.update(|cx| cx.set_global(cx.global::<ShortcutStatus>().with_busy(true)));
-        if self.shell.is_none() && !self.standalone && event != ShortcutEvent::Quit {
+        if self.shell.is_none() && !self.standalone {
             let saved = self.profile.saved;
             let native = cx
                 .background_spawn(async move { entry::reconnect(saved) })
@@ -434,7 +438,7 @@ impl Desktop {
                 Some(shell) if shell.native.retry().await.is_ok() => None,
                 _ => Some(ShortcutError::Unavailable),
             },
-            ShortcutEvent::Quit => return self.command(None, QUIT, cx).await,
+            ShortcutEvent::Quit => unreachable!(),
         };
         let status = self.publish(failure, cx).await;
         if status.needs_recovery() {
@@ -477,12 +481,35 @@ impl Desktop {
 
 struct DesktopError;
 
-fn notify(cx: &mut AsyncApp, zh: &'static str, en: &'static str) {
+/// The default toast text is paint-only on Windows. Give every message a
+/// semantic role and a name without rendering the same content twice.
+fn feedback(kind: NotificationType, copy: &'static str) -> Notification {
+    let role = if matches!(kind, NotificationType::Error) {
+        Role::Alert
+    } else {
+        Role::Status
+    };
+    Notification::new()
+        .id::<DesktopError>()
+        .with_type(kind)
+        .content(move |_, _, _| {
+            div()
+                .id("app-feedback")
+                .accessibility_id("app-feedback")
+                .role(role)
+                .aria_label(copy)
+                .text_sm()
+                .child(copy)
+                .into_any_element()
+        })
+}
+
+fn notify(cx: &mut AsyncApp, copy: Msg) {
     cx.update(|cx| {
-        let message = cx.global::<Appearance>().language().text(zh, en);
+        let message = cx.global::<Appearance>().language().label(copy);
         if let Some(handle) = cx.active_window() {
             let _ = handle.update(cx, |_, window, cx| {
-                window.push_notification(Notification::error(message).id::<DesktopError>(), cx);
+                window.push_notification(feedback(NotificationType::Error, message), cx);
             });
         }
     });

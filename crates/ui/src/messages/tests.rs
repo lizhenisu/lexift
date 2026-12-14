@@ -1,0 +1,52 @@
+use super::{ALL_MESSAGES, Language, Msg};
+
+#[test]
+fn all_embedded_messages_are_complete_and_non_parametric() {
+    for language in Language::ALL {
+        for &message in ALL_MESSAGES {
+            let label = language.label(message);
+            assert!(!label.is_empty(), "{language:?} {message:?}");
+            assert_eq!(label, label.trim(), "{language:?} {message:?}");
+            assert!(
+                !label.contains(['{', '}', '\0']),
+                "{language:?} {message:?}"
+            );
+            assert!(!label.contains("..."), "{language:?} {message:?}");
+            if language == Language::English {
+                assert!(
+                    !label
+                        .chars()
+                        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                    "{message:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn locale_picker_preserves_native_names_order_and_distinct_tags() {
+    assert_eq!(
+        Language::ALL.map(|lang| lang.label(Msg::LanguageName)),
+        ["简体中文", "English"]
+    );
+    assert_eq!(Language::ALL.map(Language::tag), ["zh-CN", "en"]);
+    for language in Language::ALL {
+        assert_eq!(Language::from_locale(language.tag()), language);
+    }
+}
+
+#[test]
+fn counts_are_localized_and_do_not_confuse_unavailable_with_empty() {
+    for (count, zh, en) in [
+        (None, "暂时无法读取记录", "Recent commands unavailable"),
+        (Some(0), "暂无记录", "No recent commands"),
+        (Some(1), "已记录 1 条命令", "1 recorded command"),
+        (Some(3), "已记录 3 条命令", "3 recorded commands"),
+        (Some(6), "已记录 6 条命令", "6 recorded commands"),
+        (Some(100), "已记录 100 条命令", "100 recorded commands"),
+    ] {
+        assert_eq!(Language::SimplifiedChinese.recent_count(count), zh);
+        assert_eq!(Language::English.recent_count(count), en);
+    }
+}

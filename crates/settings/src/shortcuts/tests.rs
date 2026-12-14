@@ -263,6 +263,22 @@ fn recovery_is_visible_in_both_languages_and_follows_each_entry(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn recovery_quit_neither_hides_the_draft_nor_locks_the_editor(cx: &mut TestAppContext) {
+    let ui = Fixture::open(cx, blocked());
+    ui.frame(cx, |window, cx| {
+        window.click("shortcut-record", cx);
+        window.press("alt-f8", cx);
+        assert_eq!(window.find("shortcut-candidate").value(), Some("Alt+F8"));
+        window.click("shortcut-quit", cx);
+        assert!(ui.host.read(cx).editor.read(cx).has_draft());
+        assert_ne!(window.find("shortcut-apply").disabled(), Some(true));
+        window.click("shortcut-cancel", cx);
+        assert!(!ui.host.read(cx).editor.read(cx).has_draft());
+    });
+    assert_eq!(*ui.events.borrow(), [ShortcutEvent::Quit]);
+}
+
+#[gpui_kit::test]
 fn holding_ctrl_k_cannot_trigger_the_window_shortcut_while_recording(cx: &mut TestAppContext) {
     let ui = Fixture::open(cx, ready(Hotkey::default()));
     ui.frame(cx, |window, cx| {

@@ -1,4 +1,4 @@
-use crate::Language;
+use crate::{Language, Msg};
 use gpui_kit::{
     App, Global, Hsla, WindowAppearance,
     component::{Theme, ThemeMode, set_locale},
@@ -24,9 +24,9 @@ impl Mode {
     }
     pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Light => language.text("浅色", "Light"),
-            Self::Dark => language.text("深色", "Dark"),
-            Self::System => language.text("跟随系统", "System"),
+            Self::Light => language.label(Msg::ModeLight),
+            Self::Dark => language.label(Msg::ModeDark),
+            Self::System => language.label(Msg::ModeSystem),
         }
     }
     fn resolve(self, system: WindowAppearance) -> ThemeMode {
@@ -70,12 +70,12 @@ impl Accent {
     }
     pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Lavender => language.text("柔紫", "Lavender"),
-            Self::Lake => language.text("湖蓝", "Lake"),
-            Self::Teal => language.text("青绿", "Teal"),
-            Self::Amber => language.text("暖橙", "Amber"),
-            Self::Rose => language.text("玫粉", "Rose"),
-            Self::Graphite => language.text("石墨", "Graphite"),
+            Self::Lavender => language.label(Msg::AccentLavender),
+            Self::Lake => language.label(Msg::AccentLake),
+            Self::Teal => language.label(Msg::AccentTeal),
+            Self::Amber => language.label(Msg::AccentAmber),
+            Self::Rose => language.label(Msg::AccentRose),
+            Self::Graphite => language.label(Msg::AccentGraphite),
         }
     }
     pub fn color(self, dark: bool) -> Hsla {
@@ -158,6 +158,10 @@ impl Palette {
         c.caret = self.primary;
         c.danger = self.danger;
         c.danger_foreground = self.on_primary;
+        c.button_danger = self.danger;
+        c.button_danger_foreground = self.on_primary;
+        c.button_danger_hover = self.danger.blend(self.foreground.opacity(0.08));
+        c.button_danger_active = self.danger.blend(self.foreground.opacity(0.15));
         c.warning = self.warning;
         c.warning_foreground = self.on_primary;
         c.primary = self.primary;
@@ -188,7 +192,8 @@ impl Palette {
         c.sidebar_accent = self.selected;
         c.sidebar_accent_foreground = self.on_selected;
         c.sidebar_border = self.border;
-        c.switch = self.primary;
+        // Kit uses the switch token for OFF. ON comes from primary.
+        c.switch = self.muted_foreground.blend(self.background.opacity(0.20));
         c.switch_thumb = self.on_primary;
         c.link = self.primary;
         c.link_hover = c.primary_hover;
@@ -295,6 +300,10 @@ mod tests {
         for dark in [true, false] {
             for accent in Accent::ALL {
                 let p = Palette::new(accent, dark);
+                let off = p.muted_foreground.blend(p.background.opacity(0.20));
+                assert!(contrast(off, p.on_primary) >= 3.0);
+                assert!(contrast(off, p.background) >= 3.0);
+                assert_ne!(off, p.primary);
                 for (a, b) in [
                     (p.foreground, p.background),
                     (p.muted_foreground, p.surface),
@@ -304,6 +313,8 @@ mod tests {
                     (p.danger, p.background),
                     (p.warning, p.background),
                     (p.danger, p.on_primary),
+                    (p.danger.blend(p.foreground.opacity(0.08)), p.on_primary),
+                    (p.danger.blend(p.foreground.opacity(0.15)), p.on_primary),
                     (p.warning, p.on_primary),
                 ] {
                     assert!(

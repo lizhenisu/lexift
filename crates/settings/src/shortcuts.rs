@@ -17,7 +17,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 use lexift_commands::{Hotkey, HotkeyError};
-use lexift_ui::{Appearance, Language};
+use lexift_ui::{Appearance, Language, Msg};
 
 use super::icon;
 
@@ -150,6 +150,17 @@ impl Shortcuts {
         if self.recording.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub(super) fn has_draft(&self) -> bool {
+        self.candidate.is_some() && !matches!(self.pending, Some(ShortcutEvent::Apply(_)))
+    }
+
+    pub(super) fn reset_editor(&mut self, cx: &mut Context<Self>) {
+        self.recording = None;
+        self.candidate = None;
+        self.pending = None;
+        cx.notify();
     }
 
     fn reconcile(&mut self, status: ShortcutStatus) {
@@ -293,7 +304,9 @@ impl Shortcuts {
             return;
         }
         self.cancel_recording(cx);
-        self.pending = Some(event);
+        if event != ShortcutEvent::Quit {
+            self.pending = Some(event);
+        }
         cx.notify();
         cx.emit(event);
     }
@@ -305,17 +318,17 @@ impl Shortcuts {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let action = if self.is_recording() {
-            language.text("取消录制", "Cancel recording")
+            language.label(Msg::ShortcutCancelRecording)
         } else if self.candidate.is_some() {
-            language.text("重新录制", "Record again")
+            language.label(Msg::ShortcutRecordAgain)
         } else {
-            language.text("录制快捷键", "Record shortcut")
+            language.label(Msg::ShortcutRecord)
         };
         let key = status.active.unwrap_or(status.configured);
         let state = if status.active.is_some() {
-            language.text("当前快捷键", "Current shortcut")
+            language.label(Msg::ShortcutCurrent)
         } else {
-            language.text("未启用", "Inactive")
+            language.label(Msg::ShortcutInactive)
         };
         h_flex()
             .gap_4()
@@ -336,7 +349,7 @@ impl Shortcuts {
                             .child(
                                 div()
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(language.text("快捷面板", "Command panel")),
+                                    .child(language.label(Msg::CommandPanel)),
                             ),
                     )
                     .child(key_label("shortcut-current", state, key, cx)),
@@ -366,7 +379,7 @@ impl Shortcuts {
             .gap_2()
             .child(div().flex_1().min_w_0().child(key_label(
                 "shortcut-candidate",
-                language.text("新快捷键", "New shortcut"),
+                language.label(Msg::ShortcutCandidate),
                 key,
                 cx,
             )))
@@ -375,7 +388,7 @@ impl Shortcuts {
                     .accessibility_id("shortcut-cancel")
                     .ghost()
                     .disabled(busy)
-                    .label(language.text("取消", "Cancel"))
+                    .label(language.label(Msg::Cancel))
                     .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
             )
             .child(
@@ -385,7 +398,7 @@ impl Shortcuts {
                     .primary()
                     .disabled(busy)
                     .loading(self.pending == Some(ShortcutEvent::Apply(key)))
-                    .label(language.text("应用", "Apply"))
+                    .label(language.label(Msg::Apply))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.candidate.is_some_and(|draft| draft.key == key) {
                             this.record.focus(window, cx);
@@ -411,7 +424,7 @@ impl Shortcuts {
                     .icon(icon(IconName::RefreshCw))
                     .loading(self.pending == Some(ShortcutEvent::Retry))
                     .disabled(busy)
-                    .label(language.text("重试", "Retry"))
+                    .label(language.label(Msg::Retry))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if cx.global::<ShortcutStatus>().can_retry() {
                             this.record.focus(window, cx);
@@ -425,7 +438,7 @@ impl Shortcuts {
                         .accessibility_id("shortcut-quit")
                         .ghost()
                         .disabled(busy)
-                        .label(language.text("退出 Lexift Next", "Quit Lexift Next"))
+                        .label(language.label(Msg::QuitApp))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if cx.global::<ShortcutStatus>().needs_recovery() {
                                 this.request(ShortcutEvent::Quit, cx);
@@ -457,10 +470,7 @@ impl Render for Shortcuts {
                 }
             }))
             .when(status.needs_recovery(), |page| {
-                let message = language.text(
-                    "请恢复至少一个入口，再关闭设置。",
-                    "Restore a shortcut or the tray icon before closing settings.",
-                );
+                let message = language.label(Msg::ShortcutRecovery);
                 page.child(
                     h_flex()
                         .gap_2()
@@ -482,12 +492,7 @@ impl Render for Shortcuts {
                 let message = recording
                     .validation
                     .map(|reason| invalid(reason, language))
-                    .unwrap_or_else(|| {
-                        language.text(
-                            "按下新的组合键，按 Esc 取消。",
-                            "Press a new shortcut, or Esc to cancel.",
-                        )
-                    });
+                    .unwrap_or_else(|| language.label(Msg::ShortcutListening));
                 page.child(note(
                     "shortcut-listening",
                     message,
@@ -511,7 +516,7 @@ impl Render for Shortcuts {
                         .child(
                             div()
                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child(language.text("系统托盘", "System tray")),
+                                .child(language.label(Msg::SystemTray)),
                         )
                         .child(note("tray-error", error.message(language), true, cx)),
                 )
@@ -568,43 +573,19 @@ fn note(id: &'static str, message: &'static str, error: bool, cx: &App) -> impl 
 impl ShortcutError {
     fn message(self, language: Language) -> &'static str {
         match self {
-            Self::Conflict => language.text(
-                "快捷键已被占用。请录制其他组合，或释放后重试。",
-                "Shortcut in use. Record another one or free it and try again.",
-            ),
-            Self::Registration => language.text(
-                "无法注册快捷键。请重试或录制其他组合。",
-                "Couldn’t register the shortcut. Try again or record another one.",
-            ),
-            Self::Tray => language.text(
-                "无法添加托盘图标。请重试。",
-                "Couldn’t add the tray icon. Try again.",
-            ),
-            Self::Storage => language.text(
-                "无法保存快捷键。请检查设置文件的写入权限后重试。",
-                "Couldn’t save the shortcut. Check write permissions and try again.",
-            ),
-            Self::Unavailable => language.text(
-                "此入口暂时不可用，请稍后重试。",
-                "This option is unavailable. Try again later.",
-            ),
+            Self::Conflict => language.label(Msg::ShortcutConflict),
+            Self::Registration => language.label(Msg::ShortcutRegistrationFailed),
+            Self::Tray => language.label(Msg::TrayRegistrationFailed),
+            Self::Storage => language.label(Msg::ShortcutSaveFailed),
+            Self::Unavailable => language.label(Msg::ShortcutUnavailable),
         }
     }
 }
 
 fn invalid(error: HotkeyError, language: Language) -> &'static str {
     match error {
-        HotkeyError::Reserved => language.text(
-            "此组合已被系统保留，请换一个。",
-            "This shortcut is reserved. Try another one.",
-        ),
-        HotkeyError::MissingModifier => language.text(
-            "请同时按住 Ctrl 或 Alt。",
-            "Include Ctrl or Alt in the shortcut.",
-        ),
-        _ => language.text(
-            "请使用字母、数字、空格、方向键或功能键。",
-            "Use a letter, number, Space, arrow or function key.",
-        ),
+        HotkeyError::Reserved => language.label(Msg::ShortcutReserved),
+        HotkeyError::MissingModifier => language.label(Msg::ShortcutMissingModifier),
+        _ => language.label(Msg::ShortcutUnsupported),
     }
 }

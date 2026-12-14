@@ -1,13 +1,14 @@
 //! Process-level boot precedes the GPUI event loop. Duplicate launches never
 //! initialize graphics, open a database, or attempt to register a second key.
 use crate::profile::{self, Profile};
-use lexift_commands::{Catalog, Hotkey, OPEN_SETTINGS, QUIT};
+use lexift_commands::{Catalog, Hotkey, OPEN_GUIDE, OPEN_SETTINGS, QUIT};
+use lexift_platform::Startup;
 use lexift_platform::{
     Instance, NativeShell, ShellStatus, Shortcut, TrayIcon, TrayLabels, data_directory,
 };
 use lexift_settings::shortcuts::{ShortcutError, ShortcutStatus};
 use lexift_storage::Store;
-use lexift_ui::Language;
+use lexift_ui::{Language, Msg};
 use std::{io, path::PathBuf};
 
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lexift-next.ico"));
@@ -29,6 +30,12 @@ pub(super) struct Launch {
     #[cfg(feature = "native-tests")]
     fail_host: bool,
     #[cfg(feature = "native-tests")]
+    fail_startup: bool,
+    #[cfg(feature = "native-tests")]
+    fail_startup_read: bool,
+    #[cfg(feature = "native-tests")]
+    fail_link: bool,
+    #[cfg(feature = "native-tests")]
     preview: bool,
 }
 
@@ -44,6 +51,12 @@ impl Launch {
             #[cfg(feature = "native-tests")]
             fail_host: false,
             #[cfg(feature = "native-tests")]
+            fail_startup: false,
+            #[cfg(feature = "native-tests")]
+            fail_startup_read: false,
+            #[cfg(feature = "native-tests")]
+            fail_link: false,
+            #[cfg(feature = "native-tests")]
             preview: false,
         };
         #[cfg(feature = "native-tests")]
@@ -58,6 +71,13 @@ impl Launch {
             match value.as_str() {
                 "--settings" => launch.target = Target::Settings,
                 "--panel" => launch.target = Target::Panel,
+                "--background" => launch.target = Target::Background,
+                #[cfg(feature = "native-tests")]
+                "--test-fail-link" => launch.fail_link = true,
+                #[cfg(feature = "native-tests")]
+                "--test-fail-startup" => launch.fail_startup = true,
+                #[cfg(feature = "native-tests")]
+                "--test-fail-startup-read" => launch.fail_startup_read = true,
                 "--en" => launch.language = Language::English,
                 "--zh" => launch.language = Language::SimplifiedChinese,
                 #[cfg(feature = "native-tests")]
@@ -75,7 +95,12 @@ impl Launch {
         {
             anyhow::ensure!(!wants_profile, "missing test profile");
             anyhow::ensure!(
-                !(launch.fail_host || launch.fail_tray) || launch.test_profile.is_some(),
+                !(launch.fail_host
+                    || launch.fail_tray
+                    || launch.fail_link
+                    || launch.fail_startup
+                    || launch.fail_startup_read)
+                    || launch.test_profile.is_some(),
                 "isolate fault injection"
             );
             if launch.preview && launch.target == Target::Background {
@@ -119,14 +144,36 @@ impl Launch {
     pub(super) fn load(&self) -> io::Result<Profile> {
         let system = profile::store_language(self.language);
         let store = self.directory()?.map(|path| Store::new(path, system));
-        let profile = Profile::load(store, system);
+        let profile = Profile::load(store, system, self.startup().ok());
         #[cfg(feature = "native-tests")]
         if self.test_profile.is_some() {
             let mut profile = profile;
             profile.evidence = self.directory()?;
+            profile.fail_link = self.fail_link;
+            if self.fail_startup_read {
+                profile.startup_enabled = None;
+            }
             return Ok(profile);
         }
         Ok(profile)
+    }
+
+    fn startup(&self) -> io::Result<Startup> {
+        #[cfg(feature = "native-tests")]
+        {
+            if self.preview {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            if let Some(id) = &self.test_profile {
+                let startup = Startup::for_test(id)?;
+                return Ok(if self.fail_startup {
+                    startup.with_write_failure_for_test()
+                } else {
+                    startup
+                });
+            }
+        }
+        Startup::current()
     }
 
     pub(super) fn standalone(&self) -> bool {
@@ -179,9 +226,9 @@ pub(super) fn labels(language: Language, active: Option<Hotkey>) -> TrayLabels {
         let command = catalog.get(id).expect("registered shell action");
         language.text(command.zh(), command.en())
     };
-    let panel = language.text("打开快捷面板", "Open command panel");
+    let panel = language.label(Msg::OpenPanel);
     let panel = active.map_or_else(|| panel.to_owned(), |key| format!("{panel}\t{key}"));
-    TrayLabels::new(&panel, title(OPEN_SETTINGS), title(QUIT))
+    TrayLabels::new(&panel, title(OPEN_SETTINGS), title(QUIT)).with_guide(title(OPEN_GUIDE))
 }
 
 pub(super) fn status(

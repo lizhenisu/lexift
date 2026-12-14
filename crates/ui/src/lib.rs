@@ -1,12 +1,14 @@
 //! GPUI Kit presentation shared by Lexift Next windows.
 
 mod appearance;
+mod messages;
 mod tip;
 pub use appearance::{Accent, Appearance, Mode, Palette};
 use gpui_kit::{
     AssetSource, SharedString,
     assets::{Assets, icon_assets},
 };
+pub use messages::Msg;
 use std::borrow::Cow;
 pub use tip::Tip;
 
@@ -43,7 +45,15 @@ icon_assets!(
         TriangleAlert,
         RefreshCw,
         CircleAlert,
-        MousePointer2
+        MousePointer2,
+        Trash,
+        Clock,
+        RotateCcw,
+        FileText,
+        ExternalLink,
+        MessageSquare,
+        Shield,
+        ListClock
     ]
 );
 
@@ -74,6 +84,9 @@ pub enum Language {
 }
 
 impl Language {
+    /// Language picker order. Display each language in its own writing system.
+    pub const ALL: [Self; 2] = [Self::SimplifiedChinese, Self::English];
+
     pub fn from_locale(tag: &str) -> Self {
         let tag = tag.to_ascii_lowercase().replace('_', "-");
         if matches!(tag.as_str(), "zh" | "zh-cn" | "zh-sg" | "zh-hans")
@@ -92,6 +105,8 @@ impl Language {
         }
     }
 
+    /// Select a label supplied by an external command or a test fixture.
+    /// Product copy uses [Self::label] and [Msg] instead.
     pub fn text(self, zh: &'static str, en: &'static str) -> &'static str {
         match self {
             Self::SimplifiedChinese => zh,

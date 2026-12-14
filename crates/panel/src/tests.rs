@@ -4,9 +4,11 @@ use gpui_kit::{
     Subscription, TestAppContext, Window, WindowBounds, WindowOptions, px, size,
     test::{TestEventExt, TestInput, TestWindowExt},
 };
-use lexift_commands::{Catalog, OPEN_SETTINGS, QUIT, TOGGLE_THEME};
+use lexift_commands::{Catalog, CommandId, OPEN_GUIDE, OPEN_SETTINGS, QUIT, TOGGLE_THEME};
 use lexift_ui::{Accent, Appearance, Language, LexiftAssets, Mode};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+mod recents;
 
 struct Fixture {
     window: AnyWindowHandle,
@@ -21,16 +23,17 @@ impl Fixture {
             .update(|cx| {
                 gpui_kit::init(cx);
                 Appearance::default().install(cx);
+                let catalog = Arc::new(Catalog::builtins());
                 gpui_kit::open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                             Default::default(),
-                            size(px(568.), px(280.)),
+                            size(px(568.), px(Panel::initial_height(&catalog, cx))),
                         ))),
                         ..Default::default()
                     },
                     cx,
-                    |window, cx| cx.new(|cx| Panel::new(Arc::new(Catalog::builtins()), window, cx)),
+                    move |window, cx| cx.new(|cx| Panel::new(catalog, window, cx)),
                 )
             })
             .await
@@ -57,6 +60,10 @@ impl Fixture {
 
     fn height(&self, cx: &mut TestAppContext) -> f32 {
         cx.update(|cx| self.panel.read(cx).preferred_height())
+    }
+
+    fn set_recents(&self, cx: &mut TestAppContext, ids: Vec<CommandId>) {
+        self.panel.update(cx, |this, cx| this.set_recents(ids, cx));
     }
 }
 
@@ -93,7 +100,7 @@ async fn keyboard_and_pointer_share_one_command_path(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn no_match_is_inert_and_escape_dismisses_only_an_empty_query(cx: &mut TestAppContext) {
     let session = Fixture::open(cx).await;
-    assert_eq!(session.height(cx), 280.);
+    assert_eq!(session.height(cx), 332.);
     session.frame(cx, |window, cx| window.input("not-a-command", cx));
     assert_eq!(session.height(cx), 196.);
     session.frame(cx, |window, cx| {
@@ -104,7 +111,7 @@ async fn no_match_is_inert_and_escape_dismisses_only_an_empty_query(cx: &mut Tes
         window.press("escape", cx);
     });
     assert!(session.events.borrow().is_empty());
-    assert_eq!(session.height(cx), 280.);
+    assert_eq!(session.height(cx), 332.);
     session.frame(cx, |window, cx| {
         assert_eq!(window.find(OPEN_SETTINGS.as_str()).selected(), Some(true));
         window.press("escape", cx);
@@ -132,7 +139,7 @@ async fn fast_submit_uses_the_new_query_once_until_key_release(cx: &mut TestAppC
         *session.events.borrow(),
         [PanelEvent::Run(TOGGLE_THEME), PanelEvent::Run(TOGGLE_THEME)]
     );
-    assert_eq!(session.height(cx), 280.);
+    assert_eq!(session.height(cx), 332.);
 }
 
 #[gpui_kit::test]
@@ -251,7 +258,7 @@ async fn filter_across_locales_keeps_the_search_field_anchored(cx: &mut TestAppC
         window.click("clean", cx);
     });
     assert_eq!(*session.events.borrow(), [PanelEvent::Run(OPEN_SETTINGS)]);
-    assert_eq!(session.height(cx), 280.);
+    assert_eq!(session.height(cx), 332.);
 }
 
 #[gpui_kit::test]
@@ -295,15 +302,19 @@ async fn selection_and_control_geometry_survive_theme_changes(cx: &mut TestAppCo
                 let chosen = window.find(TOGGLE_THEME.as_str());
                 let top = window.find(OPEN_SETTINGS.as_str()).bounds();
                 let middle = chosen.bounds();
+                let guide = window.find(OPEN_GUIDE.as_str()).bounds();
                 let bottom = window.find(QUIT.as_str()).bounds();
                 assert_eq!(search.focused(), Some(true));
                 assert_eq!(chosen.selected(), Some(true));
                 assert_eq!(search.bounds().left(), top.left());
                 assert_eq!(top.size, middle.size);
+                assert_eq!(middle.size, guide.size);
                 assert_eq!(middle.size, bottom.size);
                 assert_eq!(top.size.height, px(48.));
-                assert_eq!(middle.top() - top.bottom(), bottom.top() - middle.bottom());
-                assert!(bottom.bottom() <= px(228.));
+                let gap = middle.top() - top.bottom();
+                assert_eq!(gap, guide.top() - middle.bottom());
+                assert_eq!(gap, bottom.top() - guide.bottom());
+                assert!(bottom.bottom() <= px(280.));
             });
         }
     }
@@ -324,7 +335,7 @@ async fn field_and_commands_share_a_text_column_at_both_scales(cx: &mut TestAppC
         cx.simulate_window_scale_factor_change(session.window, scale);
         session.frame(cx, |window, _| {
             let field = window.find("input-state").bounds();
-            for id in [OPEN_SETTINGS, TOGGLE_THEME, QUIT] {
+            for id in [OPEN_SETTINGS, TOGGLE_THEME, OPEN_GUIDE, QUIT] {
                 let label = window.within(id.as_str()).find("command-label");
                 assert_eq!(field.left(), label.bounds().left());
             }
@@ -336,7 +347,7 @@ async fn field_and_commands_share_a_text_column_at_both_scales(cx: &mut TestAppC
 async fn clicking_the_hints_does_not_disable_search_or_escape(cx: &mut TestAppContext) {
     let session = Fixture::open(cx).await;
     session.frame(cx, |window, cx| {
-        let footer = gpui_kit::point(px(270.), px(258.));
+        let footer = gpui_kit::point(px(270.), px(310.));
         window.pointer_down(footer, gpui_kit::MouseButton::Left, cx);
         window.pointer_up(footer, gpui_kit::MouseButton::Left, cx);
         assert_eq!(window.find("panel-search").focused(), Some(true));

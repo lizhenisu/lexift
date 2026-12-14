@@ -13,7 +13,8 @@ use gpui_kit::{
         input::{InputEvent, InputState},
     },
 };
-use lexift_commands::{Catalog, CommandId};
+use lexift_commands::{Catalog, CommandId, Source};
+use lexift_ui::Msg;
 use lexift_ui::{Appearance, Language};
 use results::Results;
 use std::sync::Arc;
@@ -31,6 +32,7 @@ pub struct Panel {
     catalog: Arc<Catalog>,
     input: Entity<InputState>,
     results: Results,
+    recents: Vec<CommandId>,
     applied_query: SharedString,
     enter_held: bool,
     escape_held: bool,
@@ -74,6 +76,7 @@ impl Panel {
         });
         Self {
             results: Results::search(&catalog, ""),
+            recents: Vec::new(),
             catalog,
             input,
             applied_query: SharedString::default(),
@@ -82,6 +85,37 @@ impl Panel {
             language,
             rem: cx.theme().font_size.as_f32(),
             _subscriptions: [changes, appearance],
+        }
+    }
+
+    /// Client height in DIPs before opening the native window. Recent activity
+    /// annotates existing rows, so the host never has to wait for storage.
+    pub fn initial_height(catalog: &Catalog, cx: &App) -> f32 {
+        let count = catalog
+            .entries()
+            .iter()
+            .filter(|command| command.is_available(Source::App))
+            .count();
+        cx.theme().font_size.as_f32() * view::height_in_rems(count)
+    }
+
+    /// Replace the host's preference-limited snapshot. An empty list clears
+    /// every marker. A late reply never rebuilds results or touches focus.
+    pub fn set_recents(&mut self, ids: Vec<CommandId>, cx: &mut Context<Self>) {
+        let mut recents = Vec::new();
+        for id in ids {
+            if !recents.contains(&id)
+                && self
+                    .catalog
+                    .get(id)
+                    .is_some_and(|command| command.is_available(Source::App))
+            {
+                recents.push(id);
+            }
+        }
+        if self.recents != recents {
+            self.recents = recents;
+            cx.notify();
         }
     }
 
@@ -129,5 +163,5 @@ impl Panel {
 }
 
 fn placeholder(language: Language) -> &'static str {
-    language.text("搜索命令…", "Search commands…")
+    language.label(Msg::PanelSearchPlaceholder)
 }

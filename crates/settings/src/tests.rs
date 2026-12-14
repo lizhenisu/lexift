@@ -27,6 +27,9 @@ fn captions_and_swatches_are_whole_click_targets_in_narrow_windows(cx: &mut Test
         gpui_kit::App::subscribe(cx, &view, move |_, event, cx| match event {
             SettingsEvent::OpenPanel => events.set(events.get() + 1),
             SettingsEvent::Appearance(pref) => pref.install(cx),
+            SettingsEvent::Panel(_) | SettingsEvent::Operation(_) => {
+                panic!("unexpected preference event")
+            }
             SettingsEvent::Shortcut(_) => panic!("appearance changes must not submit shortcuts"),
         })
         .detach();

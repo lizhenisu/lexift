@@ -1,6 +1,6 @@
 use lexift_commands::{
-    Catalog, Command, CommandId, InFlight, Intent, OPEN_SETTINGS, QUIT, RegistrationError, Source,
-    TOGGLE_THEME,
+    Catalog, Command, CommandId, InFlight, Intent, OPEN_GUIDE, OPEN_SETTINGS, QUIT,
+    RegistrationError, Source, TOGGLE_THEME,
 };
 
 fn ids(catalog: &Catalog, query: &str, source: Source) -> Vec<CommandId> {
@@ -16,7 +16,7 @@ fn only_wired_commands_are_visible_at_launch() {
     let catalog = Catalog::builtins();
     assert_eq!(
         ids(&catalog, "  ", Source::App),
-        [OPEN_SETTINGS, TOGGLE_THEME, QUIT]
+        [OPEN_SETTINGS, TOGGLE_THEME, OPEN_GUIDE, QUIT]
     );
     for (id, key, icon, intent) in [
         (
@@ -31,9 +31,11 @@ fn only_wired_commands_are_visible_at_launch() {
             "sun-moon",
             Intent::KeepPanel,
         ),
+        (OPEN_GUIDE, "app.guide", "book-open", Intent::OpenWindow),
         (QUIT, "app.quit", "power", Intent::Quit),
     ] {
         let command = catalog.get(id).unwrap();
+        assert_eq!(catalog.resolve(key), Some(id));
         assert_eq!(command.id().as_str(), key);
         assert_eq!(command.icon(), icon);
         assert_eq!(command.intent(), intent);
@@ -59,6 +61,25 @@ fn only_wired_commands_are_visible_at_launch() {
 }
 
 #[test]
+fn recent_ids_are_exact_keys_from_the_current_catalog_only() {
+    let catalog = Catalog::builtins();
+    let persisted = String::from("app.guide");
+    let id = catalog.resolve(&persisted);
+    drop(persisted);
+    assert_eq!(id, Some(OPEN_GUIDE));
+    for invalid in [
+        "",
+        "app.removed",
+        "app.guide ",
+        "APP.GUIDE",
+        "guide",
+        "使用指南",
+    ] {
+        assert!(catalog.resolve(invalid).is_none(), "{invalid}");
+    }
+}
+
+#[test]
 fn display_locale_never_restricts_search_terms() {
     let catalog = Catalog::builtins();
     for (id, queries) in [
@@ -67,6 +88,10 @@ fn display_locale_never_restricts_search_terms() {
             ["设置", "SETTINGS", "  shezhi ", "sz", "preferences"],
         ),
         (TOGGLE_THEME, ["切换主题", "theme", "zhuti", "qhzt", "明暗"]),
+        (
+            OPEN_GUIDE,
+            ["指南", "help", "shiyongzhinan", "syzn", "dksyzn"],
+        ),
         (QUIT, ["退出", "exit", "tuichu", "tc", "quit"]),
     ] {
         for query in queries {

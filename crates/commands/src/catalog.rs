@@ -1,4 +1,4 @@
-use crate::{CommandId, Intent, OPEN_SETTINGS, QUIT, Source, TOGGLE_THEME};
+use crate::{CommandId, Intent, OPEN_GUIDE, OPEN_SETTINGS, QUIT, Source, TOGGLE_THEME};
 use std::fmt;
 
 /// Static feature metadata. A command applies to the app by default.
@@ -153,6 +153,31 @@ impl Catalog {
                 "qhmazt",
             ]),
             Command::new(
+                OPEN_GUIDE,
+                "打开使用指南…",
+                "Open user guide…",
+                "book-open",
+                Intent::OpenWindow,
+            )
+            .with_aliases(&[
+                "使用指南",
+                "指南",
+                "帮助",
+                "用户手册",
+                "user guide",
+                "guide",
+                "help",
+                "manual",
+                "shiyongzhinan",
+                "syzn",
+                "dakaishiyongzhinan",
+                "dksyzn",
+                "zhinan",
+                "zn",
+                "bangzhu",
+                "bz",
+            ]),
+            Command::new(
                 QUIT,
                 "退出 Lexift Next",
                 "Quit Lexift Next",
@@ -196,6 +221,15 @@ impl Catalog {
 
     pub fn get(&self, id: CommandId) -> Option<&Command> {
         self.entries.iter().find(|entry| entry.id() == id)
+    }
+
+    /// Resolve a stored key to the registered identity. Removed commands,
+    /// aliases and unrecognized strings never become executable commands.
+    pub fn resolve(&self, key: &str) -> Option<CommandId> {
+        self.entries
+            .iter()
+            .map(Command::id)
+            .find(|id| id.as_str() == key)
     }
 
     pub fn entries(&self) -> &[Command] {

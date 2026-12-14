@@ -1,5 +1,5 @@
 //! A passive first-run tip. It never takes keyboard focus or offers controls.
-use crate::Appearance;
+use crate::{Appearance, Msg};
 use gpui_kit::{
     assets::IconName,
     component::{ActiveTheme, Icon, h_flex, kbd::Kbd, v_flex},
@@ -26,11 +26,11 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.global::<Appearance>().language();
         let title = if self.key.is_some() {
-            lang.text("Lexift Next 已就绪", "Lexift Next is ready")
+            lang.label(Msg::TipReady)
         } else if self.conflict {
-            lang.text("面板快捷键已被占用", "Panel shortcut already in use")
+            lang.label(Msg::TipShortcutConflict)
         } else {
-            lang.text("面板快捷键暂不可用", "Panel shortcut unavailable")
+            lang.label(Msg::TipShortcutUnavailable)
         };
         let icon = if self.key.is_some() {
             IconName::Layers
@@ -57,19 +57,13 @@ impl Render for Tip {
                     .gap_2()
                     .flex_wrap()
                     .child(Kbd::label(key.clone()))
-                    .child(lang.text("打开快捷面板", "Open the command panel")),
+                    .child(lang.label(Msg::TipOpenPanel)),
             );
             if self.tray {
-                copy = copy.child(lang.text(
-                    "右键单击托盘图标可打开设置。",
-                    "Right-click the tray icon for settings.",
-                ));
+                copy = copy.child(lang.label(Msg::TipTraySettings));
             }
         } else {
-            copy = copy.child(lang.text(
-                "右键单击 Lexift Next 托盘图标，打开设置更改快捷键。",
-                "Right-click the Lexift Next tray icon and open settings to change the shortcut.",
-            ));
+            copy = copy.child(lang.label(Msg::TipChangeShortcut));
         }
         div().size_full().p_2().child(
             h_flex()

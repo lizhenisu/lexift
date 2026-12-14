@@ -6,6 +6,18 @@ use lexift_settings::{Settings, SettingsEvent};
 use lexift_ui::Tip;
 
 impl Desktop {
+    pub(super) fn update_recents(&self, cx: &mut AsyncApp) {
+        if let Some(handle) = self.panel {
+            let _ = handle.update(cx, |root, _, cx| {
+                if let Ok(view) = root.view().clone().downcast::<Panel>() {
+                    view.update(cx, |panel, cx| {
+                        panel.set_recents(self.profile.visible_recents(), cx)
+                    });
+                }
+            });
+        }
+    }
+
     pub(super) fn is_recording(&self, cx: &AsyncApp) -> bool {
         cx.update(|cx| {
             self.settings
@@ -64,7 +76,10 @@ impl Desktop {
                     let view =
                         cx.new(|cx| Settings::new(page.unwrap_or(Page::Appearance), window, cx));
                     window
-                        .subscribe(&view, cx, move |_, event: &SettingsEvent, window, cx| {
+                        .subscribe(&view, cx, move |view, event: &SettingsEvent, window, cx| {
+                            if view.read(cx).resetting() {
+                                return;
+                            }
                             let action = match *event {
                                 SettingsEvent::Appearance(new) => {
                                     let Some(change) =
@@ -80,8 +95,15 @@ impl Desktop {
                                     ActionRequest::Panel(Invocation::capture())
                                 }
                                 SettingsEvent::Shortcut(event) => ActionRequest::Shortcut(event),
+                                SettingsEvent::Operation(operation) => {
+                                    ActionRequest::Manage(window.window_handle(), operation)
+                                }
+                                SettingsEvent::Panel(event) => ActionRequest::Preference(event),
                             };
                             if dispatch.try_send(action).is_ok() {
+                                if matches!(event, SettingsEvent::Operation(Operation::Reset)) {
+                                    view.update(cx, |editor, cx| editor.set_resetting(true, cx));
+                                }
                                 if let (SettingsEvent::Appearance(new), ActionRequest::Edit(edit)) =
                                     (*event, action)
                                 {
@@ -89,6 +111,13 @@ impl Desktop {
                                     new.install(cx);
                                 }
                             } else {
+                                if let SettingsEvent::Panel(request) = *event {
+                                    let status = cx
+                                        .global::<PanelStatus>()
+                                        .with_busy(None)
+                                        .with_error(Some(request));
+                                    cx.set_global(status);
+                                }
                                 if matches!(event, SettingsEvent::Shortcut(_)) {
                                     let current = *cx.global::<ShortcutStatus>();
                                     cx.set_global(ShortcutStatus::new(
@@ -98,11 +127,12 @@ impl Desktop {
                                         current.tray_error(),
                                     ));
                                 }
-                                let message = cx.global::<Appearance>().language().text(
-                                    "请求过多，请稍后再试。",
-                                    "Too many requests. Try again shortly.",
+                                let message =
+                                    cx.global::<Appearance>().language().label(Msg::QueueFull);
+                                window.push_notification(
+                                    feedback(NotificationType::Error, message),
+                                    cx,
                                 );
-                                window.push_notification(Notification::error(message), cx);
                             }
                         })
                         .detach();
@@ -112,11 +142,7 @@ impl Desktop {
             .await?,
         );
         if self.profile.read_error.is_some() {
-            notify(
-                cx,
-                "无法读取设置，当前使用默认值。原文件已保留。",
-                "Couldn’t read settings. Using defaults and keeping the original file.",
-            );
+            notify(cx, Msg::SettingsReadFailed);
         }
         Ok(())
     }
@@ -189,8 +215,10 @@ impl Desktop {
             Some(display) => display,
             None => Monitor::at_cursor()?,
         };
-        let bounds = monitor.position(568, 280, 0.23);
         let catalog = self.catalog.clone();
+        let height = cx.update(|cx| Panel::initial_height(&catalog, cx).round() as i32);
+        let bounds = monitor.position(568, height, 0.23);
+        let recents = self.profile.visible_recents();
         let dispatch = self.dispatch.clone();
         let options = WindowOptions {
             window_background: WindowBackgroundAppearance::Transparent,
@@ -215,7 +243,9 @@ impl Desktop {
                             }
                         })
                         .detach();
-                        Panel::new(catalog, window, cx)
+                        let mut panel = Panel::new(catalog, window, cx);
+                        panel.set_recents(recents, cx);
+                        panel
                     });
                     window
                         .subscribe(

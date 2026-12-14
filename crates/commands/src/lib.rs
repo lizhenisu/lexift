@@ -37,6 +37,7 @@ impl CommandId {
 
 pub const OPEN_SETTINGS: CommandId = CommandId::new("app.settings");
 pub const TOGGLE_THEME: CommandId = CommandId::new("app.toggle-theme");
+pub const OPEN_GUIDE: CommandId = CommandId::new("app.guide");
 pub const QUIT: CommandId = CommandId::new("app.quit");
 
 /// Source identity only. The owning feature keeps any captured text or pixels.

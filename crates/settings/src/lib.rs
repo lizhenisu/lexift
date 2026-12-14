@@ -1,5 +1,10 @@
 //! Settings owns navigation and edit intent. The app commits changes.
 mod appearance;
+mod operations;
+mod pages;
+pub mod panel_preferences;
+pub use operations::{Operation, Resource, SystemState};
+use panel_preferences::{PanelEvent, PanelPreferences, PanelStatus};
 pub mod shortcuts;
 use shortcuts::{ShortcutEvent, Shortcuts};
 #[cfg(test)]
@@ -7,17 +12,18 @@ mod tests;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Icon, Selectable, TitleBar,
+        ActiveTheme, Icon, Selectable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
         h_flex,
         kbd::Kbd,
         scroll::ScrollableElement,
         sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
+        spinner::Spinner,
         v_flex,
     },
     *,
 };
-use lexift_ui::{Appearance, Language};
+use lexift_ui::{Appearance, Language, Msg};
 
 actions!(settings, [OpenPanel]);
 
@@ -29,15 +35,23 @@ pub fn init(cx: &mut App) {
 pub enum Page {
     General,
     Appearance,
+    Panel,
     Shortcuts,
+    Privacy,
+    Guide,
+    About,
 }
 
 impl Page {
     fn label(self, language: Language) -> &'static str {
         match self {
-            Self::General => language.text("通用", "General"),
-            Self::Appearance => language.text("外观", "Appearance"),
-            Self::Shortcuts => language.text("快捷键", "Shortcuts"),
+            Self::General => language.label(Msg::PageGeneral),
+            Self::Appearance => language.label(Msg::PageAppearance),
+            Self::Panel => language.label(Msg::CommandPanel),
+            Self::Privacy => language.label(Msg::PagePrivacy),
+            Self::Guide => language.label(Msg::PageGuide),
+            Self::About => language.label(Msg::PageAbout),
+            Self::Shortcuts => language.label(Msg::PageShortcuts),
         }
     }
 }
@@ -47,13 +61,17 @@ pub enum SettingsEvent {
     OpenPanel,
     Appearance(Appearance),
     Shortcut(ShortcutEvent),
+    Operation(Operation),
+    Panel(PanelEvent),
 }
 
 pub struct Settings {
     page: Page,
+    resetting: bool,
     focus: FocusHandle,
     shortcuts: Entity<Shortcuts>,
-    _subscriptions: [Subscription; 3],
+    panel: Entity<PanelPreferences>,
+    _subscriptions: [Subscription; 7],
 }
 impl EventEmitter<SettingsEvent> for Settings {}
 impl Focusable for Settings {
@@ -63,7 +81,7 @@ impl Focusable for Settings {
 }
 
 pub fn title(language: Language) -> &'static str {
-    language.text("Lexift Next · 设置", "Lexift Next · Settings")
+    language.label(Msg::SettingsWindowTitle)
 }
 
 fn icon(name: IconName) -> Icon {
@@ -116,6 +134,12 @@ impl PageLayout {
 
 impl Settings {
     pub fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if cx.try_global::<SystemState>().is_none() {
+            cx.set_global(SystemState::default());
+        }
+        if cx.try_global::<PanelStatus>().is_none() {
+            cx.set_global(PanelStatus::default());
+        }
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let appearance = cx.observe_global_in::<Appearance>(window, |_, window, cx| {
@@ -123,15 +147,38 @@ impl Settings {
             cx.notify();
         });
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        // A successful retry removes its own button. Restore the window's
+        // key context without activating the OS window or stealing a dialog.
+        let fallback = cx.on_focus_lost(window, |this, window, cx| {
+            if window.focused(cx).is_none() && !window.has_active_dialog(cx) {
+                this.focus.focus(window, cx);
+            }
+        });
         let shortcuts = cx.new(Shortcuts::new);
         let shortcut = cx.subscribe(&shortcuts, |_, _, event, cx| {
             cx.emit(SettingsEvent::Shortcut(*event))
         });
+        let panel = cx.new(|cx| PanelPreferences::new(window, cx));
+        let panel_edit = cx.subscribe(&panel, |_, _, event, cx| {
+            cx.emit(SettingsEvent::Panel(*event))
+        });
+        let state = cx.observe_global::<SystemState>(|_, cx| cx.notify());
+        let guide = cx.observe_global::<shortcuts::ShortcutStatus>(|_, cx| cx.notify());
+        let owner = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            owner
+                .update(cx, |view, cx| view.allow_close(window, cx))
+                .unwrap_or(true)
+        });
         Self {
             page,
+            resetting: false,
             shortcuts,
+            panel,
             focus,
-            _subscriptions: [appearance, activation, shortcut],
+            _subscriptions: [
+                appearance, activation, shortcut, panel_edit, state, guide, fallback,
+            ],
         }
     }
 
@@ -140,7 +187,7 @@ impl Settings {
     }
 
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page != page {
+        if !self.resetting && self.page != page {
             self.shortcuts
                 .update(cx, |editor, cx| editor.cancel_recording(cx));
             self.page = page;
@@ -157,21 +204,34 @@ impl Settings {
         let entries = [
             (Page::General, "general", IconName::SlidersHorizontal),
             (Page::Appearance, "appearance", IconName::Palette),
+            (Page::Panel, "panel-options", IconName::PanelsTopLeft),
             (Page::Shortcuts, "shortcuts", IconName::Keyboard),
+            (Page::Privacy, "privacy", IconName::ShieldCheck),
+            (Page::Guide, "guide", IconName::BookOpen),
+            (Page::About, "about", IconName::Info),
         ];
         let menu = SidebarMenu::new().children(entries.map(|(page, id, symbol)| {
             let name = page.label(language);
-            SidebarMenuItem::new(name)
+            let visible = match (layout.narrow, page) {
+                (true, Page::Panel) => language.label(Msg::PagePanelShort),
+                (true, Page::Privacy) => language.label(Msg::PagePrivacyShort),
+                _ => name,
+            };
+            SidebarMenuItem::new(visible)
                 .id(id)
                 .accessibility_label(name)
                 .icon(icon(symbol).size_4())
-                .min_h_10()
+                .min_h(if layout.compact {
+                    rems(2.15)
+                } else {
+                    rems(2.5)
+                })
                 .px_3()
                 .gap_3()
                 .active(self.page == page)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
         }));
-        let open_panel = language.text("打开快捷面板", "Open command panel");
+        let open_panel = language.label(Msg::OpenPanel);
         Sidebar::new("settings-navigation")
             .collapsible(false)
             .w(layout.sidebar)
@@ -182,7 +242,7 @@ impl Settings {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cx.theme().muted_foreground)
-                    .child(language.text("设置", "Settings")),
+                    .child(language.label(Msg::SettingsTitle)),
             )
             .child(menu)
             .footer(
@@ -199,14 +259,11 @@ impl Settings {
                             .gap_2()
                             .text_color(cx.theme().muted_foreground)
                             .child(icon(IconName::PanelTop).size_4())
-                            .child(div().flex_1().child(language.text(
-                                if layout.narrow {
-                                    "面板"
-                                } else {
-                                    "快捷面板"
-                                },
-                                "Panel",
-                            )))
+                            .child(div().flex_1().child(language.label(if layout.narrow {
+                                Msg::OpenPanelShort
+                            } else {
+                                Msg::OpenPanelButton
+                            })))
                             .child(Kbd::label("Ctrl K")),
                     ),
             )
@@ -219,41 +276,77 @@ impl Settings {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(language.text("显示语言", "Display language")),
+                    .child(language.label(Msg::DisplayLanguage)),
             )
-            .child(
-                h_flex().gap_3().children(
-                    [
-                        (Language::SimplifiedChinese, "简体中文"),
-                        (Language::English, "English"),
-                    ]
-                    .map(|(lang, label)| {
-                        let selected = lang == language;
-                        Button::new(lang.tag())
-                            .outline()
-                            .h_10()
-                            .px_4()
-                            .toggled(selected)
-                            .selected(selected)
-                            .accessibility_id(lang.tag())
-                            .label(label)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                let pref = cx.global::<Appearance>().with_language(lang);
-                                cx.emit(SettingsEvent::Appearance(pref))
-                            }))
-                    }),
-                ),
-            )
+            .child(h_flex().gap_3().children(Language::ALL.map(|lang| {
+                let label = lang.label(Msg::LanguageName);
+                let selected = lang == language;
+                Button::new(lang.tag())
+                    .outline()
+                    .h_10()
+                    .px_4()
+                    .toggled(selected)
+                    .selected(selected)
+                    .accessibility_id(lang.tag())
+                    .label(label)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let pref = cx.global::<Appearance>().with_language(lang);
+                        cx.emit(SettingsEvent::Appearance(pref))
+                    }))
+            })))
+            .child(self.startup(language, cx))
     }
+}
+
+fn title_bar(cx: &App) -> impl IntoElement {
+    TitleBar::new().h_11().pl_4().child(
+        h_flex()
+            .gap_2()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(
+                icon(IconName::Layers)
+                    .size_5()
+                    .text_color(cx.theme().primary),
+            )
+            .child("Lexift Next"),
+    )
 }
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = *cx.global::<Appearance>();
         let language = appearance.language();
+        if self.resetting {
+            // Do not leave a focusable editor behind while defaults are
+            // being applied. Keep the entities alive for a possible retry.
+            let label = language.label(Msg::RestoringDefaults);
+            return v_flex()
+                .size_full()
+                .track_focus(&self.focus)
+                .child(title_bar(cx))
+                .child(
+                    h_flex()
+                        .id("reset-progress")
+                        .accessibility_id("reset-progress")
+                        .role(Role::Status)
+                        .aria_label(label)
+                        .flex_1()
+                        .justify_center()
+                        .gap_3()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Spinner::new().color(cx.theme().primary))
+                        .child(label),
+                )
+                .into_any_element();
+        }
         let layout = PageLayout::measure(window);
         let compact = layout.compact;
         let content = match self.page {
+            Page::Panel => self.panel.clone().into_any_element(),
+            Page::Privacy => self.privacy(language, cx).into_any_element(),
+            Page::Guide => self.guide(language, cx).into_any_element(),
+            Page::About => self.about(language, cx).into_any_element(),
             Page::Shortcuts => self.shortcuts.clone().into_any_element(),
             Page::General => self.general(appearance, cx).into_any_element(),
             Page::Appearance => self
@@ -264,21 +357,12 @@ impl Render for Settings {
             .size_full()
             .key_context("LexiftSettings")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &OpenPanel, _, cx| cx.emit(SettingsEvent::OpenPanel)))
-            .child(
-                TitleBar::new().h_11().pl_4().child(
-                    h_flex()
-                        .gap_2()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(
-                            icon(IconName::Layers)
-                                .size_5()
-                                .text_color(cx.theme().primary),
-                        )
-                        .child("Lexift Next"),
-                ),
-            )
+            .on_action(cx.listener(|_, _: &OpenPanel, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    cx.emit(SettingsEvent::OpenPanel);
+                }
+            }))
+            .child(title_bar(cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -309,5 +393,6 @@ impl Render for Settings {
                             .overflow_y_scrollbar(),
                     ),
             )
+            .into_any_element()
     }
 }

@@ -8,7 +8,7 @@ use gpui_kit::{
     *,
 };
 use lexift_platform::{Foreground, NativeWindow};
-use lexift_ui::Language;
+use lexift_ui::{Language, Msg};
 use serde_json::{Value, json};
 use std::rc::Rc;
 
@@ -43,7 +43,7 @@ impl Sample {
     ) -> Self {
         counts.created.set(counts.created.get() + 1);
         let input = (kind == Kind::Panel).then(|| {
-            let label = language.text("搜索命令…", "Search commands…");
+            let label = language.label(Msg::PanelSearchPlaceholder);
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(label));
             input.update(cx, |input, cx| input.focus(window, cx));
             counts.inputs.set(counts.inputs.get() + 1);
@@ -157,7 +157,7 @@ impl Sample {
                     .gap_3()
                     .text_lg()
                     .child(Icon::default().path(gpui_kit::assets::IconName::Languages.path()))
-                    .child(self.language.text("显示语言", "Display language")),
+                    .child(self.language.label(Msg::DisplayLanguage)),
             )
             .child(
                 div().flex().items_center().gap_3().children(
@@ -204,7 +204,7 @@ impl Render for Sample {
                     .id("probe-query")
                     .large()
                     .prefix(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
-                    .aria_label(self.language.text("搜索命令", "Search commands"))
+                    .aria_label(self.language.label(Msg::PanelSearch))
                     .accessibility_id("probe-query"),
             ),
             Kind::Settings => body.child(self.settings(cx)),
@@ -214,7 +214,7 @@ impl Render for Sample {
                 .gap_3()
                 .px_5()
                 .child(Icon::new(IconName::CircleCheck).text_color(cx.theme().success))
-                .child(self.language.text("已切换语言", "Language changed")),
+                .child(self.language.label(Msg::LanguageChanged)),
             Kind::Overlay => body
                 .on_mouse_down(
                     MouseButton::Left,

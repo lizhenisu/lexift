@@ -9,7 +9,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use lexift_ui::{Accent, Appearance, Mode, Palette};
+use lexift_ui::{Accent, Appearance, Mode, Msg, Palette};
 
 impl Settings {
     pub(super) fn appearance(
@@ -143,7 +143,7 @@ impl Settings {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(language.text("主题", "Theme")),
+                            .child(language.label(Msg::Theme)),
                     )
                     .child(h_flex().gap(gap).w_full().children(choices)),
             )
@@ -154,7 +154,7 @@ impl Settings {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(language.text("强调色", "Accent color")),
+                            .child(language.label(Msg::AccentColor)),
                     )
                     .child(h_flex().gap(swatch_gap).w_full().children(swatches)),
             )

@@ -1,6 +1,7 @@
 //! Bridge validated storage values to presentation types without coupling either crate.
 use gpui_kit::{AppContext, AsyncApp};
-use lexift_commands::CommandId;
+use lexift_commands::{Catalog, CommandId};
+use lexift_platform::Startup;
 use lexift_storage::{self as data, Change, Settings, Store};
 use lexift_ui::{Accent, Appearance, Language, Mode};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -116,12 +117,31 @@ pub(super) struct Profile {
     system: data::Language,
     pub(super) saved: Settings,
     pub(super) read_error: Option<data::Error>,
+    pub(super) startup: Option<Startup>,
+    pub(super) startup_enabled: Option<bool>,
+    // The outer option is database availability. A retired command still
+    // counts toward retention and can be cleared, but cannot be executed.
+    pub(super) recent: Option<Vec<Option<CommandId>>>,
+    #[cfg(feature = "native-tests")]
+    pub(super) fail_link: bool,
     #[cfg(feature = "native-tests")]
     pub(super) evidence: Option<std::path::PathBuf>,
 }
 
 impl Profile {
-    pub(super) fn load(store: Option<Store>, system: data::Language) -> Self {
+    pub(super) fn load(
+        mut store: Option<Store>,
+        system: data::Language,
+        startup: Option<Startup>,
+    ) -> Self {
+        let recent = match &mut store {
+            None => Some(Vec::new()),
+            Some(store) => store.recent(Store::MAX_HISTORY).ok().map(|rows| {
+                let catalog = Catalog::builtins();
+                rows.iter().map(|row| catalog.resolve(row.id())).collect()
+            }),
+        };
+        let startup_enabled = startup.as_ref().and_then(|service| service.enabled().ok());
         let loaded = store.as_ref().map(Store::load).transpose();
         let saved = loaded
             .unwrap_or_default()
@@ -131,6 +151,11 @@ impl Profile {
             system,
             saved,
             read_error: loaded.err(),
+            recent,
+            startup,
+            startup_enabled,
+            #[cfg(feature = "native-tests")]
+            fail_link: false,
             #[cfg(feature = "native-tests")]
             evidence: None,
         }
@@ -165,6 +190,35 @@ impl Profile {
         Ok(())
     }
 
+    pub(super) fn visible_recents(&self) -> Vec<CommandId> {
+        if !self.saved.show_recent() {
+            return vec![];
+        }
+        self.recent
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .flatten()
+            .copied()
+            .take(usize::from(self.saved.recent_limit()))
+            .collect()
+    }
+
+    pub(super) async fn clear_recent(&mut self, cx: &mut AsyncApp) -> data::Result<()> {
+        if let Some(mut store) = self.store.take() {
+            let (store, result) = cx
+                .background_spawn(async move {
+                    let result = store.clear_recent();
+                    (store, result)
+                })
+                .await;
+            self.store = Some(store);
+            result?;
+        }
+        self.recent = Some(Vec::new());
+        Ok(())
+    }
+
     pub(super) async fn record(&mut self, id: CommandId, cx: &mut AsyncApp) -> data::Result<()> {
         if let Some(mut store) = self.store.take() {
             let (store, result) = cx
@@ -178,7 +232,35 @@ impl Profile {
                 .await;
             self.store = Some(store);
             result?;
+            if let Some(items) = &mut self.recent {
+                items.retain(|old| *old != Some(id));
+                items.insert(0, Some(id));
+                items.truncate(Store::MAX_HISTORY);
+            } else {
+                self.reload_recent(cx).await?;
+            }
         }
+        Ok(())
+    }
+
+    async fn reload_recent(&mut self, cx: &mut AsyncApp) -> data::Result<()> {
+        let Some(mut store) = self.store.take() else {
+            return Ok(());
+        };
+        let (store, loaded) = cx
+            .background_spawn(async move {
+                let loaded = store.recent(Store::MAX_HISTORY);
+                (store, loaded)
+            })
+            .await;
+        self.store = Some(store);
+        let catalog = Catalog::builtins();
+        self.recent = Some(
+            loaded?
+                .iter()
+                .map(|row| catalog.resolve(row.id()))
+                .collect(),
+        );
         Ok(())
     }
 }
@@ -186,6 +268,19 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_entries_count_for_privacy_but_do_not_consume_visible_slots() {
+        let mut profile = Profile::load(None, data::Language::English, None);
+        let id = lexift_commands::OPEN_GUIDE;
+        profile.recent = Some(vec![None, Some(id), None]);
+        profile.saved = profile
+            .saved
+            .changed(Change::RecentLimit(1), data::Language::English)
+            .unwrap();
+        assert_eq!(profile.recent.as_ref().map(Vec::len), Some(3));
+        assert_eq!(profile.visible_recents(), vec![id]);
+    }
 
     #[test]
     fn a_late_failure_is_stale_even_if_the_visible_value_matches() {

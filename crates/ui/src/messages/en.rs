@@ -1,0 +1,195 @@
+use super::Msg;
+
+pub(super) const fn label(message: Msg) -> &'static str {
+    match message {
+        // Appearance
+        Msg::ModeLight => "Light",
+        Msg::ModeDark => "Dark",
+        Msg::ModeSystem => "System",
+        Msg::AccentLavender => "Lavender",
+        Msg::AccentLake => "Lake",
+        Msg::AccentTeal => "Teal",
+        Msg::AccentAmber => "Amber",
+        Msg::AccentRose => "Rose",
+        Msg::AccentGraphite => "Graphite",
+        Msg::Theme => "Theme",
+        Msg::AccentColor => "Accent color",
+
+        // First launch
+        Msg::TipReady => "Lexift Next is ready",
+        Msg::TipShortcutConflict => "Panel shortcut already in use",
+        Msg::TipShortcutUnavailable => "Panel shortcut unavailable",
+        Msg::TipOpenPanel => "Open the command panel",
+        Msg::TipTraySettings => "Right-click the tray icon for settings.",
+        Msg::TipChangeShortcut => {
+            "Right-click the Lexift Next tray icon and open settings to change the shortcut."
+        }
+
+        // Settings navigation
+        Msg::PageGeneral => "General",
+        Msg::PageAppearance => "Appearance",
+        Msg::CommandPanel => "Command panel",
+        Msg::PagePrivacy => "Privacy & data",
+        Msg::PageGuide => "User guide",
+        Msg::PageAbout => "About",
+        Msg::PageShortcuts => "Shortcuts",
+        Msg::SettingsWindowTitle => "Lexift Next · Settings",
+        Msg::PagePanelShort => "Panel",
+        Msg::PagePrivacyShort => "Privacy",
+        Msg::OpenPanel => "Open command panel",
+        Msg::SettingsTitle => "Settings",
+        Msg::DisplayLanguage => "Display language",
+        Msg::RestoringDefaults => "Restoring defaults…",
+        Msg::OpenPanelShort => "Open",
+        Msg::OpenPanelButton => "Open panel",
+
+        // About and confirmations
+        Msg::ProjectWebsite => "Project website",
+        Msg::ReportIssue => "Report an issue",
+        Msg::License => "License",
+        Msg::Cancel => "Cancel",
+        Msg::KeepEditing => "Keep editing",
+        Msg::ConfirmClearHistoryTitle => "Clear recent commands?",
+        Msg::ConfirmClearHistoryMessage => {
+            "All recorded commands and their timestamps will be deleted. Your settings will stay the same."
+        }
+        Msg::ConfirmClearHistory => "Clear history",
+        Msg::ConfirmResetTitle => "Restore default settings?",
+        Msg::ConfirmResetMessage => {
+            "Language, appearance, startup, panel and shortcut settings will reset. Unsaved edits will be lost. Recent commands will be kept."
+        }
+        Msg::ConfirmReset => "Restore defaults",
+        Msg::ConfirmCloseTitle => "Discard unsaved changes?",
+        Msg::ConfirmCloseMessage => "Your pending edits will be lost if you close settings.",
+        Msg::ConfirmClose => "Discard changes",
+        Msg::ConfirmQuitTitle => "Discard edits and quit?",
+        Msg::ConfirmQuitMessage => {
+            "You have unsaved settings. Quitting Lexift Next will discard those edits."
+        }
+        Msg::ConfirmQuit => "Discard and quit",
+
+        // Startup, privacy and user guide
+        Msg::HistoryUnavailable => "Recent commands unavailable",
+        Msg::HistoryEmpty => "No recent commands",
+        Msg::StartupLabel => "Start Lexift Next at sign-in",
+        Msg::StartupDescription => "Runs in the background, ready from the shortcut or tray.",
+        Msg::StartupUnavailable => {
+            "Can’t read the Windows startup entry. Check permissions and retry."
+        }
+        Msg::Retry => "Retry",
+        Msg::HistoryDescription => {
+            "Keeps up to 100 successful commands and their timestamps on this device. Search queries, text and images stay out of this history."
+        }
+        Msg::ResetDescription => {
+            "Reset language, appearance, startup, panel and shortcut preferences. Recent commands are kept."
+        }
+        Msg::RecentCommands => "Recent commands",
+        Msg::ClearHistory => "Clear history…",
+        Msg::ResetPreferences => "Reset preferences",
+        Msg::ResetPreferencesAction => "Reset preferences…",
+        Msg::GuideBothEntries => "Press the shortcut or click the tray icon.",
+        Msg::GuideShortcutOnly => "Press the current shortcut to open it.",
+        Msg::GuideTrayOnly => "Click the tray icon. The shortcut is unavailable.",
+        Msg::GuideNoEntries => "Restore access on the Shortcuts page.",
+        Msg::GuideSearch => "Search by name, pinyin or initials.",
+        Msg::GuideSelect => "Select a command",
+        Msg::GuideSelectDescription => "Press Up or Down to select a command.",
+        Msg::GuideRun => "Run the selected command",
+        Msg::GuideRunDescription => "Press Enter to run the selected command.",
+        Msg::GuideEscape => "Clear the search, then close the panel",
+        Msg::GuideEscapeDescription => {
+            "Press Esc to clear the search. If the search is empty, Esc closes the panel."
+        }
+        Msg::GuideOpenPanel => "Open the command panel",
+        Msg::GuideManageShortcuts => "Manage shortcuts",
+        Msg::GuideCommands => "Find and run commands",
+        Msg::GuideTrayMenu => "Right-click the tray icon to open settings or quit.",
+
+        // Command panel preferences
+        Msg::RecentLimit => "Number of commands",
+        Msg::RecentLimitHint => "1–20, default 5",
+        Msg::ShowRecent => "Show recently used commands",
+        Msg::ShowRecentHint => "Command history is still saved when hidden.",
+        Msg::ShowRecentSaveFailed => "Couldn’t save visibility. The previous setting was restored.",
+        Msg::RecentLimitHidden => "Show recent commands to finish editing the unsaved count.",
+        Msg::RecentLimitInvalid => "Enter a whole number from 1 to 20.",
+        Msg::RecentLimitSaveFailed => "Couldn’t save the number of commands.",
+
+        // Keyboard shortcuts
+        Msg::ShortcutCancelRecording => "Cancel recording",
+        Msg::ShortcutRecordAgain => "Record again",
+        Msg::ShortcutRecord => "Record shortcut",
+        Msg::ShortcutCurrent => "Current shortcut",
+        Msg::ShortcutInactive => "Inactive",
+        Msg::ShortcutCandidate => "New shortcut",
+        Msg::Apply => "Apply",
+        Msg::QuitApp => "Quit Lexift Next",
+        Msg::ShortcutRecovery => "Restore a shortcut or the tray icon before closing settings.",
+        Msg::ShortcutListening => "Press a new shortcut, or Esc to cancel.",
+        Msg::SystemTray => "System tray",
+        Msg::ShortcutConflict => "Shortcut in use. Record another one or free it and try again.",
+        Msg::ShortcutRegistrationFailed => {
+            "Couldn’t register the shortcut. Try again or record another one."
+        }
+        Msg::TrayRegistrationFailed => "Couldn’t add the tray icon. Try again.",
+        Msg::ShortcutSaveFailed => {
+            "Couldn’t save the shortcut. Check write permissions and try again."
+        }
+        Msg::ShortcutUnavailable => "This option is unavailable. Try again later.",
+        Msg::ShortcutReserved => "This shortcut is reserved. Try another one.",
+        Msg::ShortcutMissingModifier => "Include Ctrl or Alt in the shortcut.",
+        Msg::ShortcutUnsupported => "Use a letter, number, Space, arrow or function key.",
+
+        // Application feedback
+        Msg::ActionFailed => "Couldn’t finish the action. Try again.",
+        Msg::HistorySaveFailed => "Action completed. Couldn’t save recent activity.",
+        Msg::SettingsNewer => "Newer settings detected. Update Lexift Next to edit them.",
+        Msg::SettingsInvalid => "The settings file is invalid and has been left unchanged.",
+        Msg::SettingsChanged => "Settings changed on disk. Try again.",
+        Msg::SettingsSaveFailed => {
+            "Couldn’t save this setting. Check file permissions and try again."
+        }
+        Msg::StartupReadFailed => "Couldn’t read startup. Check permissions and try again.",
+        Msg::ResetHostLost => "Settings were reset. Restore access on the Shortcuts page.",
+        Msg::StartupChangeFailed => "Couldn’t change startup. Check permissions and try again.",
+        Msg::ResetShortcutOccupied => "Alt+Space is in use. Your settings were kept.",
+        Msg::ResetShortcutUnavailable => {
+            "The default shortcut is unavailable. Your settings were kept."
+        }
+        Msg::ResetWriteFailed => "Couldn’t reset settings. Check write permissions and retry.",
+        Msg::HistoryClearFailed => "Couldn’t clear recent commands. Try again shortly.",
+        Msg::OpenLinkFailed => "Couldn’t open the link. Check your default browser and retry.",
+        Msg::StartupRollbackFailed => "Couldn’t restore startup. Check the General page.",
+        Msg::HistoryCleared => "Recent commands cleared.",
+        Msg::DefaultsRestored => "Default settings restored.",
+        Msg::QueueFull => "Too many requests. Try again shortly.",
+        Msg::SettingsReadFailed => {
+            "Couldn’t read settings. Using defaults and keeping the original file."
+        }
+
+        // Language
+        Msg::LanguageChanged => "Language changed",
+        Msg::LanguageName => "English",
+
+        // Command panel
+        Msg::PanelRecentDescription => "Recently used",
+        Msg::PanelRecent => "Recent",
+        Msg::PanelCommands => "Available commands",
+        Msg::PanelNoResultsHint => "No matching commands. Try another keyword.",
+        Msg::PanelNoResults => "No matching commands",
+        Msg::PanelClose => "Close",
+        Msg::PanelClearSearch => "Clear search",
+        Msg::PanelSelect => "Select",
+        Msg::PanelRun => "Run",
+        Msg::PanelSearchPlaceholder => "Search commands…",
+        Msg::PanelSearch => "Search commands",
+    }
+}
+
+pub(super) fn recent_count(count: usize) -> String {
+    if count == 1 {
+        format!("{count} recorded command", count = count)
+    } else {
+        format!("{count} recorded commands", count = count)
+    }
+}
