@@ -4191,6 +4191,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-annotation-ui"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "image",
+ "lexift-annotation",
+ "lexift-capture",
+ "lexift-ui",
+]
+
+[[package]]
 name = "lexift-capture"
 version = "0.1.0-alpha.1"
 dependencies = [

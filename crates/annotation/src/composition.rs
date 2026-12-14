@@ -149,16 +149,20 @@ fn charge(budget: &mut usize, bytes: usize) -> Result<()> {
 
 /// Deduplicate work before reading pixels. A full-screen copy would both retain
 /// unrelated content and double the cost of a small selection.
-fn samples(
+pub(crate) fn samples(
     session: &Session,
     source: &Frozen,
     bounds: Rect,
+    include_base: bool,
     cancelled: &AtomicBool,
 ) -> Result<CaptureFrame> {
     let mut budget = MAX_OVERLAY_BYTES;
     let layout = source.layout();
-    let mut requested = vec![bounds];
-    charge(&mut budget, bounds.pixel_bytes()?.saturating_mul(2))?;
+    let mut requested = Vec::new();
+    if include_base {
+        requested.push(bounds);
+        charge(&mut budget, bounds.pixel_bytes()?.saturating_mul(2))?;
+    }
     for object in &session.objects {
         check(cancelled)?;
         if matches!(object.extra, Extra::Mosaic(_)) {
@@ -171,7 +175,11 @@ fn samples(
             }
         }
     }
-    let mut sources = Vec::new();
+    let mut sources = if include_base {
+        Vec::new()
+    } else {
+        mosaic_lens::sources(&session.objects, bounds)
+    };
     for &roi in &requested {
         check(cancelled)?;
         sources.extend(mosaic_lens::sources(&session.objects, roi));
@@ -213,7 +221,7 @@ fn compose(
     if super::font_service::document_needs_fonts(session) && !super::font_service::ready() {
         return Err(Error::new("Annotation font directory unavailable"));
     }
-    let capture = Arc::new(samples(session, source, bounds, cancelled)?);
+    let capture = Arc::new(samples(session, source, bounds, true, cancelled)?);
     let mut visible = session.restored_image();
     if visible.displays.is_empty() {
         visible.displays = vec![bounds];

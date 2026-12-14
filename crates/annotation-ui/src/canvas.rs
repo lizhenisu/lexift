@@ -1,0 +1,313 @@
+//! One document per annotation session, shared by all participating windows.
+use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
+use lexift_annotation::{
+    Editor, Extra, Hit, Key, ObjectId, Session, TextAnnotation, TextRequest, Tool,
+};
+use lexift_capture::{Frozen, Rect};
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    Screenshot,
+    Desktop,
+    Image,
+    Pin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasEvent {
+    Changed { revision: u64 },
+    ToolChanged(Tool),
+    TextEditing(bool),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FontState {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Failed,
+}
+
+pub struct Canvas {
+    pub(crate) editor: Editor,
+    pub(crate) host: Host,
+    pub(crate) monitors: Vec<(Rect, f32)>,
+    pub(crate) source: Option<Frozen>,
+    pub(crate) source_epoch: u64,
+    pub(crate) hovered: Option<ObjectId>,
+    revision: u64,
+    fonts: FontState,
+    font_task: Option<Task<()>>,
+    text: Option<TextRequest>,
+    pub(crate) parameter_drag: Option<lexift_annotation::ObjectId>,
+}
+impl EventEmitter<CanvasEvent> for Canvas {}
+impl Canvas {
+    pub fn new(monitors: Vec<(Rect, f32)>, host: Host, _cx: &mut Context<Self>) -> Self {
+        let mut editor = Editor::new();
+        editor.set_monitors(&monitors);
+        Self {
+            editor,
+            host,
+            monitors,
+            source: None,
+            source_epoch: 0,
+            hovered: None,
+            revision: 0,
+            fonts: FontState::Idle,
+            font_task: None,
+            text: None,
+            parameter_drag: None,
+        }
+    }
+    pub fn host(&self) -> Host {
+        self.host
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn tool(&self) -> Tool {
+        self.editor.tool()
+    }
+    pub fn editor(&self) -> &Editor {
+        &self.editor
+    }
+    pub fn source(&self) -> Option<&Frozen> {
+        self.source.as_ref()
+    }
+    pub fn has_content(&self) -> bool {
+        self.editor.session().has_content() || self.editor.has_draft()
+    }
+    pub fn dragging(&self) -> bool {
+        self.editor.dragging()
+    }
+    pub fn text_editing(&self) -> bool {
+        self.text.is_some()
+    }
+    pub fn snapshot(&self) -> Session {
+        self.editor.snapshot()
+    }
+    pub fn preview(&self) -> Session {
+        self.editor.preview()
+    }
+    pub fn font_state(&self) -> FontState {
+        self.fonts
+    }
+    pub fn text_request(&self) -> Option<TextRequest> {
+        self.text.clone()
+    }
+    pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.revision = self.revision.wrapping_add(1);
+        cx.emit(CanvasEvent::Changed {
+            revision: self.revision,
+        });
+        cx.notify();
+    }
+    pub fn replace_source(&mut self, source: Option<Frozen>, cx: &mut Context<Self>) {
+        self.source = source;
+        self.source_epoch = self.source_epoch.wrapping_add(1);
+        self.changed(cx);
+    }
+    pub fn restore(&mut self, session: Session, cx: &mut Context<Self>) {
+        self.finish_parameter_drag(false);
+        self.editor = Editor::from_session(session);
+        self.editor.set_monitors(&self.monitors);
+        self.hovered = None;
+        self.sync_text(cx);
+        cx.emit(CanvasEvent::ToolChanged(self.tool()));
+        self.changed(cx);
+    }
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) -> bool {
+        self.finish_parameter_drag(true);
+        if !self.editor.set_tool(tool) {
+            return false;
+        }
+        self.hovered = None;
+        self.sync_text(cx);
+        if matches!(tool, Tool::Text | Tool::Sequence | Tool::Watermark) {
+            self.prepare_fonts(cx);
+        }
+        cx.emit(CanvasEvent::ToolChanged(tool));
+        self.changed(cx);
+        true
+    }
+    pub fn prepare_fonts(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.fonts, FontState::Ready | FontState::Loading) {
+            return;
+        }
+        self.fonts = FontState::Loading;
+        self.font_task = Some(cx.spawn(async move |weak, cx| {
+            let available = cx
+                .background_spawn(async { !lexift_annotation::font_families().is_empty() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.fonts = if available {
+                    FontState::Ready
+                } else {
+                    FontState::Failed
+                };
+                this.font_task = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+    pub fn begin(&mut self, at: (f32, f32), scale: f32, cx: &mut Context<Self>) -> bool {
+        if matches!(self.tool(), Tool::Text | Tool::Sequence | Tool::Watermark)
+            && self.fonts != FontState::Ready
+        {
+            return false;
+        }
+        self.finish_parameter_drag(true);
+        if !self.editor.begin(at, scale) {
+            return false;
+        }
+        self.hovered = None;
+        self.changed(cx);
+        true
+    }
+    pub fn update(&mut self, at: (f32, f32), constrain: bool, cx: &mut Context<Self>) -> bool {
+        if self.editor.update(at, constrain) {
+            self.changed(cx);
+            return true;
+        }
+        let hit = if self.editor.has_draft() || self.tool() == Tool::Select {
+            None
+        } else {
+            let session = self.editor.session();
+            let point = lexift_capture::Point {
+                x: at.0.floor() as i32,
+                y: at.1.floor() as i32,
+            };
+            let scale = self
+                .monitors
+                .iter()
+                .find_map(|(r, s)| r.contains(point).then_some(*s))
+                .unwrap_or(1.);
+            match session.hit(at, scale) {
+                Some(Hit::Object(index)) => session.objects.get(index).map(|object| object.id),
+                _ => None,
+            }
+        };
+        if self.hovered == hit {
+            return false;
+        }
+        self.hovered = hit;
+        self.changed(cx);
+        true
+    }
+    pub fn pointer_left(&mut self, cx: &mut Context<Self>) {
+        if self.hovered.take().is_some() || self.editor.pointer_left() {
+            self.changed(cx)
+        }
+    }
+    pub fn finish(&mut self, at: (f32, f32), constrain: bool, cx: &mut Context<Self>) -> bool {
+        let captured = self.editor.dragging();
+        let result = self.editor.finish(at, constrain);
+        if captured {
+            self.sync_text(cx);
+            self.changed(cx)
+        }
+        result
+    }
+    pub fn finish_polyline(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.editor.finish_polyline() {
+            return false;
+        }
+        self.changed(cx);
+        true
+    }
+    pub fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
+        let parameter = self.parameter_drag.is_some();
+        self.finish_parameter_drag(false);
+        if !self.editor.cancel() && !parameter {
+            return false;
+        }
+        self.sync_text(cx);
+        self.changed(cx);
+        true
+    }
+    pub fn key(&mut self, key: Key, cx: &mut Context<Self>) -> bool {
+        if let Key::Tool(ch) = key {
+            if self.host != Host::Screenshot || self.editor.has_draft() {
+                return false;
+            }
+            return Tool::shortcut(ch)
+                .is_some_and(|tool| tool == self.tool() || self.set_tool(tool, cx));
+        }
+        if key == Key::Escape && self.parameter_drag.is_some() {
+            self.finish_parameter_drag(false);
+            self.changed(cx);
+            return true;
+        }
+        self.finish_parameter_drag(true);
+        if !self.editor.key(key, self.host == Host::Screenshot) {
+            return false;
+        }
+        self.sync_text(cx);
+        self.changed(cx);
+        true
+    }
+    pub fn wheel(&mut self, steps: i32, cx: &mut Context<Self>) -> bool {
+        if self.host != Host::Screenshot || !self.editor.arrow_wheel(steps, Instant::now()) {
+            return false;
+        }
+        self.changed(cx);
+        true
+    }
+    pub fn clear(&mut self, cx: &mut Context<Self>) -> bool {
+        self.finish_parameter_drag(true);
+        let before = self.editor.has_draft();
+        let result = self.editor.clear();
+        if before || result {
+            self.sync_text(cx);
+            self.changed(cx)
+        }
+        before || result
+    }
+    pub fn edit_text(&mut self, id: ObjectId, scale: f32, cx: &mut Context<Self>) -> bool {
+        if !self.editor.edit_text(id, scale) {
+            return false;
+        }
+        self.sync_text(cx);
+        self.changed(cx);
+        true
+    }
+    pub fn commit_text(
+        &mut self,
+        request: &TextRequest,
+        text: TextAnnotation,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let result = self.editor.commit_text(request, text);
+        self.sync_text(cx);
+        self.changed(cx);
+        result
+    }
+    fn sync_text(&mut self, cx: &mut Context<Self>) {
+        let before = self.text.is_some();
+        self.text = self.editor.text_request();
+        if before != self.text.is_some() {
+            cx.emit(CanvasEvent::TextEditing(self.text.is_some()))
+        }
+    }
+    pub fn requires_frame(&self) -> bool {
+        let needs = |item: &lexift_annotation::Object| {
+            matches!(item.extra, Extra::Magnifier { .. })
+                || matches!(&item.extra,Extra::Mosaic(settings) if settings.strength>0)
+        };
+        self.editor.session().objects.iter().any(needs) || self.editor.draft().is_some_and(needs)
+    }
+    pub(crate) fn finish_parameter_drag(&mut self, commit: bool) {
+        if self.parameter_drag.take().is_some() {
+            let session = self.editor.session_mut();
+            if commit {
+                session.finish_drag()
+            } else {
+                session.cancel_drag()
+            }
+        }
+    }
+}

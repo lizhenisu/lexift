@@ -1,0 +1,20 @@
+[package]
+name = "lexift-annotation-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+lexift-ui.workspace = true
+lexift-annotation.workspace = true
+lexift-capture.workspace = true
+image = { version = "0.25.10", default-features = false }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

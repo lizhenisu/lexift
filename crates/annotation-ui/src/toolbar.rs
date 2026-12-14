@@ -1,0 +1,531 @@
+//! A compact toolbar backed by the shared Canvas. All control and input entities
+//! belong to this window and are dropped when a tool or the target changes.
+use crate::{
+    Canvas, CanvasEvent, FontState, Host, Key, Tool,
+    labels::Label,
+    properties::{Property, Values},
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point,
+    Size, Subscription, Window, px, size,
+};
+use lexift_annotation::{ObjectId, Watermark, WatermarkPosition};
+use lexift_ui::Appearance;
+mod fields;
+mod view;
+use fields::Field;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    OpenImage,
+    ClipboardPin,
+    Ocr,
+    LongCapture,
+    Record,
+    OutputOptions,
+    Save,
+    Copy,
+    Pin,
+    Close,
+    Back,
+}
+impl Action {
+    pub fn for_host(host: Host) -> &'static [Self] {
+        use Action::*;
+        match host {
+            Host::Screenshot => &[
+                Back,
+                LongCapture,
+                Ocr,
+                Record,
+                OutputOptions,
+                Pin,
+                Save,
+                Copy,
+            ],
+            Host::Desktop => &[OpenImage, ClipboardPin, Save, Close],
+            Host::Image => &[Ocr, Copy, Pin, Save],
+            Host::Pin => &[Ocr, Copy, Save, Close],
+        }
+    }
+    fn secondary(self) -> bool {
+        matches!(self, Self::LongCapture | Self::Record | Self::OutputOptions)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ToolbarEvent {
+    MoveBy(Point<Pixels>),
+    Resized(Size<Pixels>),
+    Action(Action),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target {
+    tool: Tool,
+    selected: Option<ObjectId>,
+}
+
+impl Target {
+    fn current(canvas: &Canvas) -> Self {
+        Self {
+            tool: canvas.tool(),
+            selected: canvas.editor.selected().map(|object| object.id),
+        }
+    }
+}
+
+const ROW: f32 = 36.;
+const PAD: f32 = 20.;
+const MAX_WIDTH: f32 = 956.;
+const MIN_WIDTH: f32 = 264.;
+const TEXT_HEIGHT: f32 = 38.;
+#[derive(Clone, Copy)]
+struct Move {
+    start: Point<Pixels>,
+    sent: Point<Pixels>,
+}
+pub struct Toolbar {
+    actions: Vec<Action>,
+    more: bool,
+    canvas: Entity<Canvas>,
+    focus: FocusHandle,
+    host: Host,
+    target: Target,
+    values: Values,
+    chosen: [Tool; 5],
+    property_page: usize,
+    field: Option<Field>,
+    watermark: Option<String>,
+    moving: Option<Move>,
+    collapsed: bool,
+    max_width: f32,
+    error: Option<Label>,
+    size: Size<Pixels>,
+    _subscriptions: Vec<Subscription>,
+}
+impl EventEmitter<ToolbarEvent> for Toolbar {}
+impl Focusable for Toolbar {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl Toolbar {
+    pub fn new(canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = canvas.read(cx);
+        let host = state.host;
+        let target = Target::current(state);
+        let values = Self::read(state);
+        let watermark = state
+            .editor
+            .session()
+            .watermark
+            .as_ref()
+            .map(|w| w.template.clone());
+        let changed = cx.subscribe_in(
+            &canvas,
+            window,
+            |this, _, event: &CanvasEvent, window, cx| this.sync(*event, window, cx),
+        );
+        let theme = cx.observe_global::<Appearance>(|_, cx| cx.notify());
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.moving = None;
+                this.canvas
+                    .update(cx, |canvas, _| canvas.finish_parameter_drag(true));
+            }
+        });
+        let mut value = Self {
+            actions: Action::for_host(host).to_vec(),
+            more: false,
+            canvas,
+            host,
+            target,
+            values,
+            focus: cx.focus_handle(),
+            chosen: [
+                Tool::Rectangle,
+                Tool::HighlightLine,
+                Tool::MosaicArea,
+                Tool::StickerArea,
+                Tool::EraserBrush,
+            ],
+            property_page: 0,
+            field: None,
+            watermark,
+            moving: None,
+            collapsed: false,
+            max_width: MAX_WIDTH,
+            error: None,
+            size: size(px(0.), px(0.)),
+            _subscriptions: vec![changed, theme, activation],
+        };
+        value.remember();
+        value.size = value.measure();
+        value
+    }
+    fn read(canvas: &Canvas) -> Values {
+        let mut settings = canvas.editor.active_settings();
+        let mut position = WatermarkPosition::Tile;
+        if canvas.tool() == Tool::Watermark
+            && let Some(w) = &canvas.editor.session().watermark
+        {
+            settings.text.font_family.clone_from(&w.font_family);
+            settings.text.font_size = w.font_size;
+            settings.style.color = w.color;
+            settings.strength = w.opacity;
+            position = w.position;
+        }
+        if let Some(text) = canvas.text_request() {
+            settings.text = text.text;
+        }
+        Values {
+            settings,
+            number: canvas.editor.sequence_value(),
+            position,
+        }
+    }
+    pub fn set_max_width(&mut self, available: f32, cx: &mut Context<Self>) {
+        if !available.is_finite() {
+            return;
+        }
+        self.max_width = available.clamp(MIN_WIDTH, MAX_WIDTH);
+        self.property_page = 0;
+        self.resize(cx);
+    }
+    pub fn preferred_size(&self) -> Size<Pixels> {
+        self.size
+    }
+    pub fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+    pub fn input_active(&self, cx: &App) -> bool {
+        self.field.as_ref().is_some_and(|field| field.focused(cx))
+    }
+    pub fn set_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.collapsed == collapsed {
+            return;
+        }
+        self.finish_field(true, cx);
+        self.collapsed = collapsed;
+        self.resize(cx);
+    }
+    pub fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(drag) = self.moving.take() {
+            cx.emit(ToolbarEvent::MoveBy(gpui_kit::point(
+                -drag.sent.x,
+                -drag.sent.y,
+            )));
+            return true;
+        }
+        if self.more {
+            self.more = false;
+            self.resize(cx);
+            return true;
+        }
+        if self.field.is_none() {
+            return false;
+        }
+        self.finish_field(false, cx);
+        self.resize(cx);
+        true
+    }
+    fn sync(&mut self, event: CanvasEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let canvas = self.canvas.read(cx);
+        let target = Target::current(canvas);
+        let updated = Self::read(canvas);
+        let watermark = canvas
+            .editor
+            .session()
+            .watermark
+            .as_ref()
+            .map(|w| w.template.clone());
+        let changed = self.target != target;
+        let switch = matches!(event, CanvasEvent::ToolChanged(_));
+        if changed || switch {
+            self.more = false;
+            self.target = target;
+            self.values = updated;
+            self.watermark = watermark;
+            self.field = None;
+            self.error = None;
+            self.property_page = 0;
+            self.remember();
+            if self.target.tool == Tool::Watermark && !self.collapsed {
+                self.open_field(Property::Template, window, cx);
+            }
+        } else if !matches!(self.target.tool, Tool::Watermark) || self.field.is_none() {
+            self.values = updated;
+            self.watermark = watermark;
+        }
+        self.resize(cx)
+    }
+    fn remember(&mut self) {
+        match self.target.tool {
+            t @ (Tool::Rectangle | Tool::Ellipse) => self.chosen[0] = t,
+            t @ (Tool::HighlightLine | Tool::HighlightRectangle) => self.chosen[1] = t,
+            t @ (Tool::MosaicArea | Tool::MosaicBrush) => self.chosen[2] = t,
+            t @ (Tool::StickerArea | Tool::StickerBrush) => self.chosen[3] = t,
+            t @ (Tool::EraserBrush | Tool::EraserRectangle) => self.chosen[4] = t,
+            _ => {}
+        }
+    }
+    fn main_tools(&self) -> [Tool; 14] {
+        [
+            Tool::Select,
+            self.chosen[0],
+            Tool::Arrow,
+            Tool::Polyline,
+            Tool::Pencil,
+            self.chosen[1],
+            Tool::Text,
+            Tool::Sequence,
+            self.chosen[2],
+            self.chosen[3],
+            if self.target.tool == Tool::SpotlightRectangle {
+                Tool::SpotlightRectangle
+            } else {
+                Tool::SpotlightEllipse
+            },
+            Tool::Magnifier,
+            Tool::Watermark,
+            self.chosen[4],
+        ]
+    }
+    fn variants(&self) -> &'static [Tool] {
+        match self.target.tool {
+            Tool::Rectangle | Tool::Ellipse => &[Tool::Rectangle, Tool::Ellipse],
+            Tool::HighlightLine | Tool::HighlightRectangle => {
+                &[Tool::HighlightLine, Tool::HighlightRectangle]
+            }
+            Tool::MosaicArea | Tool::MosaicBrush => &[Tool::MosaicArea, Tool::MosaicBrush],
+            Tool::StickerArea | Tool::StickerBrush => &[Tool::StickerArea, Tool::StickerBrush],
+            Tool::SpotlightRectangle | Tool::SpotlightEllipse => {
+                &[Tool::SpotlightRectangle, Tool::SpotlightEllipse]
+            }
+            Tool::EraserBrush | Tool::EraserRectangle => {
+                &[Tool::EraserBrush, Tool::EraserRectangle]
+            }
+            _ => &[],
+        }
+    }
+    /// Replace supported actions in host order. Missing or unconnected actions
+    /// never become masked dead controls, and stale open menus retire here.
+    pub fn set_actions(&mut self, requested: &[Action], cx: &mut Context<Self>) {
+        let mut next = Vec::new();
+        for &action in requested {
+            if Action::for_host(self.host).contains(&action) && !next.contains(&action) {
+                next.push(action)
+            }
+        }
+        if self.actions != next {
+            self.actions = next;
+            self.more = false;
+            self.resize(cx);
+        }
+    }
+    pub fn actions(&self) -> &[Action] {
+        &self.actions
+    }
+    fn has_more(&self) -> bool {
+        self.actions
+            .iter()
+            .filter(|a| a.secondary())
+            .take(2)
+            .count()
+            > 1
+    }
+    fn columns(&self) -> usize {
+        (((self.max_width - PAD) / ROW) as usize).max(1)
+    }
+    fn count(&self) -> usize {
+        let outputs = if self.has_more() {
+            self.actions.iter().filter(|a| !a.secondary()).count() + 1
+        } else {
+            self.actions.len()
+        };
+        self.main_tools().len() + 6 + outputs
+    }
+    fn content_width(&self) -> f32 {
+        (self.count() as f32 * ROW + PAD).min(self.max_width)
+    }
+    fn measure(&self) -> Size<Pixels> {
+        if self.collapsed {
+            return size(px(2. * ROW + PAD), px(ROW + PAD));
+        }
+        let mut height = self.count().div_ceil(self.columns()) as f32 * ROW + PAD;
+        if self.more {
+            height += TEXT_HEIGHT;
+        } else if self.target.tool != Tool::Select {
+            height += TEXT_HEIGHT;
+            if let Some(field) = &self.field {
+                height += field.height(self.content_width());
+            }
+            if self.error.is_some() {
+                height += 28.;
+            }
+        }
+        size(px(self.content_width()), px(height))
+    }
+    fn resize(&mut self, cx: &mut Context<Self>) {
+        let next = self.measure();
+        if self.size != next {
+            self.size = next;
+            cx.emit(ToolbarEvent::Resized(next));
+        }
+        cx.notify();
+    }
+    fn activate(&mut self, tool: Tool, toggle: bool, cx: &mut Context<Self>) {
+        self.more = false;
+        self.finish_field(true, cx);
+        let next = if toggle && self.target.tool == tool {
+            Tool::Select
+        } else {
+            tool
+        };
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_tool(next, cx));
+    }
+    fn finish_field(&mut self, commit: bool, cx: &mut Context<Self>) {
+        if self.field.take().is_some() {
+            self.canvas.update(cx, |canvas, cx| {
+                if canvas.parameter_drag.is_some() {
+                    canvas.finish_parameter_drag(commit);
+                    canvas.changed(cx);
+                }
+            });
+        }
+        self.error = None;
+    }
+    fn invoke_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.finish_field(true, cx);
+        self.canvas.update(cx, |canvas, cx| canvas.key(key, cx));
+    }
+
+    fn apply(
+        &mut self,
+        property: Property,
+        values: Values,
+        sliding: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let target = self.target;
+        if Target::current(self.canvas.read(cx)) != target || !values.settings.valid() {
+            return false;
+        }
+        if target.tool == Tool::Watermark {
+            self.values = values;
+            if let Some(template) = self.watermark.clone().filter(|s| !s.is_empty()) {
+                return self.apply_mark(template, cx);
+            }
+            self.resize(cx);
+            return true;
+        }
+        let applied = self.canvas.update(cx, |canvas, cx| {
+            if canvas.editor.has_draft() {
+                return false;
+            }
+            if sliding
+                && canvas.parameter_drag.is_none()
+                && let Some(id) = target.selected
+            {
+                canvas.editor.session_mut().begin_drag();
+                canvas.parameter_drag = Some(id);
+            }
+            let applied = if property == Property::Number {
+                canvas.editor.set_sequence_value(values.number)
+            } else {
+                canvas.editor.set_parameters(values.settings.clone())
+            };
+            if !sliding {
+                canvas.finish_parameter_drag(true);
+            }
+            if applied {
+                canvas.changed(cx)
+            }
+            applied
+        });
+        if applied {
+            self.error = None;
+            self.values = values;
+            self.resize(cx);
+        }
+        applied
+    }
+    fn apply_mark(&mut self, template: String, cx: &mut Context<Self>) -> bool {
+        if self.target.tool != Tool::Watermark || self.canvas.read(cx).tool() != Tool::Watermark {
+            return false;
+        }
+        let v = &self.values;
+        let mark = Watermark {
+            template: template.clone(),
+            content: String::new(),
+            font_family: v.settings.text.font_family.clone(),
+            font_size: v.settings.text.font_size,
+            opacity: v.settings.strength,
+            color: v.settings.style.color,
+            position: v.position,
+        };
+        let success = self.canvas.update(cx, |canvas, cx| {
+            if canvas.editor.apply_watermark(mark).is_err() {
+                return false;
+            }
+            canvas.changed(cx);
+            true
+        });
+        if success {
+            self.watermark = Some(template);
+            self.error = None;
+        } else {
+            self.error = Some(Label::Invalid);
+        }
+        self.resize(cx);
+        success
+    }
+    fn edit(&mut self, property: Property, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target != Target::current(self.canvas.read(cx)) {
+            return;
+        }
+        if self
+            .field
+            .as_ref()
+            .is_some_and(|field| field.property == property)
+        {
+            self.finish_field(true, cx);
+            self.resize(cx);
+            return;
+        }
+        self.finish_field(true, cx);
+        let mut values = self.values.clone();
+        if property.toggle(&values.settings).is_some() {
+            property.invert(&mut values.settings);
+            self.apply(property, values, false, cx);
+            return;
+        }
+        if property == Property::Caption
+            && let Some(id) = self.target.selected
+        {
+            self.canvas.update(cx, |canvas, cx| {
+                let scale = canvas
+                    .editor
+                    .selected()
+                    .map_or(1., lexift_annotation::annotation_text::object_scale);
+                canvas.edit_text(id, scale, cx)
+            });
+            return;
+        }
+        if property == Property::Link {
+            self.canvas.update(cx, |canvas, cx| {
+                let scale = canvas
+                    .editor
+                    .selected()
+                    .map_or(1., lexift_annotation::annotation_text::object_scale);
+                canvas
+                    .editor
+                    .session_mut()
+                    .update_selected(|item| item.toggle_text_arrow(scale));
+                canvas.changed(cx);
+            });
+            return;
+        }
+        self.open_field(property, window, cx);
+    }
+}

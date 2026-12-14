@@ -159,6 +159,7 @@ impl Editor {
             visible.add(draft.clone());
         }
         visible.selected = self.session.selected;
+        visible.rectangle_erase = self.session.rectangle_erase.clone();
         visible
     }
     /// Export uses the committed polyline nodes only. Handles, hover and other
@@ -177,6 +178,7 @@ impl Editor {
             snapshot.add(draft.clone());
         }
         snapshot.selected = None;
+        snapshot.screenshot_decoration = self.session.screenshot_decoration;
         snapshot
     }
     pub fn begin(&mut self, at: Position, scale: f32) -> bool {
