@@ -433,7 +433,12 @@ impl Candidate {
         self.next.snapshot()
     }
     pub fn render(self, cancel: &AtomicBool) -> Result<Ready> {
-        let pixels = Arc::new(self.next.snapshot().render(cancel)?);
+        self.render_visible(true, cancel)
+    }
+    /// Hiding marks changes only the preview. The committed history keeps
+    /// each original object and can reveal it again without another edit.
+    pub fn render_visible(self, include_marks: bool, cancel: &AtomicBool) -> Result<Ready> {
+        let pixels = Arc::new(self.next.snapshot().render_visible(include_marks, cancel)?);
         check(cancel)?;
         Ok(Ready {
             candidate: self,

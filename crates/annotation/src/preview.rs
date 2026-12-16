@@ -17,6 +17,12 @@ pub struct PreviewLayer {
     capture: Arc<CaptureFrame>,
     effects: mosaic_worker::Frame,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Complete,
+    Ink,
+    Controls,
+}
 impl PreviewLayer {
     /// Compile effect dependencies once, even if the view is split across many tiles.
     pub fn new(
@@ -76,6 +82,31 @@ impl PreviewLayer {
         hovered: Option<ObjectId>,
         cancel: &AtomicBool,
     ) -> Result<Option<Image>> {
+        self.render_tile(bounds, scale, hovered, cancel, Content::Complete)
+    }
+    /// A clean image for the recording surface. No selection rectangle,
+    /// hovered outline or erase interaction is included in an encoded frame.
+    pub fn ink(&self, bounds: Rect, scale: f32, cancel: &AtomicBool) -> Result<Option<Image>> {
+        self.render_tile(bounds, scale, None, cancel, Content::Ink)
+    }
+    /// Only interaction marks for a separate capture-excluded window.
+    pub fn controls(
+        &self,
+        bounds: Rect,
+        scale: f32,
+        hovered: Option<ObjectId>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Image>> {
+        self.render_tile(bounds, scale, hovered, cancel, Content::Controls)
+    }
+    fn render_tile(
+        &self,
+        bounds: Rect,
+        scale: f32,
+        hovered: Option<ObjectId>,
+        cancel: &AtomicBool,
+        content: Content,
+    ) -> Result<Option<Image>> {
         if !self.viewport.contains_rect(bounds)
             || !(0.25..=16.).contains(&scale)
             || cancel.load(Ordering::Acquire)
@@ -85,21 +116,28 @@ impl PreviewLayer {
         if !self.document.has_content() && self.document.rectangle_erase_geometry().is_none() {
             return Ok(None);
         }
-        let mut layer = annotation_render::render_export(
-            &self.document,
-            bounds,
-            scale,
-            (&self.effects).into(),
-            &self.capture,
-        )
+        let mut layer = if content == Content::Controls {
+            bounds.pixel_bytes()?;
+            tiny_skia::Pixmap::new(bounds.width(), bounds.height())
+        } else {
+            annotation_render::render_export(
+                &self.document,
+                bounds,
+                scale,
+                (&self.effects).into(),
+                &self.capture,
+            )
+        }
         .ok_or(Error::new("Incomplete preview tile"))?;
-        annotation_render::draw_interaction(
-            &mut layer,
-            &self.document,
-            bounds,
-            scale,
-            hovered.and_then(|id| self.document.object_index(id)),
-        );
+        if content != Content::Ink {
+            annotation_render::draw_interaction(
+                &mut layer,
+                &self.document,
+                bounds,
+                scale,
+                hovered.and_then(|id| self.document.object_index(id)),
+            );
+        }
         if cancel.load(Ordering::Acquire) {
             return Err(Error::new("Preview cancelled"));
         }
@@ -223,6 +261,36 @@ mod tests {
         );
         cancel.store(true, Ordering::Release);
         assert!(compiled.tile(ink, 1., None, &cancel).is_err());
+    }
+    #[test]
+    fn recording_ink_does_not_contain_selection_and_controls_do_not_contain_ink() {
+        let bounds = Rect::new(-80, -60, 80, 60);
+        let mut editor = Editor::new();
+        editor.set_tool(Tool::Rectangle);
+        editor.settings_mut().style.fill = true;
+        editor.begin((-60., -40.), 1.);
+        editor.finish((60., 40.), false);
+        let mut session = editor.preview();
+        session.selected = Some(0);
+        let cancel = AtomicBool::new(false);
+        let selected = PreviewLayer::new(Arc::new(session.clone()), None, bounds, &cancel).unwrap();
+        session.selected = None;
+        let plain = PreviewLayer::new(Arc::new(session), None, bounds, &cancel).unwrap();
+        let ink = selected.ink(bounds, 1., &cancel).unwrap().unwrap();
+        let controls = selected
+            .controls(bounds, 1., None, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.tile(bounds, 1., None, &cancel).unwrap().unwrap(), ink);
+        assert_ne!(
+            selected.tile(bounds, 1., None, &cancel).unwrap().unwrap(),
+            ink
+        );
+        let center = (60 * 160 + 80) * 4 + 3;
+        assert!(ink.pixels[center] > 0);
+        assert_eq!(controls.pixels[center], 0);
+        assert!(controls.pixels.iter().any(|&x| x != 0));
+        assert!(plain.controls(bounds, 1., None, &cancel).unwrap().is_none());
     }
     #[test]
     fn source_is_mandatory_for_sampling_and_never_blitted_to_an_unmarked_tile() {

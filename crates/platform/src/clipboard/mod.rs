@@ -10,12 +10,30 @@ pub use image::Image;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    backup, copied_text, copied_version, history_text, snapshot, version, write_image_if_checked,
-    write_secret_if_current, write_text_if_active, write_text_if_checked, write_text_if_current,
+    backup, copied_text, copied_version, destination_paste, history_text, local_output_directory,
+    snapshot, version, write_image_if_checked, write_secret_if_current, write_text_if_active,
+    write_text_if_checked, write_text_if_current,
 };
 
 /// Maximum UTF-16 code units before the terminating NUL.
 pub const MAX_TEXT_UNITS: usize = 2_097_152;
+
+/// No Debug representation. A file list must contain exactly one path and
+/// cannot be silently treated as ordinary text when malformed.
+pub enum Paste {
+    Text(String),
+    File(String),
+}
+
+#[cfg(not(windows))]
+pub fn destination_paste(_: u32) -> Result<Option<Paste>, Error> {
+    Err(Error::Unavailable)
+}
+
+#[cfg(not(windows))]
+pub fn local_output_directory(_: &std::path::Path) -> bool {
+    false
+}
 
 /// Production builds never export an interactive test capability.
 #[cfg(feature = "native-tests")]

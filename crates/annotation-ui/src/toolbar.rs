@@ -46,6 +46,7 @@ impl Action {
             Host::Desktop => &[OpenImage, ClipboardPin, Save, Close],
             Host::Image => &[Ocr, Copy, Pin, Save],
             Host::Pin => &[Ocr, Copy, Save, Close],
+            Host::Recording => &[],
         }
     }
     fn secondary(self) -> bool {
@@ -199,6 +200,22 @@ impl Toolbar {
     }
     pub fn input_active(&self, cx: &App) -> bool {
         self.field.as_ref().is_some_and(|field| field.focused(cx))
+    }
+    pub fn busy(&self, cx: &App) -> bool {
+        self.moving.is_some() || self.more || self.canvas.read(cx).parameter_drag.is_some()
+    }
+    pub fn commit_for_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.busy(cx) {
+            return false;
+        }
+        if self.field.is_some() {
+            if !self.commit_input(window, cx) {
+                return false;
+            }
+            self.finish_field(true, cx);
+            self.resize(cx);
+        }
+        true
     }
     pub fn set_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         if self.collapsed == collapsed {

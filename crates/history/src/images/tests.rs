@@ -93,6 +93,51 @@ fn preview_does_not_discard_straight_rgb_from_original_or_bleed_through_alpha() 
 }
 
 #[test]
+fn decorated_history_and_pin_reopen_exactly_once_and_release_the_desktop() {
+    use lexift_capture::decoration::{Decoration, Kind as Effect};
+    let area = Rect::new(-42, -5, 18, 26);
+    for effect in [None, Some(Effect::Border), Some(Effect::Shadow)] {
+        let desktop = Frozen::new(vec![source(
+            Rect::new(-200, -120, 180, 160),
+            [48, 127, 214, 255],
+            120,
+        )])
+        .unwrap();
+        let weak = Arc::downgrade(&desktop.frames()[0].shared_rgba());
+        let mut session = Session::new();
+        session.image_source = Some(area);
+        session.image_corner_radius = 8;
+        session.screenshot_decoration = effect.map(|kind| Decoration {
+            kind,
+            strength: 9,
+            rgb: [27, 39, 56],
+        });
+        let expected = session
+            .screenshot_decoration
+            .map_or(area, |e| e.bounds(area).unwrap());
+        let pixels = Arc::new(lexift_annotation::render(&session, &desktop, area, &LIVE).unwrap());
+        assert_eq!(pixels.bounds, expected);
+        let snapshot =
+            DocumentSnapshot::from_session(desktop, session, Source::Screenshot).unwrap();
+        let asset =
+            Prepared::new(Kind::Screenshot, snapshot, pixels.clone(), false, &LIVE).unwrap();
+        assert!(weak.upgrade().is_none());
+        for reopened in [
+            asset.reopen().unwrap(),
+            asset.document().reopen(Source::Screenshot).unwrap(),
+        ] {
+            assert_eq!(reopened.full(), expected);
+            assert!(reopened.session().screenshot_decoration.is_none());
+            assert_eq!(
+                reopened.session().image_corner_radius,
+                if effect.is_some() { 0 } else { 8 }
+            );
+            assert_eq!(reopened.snapshot().render(&LIVE).unwrap(), *pixels);
+        }
+    }
+}
+
+#[test]
 fn masked_screen_retains_only_the_published_area_at_negative_origins() {
     let full = Rect::new(-80, -44, 20, 40);
     let area = Rect::new(-46, -12, -8, 4);

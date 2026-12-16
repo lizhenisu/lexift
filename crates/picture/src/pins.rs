@@ -132,6 +132,7 @@ impl PinOutput {
 
 pub struct Pin {
     document: Document,
+    live: bool,
     state: PinState,
     pending: Option<Transition>,
     operation: Option<Arc<AtomicBool>>,
@@ -140,9 +141,11 @@ pub struct Pin {
 }
 impl Pin {
     fn new(mut document: Document, state: PinState) -> Self {
+        let live = document.origin() == Origin::LiveFrame;
         document.bind_pin();
         Self {
             document,
+            live,
             state,
             pending: None,
             operation: None,
@@ -152,6 +155,9 @@ impl Pin {
     }
     pub fn document(&self) -> &Document {
         &self.document
+    }
+    pub fn is_live(&self) -> bool {
+        self.live
     }
     pub fn state(&self) -> PinState {
         self.state
@@ -258,12 +264,15 @@ impl Pins {
         if self.len() >= MAX_IMAGE_PINS {
             return Err(Error::Limit);
         }
+        if document.origin() == Origin::LiveFrame && self.pins.values().any(|pin| pin.live) {
+            return Err(Error::Busy);
+        }
         if self.ledger(None, Some(document), true) > MAX_PIN_BYTES {
             return Err(Error::OutOfMemory);
         }
         Ok(())
     }
-    /// Call after the host has successfully presented the first frame.
+    /// Reserve the identity for a hidden first frame. Discard it on failed reveal.
     pub fn insert(&mut self, document: Document, placement: Placement) -> Result<PinId> {
         self.can_insert(&document)?;
         if document.size() != placement.source_size() {
@@ -342,7 +351,8 @@ impl Pins {
             }
             PinAction::WorkArea(screen) => state.placement = state.placement.rehome(screen)?,
             PinAction::Fit => {
-                state.placement = Placement::fit(pin.document.size(), state.placement.screen())?
+                state.placement =
+                    Placement::fit(state.placement.source_size(), state.placement.screen())?
             }
             PinAction::Preset(percent) => state.placement = state.placement.preset(percent)?,
             PinAction::Wheel { point, delta } => {
@@ -453,6 +463,9 @@ impl Pins {
     }
     pub fn begin_edit(&mut self, id: PinId) -> Result<&Document> {
         let pin = self.pins.get(&id).ok_or(Error::Stale)?;
+        if pin.live {
+            return Err(Error::InvalidAction);
+        }
         if self.editor.is_some() || pin.busy() || !pin.state.interactive() {
             return Err(Error::Busy);
         }
@@ -481,6 +494,9 @@ impl Pins {
     /// transformations performed from the passive pin's context menu.
     pub fn adopt(&mut self, id: PinId, baseline: &Snapshot, session: Session) -> Result<()> {
         let pin = self.pins.get(&id).ok_or(Error::Stale)?;
+        if pin.live {
+            return Err(Error::InvalidAction);
+        }
         if pin.busy() {
             return Err(Error::Busy);
         }
@@ -509,6 +525,9 @@ impl Pins {
     }
     pub fn propose(&self, id: PinId, change: Change) -> Result<Option<crate::Candidate>> {
         let pin = self.pins.get(&id).ok_or(Error::Stale)?;
+        if pin.live {
+            return Err(Error::InvalidAction);
+        }
         if pin.busy() || !pin.state.interactive() {
             return Err(Error::Busy);
         }
@@ -538,6 +557,9 @@ impl Pins {
         Ok(image)
     }
     pub fn begin_output(&mut self, id: PinId, task: PinTask) -> Result<PinOutput> {
+        if self.pins.get(&id).is_some_and(|p| p.live) {
+            return Err(Error::InvalidAction);
+        }
         let pin = self.pins.get_mut(&id).ok_or(Error::Stale)?;
         if pin.busy() || !pin.state.interactive() {
             return Err(Error::Busy);
@@ -575,6 +597,45 @@ impl Pins {
         cancel.store(true, Ordering::Release);
         true
     }
+    /// Reconcile a change of the source's size. Hide, zoom, lock and pointer
+    /// policies all belong to the same host window throughout capture.
+    pub fn live_size(&mut self, id: PinId, size: [u32; 2]) -> Result<Option<Transition>> {
+        let pin = self.pins.get_mut(&id).ok_or(Error::Stale)?;
+        if !pin.live || pin.busy() {
+            return Err(Error::Stale);
+        }
+        let mut state = pin.state;
+        if state.placement.source_size() == size {
+            return Ok(None);
+        }
+        state.placement = state
+            .placement
+            .reframe(size, false)
+            .or_else(|_| Placement::fit(size, state.placement.screen()))?;
+        Ok(Some(pin.transition(id, state)))
+    }
+    /// Replace only the source. Ordinary controls and closing semantics become
+    /// available after the host hands off the last acknowledged display frame.
+    pub fn freeze(&mut self, id: PinId, mut still: Document) -> Result<PinState> {
+        let pin = self.pins.get(&id).ok_or(Error::Stale)?;
+        if !pin.live || pin.busy() || still.origin() != Origin::Pin {
+            return Err(Error::Stale);
+        }
+        if self.ledger(Some(id), Some(&still), true) > MAX_PIN_BYTES {
+            return Err(Error::OutOfMemory);
+        }
+        let mut state = pin.state;
+        state.placement = state
+            .placement
+            .reframe(still.size(), false)
+            .or_else(|_| Placement::fit(still.size(), state.placement.screen()))?;
+        still.bind_pin();
+        let pin = self.pins.get_mut(&id).ok_or(Error::Stale)?;
+        pin.document = still;
+        pin.state = state;
+        pin.live = false;
+        Ok(state)
+    }
     /// User closure keeps only the last ordinary still document. An abandoned
     /// first frame or an unconfirmed live window must use discard instead.
     pub fn close(&mut self, id: PinId) -> bool {
@@ -585,6 +646,9 @@ impl Pins {
             self.editor = None;
         }
         pin.abort();
+        if pin.live {
+            return false;
+        }
         let mut state = pin.state;
         state.policy.passthrough = false;
         state.capture_hidden = false;

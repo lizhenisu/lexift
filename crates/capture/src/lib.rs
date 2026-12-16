@@ -20,6 +20,7 @@ pub mod preferences;
 pub mod presets;
 pub mod region;
 pub mod rounding;
+pub mod save;
 mod selection;
 pub mod snapshot;
 pub mod window_candidate;

@@ -102,6 +102,12 @@ impl AnnotationView {
         });
         cx.notify();
     }
+    pub fn commit_input(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.inline.is_some() {
+            self.submit(true, cx);
+        }
+        !self.canvas.read(cx).text_editing()
+    }
     fn submit(&mut self, commit: bool, cx: &mut Context<Self>) {
         let Some(field) = self.inline.as_mut() else {
             return;

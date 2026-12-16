@@ -22,7 +22,39 @@ pub fn looks_like_destination(text: &str) -> bool {
     let text = unquote(text);
     text.get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
-        || drive_path(text)
+        || text.starts_with(['/', '\\'])
+        || text.as_bytes().get(1) == Some(&b':')
+}
+
+fn legal_component(part: &str) -> bool {
+    let base = part
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !part.is_empty()
+        && !part.ends_with(['.', ' '])
+        && part.encode_utf16().count() <= 255
+        && !part
+            .chars()
+            .any(|ch| ch.is_control() || "<>:\"/\\|?*".contains(ch))
+        && !matches!(
+            base.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        && !["LPT", "COM"].into_iter().any(|prefix| {
+            base.strip_prefix(prefix)
+                .is_some_and(|s| s.chars().count() == 1 && "123456789¹²³".contains(s))
+        })
+}
+
+/// A drive-qualified local path candidate. Existence, drive type and any
+/// junctions still need verification by the host before accessing the target.
+pub fn local_directory(text: &str) -> bool {
+    text.len() <= 128 * 1024
+        && drive_path(text)
+        && (text.len() == 3 || text[3..].split(['/', '\\']).all(legal_component))
 }
 
 /// Parse only local drive destinations. Decode URL escapes per component so an
@@ -57,12 +89,7 @@ pub fn pasted_destination(text: &str) -> Option<PastedDestination> {
             } else {
                 part.to_owned()
             };
-            if part.is_empty()
-                || part.ends_with(['.', ' '])
-                || part
-                    .chars()
-                    .any(|ch| ch.is_control() || "<>:\"/\\|?*".contains(ch))
-            {
+            if !legal_component(&part) {
                 return None;
             }
             Some(part)
@@ -91,13 +118,14 @@ fn decode_url_component(text: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Tag {
     pub directory: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Edit {
     Save { previous: Option<String>, tag: Tag },
     Delete(String),
@@ -106,7 +134,12 @@ pub enum Edit {
 /// Apply an edit against the latest confirmed list, preserving order on rename.
 pub fn apply(tags: &mut Vec<Tag>, edit: &Edit) -> Result<(), &'static str> {
     const MISSING: &str = "The path tag no longer exists";
-    let find = |directory: &str| tags.iter().position(|tag| tag.directory == directory);
+    let find = |directory: &str| {
+        tags.iter().position(|tag| {
+            tag.directory == directory
+                || (cfg!(windows) && tag.directory.eq_ignore_ascii_case(directory))
+        })
+    };
     match edit {
         Edit::Delete(directory) => {
             let index = find(directory).ok_or(MISSING)?;
@@ -115,7 +148,10 @@ pub fn apply(tags: &mut Vec<Tag>, edit: &Edit) -> Result<(), &'static str> {
         Edit::Save { previous, tag } => {
             let path = Path::new(&tag.directory);
             let name = tag.name.trim();
-            if !path.is_absolute() || tag.directory.chars().any(char::is_control) {
+            if !path.is_absolute()
+                || tag.directory.chars().any(char::is_control)
+                || (cfg!(windows) && !local_directory(&tag.directory))
+            {
                 return Err("Choose a valid folder");
             }
             let folder_name = path
@@ -205,12 +241,12 @@ mod tests {
             &save(Some(current.clone()), moved.clone(), "  项目  "),
         )
         .unwrap();
-        assert_eq!(
-            tags[0],
-            Tag {
-                directory: moved.clone(),
-                name: "项目".into()
-            }
+        assert!(
+            tags[0]
+                == Tag {
+                    directory: moved.clone(),
+                    name: "项目".into()
+                }
         );
         assert!(apply(&mut tags, &Edit::Delete(current)).is_err());
         apply(&mut tags, &Edit::Delete(moved)).unwrap();

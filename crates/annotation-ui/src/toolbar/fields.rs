@@ -311,7 +311,7 @@ impl Toolbar {
         }
         self.apply(property, values, false, cx);
     }
-    fn commit_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn commit_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(field) = &self.field else {
             return false;
         };

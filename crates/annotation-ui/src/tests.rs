@@ -259,6 +259,61 @@ impl ViewFixture {
 }
 
 #[gpui_kit::test]
+fn recording_toolbar_has_only_document_actions_and_keeps_pixel_owners_separate(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let controls = Fixture::open(cx, Host::Recording, 812.);
+    controls.frame(cx, |w, cx| {
+        for id in [
+            "anno-copy",
+            "anno-ocr",
+            "anno-pin",
+            "anno-save",
+            "anno-back",
+            "anno-record",
+        ] {
+            assert!(w.try_find(id).is_none());
+        }
+        assert!(w.try_find("anno-rectangle").is_some());
+        assert!(!controls.bar.read(cx).busy(cx));
+    });
+    let ink = ViewFixture::open(cx);
+    ink.layer.update(cx, |view, cx| {
+        view.set_recording_layer(RecordingLayer::Ink, cx)
+    });
+    let mut plane = None;
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(1200.), px(600.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut next = AnnotationView::new(ink.canvas.clone(), BOUNDS, w, cx);
+                next.set_recording_layer(RecordingLayer::Controls, cx);
+                next
+            });
+            plane = Some(view.clone());
+            Root::new(view, w, cx)
+        })
+        .into();
+    let plane = plane.unwrap();
+    ink.canvas.update(cx, |doc, cx| {
+        doc.set_tool(Tool::Rectangle, cx);
+        doc.begin((-510., -40.), 1., cx);
+        doc.finish((-401., 42.), false, cx);
+    });
+    cx.run_until_parked();
+    ink.frame(cx, |_, cx| {
+        assert!(ink.layer.read(cx).pixel_count() > 0);
+        assert_eq!(ink.layer.read(cx).revision(), plane.read(cx).revision());
+    });
+    let weak = plane.downgrade();
+    cx.update_window(window, |_, w, _| w.remove_window())
+        .unwrap();
+    drop(plane);
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none());
+    ink.frame(cx, |_, cx| assert!(ink.layer.read(cx).pixel_count() > 0));
+}
+#[gpui_kit::test]
 fn one_transparent_tile_is_enough_for_a_local_stroke_and_cancellation_releases_it(
     cx: &mut TestAppContext,
 ) {

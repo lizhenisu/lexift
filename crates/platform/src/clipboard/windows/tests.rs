@@ -21,6 +21,48 @@ const PIC: u32 = 0xc003;
 const PID: u32 = 42;
 
 #[test]
+fn destination_paste_checks_version_exclusions_and_single_file_before_use() {
+    use destination::read::{capture, decode};
+    let kind = u32::from(CF_HDROP);
+    let mut store = Fixture::new(vec![text("ordinary")]);
+    assert!(
+        matches!(decode(capture(&store,77).unwrap()),Ok(Some(Paste::Text(s))) if s=="ordinary")
+    );
+    store.changed_on = Some(UNICODE);
+    assert_eq!(capture(&store, 77).err(), Some(Error::Changed));
+    let mut excluded = Fixture::new(vec![text("synthetic"), (HTML, Kind::Excluded, vec![1])]);
+    excluded.fail_on = Some(UNICODE);
+    assert_eq!(capture(&excluded, 77).err(), Some(Error::Sensitive));
+    let mut data = file_list();
+    let try_drop = |data: &[u8]| {
+        let files = Fixture::new(vec![
+            text("not a fallback"),
+            (kind, Kind::Global, data.to_vec()),
+        ]);
+        decode(capture(&files, 77)?)
+    };
+    assert_eq!(try_drop(&data).err(), Some(Error::Invalid));
+    data.truncate(20 + 2 * PATHS[0].encode_utf16().count() + 2);
+    assert_eq!(try_drop(&data).err(), Some(Error::Invalid));
+    data.extend([0, 0]);
+    assert!(matches!(try_drop(&data),Ok(Some(Paste::File(s))) if s==PATHS[0]));
+    for offset in [0_u32, 18, 21, u32::MAX] {
+        data[..4].copy_from_slice(&offset.to_le_bytes());
+        assert_eq!(try_drop(&data).err(), Some(Error::Invalid));
+    }
+    data.truncate(20);
+    data[..4].copy_from_slice(&20_u32.to_le_bytes());
+    data[16] = 0;
+    data.extend_from_slice(b"C:\\Sample\\plain.jpg\0\0");
+    assert!(matches!(try_drop(&data),Ok(Some(Paste::File(s))) if s==r"C:\Sample\plain.jpg"));
+    assert!(!local_output_directory(std::path::Path::new(
+        r"\\server\share\not-read"
+    )));
+    #[cfg(feature = "native-tests")]
+    assert_eq!(destination_paste(77).err(), Some(Error::Unavailable));
+}
+
+#[test]
 fn history_never_materializes_excluded_text_or_any_image() {
     for (kind, data) in [
         (Kind::Excluded, vec![1]),

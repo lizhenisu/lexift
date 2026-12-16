@@ -34,6 +34,26 @@ pub fn at(candidates: &[WindowCandidate], point: Point, desktop: Rect) -> Option
         .map(|(_, bounds)| bounds)
 }
 
+/// A partially intersecting foreground client blocks capture of a larger
+/// client behind it. Never let an invalid selection silently change its owner.
+pub fn pin_target(
+    candidates: &[WindowCandidate],
+    point: Point,
+    region: Option<Rect>,
+) -> Option<WindowCandidate> {
+    candidates
+        .iter()
+        .filter(|w| {
+            region.map_or_else(
+                || w.bounds.contains(point),
+                |r| w.bounds.intersection(r).is_some(),
+            )
+        })
+        .min_by_key(|w| w.order)
+        .filter(|w| region.is_none_or(|r| r.valid() && w.bounds.contains_rect(r)))
+        .copied()
+}
+
 /// Geometry or stacking changes during capture invalidate a candidate's snapshot.
 pub fn stable(before: &[WindowCandidate], after: &[WindowCandidate]) -> Vec<WindowCandidate> {
     before
@@ -79,6 +99,16 @@ mod tests {
                 right: 50,
                 bottom: 70
             })
+        );
+        let overlap = Point { x: 10, y: 5 };
+        assert_eq!(pin_target(&[back, front], overlap, None), Some(front));
+        assert_eq!(
+            pin_target(&[back, front], overlap, Some(Rect::new(10, 5, 51, 29))),
+            None
+        );
+        assert_eq!(
+            pin_target(&[back, front], overlap, Some(Rect::new(50, 5, 80, 38))),
+            Some(back)
         );
         assert_eq!(at(&[front], Point { x: 90, y: 10 }, desktop), None);
         assert_eq!(at(&[front], Point { x: 50, y: 10 }, desktop), None);

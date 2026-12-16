@@ -23,6 +23,7 @@ use lexift_capture::{
 use lexift_ui::{Appearance, Language};
 mod labels;
 mod picker;
+pub mod presets;
 mod saving;
 #[cfg(test)]
 mod tests;

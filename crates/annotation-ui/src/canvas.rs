@@ -12,6 +12,7 @@ pub enum Host {
     Desktop,
     Image,
     Pin,
+    Recording,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

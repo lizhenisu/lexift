@@ -17,6 +17,11 @@ use std::{
 mod text;
 const TILE: i32 = 512;
 const MAX_TILES: usize = 512;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingLayer {
+    Ink,
+    Controls,
+}
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub enum ViewEvent {
@@ -30,6 +35,7 @@ struct Viewport {
     display: Rect,
     clip: Option<Rect>,
     scale: f32,
+    recording: Option<RecordingLayer>,
 }
 impl Viewport {
     fn visible(self) -> Option<Rect> {
@@ -121,7 +127,13 @@ fn produce(
         if cancel.load(Ordering::Acquire) {
             return Err(Error::new("Preview superseded"));
         }
-        let image = layer.tile(tile, request.viewport.scale, request.hovered, cancel)?;
+        let image = match request.viewport.recording {
+            None => layer.tile(tile, request.viewport.scale, request.hovered, cancel)?,
+            Some(RecordingLayer::Ink) => layer.ink(tile, request.viewport.scale, cancel)?,
+            Some(RecordingLayer::Controls) => {
+                layer.controls(tile, request.viewport.scale, request.hovered, cancel)?
+            }
+        };
         let bitmap = if let Some(mut pixels) = image {
             for pixel in pixels.pixels.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2)
@@ -171,7 +183,9 @@ impl AnnotationView {
             &canvas,
             window,
             |this, _, event: &CanvasEvent, window, cx| {
-                if matches!(event, CanvasEvent::TextEditing(_)) {
+                if this.viewport.recording != Some(RecordingLayer::Ink)
+                    && matches!(event, CanvasEvent::TextEditing(_))
+                {
                     this.edit_text(window, cx);
                 }
                 if matches!(event, CanvasEvent::Changed { .. }) {
@@ -189,6 +203,7 @@ impl AnnotationView {
                 display: viewport,
                 clip: None,
                 scale: window.scale_factor(),
+                recording: None,
             },
             epoch: 0,
             shown: None,
@@ -206,6 +221,18 @@ impl AnnotationView {
             return;
         }
         self.viewport.display = display;
+        self.reset(cx);
+    }
+    /// Attach one half of the recording overlay. Other hosts retain the
+    /// original complete tile pipeline.
+    pub fn set_recording_layer(&mut self, mode: RecordingLayer, cx: &mut Context<Self>) {
+        if self.viewport.recording == Some(mode) {
+            return;
+        }
+        self.viewport.recording = Some(mode);
+        if mode == RecordingLayer::Ink {
+            self.inline = None;
+        }
         self.reset(cx);
     }
     pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
@@ -347,7 +374,15 @@ impl Render for AnnotationView {
                     .w(px(area.width() as f32 / scale))
                     .h(px(area.height() as f32 / scale))
             }))
-            .children(self.handles(cx))
-            .children(self.inline_editor(cx))
+            .children(if self.viewport.recording == Some(RecordingLayer::Ink) {
+                Vec::new()
+            } else {
+                self.handles(cx)
+            })
+            .children(if self.viewport.recording == Some(RecordingLayer::Ink) {
+                None
+            } else {
+                self.inline_editor(cx)
+            })
     }
 }

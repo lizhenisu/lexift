@@ -1,4 +1,4 @@
-use super::{Backup, Error, Image, MAX_TEXT_UNITS, Snapshot, image};
+use super::{Backup, Error, Image, MAX_TEXT_UNITS, Paste, Snapshot, image};
 use std::{
     ptr::null_mut,
     thread,
@@ -11,9 +11,11 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
+mod destination;
 #[cfg(feature = "native-tests")]
 pub(super) mod live;
 mod medium;
+pub use destination::{destination_paste, local_output_directory};
 #[cfg(all(test, feature = "native-tests"))]
 mod native;
 mod publish_image;

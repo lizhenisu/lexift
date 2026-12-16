@@ -9,5 +9,5 @@ mod tests;
 mod toolbar;
 pub use canvas::{Canvas, CanvasEvent, FontState, Host};
 pub use lexift_annotation::{Editor, Key, Settings, Tool};
-pub use surface::{AnnotationView, ViewEvent};
+pub use surface::{AnnotationView, RecordingLayer, ViewEvent};
 pub use toolbar::{Action, Toolbar, ToolbarEvent};

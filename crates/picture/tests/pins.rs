@@ -279,3 +279,43 @@ fn large_zoom_is_sampled_only_at_viewport_extent() {
     view.size = [40_000., 40_000.];
     assert!(raster_view(&image, &view, [0., 0.], &AtomicBool::new(false)).is_err());
 }
+
+#[test]
+fn live_pin_changes_size_in_place_and_freezes_only_once() {
+    let mut pins = Pins::new();
+    let old = insert(&mut pins, fixture(360, 180));
+    assert!(pins.close(old));
+    let source = fixture(400, 240).fork(Origin::LiveFrame);
+    let original = insert(&mut pins, source.clone());
+    assert!(pins.get(original).unwrap().is_live());
+    assert!(matches!(pins.can_insert(&source), Err(Error::Busy)));
+    assert!(matches!(
+        pins.begin_edit(original),
+        Err(Error::InvalidAction)
+    ));
+    assert!(matches!(
+        pins.begin_output(original, PinTask::Copy),
+        Err(Error::InvalidAction)
+    ));
+    apply(&mut pins, original, A::Preset(50));
+    apply(&mut pins, original, A::Topmost(false));
+    let proposed = pins.live_size(original, [480, 300]).unwrap().unwrap();
+    assert_eq!(proposed.after().placement.bounds().width(), 240);
+    assert!(pins.ack(&proposed, true));
+    let final_document = fixture(480, 300).fork(Origin::Pin);
+    let delivered = pins.freeze(original, final_document.clone()).unwrap();
+    assert_eq!(delivered.placement.bounds().height(), 150);
+    assert!(!delivered.topmost);
+    assert!(!pins.get(original).unwrap().is_live());
+    assert_eq!(
+        pins.freeze(original, final_document).unwrap_err(),
+        Error::Stale
+    );
+    assert!(pins.begin_edit(original).is_ok());
+    pins.end_edit(original);
+    let new_stream = insert(&mut pins, source);
+    assert!(!pins.close(new_stream));
+    assert!(pins.get(new_stream).is_none());
+    let prior = pins.restore(screen()).unwrap();
+    assert_eq!(pins.get(prior).unwrap().document().size(), [360, 180]);
+}

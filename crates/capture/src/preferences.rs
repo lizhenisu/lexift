@@ -1,6 +1,8 @@
 //! Shared screenshot preferences. A directory can be retained when unattended
 //! saving is disabled. The output layer revalidates it for every write.
-use crate::{Mode, filename::Prefix, long_capture::EntryMode, polygon::CornerRadius};
+use crate::{
+    Mode, decoration::Preference, filename::Prefix, long_capture::EntryMode, polygon::CornerRadius,
+};
 use std::path::PathBuf;
 
 #[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -18,6 +20,8 @@ pub struct Preferences {
     pub ask_mode: bool,
     pub confirm_small_pin: bool,
     pub confirm_clear_long: bool,
+    #[serde(skip_serializing_if = "Preference::is_default")]
+    pub decoration: Preference,
 }
 
 impl Default for Preferences {
@@ -35,13 +39,15 @@ impl Default for Preferences {
             ask_mode: true,
             confirm_small_pin: true,
             confirm_clear_long: true,
+            decoration: Preference::default(),
         }
     }
 }
 
 impl Preferences {
     pub fn valid(&self) -> bool {
-        (!self.auto_save || self.directory.is_some())
+        self.decoration.valid()
+            && (!self.auto_save || self.directory.is_some())
             && self.directory.as_deref().is_none_or(|path| {
                 path.is_absolute()
                     && path.to_str().is_some_and(|s| !s.contains('\0'))
@@ -55,6 +61,43 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn styles_preserve_colours_across_an_explicit_disable_but_reject_broken_files() {
+        let mut prefs = Preferences::default();
+        assert!(!toml::to_string(&prefs).unwrap().contains("decoration"));
+        assert_eq!(prefs.decoration.initial_effect(), None);
+        for enabled in [true, false] {
+            prefs.decoration = Preference {
+                automatic: true,
+                enabled,
+                kind: crate::decoration::Kind::Border,
+                strength: 37,
+                shadow_rgb: [1, 2, 3],
+                border_rgb: [255, 14, 78],
+            };
+            let saved = toml::to_string(&prefs).unwrap();
+            let back: Preferences = toml::from_str(&saved).unwrap();
+            assert!(back == prefs && back.valid());
+            assert_eq!(
+                back.decoration.initial_effect().map(|d| d.rgb),
+                enabled.then_some([255, 14, 78])
+            );
+        }
+        for bad in [
+            "strength=51",
+            "strength=-1",
+            "kind='unknown'",
+            "border_rgb=[0,1,256]",
+            "shadow_rgb=[12,34]",
+            "path='no'",
+        ] {
+            assert!(toml::from_str::<Preferences>(&format!("[decoration]\n{bad}")).is_err());
+        }
+        prefs.decoration.automatic = false;
+        prefs.decoration.enabled = true;
+        assert!(!prefs.valid());
+    }
 
     #[test]
     fn default_behaviors_are_stable_when_loading_a_partial_file() {

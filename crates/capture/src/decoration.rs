@@ -5,21 +5,34 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_STRENGTH: u8 = 50;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Border,
     Shadow,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Preference {
     pub automatic: bool,
     /// The remembered effect can be switched off without clearing the checkbox.
     pub enabled: bool,
     pub kind: Kind,
+    #[serde(deserialize_with = "read_strength")]
     pub strength: u8,
     pub shadow_rgb: [u8; 3],
     pub border_rgb: [u8; 3],
+}
+
+fn read_strength<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> std::result::Result<u8, D::Error> {
+    let value = <u8 as serde::Deserialize>::deserialize(decoder)?;
+    if value > MAX_STRENGTH {
+        return Err(serde::de::Error::custom("Decoration strength out of range"));
+    }
+    Ok(value)
 }
 
 impl Default for Preference {
@@ -36,6 +49,14 @@ impl Default for Preference {
 }
 
 impl Preference {
+    pub fn valid(self) -> bool {
+        self.strength <= MAX_STRENGTH && (!self.enabled || self.automatic)
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     pub fn initial_effect(self) -> Option<Decoration> {
         (self.automatic && self.enabled).then_some(Decoration {
             kind: self.kind,
