@@ -16,6 +16,7 @@ mod native;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod native;
+pub mod paths;
 pub mod selection;
 mod shell;
 mod speech;

@@ -9,7 +9,7 @@ use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::*};
 #[cfg(feature = "native-tests")]
 mod guarded;
 #[cfg(feature = "native-tests")]
-pub use guarded::restrict_desktop_for_test;
+pub use guarded::{restrict_desktop_for_test, with_refresh_windows};
 
 pub(super) fn capture() -> Result<Desktop> {
     crate::enable_per_monitor_dpi()?;

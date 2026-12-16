@@ -13,7 +13,15 @@ use crate::{Monitor, Rect, ShellEvent, ShellStatus, TrayIcon, TrayLabels, Window
 
 pub mod pictures {
     use super::*;
-    pub fn apply(_: &NativeWindow<'_>, _: Rect, _: bool, _: bool, _: bool, _: bool) -> Result<()> {
+    pub fn apply(
+        _: &NativeWindow<'_>,
+        _: Rect,
+        _: bool,
+        _: bool,
+        _: bool,
+        _: bool,
+        _: bool,
+    ) -> Result<()> {
         Err(ErrorKind::Unsupported.into())
     }
 }
@@ -204,6 +212,9 @@ impl<'a> NativeWindow<'a> {
     pub fn prepare(_: &'a (impl HasWindowHandle + ?Sized), _: WindowRole) -> Result<Self> {
         unsupported()
     }
+    pub fn begin_recording_drag(&self) -> Result<()> {
+        match self.0 {}
+    }
     pub fn recording_token(&self) -> isize {
         match self.0 {}
     }
@@ -247,6 +258,12 @@ impl<'a> NativeWindow<'a> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     pub fn is_foreground(&self) -> bool {
+        match self.0 {}
+    }
+    pub fn excluded_from_capture(&self) -> bool {
+        match self.0 {}
+    }
+    pub fn holding_primary(&self) -> bool {
         match self.0 {}
     }
     pub fn set_capture_exclusion(&self, _: bool) -> Result<()> {

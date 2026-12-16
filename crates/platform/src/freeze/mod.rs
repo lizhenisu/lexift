@@ -9,7 +9,7 @@ use std::{
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, feature = "native-tests"))]
-pub use windows::restrict_desktop_for_test;
+pub use windows::{restrict_desktop_for_test, with_refresh_windows};
 
 const MAX_FRAME: u64 = 40_000_000;
 const MAX_TOTAL: u64 = 120_000_000;

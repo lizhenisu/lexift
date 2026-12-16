@@ -10,9 +10,9 @@ pub use image::Image;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    backup, copied_text, copied_version, destination_paste, history_text, local_output_directory,
-    snapshot, version, write_image_if_checked, write_secret_if_current, write_text_if_active,
-    write_text_if_checked, write_text_if_current,
+    backup, copied_text, copied_version, destination_paste, history_text, image_for_pin,
+    local_output_directory, snapshot, version, write_image_if_checked, write_secret_if_current,
+    write_text_if_active, write_text_if_checked, write_text_if_current,
 };
 
 /// Maximum UTF-16 code units before the terminating NUL.
@@ -133,6 +133,19 @@ impl fmt::Display for Error {
             Self::RestoreFailed => "clipboard restoration failed",
         })
     }
+}
+
+/// Full-resolution straight RGBA for an explicit pin request. No Debug impl
+/// or retained encoded payload, and no clipboard handles survive the call.
+pub struct PinImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[cfg(not(windows))]
+pub fn image_for_pin(_: u32) -> Result<Option<PinImage>, Error> {
+    Err(Error::Unavailable)
 }
 
 pub enum Snapshot {

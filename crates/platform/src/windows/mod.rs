@@ -256,6 +256,20 @@ impl<'a> NativeWindow<'a> {
         check(unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) })
     }
 
+    pub fn excluded_from_capture(&self) -> bool {
+        let mut value = 0;
+        // SAFETY: Owned top-level HWND, output space for one affinity value.
+        unsafe {
+            GetWindowDisplayAffinity(self.hwnd, &mut value) != 0 && value == WDA_EXCLUDEFROMCAPTURE
+        }
+    }
+    /// Revalidate an ongoing local button gesture, never start one from here.
+    pub fn holding_primary(&self) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+        // SAFETY: Scalar state of one mouse button, only while this HWND has focus.
+        self.is_foreground() && unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 }
+    }
+
     /// Switch the GPUI drawing surface between interactive and pass-through.
     /// A layered transparent window passes input across process boundaries;
     /// returning HTTRANSPARENT alone only forwards it within the same thread.

@@ -70,8 +70,44 @@ fn visible(hwnd: HWND) -> bool {
     }
 }
 
+thread_local! {
+    static REFRESH: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Only a refresh of this exact set of app-owned, excluded surfaces may
+/// keep them above a fixture. The source remains the registered opaque HWND.
+pub fn with_refresh_windows<R>(windows: Vec<isize>, run: impl FnOnce() -> R) -> R {
+    struct Scope(Vec<isize>);
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            REFRESH.set(std::mem::take(&mut self.0));
+        }
+    }
+    let _scope = Scope(REFRESH.replace(windows));
+    run()
+}
+
+fn owned_surface(hwnd: HWND) -> bool {
+    if !REFRESH
+        .with_borrow(|ids| ids.len() <= super::MAX_DISPLAYS && ids.contains(&(hwnd as isize)))
+    {
+        return false;
+    }
+    let mut pid = 0;
+    let mut affinity = 0;
+    // SAFETY: Retest ownership and the exclusion value on every occlusion
+    // check. These queries never return window text or screen pixels.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid) != 0
+            && pid == std::process::id()
+            && GetAncestor(hwnd, GA_ROOT) == hwnd
+            && GetWindowDisplayAffinity(hwnd, &mut affinity) != 0
+            && affinity == WDA_EXCLUDEFROMCAPTURE
+    }
+}
+
 fn clear(hwnd: HWND, r: RECT) -> bool {
-    // SAFETY: Refuse every visible window above the test source that could
+    // SAFETY: Refuse any unapproved visible window above the test source that could
     // overlap it. Stop on an invalid, changing or excessively deep chain.
     unsafe {
         let mut next = GetWindow(hwnd, GW_HWNDPREV);
@@ -79,7 +115,7 @@ fn clear(hwnd: HWND, r: RECT) -> bool {
             if next.is_null() {
                 return true;
             }
-            if visible(next) {
+            if visible(next) && !owned_surface(next) {
                 let mut other = RECT::default();
                 if GetWindowRect(next, &mut other) == 0
                     || (other.left.max(r.left) < other.right.min(r.right)

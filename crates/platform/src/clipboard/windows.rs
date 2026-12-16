@@ -18,6 +18,8 @@ mod medium;
 pub use destination::{destination_paste, local_output_directory};
 #[cfg(all(test, feature = "native-tests"))]
 mod native;
+#[cfg(any(test, not(feature = "native-tests")))]
+mod pin;
 mod publish_image;
 mod restore;
 #[cfg(test)]
@@ -250,6 +252,18 @@ fn read(guard: &impl Access, expected: u32) -> Result<Option<Raw>, Error> {
     };
     guard.check(expected)?;
     Ok(data)
+}
+
+/// Explicitly requested image only. Never touch the system clipboard from
+/// an application test. No fallback to text and no implicit copy gesture.
+pub fn image_for_pin(expected: u32) -> Result<Option<super::PinImage>, Error> {
+    #[cfg(feature = "native-tests")]
+    {
+        let _ = expected;
+        Err(Error::Unavailable)
+    }
+    #[cfg(not(feature = "native-tests"))]
+    pin::import(expected, || Open::acquire(null_mut()), raw_stamp)
 }
 
 /// Prefer the original PNG, then the first advertised DIB, then Unicode text.

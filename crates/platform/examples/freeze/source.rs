@@ -20,6 +20,7 @@ const CONTROL: u32 = WM_APP + 69;
 const CLOSE: usize = 0;
 const ACTIVATE: usize = 1;
 const PALETTE: usize = 2;
+const COUNTS: usize = 3;
 
 thread_local! {
     static ALT:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
@@ -140,6 +141,7 @@ fn command_reader(id: u32) {
                 "activate 120" => (ACTIVATE, 120),
                 "palette 0" => (PALETTE, 0),
                 "palette 1" => (PALETTE, 1),
+                "counts" => (COUNTS, 0),
                 _ => (CLOSE, 0),
             },
             _ => (CLOSE, 0),
@@ -227,6 +229,7 @@ pub(crate) fn serve() -> Check<()> {
         r#"{{"Ready":true,"Pid":{pid},"Text":"{TEXT}","Displays":[{items}]}}"#
     ))?;
     let mut msg = MSG::default();
+    let (mut presses, mut releases, mut drags, mut wheels) = (0u64, 0u64, 0u64, 0u64);
     loop {
         // SAFETY: The temporary foreground test process owns all dispatched
         // messages. Never register or intercept a shortcut.
@@ -235,7 +238,22 @@ pub(crate) fn serve() -> Check<()> {
         if read == 0 || (msg.hwnd.is_null() && msg.message == CONTROL && msg.wParam == CLOSE) {
             return Ok(());
         }
-        if msg.hwnd.is_null() && msg.message == CONTROL && msg.wParam == PALETTE {
+        // Count only pointer messages delivered to this process's opaque
+        // test cards. No hook, key, position or third-party HWND is recorded.
+        if screens.iter().any(|screen| screen.card.0 == msg.hwnd) {
+            match msg.message {
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => presses += 1,
+                WM_LBUTTONUP => releases += 1,
+                WM_MOUSEMOVE if msg.wParam & 1 != 0 => drags += 1,
+                WM_MOUSEWHEEL => wheels += 1,
+                _ => {}
+            }
+        }
+        if msg.hwnd.is_null() && msg.message == CONTROL && msg.wParam == COUNTS {
+            answer(format!(
+                r#"{{"Ok":true,"Down":{presses},"Up":{releases},"Drag":{drags},"Wheel":{wheels}}}"#
+            ))?;
+        } else if msg.hwnd.is_null() && msg.message == CONTROL && msg.wParam == PALETTE {
             ALT.set(msg.lParam == 1);
             for screen in &screens {
                 // SAFETY: The two source cards are owned by this thread.

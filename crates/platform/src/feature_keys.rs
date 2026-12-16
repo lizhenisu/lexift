@@ -8,6 +8,7 @@ pub enum FeatureKey {
     Translate,
     Ocr,
     Capture,
+    CustomCapture,
     Annotate,
     Pin,
     Record,

@@ -1,6 +1,7 @@
 //! A passive pin may enter focused editing without recreating the GPUI surface.
 //! A failed transition restores its last acknowledged input policy and bounds.
 use super::*;
+mod shadow;
 
 pub fn apply(
     window: &NativeWindow<'_>,
@@ -9,6 +10,7 @@ pub fn apply(
     passthrough: bool,
     editing: bool,
     visible: bool,
+    shadow: bool,
 ) -> Result<()> {
     if editing && passthrough {
         return Err(Error::from(ErrorKind::InvalidInput));
@@ -18,6 +20,7 @@ pub fn apply(
         return Err(Error::from(ErrorKind::InvalidInput));
     }
     let previous = window.bounds()?;
+    let previous_shadow = shadow::present(window.hwnd);
     // SAFETY: NativeWindow requires an owned, top-level window on this UI thread.
     let shown = unsafe { IsWindowVisible(window.hwnd) } != 0;
     let result = (|| {
@@ -40,13 +43,14 @@ pub fn apply(
         if editing && visible && (old & WS_EX_NOACTIVATE != 0 || !shown) {
             window.show()?;
         }
-        Ok(())
+        shadow::configure(window.hwnd, shadow && !editing)
     })();
     if result.is_err() {
         let _ = window.set_passthrough(old & WS_EX_TRANSPARENT != 0);
         let _ = window.set_style(GWL_EXSTYLE, old);
         let _ = window.place(previous);
         let _ = visibility(window, old & WS_EX_TOPMOST != 0, shown);
+        let _ = shadow::configure(window.hwnd, previous_shadow);
     }
     result
 }

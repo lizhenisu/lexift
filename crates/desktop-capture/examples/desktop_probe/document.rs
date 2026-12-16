@@ -16,8 +16,16 @@ const AREA: RECT = RECT {
 };
 static MODE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
+/// Keep the original four commands unchanged. Larger offsets exercise the
+/// growth and memory limits, without changing the painted viewport extent.
+pub(super) fn valid_command(data: usize) -> bool {
+    data == 0
+        || ((1..=4).contains(&(data / 10000)) && data % 10000 <= 4096)
+        || ((1..=2).contains(&(data / 100000)) && data % 100000 <= 32768)
+}
+
 pub fn set(hwnd: HWND, slot: usize, data: usize) -> bool {
-    if data != 0 && (!(1..=4).contains(&(data / 10000)) || data % 10000 > 4096) {
+    if !valid_command(data) {
         return false;
     }
     MODE[slot].store(data as u32, Ordering::Release);
@@ -35,20 +43,23 @@ pub fn wheel(hwnd: HWND, slot: usize, horizontal: bool, n: i32) {
 }
 
 pub(super) fn image(mode: u32) -> Vec<[u8; 4]> {
+    let block = if mode >= 100000 { 100000 } else { 10000 };
+    let kind = mode / block;
+    let offset = mode % block;
     let mut pixels = Vec::with_capacity((WIDTH * HEIGHT) as usize);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            let (n, across, extent) = if matches!(mode / 10000, 1 | 3) {
+            let (n, across, extent) = if matches!(kind, 1 | 3) {
                 (y, x, HEIGHT)
             } else {
                 (x, y, WIDTH)
             };
-            if mode / 10000 >= 3 {
+            if kind >= 3 {
                 // Registration texture is independent of text. Every row
                 // remains unique even between the first and last captions.
-                let cross = if mode / 10000 == 3 { WIDTH } else { HEIGHT };
+                let cross = if kind == 3 { WIDTH } else { HEIGHT };
                 let tone = if across < 34 || across + 34 >= cross {
-                    let index = n + mode % 10000;
+                    let index = n + offset;
                     let seed = index.wrapping_mul(0x9e3779b9).rotate_left(across % 31)
                         ^ across.wrapping_mul(0x85ebca6b);
                     201 + (seed % 54) as u8
@@ -63,7 +74,7 @@ pub(super) fn image(mode: u32) -> Vec<[u8; 4]> {
             } else if n >= extent - 16 {
                 0xa000 + n - (extent - 16)
             } else {
-                mode % 10000 + n - 24
+                offset + n - 24
             };
             let texture = (id * 67) ^ (across * 113);
             pixels.push([(id >> 8) as u8, id as u8, texture as u8, 255]);
@@ -105,7 +116,7 @@ pub fn paint(dc: HDC, slot: usize) {
             &info,
             DIB_RGB_COLORS,
         );
-        if mode / 10000 >= 3 {
+        if matches!(mode / 10000, 3 | 4) {
             captions(dc, mode / 10000 == 4, (mode % 10000) as i32);
         }
     }
@@ -168,6 +179,113 @@ fn captions(dc: HDC, horizontal: bool, offset: i32) {
         RestoreDC(dc, level);
         if !font.is_null() {
             DeleteObject(font);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lexift_capture::{
+        Error, Raster, Rect,
+        long_capture::{Axis, Feedback, Stitcher},
+    };
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    #[test]
+    fn bound_validation_precedes_buffer_budget() {
+        for (width, height, message) in [
+            (8000usize, 4000usize, "Long capture buffer limit"),
+            (57041, 561, "Invalid long capture frame"),
+        ] {
+            // 32,000,000 and 32,000,001 pixels. A fully populated packet
+            // avoids rejection merely due to a short test buffer.
+            let source = Raster {
+                bounds: Rect::new(0, 0, width as i32, height as i32),
+                pixels: vec![0; width * height * 4],
+            };
+            assert_eq!(
+                Stitcher::new(Arc::new(source)).err(),
+                Some(Error::new(message))
+            );
+        }
+    }
+
+    #[test]
+    fn real_document_encoding_stops_one_pixel_after_the_last_publishable_span() {
+        let stop = AtomicBool::new(false);
+        for (axis, w, h) in [
+            (Axis::Vertical, 200usize, 380usize),
+            (Axis::Vertical, 450, 380),
+            (Axis::Horizontal, 450, 200),
+            (Axis::Horizontal, 450, 380),
+        ] {
+            let horizontal = axis == Axis::Horizontal;
+            let frame = |offset: usize| {
+                let base = if horizontal { 200000 } else { 100000 };
+                let source = image(base + offset as u32);
+                let mut pixels = Vec::with_capacity(w * h * 4);
+                for row in source.chunks_exact(WIDTH as usize).take(h) {
+                    for &[b, g, r, a] in &row[..w] {
+                        pixels.extend([r, g, b, a]);
+                    }
+                }
+                Arc::new(Raster {
+                    bounds: Rect::new(-500, 90, w as i32 - 500, h as i32 + 90),
+                    pixels,
+                })
+            };
+            let (initial, thickness) = if horizontal { (w, h) } else { (h, w) };
+            let limit = 32768.min((512 * 1024 * 1024 - 16 * w * h) / (48 * thickness));
+            let mut stitch = Stitcher::from_capture(frame(0), axis, &stop).unwrap();
+            let mut span = initial;
+            while span < limit {
+                span = limit.min(span + 140);
+                assert_eq!(
+                    stitch.push(frame(span - initial), &stop).unwrap(),
+                    Feedback::Accepted,
+                    "{horizontal} {span}"
+                );
+            }
+            let dimensions = if horizontal { (span, h) } else { (w, span) };
+            assert_eq!(stitch.size(), dimensions);
+            assert_eq!(
+                stitch.push(frame(span + 1 - initial), &stop).unwrap(),
+                Feedback::Limit
+            );
+            assert_eq!(stitch.size(), dimensions);
+            let output = stitch.flatten(&stop).unwrap();
+            assert_eq!(output.pixels.len(), span * thickness * 4);
+            // Verify both static edges and every line's encoded body ID.
+            for pos in 0..span {
+                let index = if horizontal { pos } else { pos * w };
+                let pair = &output.pixels[index * 4 + 1..index * 4 + 3];
+                let id = if pos < 24 {
+                    61440 + pos
+                } else if pos >= span - 16 {
+                    40960 + pos + 16 - span
+                } else {
+                    pos - 24
+                };
+                assert_eq!(u16::from_le_bytes([pair[0], pair[1]]) as usize, id);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_document_and_stress_encoding_are_identical_at_equal_offsets() {
+        for axis in [1, 2] {
+            for offset in [0, 240, 4096] {
+                let old = axis * 10000 + offset;
+                let extended = axis * 100000 + offset;
+                assert!(valid_command(old) && valid_command(extended));
+                assert_eq!(image(old as u32), image(extended as u32));
+            }
+            assert!(valid_command(axis * 100000 + 32768));
+            assert!(!valid_command(axis * 100000 + 32769));
+        }
+        for invalid in [1, 14097, 44097, 50000, 99999, 140000, 300000, usize::MAX] {
+            assert!(!valid_command(invalid));
         }
     }
 }

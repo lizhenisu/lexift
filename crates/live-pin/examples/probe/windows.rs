@@ -1,5 +1,5 @@
 use lexift_capture::{Rect, WindowCandidate, WindowToken};
-use lexift_live_pin::{Request, Stream, Update};
+use lexift_live_pin::{Failure, Pause, Request, Stream, Update};
 use std::{
     io::{self, BufRead, Read, Write},
     os::windows::process::CommandExt,
@@ -143,7 +143,7 @@ fn valid(frame: &lexift_live_pin::Frame, bounds: Rect) -> bool {
     let c = &frame.bgra[center..center + 4];
     c[0] == 42 && c[1] == 77 && c[3] == 255 && (11..231).contains(&c[2])
 }
-fn check(args: &[String], bounds: Rect, loops: usize, covered: bool) -> Check<()> {
+fn fixture(args: &[String], bounds: Rect) -> Check<(Field, WindowCandidate)> {
     let mut child = Field(
         Command::new(std::env::current_exe().map_err(|_| "image")?)
             .arg("--paint")
@@ -167,6 +167,11 @@ fn check(args: &[String], bounds: Rect, loops: usize, covered: bool) -> Check<()
         bounds,
         order: 0,
     };
+    Ok((child, candidate))
+}
+
+fn check(args: &[String], bounds: Rect, loops: usize, covered: bool) -> Check<()> {
+    let (_source, candidate) = fixture(args, bounds)?;
     let request = Request::new(candidate, None).map_err(|_| "request")?;
     for trial in 0..loops {
         let mut stream = None;
@@ -228,6 +233,123 @@ fn check(args: &[String], bounds: Rect, loops: usize, covered: bool) -> Check<()
     }
     Ok(())
 }
+// Every mutation goes back to the HWND announced by this specific child.
+// An external process or a recycled handle is never a test fixture.
+fn owned(source: &mut Field, candidate: WindowCandidate) -> Check<HWND> {
+    let hwnd = HWND(candidate.window.0 as _);
+    let mut pid = 0;
+    // SAFETY: The API writes only the provided local output.
+    if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0
+        || pid != source.0.id()
+        || source.0.try_wait().map_err(|_| "child")?.is_some()
+    {
+        return Err("wrong fixture");
+    }
+    Ok(hwnd)
+}
+
+fn place(source: &mut Field, candidate: WindowCandidate, area: Rect) -> Check<()> {
+    let hwnd = owned(source, candidate)?;
+    // SAFETY: The checked fixture owns this non-activating popup. No other
+    // HWND changes Z order or receives input.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            area.left,
+            area.top,
+            area.width() as i32,
+            area.height() as i32,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    }
+    .map_err(|_| "moving source")
+}
+
+fn wait_update(stream: &Stream, until: impl Fn(&Update) -> bool) -> Check<u128> {
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(5) {
+        pump();
+        if let Some(update) = stream.try_receive() {
+            if until(&update) {
+                return Ok(began.elapsed().as_millis());
+            }
+            if matches!(update, Update::Ended(_)) {
+                return Err("premature end");
+            }
+        }
+        thread::sleep(Duration::from_millis(3));
+    }
+    Err("transition timeout")
+}
+
+fn lifetime(args: &[String], bounds: Rect, x: i32, y: i32) -> Check<()> {
+    let (mut source, candidate) = fixture(args, bounds)?;
+    let crop = Rect::new(
+        bounds.left + 40,
+        bounds.top + 40,
+        bounds.left + 520,
+        bounds.top + 320,
+    );
+    let request = Request::new(candidate, Some(crop)).map_err(|_| "selection")?;
+    let hwnd = owned(&mut source, candidate)?;
+    // SAFETY: Only query the validated child. Coordinates are physical.
+    let initial = unsafe { GetDpiForWindow(hwnd) };
+    if !matches!(initial, 96 | 120) {
+        return Err("initial dpi");
+    }
+    let stream = Stream::start(request).map_err(|_| "start")?;
+    let good = |event: &Update| matches!(event, Update::Frame(frame) if valid(frame, crop));
+    let open = wait_update(&stream, good)?;
+    let hwnd = owned(&mut source, candidate)?;
+    // SAFETY: No activation. The only window affected is our child's popup.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+    }
+    let minimize = wait_update(&stream, |event| {
+        matches!(event, Update::Pause(Pause::Minimized))
+    })?;
+    let hwnd = owned(&mut source, candidate)?;
+    // SAFETY: Restore exactly the validated, synthetic child without focus.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    let restore = wait_update(&stream, good)?;
+    place(
+        &mut source,
+        candidate,
+        Rect::new(bounds.left, bounds.top, bounds.left + 210, bounds.top + 130),
+    )?;
+    let outside = wait_update(&stream, |event| {
+        matches!(event, Update::Pause(Pause::OutsideClient))
+    })?;
+    place(&mut source, candidate, bounds)?;
+    let resume = wait_update(&stream, good)?;
+    place(&mut source, candidate, Rect::new(x, y, x + 800, y + 500))?;
+    let hwnd = owned(&mut source, candidate)?;
+    // SAFETY: Read-only DPI query on the validated child handle.
+    let destination = unsafe { GetDpiForWindow(hwnd) };
+    let expected = match (initial, destination) {
+        (96, 120) => Rect::new(0, 0, 600, 350),
+        (120, 96) => Rect::new(0, 0, 384, 224),
+        _ => return Err("destination dpi"),
+    };
+    let moved = wait_update(
+        &stream,
+        |event| matches!(event, Update::Frame(frame) if valid(frame, expected)),
+    )?;
+    place(&mut source, candidate, bounds)?;
+    let back = wait_update(&stream, good)?;
+    source.0.stdin.take();
+    let end = wait_update(&stream, |event| {
+        matches!(event, Update::Ended(Failure::Changed))
+    })?;
+    println!(
+        "dpi={initial} other={destination} open={open} minimize={minimize} restore={restore} outside={outside} resume={resume} move={moved} back={back} end={end}"
+    );
+    Ok(())
+}
+
 pub(super) fn run() -> Check<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [mode, values @ ..] = args.as_slice() else {
@@ -252,6 +374,13 @@ pub(super) fn run() -> Check<()> {
     let bounds = Rect::new(x, y, x + w, y + h);
     match (mode.as_str(), other) {
         ("--paint", []) => paint(bounds),
+        ("--lifetime", [x, y]) if w == 800 && h == 500 => {
+            let (x, y) = (parse(x)?, parse(y)?);
+            if x.unsigned_abs() > 32768 || y.unsigned_abs() > 32768 {
+                return Err("range");
+            }
+            lifetime(&values[..4], bounds, x, y)
+        }
         ("--measure", [loops, cover]) if matches!(cover.as_str(), "0" | "1") => check(
             &values[..4],
             bounds,
