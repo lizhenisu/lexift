@@ -135,7 +135,9 @@ impl Manager {
                             this.error = None;
                             cx.notify();
                         }
-                        InputEvent::PressEnter { .. } if !field.read(cx).is_composing() => {
+                        InputEvent::PressEnter { shift: false, .. }
+                            if !field.read(cx).is_composing() && !window.has_active_dialog(cx) =>
+                        {
                             this.commit(cx)
                         }
                         _ => {}
@@ -211,7 +213,13 @@ impl Manager {
             return;
         }
         self.draft = if let Some(index) = ix {
-            self.list.scroll_to_item(index);
+            if index + 1 == self.confirmed.0.entries.len() {
+                // A new final row has no previous-frame child bounds. Use
+                // this frame's scroll extent rather than the old last item.
+                self.list.scroll_to_bottom();
+            } else {
+                self.list.scroll_to_item(index);
+            }
             Draft::load(&self.confirmed.0.entries[index])
         } else {
             Draft::empty(None)
@@ -229,7 +237,10 @@ impl Manager {
         cx.notify();
     }
     fn commit(&mut self, cx: &mut Context<Self>) {
-        if self.pending.is_some() || self.fields.iter().any(|f| f.read(cx).is_composing()) {
+        if self.pending.is_some()
+            || (self.draft.id.is_some() && self.draft == self.initial)
+            || self.fields.iter().any(|f| f.read(cx).is_composing())
+        {
             return;
         }
         match self.draft.edit(&self.confirmed.0) {
@@ -305,6 +316,10 @@ impl Manager {
         }
     }
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            return;
+        }
         self.navigate(Navigate::Close, window, cx)
     }
     fn navigate(&mut self, to: Navigate, window: &mut Window, cx: &mut Context<Self>) {

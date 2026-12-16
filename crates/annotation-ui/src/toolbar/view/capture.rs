@@ -71,6 +71,9 @@ impl Toolbar {
         )
         .aria_expanded(self.more)
         .selected(self.more)
+        .when(self.more, |b| {
+            b.bg(cx.theme().accent).text_color(cx.theme().primary)
+        })
         .on_click(cx.listener(|this, _, w, cx| {
             if this.field.is_some() && !this.commit_input(w, cx) {
                 return;

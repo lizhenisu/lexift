@@ -16,10 +16,10 @@ fn glyph(id: &'static str, label: L, name: IconName, cx: &App) -> Button {
         .tooltip(label)
 }
 impl Manager {
-    fn title(&self, cx: &mut Context<Self>) -> Div {
+    fn title(&self, short: bool, cx: &mut Context<Self>) -> Div {
         let title = L::Title.get(cx);
         h_flex()
-            .h(px(58.))
+            .h(px(if short { 50. } else { 58. }))
             .w_full()
             .flex_none()
             .px_4()
@@ -117,6 +117,7 @@ impl Manager {
                 Button::new(key.clone())
                     .accessibility_id(key)
                     .accessibility_label(full.clone())
+                    .toggled(selected)
                     .ghost()
                     .w_full()
                     .h(px(58.))
@@ -210,7 +211,7 @@ impl Manager {
                     })),
             )
     }
-    fn form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn form(&self, short: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.pending.is_some();
         let (mark, label) = if self.draft.link.is_some() {
             (IconName::Link2, L::Unlock)
@@ -232,9 +233,9 @@ impl Manager {
                     .w_full()
                     .min_w_0()
                     .flex_none()
-                    .gap_3()
+                    .gap(px(if short { 8. } else { 12. }))
                     .px_5()
-                    .py_4()
+                    .py(px(if short { 10. } else { 16. }))
                     .child(h_flex().w_full().child(self.field(0, true, cx)))
                     .child(h_flex().w_full().child(self.field(1, true, cx)))
                     .child(
@@ -352,6 +353,7 @@ impl Manager {
 impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = window.viewport_size().width < px(622.);
+        let short = window.viewport_size().height < px(506.);
         v_flex()
             .id("preset-manager")
             .test_support()
@@ -378,7 +380,7 @@ impl Render for Manager {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.title(cx))
+            .child(self.title(short, cx))
             .child(
                 h_flex()
                     .w_full()
@@ -390,7 +392,7 @@ impl Render for Manager {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(self.form(cx))
+                            .child(self.form(short, cx))
                             .child(self.footer(cx)),
                     ),
             )

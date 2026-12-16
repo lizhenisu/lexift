@@ -46,7 +46,11 @@ impl Layout {
             size.width.as_f32().max(1.),
             (size.height.as_f32() - top - bottom).max(1.),
         ];
-        let projection = document.projection().expect("validated source");
+        let projection = match passive {
+            Some(state) => document.pin_projection(state.marks_hidden),
+            None => document.projection(),
+        }
+        .expect("validated source");
         let extent = projection.size.map(f64::from);
         let mut state = Self {
             projection,

@@ -67,7 +67,7 @@ impl SavePreview {
             )
             .child(
                 glyph("picture-save-close-window", L::Close.get(cx), I::X)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.request_close(w, cx))),
             )
     }
 
@@ -95,9 +95,11 @@ impl SavePreview {
         };
         v_flex()
             .id("picture-save-art")
+            .test_support()
             .role(Role::Group)
             .accessibility_id("picture-save-art")
             .aria_label(Text::Preview.get(cx))
+            .aria_description(detail)
             .flex_1()
             .min_w_0()
             .h_full()
@@ -345,6 +347,7 @@ impl SavePreview {
                     button(id, caption)
                         .small()
                         .selected(fmt == self.format)
+                        .toggled(fmt == self.format)
                         .disabled(!enabled)
                         .on_click(cx.listener(move |this, _, w, cx| this.choose(fmt, w, cx)))
                 }),
@@ -361,8 +364,7 @@ impl SavePreview {
                     .gap_1p5()
                     .child(label(L::FileName.get(cx)))
                     .child(
-                        Input::new(&self.name)
-                            .id("picture-save-name")
+                        Textarea::new(&self.name)
                             .accessibility_id("picture-save-name")
                             .aria_label(L::FileName.get(cx))
                             .disabled(!enabled && self.waiting != Some(Waiting::Paste)),
@@ -389,6 +391,7 @@ impl SavePreview {
                     button(id, unit)
                         .small()
                         .selected(percent == self.dimensions.percent())
+                        .toggled(percent == self.dimensions.percent())
                         .accessibility_label(aria.get(cx))
                         .disabled(disabled || invalid)
                         .on_click(cx.listener(move |this, _, w, cx| this.unit(percent, w, cx)))

@@ -174,6 +174,9 @@ impl ImageScale {
         if [w, h] == [ow, oh] {
             return Ok(image);
         }
+        if w == 2 * ow && h == 2 * oh {
+            return half_size(&image, [ow, oh], cancel);
+        }
         let len = usize::try_from(u64::from(ow) * u64::from(oh) * 4)
             .map_err(|_| Error::new("Image size overflow"))?;
         let mut pixels = Vec::new();
@@ -277,6 +280,65 @@ impl ImageScale {
     }
 }
 
+/// Exact 2 × 2 coverage for even source dimensions. Every sample has the
+/// same weight. Add the rounding bias once, after summing all four values.
+/// Premultiplied RGBA is filtered together, including the zero-alpha case.
+/// Keep the inner loop straight-line for the compiler's portable vectorizer.
+fn half_size(image: &Raster, [width, height]: [u32; 2], cancel: &AtomicBool) -> Result<Raster> {
+    let row_bytes = width as usize * 4;
+    let count = row_bytes * height as usize;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(count)
+        .map_err(|_| Error::new("Image allocation failed"))?;
+    pixels.resize(count, 0);
+    for (rows, target) in image
+        .pixels
+        .chunks_exact(row_bytes * 4)
+        .zip(pixels.chunks_exact_mut(row_bytes))
+    {
+        let (upper, lower) = rows.split_at(row_bytes * 2);
+        // Poll once per row, or more often for unusually wide single rows.
+        // This keeps cancellation out of the hot loop.
+        for ((up, down), out) in upper
+            .chunks(4096 * 8)
+            .zip(lower.chunks(4096 * 8))
+            .zip(target.chunks_mut(4096 * 4))
+        {
+            if cancel.load(Ordering::Acquire) {
+                return Err(Error::new("Image resize cancelled"));
+            }
+            let pairs = up.as_chunks::<8>().0.iter().zip(down.as_chunks::<8>().0);
+            for ((a, b), px) in pairs.zip(out.as_chunks_mut::<4>().0) {
+                let avg = |i: usize| {
+                    let sum = u16::from(a[i])
+                        + u16::from(a[4 + i])
+                        + u16::from(b[i])
+                        + u16::from(b[4 + i]);
+                    ((sum + 2) >> 2) as u8
+                };
+                let alpha = avg(3);
+                *px = [
+                    avg(0).min(alpha),
+                    avg(1).min(alpha),
+                    avg(2).min(alpha),
+                    alpha,
+                ];
+            }
+        }
+    }
+    // Both positive spans are strictly smaller than the original validated
+    // rectangle, so the right and bottom coordinates cannot overflow.
+    Ok(Raster {
+        bounds: Rect {
+            right: image.bounds.left + width as i32,
+            bottom: image.bounds.top + height as i32,
+            ..image.bounds
+        },
+        pixels,
+    })
+}
+
 fn raster_size(bounds: Rect) -> Result<[u32; 2]> {
     let dimension = |end: i32, start: i32| {
         u32::try_from(i64::from(end) - i64::from(start))
@@ -373,6 +435,9 @@ pub fn resize_to(image: &Raster, [ow, oh]: [u32; 2], cancel: &AtomicBool) -> Res
         let smaller = resize_to(image, [ow.min(w), oh.min(h)], cancel)?;
         return resize_to(&smaller, [ow, oh], cancel);
     }
+    if w == 2 * ow && h == 2 * oh {
+        return half_size(image, [ow, oh], cancel);
+    }
     let len = (count * 4) as usize;
     let mut pixels = Vec::new();
     pixels
@@ -426,6 +491,92 @@ pub fn resize_to(image: &Raster, [ow, oh]: [u32; 2], cancel: &AtomicBool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Independent slow area integrator over a deterministic random source.
+    // We compare all channels after one rounding, including malformed hidden
+    // color, odd prime spans, tile boundaries and nonzero physical origins.
+    fn reference(image: &Raster, width: usize, height: usize, ow: usize, oh: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(ow * oh * 4);
+        for y in 0..oh {
+            for x in 0..ow {
+                let mut channels = [0u128; 4];
+                let mut total = 0u128;
+                for sy in (y * height / oh)..((y + 1) * height).div_ceil(oh) {
+                    let dy = ((sy + 1) * oh).min((y + 1) * height) - (sy * oh).max(y * height);
+                    for sx in (x * width / ow)..((x + 1) * width).div_ceil(ow) {
+                        let dx = ((sx + 1) * ow).min((x + 1) * width) - (sx * ow).max(x * width);
+                        let weight = (dy * dx) as u128;
+                        total += weight;
+                        for (k, c) in channels.iter_mut().enumerate() {
+                            *c += weight * u128::from(image.pixels[(sy * width + sx) * 4 + k]);
+                        }
+                    }
+                }
+                let rgb = channels.map(|v| ((v + total / 2) / total) as u8);
+                out.extend(rgb.map(|v| v.min(rgb[3])));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn exact_half_and_odd_fallback_preserve_channels_bounds_and_cancellation() {
+        let half = ImageScale::new(1, 2).unwrap();
+        let mut seed = 0x1a2b3c4d_u32;
+        for (w, h) in [
+            (2usize, 2usize),
+            (4, 6),
+            (12, 15),
+            (71, 43),
+            (2, 9),
+            (17, 18),
+            (64, 62),
+            (8202, 4),
+        ] {
+            let [ow, oh] = [w.div_ceil(2), h.div_ceil(2)];
+            let bounds = Rect {
+                left: -11,
+                top: 3,
+                right: w as i32 - 11,
+                bottom: h as i32 + 3,
+            };
+            for hide in [false, true] {
+                let mut pixels = Vec::new();
+                for i in 0..w * h {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let [r, g, b, a] = seed.to_le_bytes();
+                    let alpha = match i % 7 {
+                        0 => 0,
+                        1 => 1,
+                        2 => 255,
+                        3 => 128,
+                        _ => a,
+                    };
+                    let pm = |v: u8| if hide { v } else { v.min(alpha) };
+                    pixels.extend([pm(r), pm(g), pm(b), alpha]);
+                }
+                let expected_bounds = Rect {
+                    right: ow as i32 - 11,
+                    bottom: oh as i32 + 3,
+                    ..bounds
+                };
+                let source = Raster { bounds, pixels };
+                let expected = reference(&source, w, h, ow, oh);
+                let cancellation = AtomicBool::new(false);
+                let export = resize_to(&source, [ow as u32, oh as u32], &cancellation).unwrap();
+                assert_eq!(export.bounds, expected_bounds);
+                assert_eq!(export.pixels, expected);
+                let cancelled = AtomicBool::new(true);
+                assert!(resize_to(&source, [ow as u32, oh as u32], &cancelled).is_err());
+                if w == 2 * ow && h == 2 * oh {
+                    assert!(half_size(&source, [ow as u32, oh as u32], &cancelled).is_err());
+                }
+                let result = half.pixels(source, &cancellation).unwrap();
+                assert_eq!(result.bounds, expected_bounds);
+                assert_eq!(result.pixels, expected);
+            }
+        }
+    }
+
     #[test]
     fn export_resize_combines_independent_axis_filters_and_preserves_alpha() {
         let image = Raster {

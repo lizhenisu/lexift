@@ -325,7 +325,7 @@ impl PictureEditor {
         let opacity = self
             .pin_state
             .map_or(1., |p| f32::from(p.policy.opacity.percent()) / 100.);
-        let large = frame.original.is_some();
+        let large = frame.backing.is_some();
         let at = if large {
             point(px(0.), px(0.))
         } else {

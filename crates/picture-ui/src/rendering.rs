@@ -2,13 +2,60 @@
 //! At most one superseding request can wait for the active calculation.
 use super::*;
 use gpui_kit::RenderImage;
-use lexift_picture::{Candidate, Image, PREVIEW_CACHE_BYTES, Ready, Result, raster_view};
+use lexift_picture::{
+    Candidate, Image, PREVIEW_CACHE_BYTES, Ready, Result, raster_snapshot, raster_view,
+};
+
+#[derive(Clone)]
+pub(super) enum Backing {
+    Document(Snapshot, bool),
+    Gesture(lexift_capture::Frozen, Arc<Session>),
+    Published(Arc<Image>),
+}
+impl Backing {
+    fn full(&self, cancel: &AtomicBool) -> Result<Image> {
+        match self {
+            Self::Document(document, marks) => document.render_visible(*marks, cancel),
+            Self::Published(frame) => Ok((**frame).clone()),
+            Self::Gesture(source, session) => {
+                let b = session
+                    .image_crop
+                    .or(session.image_source)
+                    .ok_or(Error::InvalidSource)?;
+                lexift_annotation::render(session, source, b, cancel).map_err(|_| Error::Render)
+            }
+        }
+    }
+    fn sample(&self, layout: &Layout, cancel: &AtomicBool) -> Result<Image> {
+        match self {
+            Self::Document(snapshot, marks) => {
+                raster_snapshot(snapshot, *marks, &layout.view, cancel)
+            }
+            Self::Published(frame) => raster_view(frame, &layout.view, [0., 0.], cancel),
+            Self::Gesture(..) => raster_view(&self.full(cancel)?, &layout.view, [0., 0.], cancel),
+        }
+    }
+}
 
 enum Source {
-    Document(Snapshot, bool),
-    Gesture(lexift_capture::Frozen, Box<Session>),
+    Scene(Backing),
     Change(Box<Candidate>, bool),
-    Viewport(Arc<Image>),
+    Viewport(Backing),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Viewport,
+    Drawing,
+    Document,
+}
+impl Source {
+    fn stream(&self) -> Stream {
+        match self {
+            Source::Viewport(_) => Stream::Viewport,
+            Source::Scene(Backing::Gesture(..)) => Stream::Drawing,
+            _ => Stream::Document,
+        }
+    }
 }
 pub(super) struct Job {
     source: Source,
@@ -17,7 +64,7 @@ pub(super) struct Job {
 }
 pub(super) struct Running {
     cancel: Arc<AtomicBool>,
-    sampling: bool,
+    stream: Stream,
     _task: gpui_kit::Task<()>,
 }
 impl Drop for Running {
@@ -27,7 +74,9 @@ impl Drop for Running {
 }
 pub(super) struct Installed {
     pub bitmap: Arc<RenderImage>,
-    pub original: Option<Arc<Image>>,
+    /// Retain an immutable source reference for large images. A composed
+    /// oversized full frame is never retained as a second preview cache.
+    pub backing: Option<Backing>,
     pub provisional: bool,
 }
 struct Batch {
@@ -41,40 +90,25 @@ impl Job {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        let mut candidate = None;
-        let pixels = match self.source {
-            Source::Document(snapshot, marks) => Arc::new(snapshot.render_visible(marks, cancel)?),
-            Source::Gesture(source, session) => {
-                let b = session
-                    .image_crop
-                    .or(session.image_source)
-                    .ok_or(Error::InvalidSource)?;
-                Arc::new(
-                    lexift_annotation::render(&session, &source, b, cancel)
-                        .map_err(|_| Error::Render)?,
-                )
+        let [width, height] = self.layout.projection.size;
+        let sampled = width > 8192
+            || height > 8192
+            || u64::from(width) * u64::from(height) * 4 > PREVIEW_CACHE_BYTES as u64;
+        let (mut copy, backing, candidate) = match self.source {
+            Source::Scene(scene) if !sampled => (scene.full(cancel)?, None, None),
+            Source::Scene(scene) | Source::Viewport(scene) => {
+                (scene.sample(&self.layout, cancel)?, Some(scene), None)
             }
-            Source::Viewport(frame) => frame,
             Source::Change(proposal, visible) => {
+                let from = sampled.then(|| Backing::Document(proposal.snapshot(), visible));
                 let ready = proposal.render_visible(visible, cancel)?;
-                let image = ready.image().clone();
-                candidate = Some(ready);
-                image
+                let frame = if sampled {
+                    raster_view(ready.image(), &self.layout.view, [0., 0.], cancel)?
+                } else {
+                    (**ready.image()).clone()
+                };
+                (frame, from, Some(ready))
             }
-        };
-        if cancel.load(Ordering::Acquire) {
-            return Err(Error::Cancelled);
-        }
-        let sampled = pixels.width() > 8192
-            || pixels.height() > 8192
-            || pixels.pixels.len() > PREVIEW_CACHE_BYTES;
-        let (mut copy, original) = if sampled {
-            (
-                raster_view(&pixels, &self.layout.view, [0., 0.], cancel)?,
-                Some(pixels),
-            )
-        } else {
-            (Arc::unwrap_or_clone(pixels), None)
         };
         for row in copy.pixels.chunks_mut(64 * 1024) {
             if cancel.load(Ordering::Acquire) {
@@ -88,7 +122,7 @@ impl Job {
             .ok_or(Error::Render)?;
         let frame = Installed {
             bitmap: Arc::new(RenderImage::new([image::Frame::new(buffer)])),
-            original,
+            backing,
             provisional: self.provisional,
         };
         Ok(Batch {
@@ -116,7 +150,14 @@ impl PictureEditor {
         }
         self.schedule(
             Job {
-                source: Source::Document(self.snapshot(), !self.hide_marks),
+                source: Source::Scene(
+                    self.passive_state()
+                        .and_then(|_| self.document.published_image(self.hide_marks).cloned())
+                        .map_or_else(
+                            || Backing::Document(self.snapshot(), !self.hide_marks),
+                            Backing::Published,
+                        ),
+                ),
                 layout: self.layout.clone(),
                 provisional: false,
             },
@@ -130,7 +171,10 @@ impl PictureEditor {
         let session = self.canvas.read(cx).preview();
         self.schedule(
             Job {
-                source: Source::Gesture(self.document.frozen().clone(), Box::new(session)),
+                source: Source::Scene(Backing::Gesture(
+                    self.document.frozen().clone(),
+                    Arc::new(session),
+                )),
                 layout: self.layout.clone(),
                 provisional: true,
             },
@@ -157,7 +201,7 @@ impl PictureEditor {
         self.layout.fit();
         self.schedule(
             Job {
-                source: Source::Document(full, !self.hide_marks),
+                source: Source::Scene(Backing::Document(full, !self.hide_marks)),
                 layout: self.layout.clone(),
                 provisional: true,
             },
@@ -210,13 +254,17 @@ impl PictureEditor {
             cx.notify();
             return;
         }
-        if self.running.as_ref().is_some_and(|job| !job.sampling) {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|job| job.stream != Stream::Viewport)
+        {
             cx.notify();
             return;
         }
         if !self.proposed
             && let Some(frame) = &self.installed
-            && let Some(image) = &frame.original
+            && let Some(image) = &frame.backing
         {
             self.schedule(
                 Job {
@@ -248,7 +296,11 @@ impl PictureEditor {
         self.render_epoch = self.render_epoch.wrapping_add(1);
         self.error = None;
         if let Some(active) = &self.running {
-            active.cancel.store(true, Ordering::Release);
+            // Keep one visible update progressing during sustained panning
+            // or pencil motion. A different operation invalidates it at once.
+            if active.stream == Stream::Document || active.stream != job.source.stream() {
+                active.cancel.store(true, Ordering::Release);
+            }
             self.queued = Some(job);
         } else {
             self.start(job, cx);
@@ -259,7 +311,8 @@ impl PictureEditor {
         let epoch = self.render_epoch;
         let cancel = Arc::new(AtomicBool::new(false));
         let token = cancel.clone();
-        let sampling = matches!(job.source, Source::Viewport(_));
+        let completed = cancel.clone();
+        let stream = job.source.stream();
         let task = cx.spawn(async move |owner, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -269,8 +322,22 @@ impl PictureEditor {
                 })
                 .await;
             let _ = owner.update(cx, |this, cx| {
-                this.running = None;
+                let Some(active) = this
+                    .running
+                    .take_if(|task| Arc::ptr_eq(&task.cancel, &completed))
+                else {
+                    return;
+                };
                 if let Some(next) = this.queued.take() {
+                    if !active.cancel.load(Ordering::Acquire)
+                        && stream != Stream::Document
+                        && stream == next.source.stream()
+                        && let Ok(batch) = result
+                    {
+                        this.drop_pixels(cx);
+                        this.installed = Some(batch.frame);
+                        cx.notify();
+                    }
                     this.start(next, cx);
                     return;
                 }
@@ -286,7 +353,7 @@ impl PictureEditor {
         });
         self.running = Some(Running {
             cancel,
-            sampling,
+            stream,
             _task: task,
         });
     }
@@ -311,7 +378,7 @@ impl PictureEditor {
             && self
                 .installed
                 .as_ref()
-                .is_some_and(|frame| frame.original.is_some())
+                .is_some_and(|frame| frame.backing.is_some())
         {
             self.update_viewport(cx);
             return;

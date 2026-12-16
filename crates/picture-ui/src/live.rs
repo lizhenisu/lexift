@@ -160,7 +160,7 @@ impl PictureEditor {
         let mut editor = Self::pin(id, document, state, w, cx);
         editor.installed = Some(Installed {
             bitmap: channel.shown.bitmap,
-            original: None,
+            backing: None,
             provisional: false,
         });
         *self = editor;

@@ -8,7 +8,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         h_flex,
-        input::{Input, InputEvent, InputState, Paste},
+        input::{Input, InputEvent, InputState, Paste, Textarea, TextareaState},
         scroll::ScrollableElement,
         select::{Select, SelectEvent, SelectItem, SelectState},
         v_flex,
@@ -160,7 +160,8 @@ pub struct SavePreview {
     thumbnail: Thumbnail,
     dimensions: Dimensions,
     options: SaveOptions,
-    name: Entity<InputState>,
+    name: Entity<TextareaState>,
+    prior_name: SharedString,
     tag_name: Entity<InputState>,
     sides: [Entity<InputState>; 2],
     values: [String; 2],
@@ -202,23 +203,29 @@ impl SavePreview {
             ImageFormat::from_name(&suggestion).unwrap_or(ImageFormat::Png)
         };
         let dimensions = Dimensions::new(thumbnail.dimensions).expect("prepared dimensions");
+        let prior_name: SharedString = suggestion.clone().into();
         let name = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
                 .default_value(suggestion)
-                .validate(|v, _| v.len() <= 2048)
+                .soft_wrap(true)
+                .auto_grow(1, 4)
+                .submit_on_enter(true)
         });
         let tag_name = cx.new(|cx| InputState::new(window, cx).validate(|v, _| v.len() <= 1024));
         let mut subscriptions = Vec::new();
-        subscriptions.push(
-            cx.subscribe_in(&name, window, |this, _, event, _, cx| match event {
-                InputEvent::Change => {
-                    this.notice = None;
-                    cx.notify()
+        subscriptions.push(cx.subscribe_in(
+            &name,
+            window,
+            |this, field, event, w, cx| match event {
+                InputEvent::Change if !field.read(cx).is_composing() => this.changed_name(w, cx),
+                InputEvent::PressEnter { shift: false, .. }
+                    if this.editable() && !w.has_active_dialog(cx) =>
+                {
+                    this.submit(cx)
                 }
-                InputEvent::PressEnter { .. } if !this.options.replace => this.submit(cx),
                 _ => {}
-            }),
-        );
+            },
+        ));
         subscriptions.push(cx.subscribe(&tag_name, |this, _, event, cx| match event {
             InputEvent::Change => {
                 this.notice = None;
@@ -299,6 +306,7 @@ impl SavePreview {
             options,
             format,
             name,
+            prior_name,
             tag_name,
             sides,
             values,
@@ -342,6 +350,14 @@ impl SavePreview {
         cx.emit(event);
         cx.notify();
     }
+    /// A window close dismisses the top prompt before it can cancel the preview.
+    pub fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if w.has_active_dialog(cx) {
+            w.close_dialog(cx);
+        } else {
+            self.cancel(cx);
+        }
+    }
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if !self.ended {
             self.ended = true;
@@ -363,7 +379,32 @@ impl SavePreview {
         }
     }
     fn filename(&self, cx: &App) -> Option<String> {
-        screenshot_save_filename(self.name.read(cx).value().as_ref(), self.format)
+        let value = self.name.read(cx).value();
+        if value.contains(['\n', '\r', '\0']) {
+            return None;
+        }
+        screenshot_save_filename(value.as_ref(), self.format)
+    }
+    fn changed_name(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // A soft wrap is presentation only. Reject actual line breaks and
+        // oversized edits as a whole, never publish a silently shortened name.
+        let value = self.name.read(cx).value();
+        if value.len() > 2048 || value.contains(['\n', '\r', '\0']) {
+            self.name.update(cx, |field, cx| {
+                field.set_value(self.prior_name.clone(), w, cx)
+            });
+            self.notice = Some(Notice::Problem(Error::InvalidName));
+        } else {
+            self.prior_name = value;
+            self.notice = None;
+        }
+        cx.notify()
+    }
+    fn set_name(&mut self, value: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.prior_name = value.into();
+        self.name.update(cx, |field, cx| {
+            field.set_value(self.prior_name.clone(), w, cx)
+        });
     }
     fn choose(&mut self, format: ImageFormat, w: &mut Window, cx: &mut Context<Self>) {
         if !self.editable() || self.format == format || self.options.png_only {
@@ -371,8 +412,7 @@ impl SavePreview {
         }
         let value = self.name.read(cx).value();
         if let Some(name) = format.switch(&value) {
-            self.name
-                .update(cx, |field, cx| field.set_value(name, w, cx));
+            self.set_name(name, w, cx);
         }
         self.format = format;
         self.notice = None;
@@ -459,8 +499,7 @@ impl SavePreview {
             }
             SaveReply::Replace { directory, name } if waiting == Waiting::Publish => {
                 self.options.directory = Some(directory);
-                self.name
-                    .update(cx, |field, cx| field.set_value(name, w, cx));
+                self.set_name(name, w, cx);
                 self.options.replace = true;
             }
             SaveReply::Text(value) if waiting == Waiting::Paste => {
@@ -468,6 +507,7 @@ impl SavePreview {
                     self.notice = Some(Notice::Problem(Error::InvalidName));
                 } else if !value.is_empty() {
                     self.name.update(cx, |f, cx| f.replace(value, w, cx));
+                    self.changed_name(w, cx);
                 }
             }
             SaveReply::Destination {
@@ -482,8 +522,7 @@ impl SavePreview {
                 } else {
                     self.options.directory = Some(directory);
                     self.format = format;
-                    self.name
-                        .update(cx, |field, cx| field.set_value(name, w, cx));
+                    self.set_name(name, w, cx);
                 }
             }
             SaveReply::Tags(saved) if waiting == Waiting::Tags => {
@@ -510,12 +549,11 @@ impl SavePreview {
         if self.options.replace {
             self.back.focus(w, cx);
         } else if focus {
-            let input = if self.edit.is_some() {
-                &self.tag_name
+            if self.edit.is_some() {
+                self.tag_name.update(cx, |field, cx| field.focus(w, cx));
             } else {
-                &self.name
-            };
-            input.update(cx, |field, cx| field.focus(w, cx));
+                self.name.update(cx, |field, cx| field.focus(w, cx));
+            }
         }
         cx.notify();
     }

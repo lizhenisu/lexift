@@ -257,6 +257,11 @@ impl PictureEditor {
             self.release_gesture(cx);
         }
         if active {
+            if self.passive_state().is_some()
+                && let Ok(projection) = self.document.pin_projection(self.hide_marks)
+            {
+                self.layout.reset_projection(projection);
+            }
             self.request_frame(cx);
         }
         cx.notify();

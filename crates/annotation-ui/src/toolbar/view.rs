@@ -191,6 +191,9 @@ impl Toolbar {
             let mut button = control(format!("anno-{id}"), symbol, label.get(cx))
                 .selected(active == tool)
                 .toggled(active == tool)
+                .when(active == tool && !editing, |b| {
+                    b.bg(cx.theme().accent).text_color(cx.theme().primary)
+                })
                 .disabled(editing);
             if self.host == Host::Screenshot
                 && let Some(key) = "1234567890-="
@@ -369,6 +372,9 @@ impl Toolbar {
                 .disabled(editing)
                 .selected(mode == self.target.tool)
                 .toggled(mode == self.target.tool)
+                .when(mode == self.target.tool && !editing, |b| {
+                    b.bg(cx.theme().accent).text_color(cx.theme().primary)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.activate(mode, false, cx))),
             );
         }
@@ -383,6 +389,9 @@ impl Toolbar {
             let toggled = p.toggle(&self.values.settings);
             let mut button = item(format!("anno-prop-{p:?}").to_lowercase(), label)
                 .selected(toggled.unwrap_or(selected))
+                .when(toggled.unwrap_or(selected) && !editing, |b| {
+                    b.bg(cx.theme().accent).text_color(cx.theme().primary)
+                })
                 .when_some(toggled, |b, on| b.toggled(on))
                 .when(toggled.is_none(), |b| b.aria_expanded(selected))
                 .tooltip(label)

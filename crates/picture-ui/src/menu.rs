@@ -7,6 +7,7 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     WeakEntity,
     assets::IconName as I,
+    base::A11yDisabledExt as _,
     component::{
         ActiveTheme as _, Icon, h_flex,
         list::ListItem,
@@ -674,6 +675,40 @@ impl Render for PinMenu {
                     let enabled = row.enabled;
                     let is_page = matches!(row.target, Target::Page(_));
                     let selected = index == self.selected;
+                    let content = h_flex()
+                        .px_2()
+                        .w_full()
+                        .h_full()
+                        .gap_2()
+                        .text_color(if enabled { foreground } else { muted })
+                        .child(Icon::default().path(row.symbol.path()).size_4())
+                        .child(div().min_w_0().flex_1().truncate().child(row.text.clone()))
+                        .when(row.checked, |r| {
+                            r.child(Icon::default().path(I::Check.path()).size_4())
+                        })
+                        .when(is_page, |r| {
+                            r.child(Icon::default().path(I::ChevronRight.path()).size_4())
+                        });
+                    if !enabled {
+                        // ListItem suppresses disabled clicks but does not set
+                        // the AccessKit disabled state. Keep the same insets
+                        // and expose a single inert node for assistive tools.
+                        return div()
+                            .id(row.id.clone())
+                            .role(Role::MenuItem)
+                            .test_support()
+                            .h(px(34.))
+                            .w_full()
+                            .flex_none()
+                            .rounded_md()
+                            .py_1()
+                            .px_3()
+                            .accessibility_id(row.id)
+                            .aria_label(row.text)
+                            .child(content)
+                            .a11y_disabled(true)
+                            .into_any_element();
+                    }
                     ListItem::new(row.id.clone())
                         .role(Role::MenuItem)
                         .h(px(34.))
@@ -681,7 +716,6 @@ impl Render for PinMenu {
                         .flex_none()
                         .rounded_md()
                         .selected(selected)
-                        .disabled(!enabled)
                         .accessibility_id(row.id)
                         .accessibility_label(row.text.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -695,22 +729,8 @@ impl Render for PinMenu {
                                 cx.notify();
                             }
                         }))
-                        .child(
-                            h_flex()
-                                .px_2()
-                                .w_full()
-                                .h_full()
-                                .gap_2()
-                                .text_color(if enabled { foreground } else { muted })
-                                .child(Icon::default().path(row.symbol.path()).size_4())
-                                .child(div().min_w_0().flex_1().truncate().child(row.text))
-                                .when(row.checked, |r| {
-                                    r.child(Icon::default().path(I::Check.path()).size_4())
-                                })
-                                .when(is_page, |r| {
-                                    r.child(Icon::default().path(I::ChevronRight.path()).size_4())
-                                }),
-                        )
+                        .child(content)
+                        .into_any_element()
                 })),
         )
     }

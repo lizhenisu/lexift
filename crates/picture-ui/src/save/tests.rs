@@ -3,8 +3,11 @@ use super::{
     SavePaths, SavePreview, SaveReply, Thumbnail,
 };
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Entity, TestAppContext, Window, base::Root, px, size,
-    test::TestWindowExt,
+    AnyWindowHandle, App, AppContext, Entity, Focusable, TestAppContext, Window,
+    base::Root,
+    component::WindowExt,
+    px, size,
+    test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -84,7 +87,13 @@ impl Fixture {
     }
     fn type_in(&self, id: &str, value: &str, cx: &mut TestAppContext) {
         self.frame(cx, |w, cx| {
-            w.click(id.to_owned(), cx);
+            if id == "picture-save-name" {
+                let at = w.find_by_label("File name").bounds().center();
+                w.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+                w.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+            } else {
+                w.click(id.to_owned(), cx);
+            }
             w.press("ctrl-a", cx);
             w.input(value, cx)
         });
@@ -94,11 +103,49 @@ impl Fixture {
     }
 }
 #[gpui_kit::test]
+fn format_and_units_expose_selection_while_writing_and_after_failure(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    let check = |jpeg: bool, percent: bool, busy: bool, cx: &mut TestAppContext| {
+        f.frame(cx, |w, _| {
+            for (id, chosen) in [
+                ("picture-save-png", !jpeg),
+                ("picture-save-jpeg", jpeg),
+                ("picture-save-pixels", !percent),
+                ("picture-save-percent", percent),
+            ] {
+                let item = w.find(id);
+                assert_eq!(item.checked(), Some(chosen), "{id}");
+                assert_eq!(item.disabled() == Some(true), busy, "{id}");
+            }
+            assert_eq!(
+                w.find("picture-save-art").description(),
+                Some(if jpeg {
+                    "White background · 95% quality"
+                } else {
+                    "Preserves transparency"
+                })
+            );
+        });
+    };
+    check(false, false, false, cx);
+    f.click("picture-save-jpeg", cx);
+    f.click("picture-save-percent", cx);
+    check(true, true, false, cx);
+    f.click("picture-save-submit", cx);
+    check(true, true, true, cx);
+    f.reply(SaveReply::Failed(Error::Write), cx);
+    check(true, true, false, cx);
+    f.click("picture-save-png", cx);
+    f.click("picture-save-pixels", cx);
+    check(false, false, false, cx);
+}
+
+#[gpui_kit::test]
 fn formats_require_explicit_confirmation_and_shaped_images_keep_alpha(cx: &mut TestAppContext) {
     let f = Fixture::new(false, cx);
     f.click("picture-save-jpeg", cx);
     f.frame(cx, |w, _| {
-        assert_eq!(w.find("picture-save-name").value(), Some("output.jpg"))
+        assert_eq!(w.find_by_label("File name").value(), Some("output.jpg"))
     });
     f.type_in("picture-save-name", "Conflict.png", cx);
     f.frame(cx, |w, _| {
@@ -313,7 +360,7 @@ fn explicit_path_paste_does_not_publish_until_another_action(cx: &mut TestAppCon
         cx,
     );
     f.frame(cx, |w, _| {
-        assert_eq!(w.find("picture-save-name").value(), Some("sample.jpg"))
+        assert_eq!(w.find_by_label("File name").value(), Some("sample.jpg"))
     });
     assert!(f.events.borrow().is_empty());
     f.press("ctrl-a", cx);
@@ -324,4 +371,109 @@ fn explicit_path_paste_does_not_publish_until_another_action(cx: &mut TestAppCon
     assert!(
         matches!(f.next(),SaveEvent::Select{name,format:ImageFormat::Jpeg,..} if name=="Second.jpg")
     );
+}
+
+#[gpui_kit::test]
+fn wrapped_filename_is_one_component_and_plain_enter_publishes_once(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    let mut initial = px(0.);
+    f.frame(cx, |w, _| {
+        initial = w.find_by_label("File name").bounds().size.height
+    });
+    let name = format!("{}.png", "很长的文件名与空格 ".repeat(15));
+    f.type_in("picture-save-name", &name, cx);
+    f.frame(cx, |w, _| {
+        let value = w.find_by_label("File name");
+        assert_eq!(value.value(), Some(name.as_str()));
+        assert!(value.bounds().size.height > initial);
+    });
+    f.press("shift-enter", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find_by_label("File name").value(), Some(name.as_str()))
+    });
+    assert!(f.events.borrow().is_empty());
+    f.press("enter", cx);
+    assert!(matches!(f.next(),SaveEvent::Select{name:selected,..} if selected==name));
+    assert!(f.events.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn modal_dismissals_do_not_reach_the_filename_or_cancel_its_parent(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    f.type_in("picture-save-name", "draft.png", cx);
+    for gesture in ["escape", "close", "enter"] {
+        f.frame(cx, |w, cx| {
+            assert!(
+                f.view.read(cx).name.focus_handle(cx).is_focused(w),
+                "before {gesture}"
+            );
+            lexift_ui::Confirmation::open(
+                w,
+                cx,
+                |_| lexift_ui::Confirmation {
+                    title: "Apply preference?".into(),
+                    description: None,
+                    cancel: "Cancel".into(),
+                    accept: "Apply".into(),
+                    cancel_id: "offer-no",
+                    accept_id: "offer-yes",
+                    destructive: false,
+                },
+                |_, _| panic!("implicit acceptance"),
+            );
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        f.frame(cx, |w, cx| assert!(w.has_active_dialog(cx)));
+        if gesture == "close" {
+            f.frame(cx, |w, cx| {
+                f.view.update(cx, |view, cx| view.request_close(w, cx))
+            });
+        } else {
+            f.press(gesture, cx);
+        }
+        // Confirmation defers focus restoration after an Enter dismissal
+        // until the Kit dialog's exit transition has finished.
+        assert!(f.events.borrow().is_empty());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        f.frame(cx, |w, cx| {
+            assert!(!w.has_active_dialog(cx));
+            assert_eq!(w.find_by_label("File name").value(), Some("draft.png"));
+            assert!(
+                f.view.read(cx).name.focus_handle(cx).is_focused(w),
+                "after {gesture}"
+            );
+        });
+        assert!(f.events.borrow().is_empty());
+    }
+    f.press("enter", cx);
+    assert!(matches!(f.next(),SaveEvent::Select{name,..} if name=="draft.png"));
+}
+
+#[gpui_kit::test]
+fn tab_leaves_the_wrapped_field_and_post_close_replies_are_inert(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    f.type_in("picture-save-name", "draft.png", cx);
+    f.press("tab", cx);
+    f.frame(cx, |w, cx| {
+        assert_eq!(w.find_by_label("File name").value(), Some("draft.png"));
+        assert!(!f.view.read(cx).name.focus_handle(cx).is_focused(w));
+    });
+    f.click("picture-save-submit", cx);
+    assert!(matches!(f.next(),SaveEvent::Select{name,..} if name=="draft.png"));
+    f.press("escape", cx);
+    assert!(matches!(f.next(), SaveEvent::Cancel));
+    f.reply(
+        SaveReply::Replace {
+            directory: r"C:\Fixture".into(),
+            name: "late.png".into(),
+        },
+        cx,
+    );
+    f.press("enter", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find_by_label("File name").value(), Some("draft.png"))
+    });
+    assert!(f.events.borrow().is_empty());
 }

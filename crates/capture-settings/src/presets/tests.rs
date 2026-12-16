@@ -15,6 +15,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new(cx: &mut TestAppContext) -> Self {
+        Self::with_presets(CustomPresets::default(), [682., 560.], cx)
+    }
+    fn with_presets(
+        current: CustomPresets,
+        [width, height]: [f32; 2],
+        cx: &mut TestAppContext,
+    ) -> Self {
         cx.update(|cx| {
             gpui_kit::init(cx);
             Appearance::default().install(cx)
@@ -22,14 +29,15 @@ impl Fixture {
         let mut view = None;
         let events = Rc::new(RefCell::new(Vec::new()));
         let sent = events.clone();
-        let handle = cx.open_window(size(px(682.), px(560.)), |w, cx| {
+        let handle = cx.open_window(size(px(width), px(height)), |w, cx| {
             let data = CustomPreferences {
                 size: (1600, 900),
                 fixed_size: true,
                 locked: true,
                 ..Default::default()
             };
-            let page = cx.new(|cx| Manager::new(Some(data), CustomPresets::default(), w, cx));
+            let add = current.entries.is_empty().then_some(data);
+            let page = cx.new(|cx| Manager::new(add, current, w, cx));
             App::subscribe(cx, &page, move |_, e, _| sent.borrow_mut().push(e.clone())).detach();
             view = Some(page.clone());
             w.activate_window();
@@ -71,6 +79,95 @@ impl Fixture {
         });
         next
     }
+}
+
+#[gpui_kit::test]
+fn full_manager_preserves_identity_and_suppresses_stale_write_replies(cx: &mut TestAppContext) {
+    let mut all = CustomPresets::default();
+    for i in 1..=100 {
+        all.apply(&CustomEdit::Save {
+            id: None,
+            title: format!("Preset {i}"),
+            description: "图".repeat(256),
+            parameters: CustomPreferences {
+                size: (i as u32 + 320, 240),
+                fixed_size: true,
+                delay_ms: lexift_capture::CustomCapture::DELAYS[i % 8],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    }
+    let stale = all.clone();
+    assert!(
+        all.apply(&CustomEdit::Duplicate {
+            id: 1,
+            title: "Overflow".into()
+        })
+        .is_err()
+    );
+    assert_eq!(all, stale);
+    let f = Fixture::with_presets(all, [548., 452.], cx);
+    f.frame(cx, |w, cx| {
+        assert_eq!(w.find("preset-row-1").checked(), Some(true));
+        assert_eq!(w.find("preset-row-2").checked(), Some(false));
+        for id in ["preset-new", "preset-duplicate", "preset-save"] {
+            assert_eq!(w.find(id).disabled(), Some(true));
+        }
+        assert!(
+            w.find("preset-delay").bounds().bottom() + px(8.)
+                <= w.find("preset-save").bounds().top()
+        );
+        w.press("enter", cx);
+    });
+    assert!(f.events.borrow().is_empty());
+    f.type_in("preset-name", "Updated", cx);
+    f.click("preset-save", cx);
+    let Some(Event::Save { expected, next }) = f.events.borrow_mut().pop() else {
+        panic!("expected update")
+    };
+    assert_eq!(expected, stale);
+    assert_eq!(next.entries[0].id, 1);
+    assert_eq!(next.entries[0].parameters, stale.entries[0].parameters);
+    assert_eq!(next.entries.len(), 100);
+    f.frame(cx, |w, cx| {
+        f.view.update(cx, |v, cx| {
+            v.finish(&stale, true, w, cx);
+            v.close(w, cx);
+        })
+    });
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("preset-save").disabled(), Some(true));
+        assert_eq!(w.find("preset-finish").disabled(), Some(true));
+        assert_eq!(w.find("preset-row-1").disabled(), Some(true));
+        assert_eq!(w.find("preset-row-1").checked(), Some(true));
+        assert_eq!(w.find("preset-row-2").checked(), Some(false));
+    });
+    assert!(f.events.borrow().is_empty());
+    f.frame(cx, |w, cx| {
+        f.view.update(cx, |v, cx| v.finish(&next, true, w, cx))
+    });
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("preset-name").value(), Some("Updated"));
+        assert_ne!(w.find("preset-finish").disabled(), Some(true));
+    });
+    f.click("preset-delete", cx);
+    f.click("preset-accept", cx);
+    let after = f.save(true, cx);
+    assert_eq!(after.entries.len(), 99);
+    assert_eq!(after.entries[0].id, 2);
+    f.click("preset-duplicate", cx);
+    let copy = f.save(true, cx);
+    assert_eq!(copy.entries.last().unwrap().id, 101);
+    assert_eq!(copy.entries.len(), 100);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("preset-row-101").checked(), Some(true));
+        let row = w.find("preset-row-101").bounds();
+        assert!(row.size.height > px(0.));
+        assert!(row.bottom() + px(4.) <= w.find("preset-reset").bounds().top());
+    });
+    f.click("preset-finish", cx);
+    assert!(matches!(f.events.borrow().last(), Some(Event::Close)));
 }
 #[gpui_kit::test]
 fn add_resize_failure_retry_copy_delete_and_confirmed_reset(cx: &mut TestAppContext) {

@@ -34,10 +34,17 @@ pub struct Output {
     pub target: Option<SaveTarget>,
     pub cancel: Arc<AtomicBool>,
     pub include_annotations: bool,
+    published: Option<Arc<lexift_picture::Image>>,
 }
 impl Output {
     /// Always resolves the complete confirmed image, not the transient viewport.
     pub fn render(&self) -> lexift_picture::Result<lexift_picture::Image> {
+        if self.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if let Some(frame) = &self.published {
+            return Ok((**frame).clone());
+        }
         self.snapshot.render_visible(
             self.include_annotations && self.kind != OutputKind::Ocr,
             &self.cancel,
@@ -129,6 +136,10 @@ impl PictureEditor {
             },
             cancel: Arc::new(AtomicBool::new(false)),
             include_annotations: !self.hide_marks && kind != OutputKind::Ocr,
+            published: self
+                .passive_state()
+                .filter(|_| kind != OutputKind::Ocr)
+                .and_then(|_| self.document.published_image(self.hide_marks).cloned()),
         };
         self.pending = Some(request.clone());
         self.retry = None;

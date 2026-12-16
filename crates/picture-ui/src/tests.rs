@@ -412,3 +412,60 @@ fn freezing_discards_queued_content_and_rejects_late_delivery(cx: &mut TestAppCo
     let image = fixture.last_output().render().unwrap();
     assert_eq!(&image.pixels[..4], &[7, 31, 1, 255]);
 }
+
+#[gpui_kit::test]
+fn locked_menu_disables_geometry_for_keyboard_mouse_and_accessibility(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = Fixture::open(400., true, cx);
+    fixture.modify(cx, |editor, _, cx| {
+        let mut pin = editor.pin_state.unwrap();
+        pin.policy.locked = true;
+        editor.set_pin_state(pin, cx);
+    });
+    let mut owner = None;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let window = cx.open_window(size(px(272.), px(520.)), |window, cx| {
+        let menu = cx.new(|cx| PinMenu::new(fixture.owner.clone(), window, cx));
+        let log = events.clone();
+        window
+            .subscribe(&menu, cx, move |_, event: &PinMenuEvent, _, _| {
+                log.borrow_mut().push(*event)
+            })
+            .detach();
+        owner = Some(menu.clone());
+        menu.focus_handle(cx).focus(window, cx);
+        window.activate_window();
+        Root::new(menu, window, cx)
+    });
+    cx.run_until_parked();
+    let handle: AnyWindowHandle = window.into();
+    for id in [
+        "picture-menu-zoom",
+        "picture-menu-direction",
+        "picture-menu-crop",
+        "picture-menu-resize",
+    ] {
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(id).disabled(), Some(true), "{id}");
+            w.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty());
+    }
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_ne!(w.find("picture-menu-color").disabled(), Some(true));
+        w.click("picture-menu-color", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, PinMenuEvent::Size(_)))
+    );
+    assert!(owner.is_some());
+}

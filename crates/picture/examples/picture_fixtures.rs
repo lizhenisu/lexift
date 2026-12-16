@@ -156,8 +156,37 @@ fn bench(w: u32, h: u32) {
         "size={w}x{h} init_us={created} full_us={elapsed} browse5_us={browse} half_us={half} cancel_preflight_us={cancelled} cache_bytes={charged} released=true"
     );
 }
+// Isolate the 40 MP algorithm under a bounded two-raster working set.
+// The editor's transaction preflight remains in force for --bench.
+fn stress_half() {
+    let source = lexift_annotation::Raster {
+        bounds: Rect::new(0, 0, 8000, 5000),
+        pixels: [20, 70, 102, 128, 21, 71, 103, 129].repeat(20_000_000),
+    };
+    let timer = Instant::now();
+    let sample = ImageScale::new(1, 2)
+        .unwrap()
+        .pixels(source, &AtomicBool::new(false))
+        .unwrap();
+    let us = timer.elapsed().as_micros();
+    assert_eq!(sample.bounds, Rect::new(0, 0, 4000, 2500));
+    assert_eq!(sample.pixels.len(), 40_000_000);
+    assert!(
+        sample
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [21, 71, 103, 129])
+    );
+    println!("stress_half_us={us} pixels=10000000 verified=true");
+}
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.as_slice(),[flag] if flag=="--stress-half") {
+        stress_half();
+        return;
+    }
     if let [flag, w, h] = args.as_slice()
         && flag == "--bench"
     {
