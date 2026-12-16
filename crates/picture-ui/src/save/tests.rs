@@ -1,0 +1,327 @@
+use super::{
+    Appearance, AtomicBool, CustomPresets, Error, Image, ImageFormat, SaveEvent, SaveOptions,
+    SavePaths, SavePreview, SaveReply, Thumbnail,
+};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Entity, TestAppContext, Window, base::Root, px, size,
+    test::TestWindowExt,
+};
+use std::{cell::RefCell, rc::Rc};
+
+struct Fixture {
+    handle: AnyWindowHandle,
+    view: Entity<SavePreview>,
+    events: Rc<RefCell<Vec<SaveEvent>>>,
+}
+impl Fixture {
+    fn new(shape: bool, cx: &mut TestAppContext) -> Self {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::default().install(cx);
+        });
+        let image = Image::new(
+            lexift_capture::Rect::new(-5, 0, 195, 120),
+            [201, 24, 164, 64].repeat(200 * 120),
+        )
+        .unwrap();
+        let thumb = Thumbnail::prepare(&image, &AtomicBool::new(false)).unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let output = events.clone();
+        let mut view = None;
+        let handle = cx.open_window(size(px(848.), px(548.)), |w, cx| {
+            let page = cx.new(|cx| {
+                SavePreview::new(
+                    thumb,
+                    "output.png".into(),
+                    SaveOptions {
+                        directory: Some(r"C:\Fixture".into()),
+                        tags: Some(SavePaths::default()),
+                        presets: Some(CustomPresets::default()),
+                        last_size: Some([1280, 720]),
+                        png_only: shape,
+                        isolated: true,
+                        replace: false,
+                    },
+                    w,
+                    cx,
+                )
+            });
+            view = Some(page.clone());
+            App::subscribe(cx, &page, move |_, event, _| {
+                output.borrow_mut().push(event.clone())
+            })
+            .detach();
+            w.activate_window();
+            Root::new(page, w, cx)
+        });
+        cx.run_until_parked();
+        let this = Self {
+            handle: handle.into(),
+            view: view.unwrap(),
+            events,
+        };
+        this.frame(cx, |_, _| {});
+        this
+    }
+    fn frame(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App)) {
+        cx.update_window(self.handle, |_, w, cx| {
+            w.render_frame(cx);
+            f(w, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    fn click(&self, id: &str, cx: &mut TestAppContext) {
+        self.frame(cx, |w, cx| w.click(id.to_owned(), cx))
+    }
+    fn press(&self, key: &str, cx: &mut TestAppContext) {
+        self.frame(cx, |w, cx| w.press(key, cx))
+    }
+    fn reply(&self, reply: SaveReply, cx: &mut TestAppContext) {
+        self.frame(cx, |w, cx| {
+            self.view.update(cx, |page, cx| page.reply(reply, w, cx))
+        });
+    }
+    fn type_in(&self, id: &str, value: &str, cx: &mut TestAppContext) {
+        self.frame(cx, |w, cx| {
+            w.click(id.to_owned(), cx);
+            w.press("ctrl-a", cx);
+            w.input(value, cx)
+        });
+    }
+    fn next(&self) -> SaveEvent {
+        self.events.borrow_mut().pop().expect("no request")
+    }
+}
+#[gpui_kit::test]
+fn formats_require_explicit_confirmation_and_shaped_images_keep_alpha(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    f.click("picture-save-jpeg", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("picture-save-name").value(), Some("output.jpg"))
+    });
+    f.type_in("picture-save-name", "Conflict.png", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("picture-save-submit").disabled(), Some(true))
+    });
+    f.type_in("picture-save-name", "输出.JPEG", cx);
+    f.press("enter", cx);
+    assert!(
+        matches!(f.next(),SaveEvent::Select{name,format:ImageFormat::Jpeg,size:[200,120],..} if name=="输出.JPEG")
+    );
+    f.reply(
+        SaveReply::Replace {
+            directory: r"C:\Fixture".into(),
+            name: "输出.JPEG".into(),
+        },
+        cx,
+    );
+    f.frame(cx, |w, cx| {
+        assert_eq!(w.find("picture-save-locked").label(), Some("输出.JPEG"));
+        assert_eq!(w.find("picture-save-submit").label(), Some("Replace file"));
+        assert!(f.view.read(cx).back.is_focused(w));
+    });
+    f.press("enter", cx);
+    assert!(f.events.borrow().is_empty());
+    f.press("escape", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("picture-save-submit").label(), Some("Save"))
+    });
+    f.press("escape", cx);
+    assert!(matches!(f.next(), SaveEvent::Cancel));
+    assert!(f.events.borrow().is_empty());
+}
+#[gpui_kit::test]
+fn chooser_cancel_and_stale_paste_preserve_the_frozen_draft(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    f.click("picture-save-folder", cx);
+    assert!(matches!(f.next(), SaveEvent::Browse));
+    f.reply(SaveReply::Ready, cx);
+    f.type_in("picture-save-name", "First.png", cx);
+    f.press("ctrl-v", cx);
+    assert!(matches!(f.next(), SaveEvent::Paste));
+    f.type_in("picture-save-name", "Second.png", cx);
+    f.reply(
+        SaveReply::Destination {
+            directory: r"C:\Retired".into(),
+            name: "Old.jpg".into(),
+            format: ImageFormat::Jpeg,
+        },
+        cx,
+    );
+    f.click("picture-save-submit", cx);
+    assert!(
+        matches!(f.next(),SaveEvent::Select{name,directory:Some(dir),format:ImageFormat::Png,..} if name=="Second.png" && dir==r"C:\Fixture")
+    );
+    f.press("escape", cx);
+    assert!(matches!(f.next(), SaveEvent::Cancel));
+    f.reply(SaveReply::Failed(Error::Write), cx);
+    f.click("picture-save-submit", cx);
+    assert!(f.events.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn tag_failure_retry_rename_and_remove_only_mutate_the_preset_store(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    let folder = std::env::temp_dir()
+        .join("synthetic")
+        .to_string_lossy()
+        .into_owned();
+    f.click("picture-save-folder", cx);
+    assert!(matches!(f.next(), SaveEvent::Browse));
+    f.reply(SaveReply::Directory(folder.clone()), cx);
+    f.click("picture-save-tag-add", cx);
+    f.type_in("picture-save-tag-name", "Folder 1", cx);
+    f.click("picture-save-submit", cx);
+    let SaveEvent::Tags { expected, next } = f.next() else {
+        panic!("missing tag request")
+    };
+    assert!(expected.entries.is_empty() && next.entries.len() == 1);
+    f.reply(SaveReply::Tags(None), cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("picture-save-tag-name").value(), Some("Folder 1"))
+    });
+    f.click("picture-save-submit", cx);
+    assert!(matches!(f.next(),SaveEvent::Tags{next:again,..} if again==next));
+    f.reply(SaveReply::Tags(Some(next.clone())), cx);
+    f.click("picture-save-tag-edit", cx);
+    f.type_in("picture-save-tag-name", "新名称", cx);
+    f.click("picture-save-submit", cx);
+    let SaveEvent::Tags {
+        expected,
+        next: updated,
+    } = f.next()
+    else {
+        panic!("no rename")
+    };
+    assert!(expected == next && updated.entries[0].name == "新名称");
+    f.reply(SaveReply::Tags(Some(updated)), cx);
+    f.click("picture-save-tag-edit", cx);
+    f.click("picture-save-tag-delete", cx);
+    f.press("enter", cx);
+    assert!(f.events.borrow().is_empty());
+    f.click("picture-save-tag-delete", cx);
+    f.click("picture-tag-confirm", cx);
+    let SaveEvent::Tags { next, .. } = f.next() else {
+        panic!("no remove")
+    };
+    assert!(next.entries.is_empty());
+    f.reply(SaveReply::Tags(Some(next)), cx);
+    f.click("picture-save-submit", cx);
+    assert!(matches!(f.next(),SaveEvent::Select{directory:Some(dir),..} if dir==folder));
+}
+
+#[gpui_kit::test]
+fn management_round_trip_preserves_original_draft_and_applies_only_fixed_dimensions(
+    cx: &mut TestAppContext,
+) {
+    let f = Fixture::new(false, cx);
+    f.type_in("picture-save-width", "80", cx);
+    f.click("picture-save-add-preset", cx);
+    let SaveEvent::Manage(Some(adding)) = f.next() else {
+        panic!("not requested")
+    };
+    assert_eq!(adding.size, (80, 48));
+    assert!(adding.fixed_size && adding.locked && !adding.fixed_position && adding.delay_ms == 0);
+    let mut presets = CustomPresets::default();
+    presets
+        .apply(&lexift_capture::presets::CustomEdit::Save {
+            id: None,
+            title: "Test preset".into(),
+            description: String::new(),
+            parameters: lexift_capture::CustomPreferences {
+                size: (168, 80),
+                locked: false,
+                delay_ms: 10000,
+                fixed_position: true,
+                ..adding
+            },
+        })
+        .unwrap();
+    f.reply(SaveReply::Presets(presets), cx);
+    f.frame(cx, |w, cx| {
+        assert_eq!(
+            w.find("picture-save-dimensions").label(),
+            Some("80 × 48 px")
+        );
+        f.view.update(cx, |view, cx| {
+            view.choose_size(super::Pick::Named(1), w, cx)
+        });
+    });
+    f.type_in("picture-save-height", "60", cx);
+    f.click("picture-save-submit", cx);
+    assert!(matches!(
+        f.next(),
+        SaveEvent::Select {
+            size: [168, 60],
+            ..
+        }
+    ));
+}
+
+#[gpui_kit::test]
+fn bounds_percentage_edit_and_restore_are_export_only(cx: &mut TestAppContext) {
+    let f = Fixture::new(true, cx);
+    f.frame(cx, |w, _| {
+        assert!(w.try_find("picture-save-jpeg").is_none())
+    });
+    f.click("picture-save-percent", cx);
+    f.type_in("picture-save-width", "５０", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("picture-save-height").value(), Some("50"))
+    });
+    f.click("picture-save-pixels", cx);
+    f.click("picture-save-ratio", cx);
+    f.type_in("picture-save-height", "43", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(
+            w.find("picture-save-dimensions").label(),
+            Some("100 × 43 px")
+        )
+    });
+    f.click("picture-save-original", cx);
+    f.click("picture-save-submit", cx);
+    assert!(matches!(
+        f.next(),
+        SaveEvent::Select {
+            size: [200, 120],
+            format: ImageFormat::Png,
+            ..
+        }
+    ));
+    f.reply(SaveReply::Failed(Error::Write), cx);
+    f.click("picture-save-submit", cx);
+    assert!(matches!(
+        f.next(),
+        SaveEvent::Select {
+            size: [200, 120],
+            ..
+        }
+    ));
+}
+#[gpui_kit::test]
+fn explicit_path_paste_does_not_publish_until_another_action(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    f.press("ctrl-v", cx);
+    assert!(matches!(f.next(), SaveEvent::Paste));
+    f.reply(
+        SaveReply::Destination {
+            directory: r"C:\Fixture\Exports".into(),
+            name: "sample.jpg".into(),
+            format: ImageFormat::Jpeg,
+        },
+        cx,
+    );
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("picture-save-name").value(), Some("sample.jpg"))
+    });
+    assert!(f.events.borrow().is_empty());
+    f.press("ctrl-a", cx);
+    f.press("shift-insert", cx);
+    assert!(matches!(f.next(), SaveEvent::Paste));
+    f.reply(SaveReply::Text("Second".into()), cx);
+    f.click("picture-save-submit", cx);
+    assert!(
+        matches!(f.next(),SaveEvent::Select{name,format:ImageFormat::Jpeg,..} if name=="Second.jpg")
+    );
+}

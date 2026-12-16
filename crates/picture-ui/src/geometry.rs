@@ -1,0 +1,132 @@
+use crate::Document;
+use gpui_kit::{Pixels, Point, Window, point, px};
+use lexift_capture::Rect;
+use lexift_picture::{PinState, PreciseViewport, Projection};
+
+pub(crate) const HEADER: f32 = 48.;
+pub(crate) const FOOTER: f32 = 42.;
+pub(crate) const GUTTER: f64 = 24.;
+
+/// Preferred *physical* size. Respect the current work area on the first frame.
+pub fn editor_size(image: [u32; 2], work_area: Rect, dpi_scale: f32) -> [u32; 2] {
+    let dpi = if dpi_scale.is_finite() && dpi_scale > 0. {
+        dpi_scale
+    } else {
+        1.
+    };
+    let area = [work_area.width(), work_area.height()];
+    std::array::from_fn(|i| {
+        let min = [780., 540.][i] * dpi;
+        let ideal = [1160., 820.][i] * dpi;
+        let border = [96., 190.][i] * dpi;
+        let cap = (area[i] as f32 * 0.9).floor();
+        (image[i] as f32 + border)
+            .clamp(min, ideal)
+            .min(cap)
+            .max(1.)
+            .round() as u32
+    })
+}
+#[derive(Clone)]
+pub(crate) struct Layout {
+    pub view: PreciseViewport,
+    pub projection: Projection,
+    pub dpi: f32,
+    pub top: f32,
+    pub left: f32,
+    passive: bool,
+}
+impl Layout {
+    pub fn new(document: &Document, window: &Window, passive: Option<PinState>) -> Self {
+        let dpi = window.scale_factor().max(0.25);
+        let size = window.viewport_size();
+        let top = if passive.is_some() { 0. } else { HEADER };
+        let bottom = if passive.is_some() { 0. } else { FOOTER };
+        let screen = [
+            size.width.as_f32().max(1.),
+            (size.height.as_f32() - top - bottom).max(1.),
+        ];
+        let projection = document.projection().expect("validated source");
+        let extent = projection.size.map(f64::from);
+        let mut state = Self {
+            projection,
+            view: PreciseViewport::new(
+                [0., 0., extent[0], extent[1]],
+                screen.map(|n| f64::from(n * dpi).round().max(1.)),
+            ),
+            dpi,
+            top,
+            left: 0.,
+            passive: passive.is_some(),
+        };
+        state.fit();
+        state
+    }
+    pub fn width(&self) -> f32 {
+        self.view.size[0] as f32 / self.dpi
+    }
+    pub fn height(&self) -> f32 {
+        self.view.size[1] as f32 / self.dpi
+    }
+    pub fn fit(&mut self) {
+        let padding = if self.passive {
+            0.
+        } else {
+            GUTTER * 2. * f64::from(self.dpi)
+        };
+        let max = if self.passive { f64::INFINITY } else { 1. };
+        let size = self.projection.size.map(f64::from);
+        let scale = (0..2)
+            .map(|i| (self.view.size[i] - padding).max(1.) / size[i])
+            .fold(max, f64::min);
+        self.view.finish_pan();
+        self.view.scale = scale;
+        self.view.offset =
+            std::array::from_fn(|i| ((self.view.size[i] - size[i] * scale) / 2.).round());
+    }
+    pub fn center(&self) -> [f64; 2] {
+        self.view.size.map(|n| n * 0.5)
+    }
+    pub fn local(&self, at: Point<Pixels>) -> [f64; 2] {
+        [
+            f64::from((at.x.as_f32() - self.left) * self.dpi),
+            f64::from((at.y.as_f32() - self.top) * self.dpi),
+        ]
+    }
+    pub fn source(&self, p: [f64; 2]) -> [f64; 2] {
+        self.projection.inverse(self.view.source(p))
+    }
+    pub fn screen(&self, p: [f64; 2]) -> [f32; 2] {
+        let pos = self.view.screen(self.projection.forward(p));
+        pos.map(|n| n as f32 / self.dpi)
+    }
+    pub fn tile_at(&self) -> Point<Pixels> {
+        point(
+            px(self.view.offset[0] as f32 / self.dpi),
+            px(self.view.offset[1] as f32 / self.dpi),
+        )
+    }
+    pub fn units(&self) -> f32 {
+        let extent = if self.projection.orientation.swaps_axes() {
+            self.projection.visible.height()
+        } else {
+            self.projection.visible.width()
+        };
+        (extent as f32 / self.projection.size[0] as f32).clamp(0.25, 16.)
+    }
+    pub fn reset_projection(&mut self, projection: Projection) {
+        let old = self.projection;
+        self.projection = projection;
+        if old.visible != projection.visible
+            || old.orientation != projection.orientation
+            || old.size != projection.size
+        {
+            let dims = projection.size.map(f64::from);
+            self.view.content = [0., 0., dims[0], dims[1]];
+            self.fit();
+        }
+    }
+    pub fn stage_point(&self, point: [f64; 2]) -> bool {
+        (0..2).all(|i| point[i] >= 0. && point[i] < self.view.size[i])
+    }
+}

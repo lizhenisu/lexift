@@ -30,6 +30,7 @@ lexift-recorder = { path = "crates/recorder" }
 lexift-history = { path = "crates/history" }
 lexift-annotation = { path = "crates/annotation" }
 lexift-annotation-ui = { path = "crates/annotation-ui" }
+lexift-desktop-capture = { path = "crates/desktop-capture" }
 lexift-service-settings = { path = "crates/service-settings" }
 lexift-translate-ui = { path = "crates/translate-ui" }
 lexift-platform = { path = "crates/platform" }

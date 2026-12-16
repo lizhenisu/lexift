@@ -4284,6 +4284,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-live-pin"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "async-channel",
+ "lexift-capture",
+ "lexift-desktop-capture",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lexift-media"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -4394,6 +4405,19 @@ dependencies = [
  "lexift-annotation",
  "lexift-capture",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "lexift-picture-ui"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "image",
+ "lexift-annotation",
+ "lexift-annotation-ui",
+ "lexift-capture",
+ "lexift-picture",
+ "lexift-ui",
 ]
 
 [[package]]

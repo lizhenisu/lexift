@@ -185,7 +185,7 @@ fn instruction(line: &str) -> Option<(usize, isize)> {
         "activate" => 0,
         "document" => {
             let data = pieces.next()?.parse::<isize>().ok()?;
-            if data != 0 && (!(1..=2).contains(&(data / 10000)) || data % 10000 > 4096) {
+            if data != 0 && (!(1..=4).contains(&(data / 10000)) || data % 10000 > 4096) {
                 return None;
             }
             data + 1

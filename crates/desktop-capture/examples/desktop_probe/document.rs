@@ -17,7 +17,7 @@ const AREA: RECT = RECT {
 static MODE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 pub fn set(hwnd: HWND, slot: usize, data: usize) -> bool {
-    if data != 0 && (!(1..=2).contains(&(data / 10000)) || data % 10000 > 4096) {
+    if data != 0 && (!(1..=4).contains(&(data / 10000)) || data % 10000 > 4096) {
         return false;
     }
     MODE[slot].store(data as u32, Ordering::Release);
@@ -38,11 +38,26 @@ pub(super) fn image(mode: u32) -> Vec<[u8; 4]> {
     let mut pixels = Vec::with_capacity((WIDTH * HEIGHT) as usize);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            let (n, across, extent) = if mode / 10000 == 1 {
+            let (n, across, extent) = if matches!(mode / 10000, 1 | 3) {
                 (y, x, HEIGHT)
             } else {
                 (x, y, WIDTH)
             };
+            if mode / 10000 >= 3 {
+                // Registration texture is independent of text. Every row
+                // remains unique even between the first and last captions.
+                let cross = if mode / 10000 == 3 { WIDTH } else { HEIGHT };
+                let tone = if across < 34 || across + 34 >= cross {
+                    let index = n + mode % 10000;
+                    let seed = index.wrapping_mul(0x9e3779b9).rotate_left(across % 31)
+                        ^ across.wrapping_mul(0x85ebca6b);
+                    201 + (seed % 54) as u8
+                } else {
+                    255
+                };
+                pixels.push([tone, tone, tone, 255]);
+                continue;
+            }
             let id = if n < 24 {
                 0xf000 + n
             } else if n >= extent - 16 {
@@ -90,5 +105,69 @@ pub fn paint(dc: HDC, slot: usize) {
             &info,
             DIB_RGB_COLORS,
         );
+        if mode / 10000 >= 3 {
+            captions(dc, mode / 10000 == 4, (mode % 10000) as i32);
+        }
+    }
+}
+
+fn captions(dc: HDC, horizontal: bool, offset: i32) {
+    // SAFETY: This DC belongs to the synthetic WM_PAINT above. Bound all
+    // drawing to the document and restore the selection before deletion.
+    unsafe {
+        let level = SaveDC(dc);
+        if level == 0 {
+            return;
+        }
+        IntersectClipRect(dc, AREA.left, AREA.top, AREA.right, AREA.bottom);
+        let font = CreateFontW(
+            -36,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            OUT_DEFAULT_PRECIS.into(),
+            CLIP_DEFAULT_PRECIS.into(),
+            ANTIALIASED_QUALITY.into(),
+            DEFAULT_PITCH.into(),
+            windows_sys::core::w!("Microsoft YaHei"),
+        );
+        if !font.is_null() {
+            SelectObject(dc, font);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, 0);
+            for (tail, text) in [(false, "Morning light"), (true, "Evening sky")] {
+                let (x, y) = if horizontal {
+                    (
+                        (if tail { 590 } else { 20 }) - offset,
+                        if tail { 226 } else { 74 },
+                    )
+                } else {
+                    (68, (if tail { 664 } else { 18 }) - offset)
+                };
+                let mut line = RECT {
+                    left: AREA.left + x,
+                    top: AREA.top + y,
+                    right: AREA.left + x + 315,
+                    bottom: AREA.top + y + 70,
+                };
+                let label: Vec<_> = text.encode_utf16().collect();
+                DrawTextW(
+                    dc,
+                    label.as_ptr(),
+                    label.len() as i32,
+                    &mut line,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
+        }
+        RestoreDC(dc, level);
+        if !font.is_null() {
+            DeleteObject(font);
+        }
     }
 }

@@ -23,6 +23,9 @@ impl Target {
     pub fn arm(_: Rect, _: Option<WindowToken>) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    pub fn arm_for(_: Rect, _: Option<WindowToken>, _: Option<WindowToken>) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     pub fn status(&self) -> Status {
         match self.0 {}
     }
@@ -279,6 +282,15 @@ mod native {
     }
     impl Target {
         pub fn arm(bounds: Rect, control: Option<WindowToken>) -> io::Result<Self> {
+            Self::arm_for(bounds, control, None)
+        }
+        /// If the selection already identified a source, refuse a replacement
+        /// window before even moving the pointer over the capture area.
+        pub fn arm_for(
+            bounds: Rect,
+            control: Option<WindowToken>,
+            source: Option<WindowToken>,
+        ) -> io::Result<Self> {
             #[cfg(feature = "native-tests")]
             crate::fixture::process()?;
             let center = midpoint(bounds)?;
@@ -286,6 +298,9 @@ mod native {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             let (identity, dpi) = resolve(center, control).ok_or(io::ErrorKind::NotFound)?;
+            if source.is_some_and(|window| window.0 != identity.root) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             let aim = Self {
                 bounds,
                 control,

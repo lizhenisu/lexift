@@ -221,6 +221,18 @@ fn denied<T>() -> io::Result<T> {
 mod fixture;
 #[cfg(all(windows, feature = "native-tests"))]
 pub use fixture::restrict_capture_for_test;
+/// Match the disposable foreground fixture while its original process
+/// handle is live. A recycled process ID grants no access.
+#[cfg(feature = "native-tests")]
+pub fn is_fixture(process_id: u32) -> bool {
+    #[cfg(windows)]
+    return process_id != 0 && fixture::process().ok() == Some(process_id);
+    #[cfg(not(windows))]
+    {
+        let _ = process_id;
+        false
+    }
+}
 #[cfg(feature = "native-tests")]
 pub use scroll::restrict_viewport_for_test;
 
