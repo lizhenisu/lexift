@@ -237,6 +237,63 @@ pub fn raster_view(
 ) -> Result<Image> {
     check(cancel)?;
     image.validate().map_err(|_| Error::InvalidSource)?;
+    sample(
+        &image.pixels,
+        image.width() as usize,
+        [image.width(), image.height()],
+        view,
+        origin,
+        cancel,
+    )
+}
+
+/// For a plain image or a plain crop, read the frozen rows directly. Large
+/// transformed documents are recomposed transiently. No full-size preview
+/// allocation survives the request.
+pub fn raster_snapshot(
+    snapshot: &crate::Snapshot,
+    marks: bool,
+    view: &PreciseViewport,
+    cancel: &AtomicBool,
+) -> Result<Image> {
+    check(cancel)?;
+    let session = snapshot.session();
+    let rect = snapshot.visible();
+    if let [frame] = snapshot.frozen().frames()
+        && frame.bounds().contains_rect(rect)
+        && (!marks || !session.has_content())
+        && session.image_cursor.is_none()
+        && session.image_mask.is_none()
+        && session.image_corner_radius == 0
+        && session.screenshot_decoration.is_none()
+        && session.image_orientation == crate::Orientation::identity()
+        && session.image_color == Default::default()
+        && session.image_scale == Default::default()
+    {
+        let stride = frame.bounds().width() as usize;
+        let skip = (rect.top - frame.bounds().top) as usize * stride
+            + (rect.left - frame.bounds().left) as usize;
+        return sample(
+            &frame.rgba()[skip * 4..],
+            stride,
+            [rect.width(), rect.height()],
+            view,
+            [0., 0.],
+            cancel,
+        );
+    }
+    let rendered = snapshot.render_visible(marks, cancel)?;
+    raster_view(&rendered, view, [0., 0.], cancel)
+}
+
+fn sample(
+    source: &[u8],
+    stride: usize,
+    span: [u32; 2],
+    view: &PreciseViewport,
+    origin: [f64; 2],
+    cancel: &AtomicBool,
+) -> Result<Image> {
     let [w, h] = view.size.map(|s| s.round() as u32);
     if w == 0
         || h == 0
@@ -262,21 +319,27 @@ pub fn raster_view(
             && pos < origin[i] + f64::from(span))
         .then(|| (pos - origin[i]).floor() as usize)
     };
+    // Resolve a screen column once across every row. Keep extremely
+    // narrow-by-tall or degenerate host sizes within a fixed table budget.
+    let columns = (w <= 65536).then(|| (0..w).map(|x| axis(x, 0, span[0])).collect::<Vec<_>>());
     for y in 0..h {
         check(cancel)?;
-        let Some(iy) = axis(y, 1, image.height()) else {
+        let Some(iy) = axis(y, 1, span[1]) else {
             continue;
         };
         for x in 0..w {
             if x % 16384 == 0 {
                 check(cancel)?
             }
-            let Some(ix) = axis(x, 0, image.width()) else {
+            let Some(ix) = columns
+                .as_ref()
+                .map_or_else(|| axis(x, 0, span[0]), |table| table[x as usize])
+            else {
                 continue;
             };
-            let offset = (iy * image.width() as usize + ix) * 4;
+            let offset = (iy * stride + ix) * 4;
             let at = ((y * w + x) * 4) as usize;
-            pixels[at..at + 4].copy_from_slice(&image.pixels[offset..offset + 4]);
+            pixels[at..at + 4].copy_from_slice(&source[offset..offset + 4]);
         }
     }
     Ok(Image { bounds, pixels })

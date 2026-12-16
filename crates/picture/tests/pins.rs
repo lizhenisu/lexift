@@ -319,3 +319,94 @@ fn live_pin_changes_size_in_place_and_freezes_only_once() {
     let prior = pins.restore(screen()).unwrap();
     assert_eq!(pins.get(prior).unwrap().document().size(), [360, 180]);
 }
+
+#[test]
+fn history_pin_uses_saved_output_until_edited_and_keeps_the_original() {
+    let source = fixture(320, 190);
+    let frame = Arc::new(
+        Image::new(
+            Rect::new(0, 0, 206, 171),
+            [19, 114, 92, 255].repeat(206 * 171),
+        )
+        .unwrap(),
+    );
+    let held = Arc::downgrade(&frame);
+    let mut pins = Pins::new();
+    let document = source
+        .snapshot()
+        .reopen(Origin::History)
+        .unwrap()
+        .with_published_image(frame.clone(), false)
+        .unwrap();
+    assert_eq!(document.pin_projection(false).unwrap().size, [206, 171]);
+    assert_eq!(document.pin_projection(true).unwrap().size, [320, 190]);
+    assert_eq!(document.size(), [320, 190]);
+    let wrong = Placement::fit(document.size(), screen()).unwrap();
+    assert_eq!(
+        pins.insert(document.clone(), wrong),
+        Err(Error::InvalidSize)
+    );
+    let initial = Placement::fit(document.pin_size(), screen()).unwrap();
+    let id = pins.insert(document, initial).unwrap();
+    let stored = pins.resident_bytes();
+    assert!(stored >= 320 * 190 * 4 + frame.pixels.len());
+    let output = pins.begin_output(id, PinTask::Copy).unwrap();
+    assert_eq!(output.render().unwrap(), *frame);
+    assert!(pins.finish_output(&output));
+    drop(output);
+    let ocr = pins.begin_output(id, PinTask::Ocr).unwrap();
+    let text = ocr.render().unwrap();
+    assert_eq!((text.width(), text.height()), (320, 190));
+    assert!(pins.finish_output(&ocr));
+    drop(ocr);
+    assert!(pins.close(id));
+    let restored = pins.restore(screen()).unwrap();
+    let original = pins.begin_edit(restored).unwrap();
+    assert_eq!(original.size(), [320, 190]);
+    assert!(pins.end_edit(restored));
+    let prior = pins.begin_output(restored, PinTask::Save).unwrap();
+    assert_eq!(prior.render().unwrap(), *frame);
+    assert!(pins.finish_output(&prior));
+    drop(prior);
+    drop(frame);
+    let proposal = pins
+        .propose(restored, Change::Rotate(image_transform::Action::Right))
+        .unwrap()
+        .unwrap();
+    let change = proposal.render(&AtomicBool::new(false)).unwrap();
+    let installed = pins.commit(restored, change).unwrap();
+    assert_eq!((installed.width(), installed.height()), (190, 320));
+    let pin = pins.get(restored).unwrap();
+    assert!(pin.document().published_image(false).is_none());
+    assert_eq!(pin.state().placement.source_size(), [190, 320]);
+    assert!(held.upgrade().is_none());
+    assert!(pins.resident_bytes() < stored);
+}
+
+#[test]
+fn shared_history_raster_is_counted_once_and_cancellation_rejects_output() {
+    let source = fixture(120, 96);
+    let published = Arc::new(
+        Image::new(
+            Rect::new(0, 0, 640, 220),
+            [41, 42, 43, 255].repeat(640 * 220),
+        )
+        .unwrap(),
+    );
+    let restored = source
+        .snapshot()
+        .reopen(Origin::History)
+        .unwrap()
+        .with_published_image(published.clone(), true)
+        .unwrap();
+    let mut pins = Pins::new();
+    let p = Placement::fit(restored.pin_size(), screen()).unwrap();
+    let id = pins.insert(restored.clone(), p).unwrap();
+    let first = pins.resident_bytes();
+    pins.insert(restored, p).unwrap();
+    assert!(pins.resident_bytes() - first < published.pixels.len());
+    apply(&mut pins, id, A::HideMarks(true));
+    let task = pins.begin_output(id, PinTask::Copy).unwrap();
+    assert!(pins.cancel_output(id));
+    assert_eq!(task.render(), Err(Error::Cancelled));
+}

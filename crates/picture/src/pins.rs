@@ -109,6 +109,7 @@ pub struct PinOutput {
     id: PinId,
     cancel: Arc<AtomicBool>,
     snapshot: Snapshot,
+    published: Option<Arc<Image>>,
     task: PinTask,
     marks: bool,
 }
@@ -126,6 +127,10 @@ impl PinOutput {
         &self.cancel
     }
     pub fn render(&self) -> Result<Image> {
+        crate::check(&self.cancel)?;
+        if let Some(frame) = &self.published {
+            return Ok((**frame).clone());
+        }
         self.snapshot.render_visible(self.marks, &self.cancel)
     }
 }
@@ -190,6 +195,7 @@ impl Drop for Pin {
 
 struct Closed {
     identity: Arc<()>,
+    published: Option<crate::document::Published>,
     snapshot: Snapshot,
     state: PinState,
 }
@@ -247,13 +253,16 @@ impl Pins {
         for (id, pin) in self.iter() {
             if Some(id) != except {
                 memory.add(pin.document.frozen(), pin.document.session());
+                memory.add_published(pin.document.published.as_ref());
             }
         }
         if closed && let Some(last) = &self.closed {
             memory.add(last.snapshot.frozen(), last.snapshot.session());
+            memory.add_published(last.published.as_ref());
         }
         if let Some(doc) = extra {
             memory.add(doc.frozen(), doc.session());
+            memory.add_published(doc.published.as_ref());
         }
         memory.bytes
     }
@@ -275,7 +284,7 @@ impl Pins {
     /// Reserve the identity for a hidden first frame. Discard it on failed reveal.
     pub fn insert(&mut self, document: Document, placement: Placement) -> Result<PinId> {
         self.can_insert(&document)?;
-        if document.size() != placement.source_size() {
+        if document.pin_size() != placement.source_size() {
             return Err(Error::InvalidSize);
         }
         let id = PinId::next()?;
@@ -518,7 +527,7 @@ impl Pins {
             return Err(Error::OutOfMemory);
         }
         let pin = self.pins.get_mut(&id).ok_or(Error::Stale)?;
-        let placement = pin.state.placement.reframe(document.size(), crop)?;
+        let placement = pin.state.placement.reframe(document.pin_size(), crop)?;
         pin.document = document;
         pin.state.placement = placement;
         Ok(())
@@ -570,6 +579,13 @@ impl Pins {
             id,
             cancel,
             task,
+            published: (self.editor != Some(id) && task != PinTask::Ocr)
+                .then(|| {
+                    pin.document
+                        .published_image(pin.state.marks_hidden)
+                        .cloned()
+                })
+                .flatten(),
             snapshot: pin.document.snapshot(),
             marks: task != PinTask::Ocr && !pin.state.marks_hidden,
         })
@@ -656,6 +672,7 @@ impl Pins {
         self.closed = Some(Closed {
             identity: Arc::new(()),
             snapshot: pin.document.snapshot(),
+            published: pin.document.published.clone(),
             state,
         });
         true
@@ -674,7 +691,8 @@ impl Pins {
             return Err(Error::Busy);
         }
         let closed = self.closed.as_ref().ok_or(Error::Stale)?;
-        let document = closed.snapshot.reopen(Origin::Pin)?;
+        let mut document = closed.snapshot.reopen(Origin::Pin)?;
+        document.published = closed.published.clone();
         let mut state = closed.state;
         state.placement = state.placement.rehome(screen)?;
         Ok(Restore {

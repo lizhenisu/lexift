@@ -15,7 +15,8 @@ pub use pins::{
     Restore, Transition,
 };
 pub use placement::{
-    MAX_VIEW_PIXELS, Placement, SMALL_PIN_EDGE, Screen, Wheel, ZOOM_PRESETS, raster_view,
+    MAX_VIEW_PIXELS, Placement, SMALL_PIN_EDGE, Screen, Wheel, ZOOM_PRESETS, raster_snapshot,
+    raster_view,
 };
 pub use preview::{PreviewCache, PreviewQueue, Work};
 mod format;

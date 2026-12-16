@@ -218,3 +218,37 @@ fn decorated_images_become_a_padded_baseline_once_ordinary_marks_stay_editable()
         );
     }
 }
+
+#[test]
+fn direct_frozen_sampling_matches_full_composition_for_crops_and_transforms() {
+    use lexift_picture::{PreciseViewport, raster_snapshot, raster_view};
+    let stop = AtomicBool::new(false);
+    let mut document = fixture();
+    for step in 0..5 {
+        match step {
+            0 => {}
+            1 => assert!(document.crop(Rect::new(-35, 9, 52, 74)).unwrap()),
+            2 => add_mark(&mut document),
+            3 => assert!(document.rotate(image_transform::Action::Left)),
+            _ => assert!(document.color(image_color::Action::Invert)),
+        }
+        let snapshot = document.snapshot();
+        let [w, h] = document.size();
+        let mut view = PreciseViewport::new([0., 0., w.into(), h.into()], [141., 113.]);
+        for scale in [0.35, 1., 1.65, 8.25] {
+            assert!(view.zoom_at([90., 35.], scale));
+            for marks in [false, true] {
+                let full = snapshot.render_visible(marks, &stop).unwrap();
+                let expected = raster_view(&full, &view, [0., 0.], &stop).unwrap();
+                assert_eq!(
+                    raster_snapshot(&snapshot, marks, &view, &stop).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    raster_snapshot(&snapshot, marks, &view, &AtomicBool::new(true)),
+                    Err(Error::Cancelled)
+                );
+            }
+        }
+    }
+}

@@ -41,8 +41,17 @@ pub struct Document {
     origin: Origin,
     session: Session,
     target: Option<SaveTarget>,
+    pub(crate) published: Option<Published>,
     ticket: Arc<()>,
     revision: u64,
+}
+
+/// History can contain an independently resized output. Keep its exact
+/// published pixels until the first edit without resampling the source.
+#[derive(Clone)]
+pub(crate) struct Published {
+    pub(crate) frame: Arc<Image>,
+    hidden: bool,
 }
 
 /// A version can be invalidated by a no-longer-owned editor without changing
@@ -140,6 +149,7 @@ impl Document {
             origin,
             session,
             target: None,
+            published: None,
             ticket: Arc::new(()),
             revision: 1,
         })
@@ -167,6 +177,39 @@ impl Document {
     }
     pub fn size(&self) -> [u32; 2] {
         self.projection().expect("validated image dimensions").size
+    }
+    /// Preserve the snapshot's original geometry, objects and undo history.
+    /// Only a passive history pin uses the already published raster.
+    pub fn with_published_image(mut self, frame: Arc<Image>, hidden: bool) -> Result<Self> {
+        if self.origin != Origin::History {
+            return Err(Error::InvalidSource);
+        }
+        frame.validate().map_err(|_| Error::InvalidSource)?;
+        self.published = Some(Published { frame, hidden });
+        Ok(self)
+    }
+    pub fn published_image(&self, hidden: bool) -> Option<&Arc<Image>> {
+        self.published
+            .as_ref()
+            .filter(|p| p.hidden == hidden)
+            .map(|p| &p.frame)
+    }
+    pub fn pin_size(&self) -> [u32; 2] {
+        self.published
+            .as_ref()
+            .map_or_else(|| self.size(), |p| [p.frame.width(), p.frame.height()])
+    }
+    pub fn pin_projection(&self, hidden: bool) -> Result<Projection> {
+        let Some(pixels) = self.published_image(hidden) else {
+            return self.projection();
+        };
+        Projection::new(
+            pixels.bounds,
+            pixels.bounds,
+            Orientation::default(),
+            ImageScale::default(),
+        )
+        .map_err(|_| Error::InvalidSize)
     }
     pub fn target(&self) -> Option<&SaveTarget> {
         self.target.as_ref()
@@ -205,6 +248,7 @@ impl Document {
             origin,
             session: self.session.clone(),
             target: None,
+            published: None,
             ticket: Arc::new(()),
             revision: 1,
         }
@@ -215,6 +259,7 @@ impl Document {
         self.target = None;
     }
     fn changed(&mut self) {
+        self.published = None;
         self.revision = self.revision.wrapping_add(1);
         self.ticket = Arc::new(());
     }
@@ -317,6 +362,7 @@ impl Document {
         if !Arc::ptr_eq(&ready.candidate.baseline, &self.ticket) {
             return Err(Error::Stale);
         }
+        self.published = ready.candidate.next.published;
         self.session = ready.candidate.next.session;
         self.ticket = ready.candidate.next.ticket;
         self.revision = ready.candidate.next.revision;
@@ -402,9 +448,17 @@ pub(crate) struct MemoryLedger {
     sessions: std::collections::HashSet<*const Session>,
     frames: std::collections::HashSet<*const Vec<u8>>,
     masks: std::collections::HashSet<*const lexift_capture::Mask>,
+    published: std::collections::HashSet<*const Image>,
     pub(crate) bytes: usize,
 }
 impl MemoryLedger {
+    pub(crate) fn add_published(&mut self, published: Option<&Published>) {
+        if let Some(value) = published
+            && self.published.insert(Arc::as_ptr(&value.frame))
+        {
+            self.bytes = self.bytes.saturating_add(value.frame.pixels.capacity());
+        }
+    }
     pub(crate) fn add(&mut self, source: &Frozen, session: &Session) {
         let mut size = session
             .image_snapshot_bytes()
