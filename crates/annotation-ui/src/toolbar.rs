@@ -54,6 +54,17 @@ impl Action {
         matches!(self, Self::LongCapture | Self::Record | Self::OutputOptions)
     }
 }
+/// Only a desktop host that wires these actions opts into the capture strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopAction {
+    Capture,
+    Delay(u8),
+    Custom,
+    Regions,
+    Multiple,
+    Drag,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToolbarEvent {
     MoveBy(Point<Pixels>),
@@ -88,6 +99,7 @@ struct Move {
 type Overflow = std::rc::Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 pub struct Toolbar {
+    desktop_actions: bool,
     overflow: Option<Overflow>,
     actions: Vec<Action>,
     more: bool,
@@ -107,6 +119,7 @@ pub struct Toolbar {
     size: Size<Pixels>,
     _subscriptions: Vec<Subscription>,
 }
+impl EventEmitter<DesktopAction> for Toolbar {}
 impl EventEmitter<ToolbarEvent> for Toolbar {}
 impl Focusable for Toolbar {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -139,6 +152,7 @@ impl Toolbar {
             }
         });
         let mut value = Self {
+            desktop_actions: false,
             actions: Action::for_host(host).to_vec(),
             overflow: None,
             more: false,
@@ -189,6 +203,12 @@ impl Toolbar {
             position,
         }
     }
+    pub fn enable_desktop_actions(&mut self, cx: &mut Context<Self>) {
+        if self.host == Host::Desktop {
+            self.desktop_actions = true;
+            self.resize(cx);
+        }
+    }
     pub fn set_max_width(&mut self, available: f32, cx: &mut Context<Self>) {
         if !available.is_finite() {
             return;
@@ -227,6 +247,7 @@ impl Toolbar {
             return;
         }
         self.finish_field(true, cx);
+        self.more = false;
         self.collapsed = collapsed;
         self.resize(cx);
     }
@@ -375,7 +396,7 @@ impl Toolbar {
         } else {
             self.actions.len()
         };
-        self.main_tools().len() + 6 + outputs
+        self.main_tools().len() + 6 + outputs + if self.desktop_actions { 2 } else { 0 }
     }
     fn content_width(&self) -> f32 {
         (self.count() as f32 * ROW + PAD).min(self.max_width)
@@ -386,7 +407,11 @@ impl Toolbar {
         }
         let mut height = self.count().div_ceil(self.columns()) as f32 * ROW + PAD;
         if self.more {
-            height += TEXT_HEIGHT;
+            height += if self.desktop_actions && self.content_width() < 340. {
+                2. * TEXT_HEIGHT
+            } else {
+                TEXT_HEIGHT
+            };
         } else if self.target.tool != Tool::Select {
             height += TEXT_HEIGHT;
             if let Some(field) = &self.field {

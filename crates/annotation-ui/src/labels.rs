@@ -23,6 +23,14 @@ labels! {
     Collapse:"收起工具条","Collapse toolbar";
     Expand:"展开工具条","Expand toolbar";
     Close:"关闭标注","Close annotations";
+    Capture:"截图","Take screenshot";
+    CaptureOptions:"截图选项","Capture options";
+    DelayThree:"3 秒后截图","Capture after 3 seconds";
+    DelayFive:"5 秒后截图","Capture after 5 seconds";
+    DelayTen:"10 秒后截图","Capture after 10 seconds";
+    CustomCapture:"自定义截图…","Custom screenshot…";
+    SavedRegions:"区域预设…","Saved regions…";
+    MultipleRegions:"多区域截图","Capture multiple regions";
     Save:"保存图片…","Save image…";
     OpenImage:"打开图片…","Open image…";
     ClipboardPin:"从剪贴板贴图","Pin from clipboard";

@@ -601,6 +601,31 @@ impl Editor {
         self.request_text((b.left, b.top), scale, Some((id, text)));
         true
     }
+    /// Freeze the in-place text field into an isolated copy. Never commit,
+    /// replace the active text request, or clear redo on the live document.
+    pub fn snapshot_with_text(&self, request: &TextRequest, content: &str) -> Option<Session> {
+        let current = self.text.as_ref()?;
+        if !Arc::ptr_eq(&current.identity, &request.identity)
+            || content.len() > crate::MAX_TEXT_BYTES
+        {
+            return None;
+        }
+        if current.target.is_none() && content.is_empty() {
+            return Some(self.snapshot());
+        }
+        let mut scratch = Self::from_session(self.snapshot());
+        scratch.tool = self.tool;
+        scratch.tools.clone_from(&self.tools);
+        scratch.views.clone_from(&self.views);
+        scratch.session.set_edit_scope(self.tool.scope());
+        scratch.session.selected = self.session.selected;
+        scratch.text = Some(current.clone());
+        let mut text = current.text.clone();
+        text.content = content.to_owned();
+        scratch
+            .commit_text(request, text)
+            .then(|| scratch.snapshot())
+    }
     pub fn commit_text(&mut self, request: &TextRequest, text: TextAnnotation) -> bool {
         let Some(current) = self
             .text

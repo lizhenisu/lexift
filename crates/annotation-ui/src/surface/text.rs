@@ -102,6 +102,18 @@ impl AnnotationView {
         });
         cx.notify();
     }
+    /// Only the display that owns the draft may snapshot it for desktop export.
+    pub fn draft_snapshot(&self, cx: &App) -> Option<Session> {
+        let field = self.inline.as_ref()?;
+        let input = field.input.read(cx);
+        if input.is_composing() {
+            return None;
+        }
+        self.canvas
+            .read(cx)
+            .editor()
+            .snapshot_with_text(&field.request, &input.value())
+    }
     pub fn commit_input(&mut self, cx: &mut Context<Self>) -> bool {
         if self.inline.is_some() {
             self.submit(true, cx);

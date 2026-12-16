@@ -399,3 +399,52 @@ fn keyboard_scope_and_fixed_watermark_template_avoid_unintended_commands() {
             .any(|item| item.kind == Kind::Text || matches!(&item.extra, Extra::Text(_)))
     );
 }
+
+#[test]
+fn desktop_save_freezes_uncommitted_text_and_keeps_the_live_request_and_history() {
+    let source = desktop();
+    let mut doc = setup(&source, Tool::Text);
+    let point = (-96., -34.);
+    assert!(click(&mut doc, point));
+    let pending = doc.text_request().unwrap();
+    assert!(
+        doc.snapshot_with_text(&pending, "")
+            .unwrap()
+            .objects
+            .is_empty()
+    );
+    let frozen = doc.snapshot_with_text(&pending, "图层 A").unwrap();
+    assert_eq!(frozen.objects.len(), 1);
+    assert!(!frozen.can_undo());
+    assert!(frozen.selected.is_none());
+    assert!(!doc.session().has_content());
+    assert!(!doc.session().can_undo());
+    assert!(!doc.session().can_redo());
+    let mut live = pending.text.clone();
+    live.content = "图层 B".into();
+    assert!(doc.commit_text(&pending, live));
+    let id = doc.session().objects[0].id;
+    assert!(doc.edit_text(id, 1.));
+    assert!(doc.snapshot_with_text(&pending, "stale").is_none());
+    let editing = doc.text_request().unwrap();
+    assert!(
+        doc.snapshot_with_text(&editing, &"x".repeat(MAX_TEXT_BYTES + 1))
+            .is_none()
+    );
+    let frozen2 = doc.snapshot_with_text(&editing, "图层 C").unwrap();
+    assert_eq!(frozen2.objects.len(), 1);
+    assert_eq!(frozen2.objects[0].id, id);
+    assert!(matches!(&frozen2.objects[0].extra, Extra::Text(t) if t.content == "图层 C"));
+    assert!(
+        doc.snapshot_with_text(&editing, "")
+            .unwrap()
+            .objects
+            .is_empty()
+    );
+    assert!(matches!(&doc.session().objects[0].extra, Extra::Text(t) if t.content == "图层 B"));
+    assert!(doc.cancel());
+    assert!(doc.undo());
+    assert!(doc.session().objects.is_empty());
+    assert!(doc.redo());
+    assert_eq!(doc.session().objects[0].id, id);
+}

@@ -569,3 +569,58 @@ fn all_hosts_route_only_supported_output_actions(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui_kit::test]
+fn desktop_capture_row_fits_and_has_an_independent_action_for_each_delay(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    init(cx);
+    for width in [264., 344., 824., 956.] {
+        let f = Fixture::open(cx, Host::Desktop, width);
+        let input = Rc::new(RefCell::new(Vec::new()));
+        let output = input.clone();
+        let _listen = cx.update(|cx| {
+            cx.subscribe(&f.bar, move |_, action: &DesktopAction, _| {
+                output.borrow_mut().push(*action);
+            })
+        });
+        f.bar.update(cx, |bar, cx| bar.enable_desktop_actions(cx));
+        f.frame(cx, |w, _| {
+            assert_eq!(w.find("anno-pointer").checked(), Some(true));
+            assert_eq!(w.find("anno-rectangle").checked(), Some(false));
+        });
+        f.click(cx, "anno-capture");
+        for (id, command) in [
+            ("anno-delay-3", DesktopAction::Delay(3)),
+            ("anno-delay-5", DesktopAction::Delay(5)),
+            ("anno-delay-10", DesktopAction::Delay(10)),
+            ("anno-custom", DesktopAction::Custom),
+            ("anno-multiple", DesktopAction::Multiple),
+            ("anno-regions", DesktopAction::Regions),
+        ] {
+            f.click(cx, "anno-capture-options");
+            f.frame(cx, |w, cx| {
+                let b = w.find(id).bounds();
+                let total = f.bar.read(cx).preferred_size();
+                assert!(
+                    b.left() >= px(0.) && b.right() <= total.width && b.bottom() <= total.height,
+                    "{id} {b:?} {total:?}"
+                );
+                w.click(id, cx);
+            });
+            assert_eq!(input.borrow().last(), Some(&command));
+        }
+        assert_eq!(input.borrow().len(), 7);
+        assert_eq!(input.borrow()[0], DesktopAction::Capture);
+        f.click(cx, "anno-capture-options");
+        f.click(cx, "anno-collapse");
+        f.frame(cx, |w, _| {
+            assert!(w.try_find("anno-capture").is_none());
+            assert!(w.try_find("anno-delay-3").is_none());
+        });
+        f.click(cx, "anno-collapse");
+        f.frame(cx, |w, _| {
+            assert!(w.try_find("anno-capture").is_some());
+            assert!(w.try_find("anno-delay-3").is_none());
+        });
+    }
+}

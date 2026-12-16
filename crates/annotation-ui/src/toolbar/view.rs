@@ -23,6 +23,7 @@ use gpui_kit::{
     rgb,
 };
 use std::time::Duration;
+mod capture;
 const SWATCHES: [[u8; 3]; 8] = [
     [217, 71, 43],
     [245, 140, 43],
@@ -114,10 +115,13 @@ impl Toolbar {
         } else {
             control(id, symbol, text)
         };
+        let draft_action = self.desktop_actions && matches!(action, Action::Save | Action::Close);
         button
-            .disabled(self.canvas.read(cx).text_editing())
+            .disabled(!draft_action && self.canvas.read(cx).text_editing())
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.actions.contains(&action) || this.canvas.read(cx).text_editing() {
+                if !this.actions.contains(&action)
+                    || (!draft_action && this.canvas.read(cx).text_editing())
+                {
                     return;
                 }
                 this.more = false;
@@ -147,6 +151,11 @@ impl Toolbar {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                    if this.desktop_actions {
+                        cx.emit(DesktopAction::Drag);
+                        cx.stop_propagation();
+                        return;
+                    }
                     this.moving = Some(Move {
                         start: event.position,
                         sent: point(px(0.), px(0.)),
@@ -162,6 +171,7 @@ impl Toolbar {
         };
         elements.push(
             control("anno-collapse", symbol, label.get(cx))
+                .aria_expanded(!self.collapsed)
                 .on_click(cx.listener(|this, _, _, cx| this.set_collapsed(!this.collapsed, cx)))
                 .into_any_element(),
         );
@@ -180,6 +190,7 @@ impl Toolbar {
             let (id, label, symbol) = tool_meta(tool);
             let mut button = control(format!("anno-{id}"), symbol, label.get(cx))
                 .selected(active == tool)
+                .toggled(active == tool)
                 .disabled(editing);
             if self.host == Host::Screenshot
                 && let Some(key) = "1234567890-="
@@ -221,6 +232,13 @@ impl Toolbar {
                 }))
                 .into_any_element(),
         );
+        if self.desktop_actions {
+            elements.push(
+                self.desktop_command(DesktopAction::Capture, cx)
+                    .into_any_element(),
+            );
+            elements.push(self.capture_button(cx).into_any_element());
+        }
         let mut inserted = false;
         for &action in self.actions() {
             if self.has_more() && action.secondary() {
@@ -350,6 +368,7 @@ impl Toolbar {
                 )
                 .disabled(editing)
                 .selected(mode == self.target.tool)
+                .toggled(mode == self.target.tool)
                 .on_click(cx.listener(move |this, _, _, cx| this.activate(mode, false, cx))),
             );
         }
@@ -364,6 +383,8 @@ impl Toolbar {
             let toggled = p.toggle(&self.values.settings);
             let mut button = item(format!("anno-prop-{p:?}").to_lowercase(), label)
                 .selected(toggled.unwrap_or(selected))
+                .when_some(toggled, |b, on| b.toggled(on))
+                .when(toggled.is_none(), |b| b.aria_expanded(selected))
                 .tooltip(label)
                 .disabled(editing)
                 .max_w(px((remaining - if paged { 78. } else { 0. }).min(126.)));
@@ -483,6 +504,7 @@ impl Toolbar {
                             .accessibility_label(value.clone())
                             .tooltip(value)
                             .selected(p.get_color(&self.values.settings) == Some(color))
+                            .toggled(p.get_color(&self.values.settings) == Some(color))
                             .child(swatch(color, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_color(color, window, cx)
@@ -494,6 +516,7 @@ impl Toolbar {
                     value = value.child(
                         control("anno-inherit", IconId::Link2, Label::Inherit.get(cx))
                             .selected(self.values.settings.caption_color.is_none())
+                            .toggled(self.values.settings.caption_color.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let mut next = this.values.clone();
                                 next.settings.caption_color = None;
@@ -523,6 +546,7 @@ impl Toolbar {
                         .accessibility_label(text)
                         .tooltip(text)
                         .selected(i == field.channel)
+                        .toggled(i == field.channel)
                         .on_click(cx.listener(
                             move |this, _, window, cx| this.update_channel(i, window, cx),
                         )),
@@ -600,6 +624,7 @@ impl Toolbar {
                     };
                     let choice = item(format!("anno-option-{index}"), text_label)
                         .selected(selected)
+                        .when(form != Form::Template, |b| b.toggled(selected))
                         .max_w(px(if form == Form::Font { 162. } else { 114. }))
                         .tooltip(text_label)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -722,7 +747,9 @@ impl Render for Toolbar {
                     })),
             );
         }
-        if !self.collapsed && self.more {
+        if !self.collapsed && self.more && self.desktop_actions {
+            body = body.child(self.capture_options(cx));
+        } else if !self.collapsed && self.more {
             let options = self
                 .actions
                 .iter()
