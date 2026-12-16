@@ -15,6 +15,11 @@ if (/^name = "(?:i-)?slint(?:-|")/m.test(read('Cargo.lock'))) errors.push('Slint
 
 for (const pkg of workspace.packages) {
   for (const dep of pkg.dependencies) {
+    // Use the resolved package name, including renamed, development and
+    // platform-specific dependencies. GPUI Kit owns every lower-level import.
+    if (/^gpui(?:[-_]|$)/.test(dep.name) && dep.name !== 'gpui-kit') {
+      errors.push(pkg.name + ' bypasses GPUI Kit via ' + dep.name)
+    }
     if (!local.has(dep.name)) continue
     if (dep.name === 'lexift-next') errors.push(pkg.name + ' depends on the application shell')
     if (['lexift-ui', 'lexift-platform'].includes(pkg.name) &&
