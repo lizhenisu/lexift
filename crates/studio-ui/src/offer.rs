@@ -56,6 +56,7 @@ pub enum Answer {
 pub struct Question {
     proposal: Proposal,
     modal: bool,
+    dialog: Option<gpui_kit::component::dialog::DialogId>,
     silent: bool,
     focus: FocusHandle,
     done: bool,
@@ -70,6 +71,7 @@ impl Question {
         Self {
             proposal,
             modal,
+            dialog: None,
             silent: false,
             focus,
             done: false,
@@ -77,7 +79,8 @@ impl Question {
     }
     pub fn show(view: Entity<Self>, w: &mut Window, cx: &mut App) {
         let proposal = view.read(cx).proposal;
-        w.open_dialog(cx, move |dialog, _, cx| {
+        let owner = view.clone();
+        let dialog = w.open_dialog(cx, move |dialog, _, cx| {
             let lang = cx.global::<Appearance>().language();
             dialog
                 .centered()
@@ -85,6 +88,7 @@ impl Question {
                 .title(proposal.title(lang))
                 .child(view.clone())
         });
+        owner.update(cx, |q, _| q.dialog = Some(dialog));
     }
     fn finish(&mut self, choice: Option<bool>, w: &mut Window, cx: &mut Context<Self>) {
         if self.done {
@@ -96,8 +100,14 @@ impl Question {
             silent: self.silent,
         });
         cx.emit(answer);
-        if self.modal {
-            w.close_dialog(cx)
+        if let Some(dialog) = self.dialog.take() {
+            // The event subscription is weak. Keep its emitter alive until
+            // the queued reply runs, then retire only this particular dialog.
+            let owner = cx.entity();
+            w.defer(cx, move |window, cx| {
+                window.close_dialog_by_id(dialog, cx);
+                drop(owner);
+            });
         }
     }
 }
@@ -185,6 +195,57 @@ impl Render for Question {
 #[cfg(test)]
 mod tests {
     use super::{Answer, Mode, Preferences, Proposal};
+    #[gpui_kit::test]
+    fn saving_a_choice_delivers_one_answer_before_the_modal_owner_is_released(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            AppContext, Empty, base::Root, component::WindowExt, px, size, test::TestWindowExt,
+        };
+        use std::{cell::RefCell, rc::Rc};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            lexift_ui::Appearance::default().install(cx);
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(760.), px(500.)), |w, cx| {
+            let host = cx.new(|_| Empty);
+            w.activate_window();
+            Root::new(host, w, cx)
+        });
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let sink = replies.clone();
+        cx.update_window(window.into(), |_, w, cx| {
+            let proposal = Proposal::new(Mode::Freehand, &Preferences::default()).unwrap();
+            let view = cx.new(|cx| super::Question::new(proposal, true, w, cx));
+            w.subscribe(&view, cx, move |_, answer: &Answer, _, _| {
+                sink.borrow_mut().push(*answer);
+            })
+            .detach();
+            super::Question::show(view, w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.click("capture-offer-keep", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(matches!(
+            replies.borrow().as_slice(),
+            [Answer::Apply {
+                same: true,
+                silent: false
+            }]
+        ));
+        cx.update_window(window.into(), |_, w, cx| {
+            assert!(!w.has_active_dialog(cx));
+            w.remove_window();
+        })
+        .unwrap();
+    }
+
     #[test]
     fn prompt_is_one_way_and_never_resets_other_preferences_or_consumes_escape() {
         let mut prefs = Preferences::default();

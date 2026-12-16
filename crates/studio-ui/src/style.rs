@@ -112,8 +112,9 @@ impl Controls {
     fn visible(&self, b: &Board, cx: &App) -> bool {
         let selection = &b.selection;
         let canvas = b.canvas.read(cx);
-        b.active()
+        (b.active() || b.held_refresh().is_some())
             && !b.picking
+            && b.multiple.is_none()
             && b.host == self.index
             && b.bars
             && !b.confirm_reset

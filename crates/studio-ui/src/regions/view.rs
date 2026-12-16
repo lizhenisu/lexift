@@ -29,6 +29,41 @@ fn info(r: Rect) -> String {
     )
 }
 
+fn area_details(title: &'static str, bounds: Rect, current: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(if current { theme.accent } else { theme.muted })
+        .child(icon(IconName::SquareDashed).text_color(if current {
+            theme.primary
+        } else {
+            theme.muted_foreground
+        }))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if current {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(title),
+                )
+                .child(div().text_sm().child(info(bounds))),
+        )
+}
+
 impl Library {
     fn list(&self, lang: Language, cx: &mut Context<Self>) -> AnyElement {
         let attached = self.region.is_some();
@@ -161,20 +196,23 @@ impl Library {
     fn editor(&self, lang: Language, cx: &App) -> Div {
         let busy = self.pending.is_some();
         let mut body = v_flex().flex_1().min_h_0().justify_center().gap_3().px_5();
-        if let Some(r) = &self.region {
-            body = body.child(
-                h_flex()
-                    .gap_3()
-                    .px_3()
-                    .py_3()
-                    .rounded_md()
-                    .bg(cx.theme().muted)
-                    .child(icon(IconName::SquareDashed).text_color(cx.theme().primary))
-                    .child(div().text_sm().child(info(r.bounds))),
-            );
-        }
         match self.page {
-            Page::Name(_) => {
+            Page::Name(id) => {
+                if let Some(item) = id.and_then(|id| self.chosen(id)) {
+                    body = body.child(area_details(
+                        lang.text("已保存区域", "Saved area"),
+                        item.region.bounds,
+                        false,
+                        cx,
+                    ));
+                } else if let Some(region) = &self.region {
+                    body = body.child(area_details(
+                        lang.text("当前选区", "Selection"),
+                        region.bounds,
+                        true,
+                        cx,
+                    ));
+                }
                 let label = lang.text("区域名称", "Region name");
                 let invalid = self
                     .edit(cx)
@@ -200,18 +238,7 @@ impl Library {
             }
             Page::Delete(id) | Page::Replace(id) => {
                 if let Some(item) = self.chosen(id) {
-                    let action = if matches!(self.page, Page::Delete(_)) {
-                        lang.text("删除区域预设", "Delete this region")
-                    } else {
-                        lang.text("更新此预设的范围", "Replace the saved area")
-                    };
                     body = body
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(action),
-                        )
                         .child(
                             div()
                                 .w_full()
@@ -219,7 +246,30 @@ impl Library {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(item.name.clone()),
                         )
-                        .child(div().text_sm().child(info(item.region.bounds)));
+                        .child(area_details(
+                            lang.text("已保存区域", "Saved area"),
+                            item.region.bounds,
+                            false,
+                            cx,
+                        ));
+                    if let (Page::Replace(_), Some(region)) = (self.page, &self.region) {
+                        body = body.child(area_details(
+                            lang.text("新选区", "New selection"),
+                            region.bounds,
+                            true,
+                            cx,
+                        ));
+                    } else if matches!(self.page, Page::Delete(_)) {
+                        body = body.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(lang.text(
+                                    "仅删除此区域预设，已保存的截图会保留。",
+                                    "Saved screenshots will be kept.",
+                                )),
+                        );
+                    }
                 }
             }
             Page::Browse => {}
@@ -331,6 +381,8 @@ impl Library {
         let remove = matches!(self.page, Page::Delete(_));
         let label = if remove {
             lang.text("删除", "Delete")
+        } else if matches!(self.page, Page::Replace(_)) {
+            lang.text("更新", "Replace")
         } else {
             lang.text("保存", "Save")
         };
@@ -360,7 +412,9 @@ impl Render for Library {
         let title = match self.page {
             Page::Name(Some(_)) => lang.text("重命名区域", "Rename region"),
             Page::Name(None) => lang.text("保存区域", "Save region"),
-            _ => lang.text("区域预设", "Saved regions"),
+            Page::Replace(_) => lang.text("更新区域范围", "Replace saved area"),
+            Page::Delete(_) => lang.text("删除区域预设？", "Delete saved region?"),
+            Page::Browse => lang.text("区域预设", "Saved regions"),
         };
         v_flex()
             .id("region-library")

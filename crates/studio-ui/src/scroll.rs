@@ -278,7 +278,9 @@ impl Controls {
         cx.notify();
     }
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        if !self.state.permits(action) || self.moving.is_some() && action != Action::Exit {
+        if !self.state.permits(action)
+            || (self.moving.is_some() || self.grip.is_some()) && action != Action::Exit
+        {
             return;
         }
         if matches!(action, Action::Clear { .. })
@@ -310,6 +312,8 @@ impl Controls {
                     Action::Clear { remember }
                 }
                 ("w", _) if m.control && !m.shift => Action::Exit,
+                ("j", Menu::Crop) if !m.control && !m.shift => Action::Trim(Trim::Above),
+                ("k", Menu::Crop) if !m.control && !m.shift => Action::Trim(Trim::Below),
                 _ => return,
             }
         } else {

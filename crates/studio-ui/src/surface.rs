@@ -232,9 +232,11 @@ impl Viewport {
             pointer: board.pointer,
             guides: board.guides,
             rect,
+            additional: board.batch_rects(),
             mask,
             trace,
-            handles: selection.mode() == Mode::Rectangle
+            handles: !board.batch_locked()
+                && selection.mode() == Mode::Rectangle
                 && selection.confirmed().is_some()
                 && !selection.dragging()
                 && board.canvas.read(cx).tool() == Tool::Select,
@@ -290,7 +292,9 @@ impl Render for Viewport {
         let b = self.board.read(cx);
         let editing = b.selection.confirmed().is_some();
         let drawing = editing && b.canvas.read(cx).tool() != Tool::Select;
-        let cursor = if drawing {
+        let cursor = if b.batch_locked() {
+            CursorStyle::Arrow
+        } else if drawing {
             CursorStyle::Crosshair
         } else {
             match b.selection.editor().hit(b.pointer, space.scale, true) {

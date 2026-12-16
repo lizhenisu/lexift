@@ -12,7 +12,11 @@ pub(super) struct Shape {
 }
 impl Shape {
     pub fn new(b: &Board) -> Option<(Rect, Shape)> {
-        if b.picking || b.selection.mode() != Mode::Rectangle || b.selection.mask().is_some() {
+        if b.multiple.is_some()
+            || b.picking
+            || b.selection.mode() != Mode::Rectangle
+            || b.selection.mask().is_some()
+        {
             return None;
         }
         let content = b.selection.confirmed()?;

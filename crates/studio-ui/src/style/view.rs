@@ -43,6 +43,7 @@ impl Controls {
                     l.text("圆角", "Round corners"),
                     b.style.radius > 0 || b.style.page == Page::Radius,
                 )
+                .aria_expanded(b.style.page == Page::Radius)
                 .on_click(cx.listener(|v, _, w, cx| v.show(Page::Radius, true, w, cx))),
             )
             .child(
@@ -66,6 +67,8 @@ impl Controls {
                             l.text("阴影与描边", "Shadow and border"),
                             b.style.enabled,
                         )
+                        .toggled(b.style.enabled)
+                        .aria_expanded(matches!(b.style.page, Page::Decoration | Page::Colour(_)))
                         .on_click(cx.listener(|v, _, w, cx| v.show(Page::Decoration, true, w, cx))),
                     ),
             )
@@ -73,12 +76,25 @@ impl Controls {
                 side(
                     "style-refresh",
                     IconName::RefreshCw,
-                    l.text("刷新画面", "Refresh screen"),
-                    false,
+                    l.text(
+                        "刷新画面，按住连续更新",
+                        "Refresh screen · Hold for live updates",
+                    ),
+                    b.held_refresh().is_some(),
                 )
-                .on_click(cx.listener(|v, _, w, cx| {
-                    v.close(w, cx);
-                    v.board.update(cx, |b, cx| b.request(Action::Refresh, cx));
+                .disabled(b.historical)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, w, cx| {
+                        v.close(w, cx);
+                        v.board.update(cx, |b, cx| b.press_refresh(cx));
+                    }),
+                )
+                .on_click(cx.listener(|v, e: &ClickEvent, w, cx| {
+                    if !matches!(e, ClickEvent::Mouse(_)) {
+                        v.close(w, cx);
+                        v.board.update(cx, |b, cx| b.request(Action::Refresh, cx));
+                    }
                 })),
             )
     }
@@ -146,6 +162,7 @@ impl Controls {
                                     .ghost()
                                     .small()
                                     .selected(kind == state.selected.kind)
+                                    .toggled(kind == state.selected.kind)
                                     .label(title)
                                     .accessibility_id(id)
                                     .accessibility_label(title)

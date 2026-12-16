@@ -35,7 +35,7 @@ fn source(id: u64, other_layout: bool) -> Scene {
         sample: SampleOptions::default(),
     }
 }
-fn setup(cx: &mut TestAppContext) -> Entity<Board> {
+pub(super) fn setup(cx: &mut TestAppContext) -> Entity<Board> {
     cx.update(|cx| {
         gpui_kit::init(cx);
         Appearance::default().install(cx);
@@ -168,4 +168,91 @@ fn release_monitor_owns_cross_seam_drag_and_color_modes_do_not_modify_rgba(
         b.sample.local = true;
         assert_eq!(b.sample_string(true).as_deref(), Some("83, 40"));
     });
+}
+
+#[gpui_kit::test]
+fn mask_buttons_do_not_deliver_an_outside_press_to_the_frozen_plane(cx: &mut TestAppContext) {
+    use gpui_kit::{base::Root, px, size, test::TestWindowExt};
+    use lexift_capture::combine;
+    use lexift_screen_ui::Surface;
+
+    let view = setup(cx);
+    let f = Frame::new(
+        Rect::new(0, 0, 1120, 690),
+        96,
+        Arc::new([40, 90, 126, 255].repeat(1120 * 690)),
+    )
+    .unwrap();
+    let surface = Surface::from_frame(&f).unwrap();
+    let trace = |board: &mut Board, r: Rect| {
+        let point = |x, y| Physical { x, y };
+        let start = point(r.left, r.top);
+        let s = &mut board.selection;
+        assert!(s.begin(start, None, 1.));
+        for end in [
+            point(r.right, r.top),
+            point(r.right, r.bottom),
+            point(r.left, r.bottom),
+            start,
+        ] {
+            s.update(end, Default::default());
+        }
+        assert!(s.finish(start).unwrap());
+    };
+    view.update(cx, |board, cx| {
+        let mut scene = source(4, false);
+        scene.frozen = Frozen::new(vec![f]).unwrap();
+        scene.point = Physical { x: 430, y: 211 };
+        *board = Board::new(scene, &Default::default(), cx);
+        board.arm(cx);
+        board.set_mode(Mode::Freehand, cx);
+        trace(board, Rect::new(230, 129, 652, 401));
+    });
+    let window = cx.open_window(size(px(1120.), px(690.)), |w, cx| {
+        let viewport = cx.new(|cx| super::Viewport::new(0, view.clone(), surface, w, cx));
+        w.activate_window();
+        Root::new(viewport, w, cx)
+    });
+    let hole = Physical { x: 362, y: 261 };
+    for (control, operation, area) in [
+        (
+            "capture-remove",
+            combine::Mode::Remove,
+            Rect::new(296, 187, 422, 316),
+        ),
+        (
+            "capture-add",
+            combine::Mode::Add,
+            Rect::new(725, 178, 843, 300),
+        ),
+    ] {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let bounds = w.find(control).bounds();
+            let center = bounds.center();
+            let hit = Physical {
+                x: (center.x.as_f32() * w.scale_factor()).round() as i32,
+                y: (center.y.as_f32() * w.scale_factor()).round() as i32,
+            };
+            assert!(
+                !view.read(cx).selection.confirmed().unwrap().contains(hit),
+                "{control} {bounds:?} scale {} region {:?}",
+                w.scale_factor(),
+                view.read(cx).selection.confirmed()
+            );
+            w.click(control, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        view.update(cx, |board, cx| {
+            assert!(board.selection.adjustment() == Some(operation));
+            trace(board, area);
+            assert!(!board.selection.filled(hole));
+            assert!(board.selection.filled(Physical { x: 540, y: 270 }));
+            cx.notify();
+        });
+    }
+    cx.update_window(window.into(), |_, w, _| w.remove_window())
+        .unwrap();
 }

@@ -1,4 +1,5 @@
 //! On-screen selection and annotation for a single frozen desktop.
+pub mod batch;
 pub mod countdown;
 mod frames;
 mod geometry;
@@ -29,6 +30,7 @@ pub use targets::Elements;
 
 pub const SCREENSHOT: CommandId = CommandId::new("capture.screen");
 pub const ANNOTATE: CommandId = CommandId::new("capture.annotate");
+pub const MULTIPLE: CommandId = CommandId::new("capture.multiple");
 pub const REGIONS: CommandId = CommandId::new("capture.regions");
 pub const CUSTOM: CommandId = CommandId::new("capture.custom");
 
@@ -90,6 +92,24 @@ pub fn register(catalog: &mut Catalog) -> Result<(), RegistrationError> {
             "qyys",
         ]),
     )?;
+    catalog.register(
+        Command::new(
+            MULTIPLE,
+            "多区域截图",
+            "Capture multiple regions",
+            "grid-2x2",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&[
+            "多区域",
+            "批量截图",
+            "批量保存",
+            "batch capture",
+            "multiple screenshot",
+            "duoquyujietu",
+            "dqyj",
+        ]),
+    )?;
     Ok(())
 }
 
@@ -100,6 +120,8 @@ pub enum Action {
     QuickSave,
     Directory,
     SaveRegion,
+    SaveBatch,
+    StopBatch,
     Pin,
     LivePin,
     Size,
@@ -108,6 +130,7 @@ pub enum Action {
     Record,
     Scroll,
     Refresh,
+    RepeatRefresh(u64),
     CopyColor,
     CopyPosition,
     Back,
@@ -177,6 +200,8 @@ pub struct Board {
     remember_pin: bool,
     style: style::State,
     picking: bool,
+    multiple: Option<batch::Multiple>,
+    refresh: frames::Hold,
 }
 impl EventEmitter<Event> for Board {}
 
@@ -234,6 +259,8 @@ impl Board {
             remember_pin: false,
             style: style::State::new(prefs.decoration),
             picking: false,
+            multiple: None,
+            refresh: Default::default(),
         }
     }
     pub fn pick_region(&mut self, cx: &mut Context<Self>) {
@@ -330,7 +357,8 @@ impl Board {
         accepted
     }
     fn inspect(&mut self, cx: &mut Context<Self>) {
-        if self.selection.mode() != Mode::Rectangle
+        if self.multiple.is_some()
+            || self.selection.mode() != Mode::Rectangle
             || self.selection.confirmed().is_some()
             || self.selection.dragging()
             || !self.active()
@@ -342,7 +370,8 @@ impl Board {
         self.targets.lookup(self.pointer, self.host, cx);
     }
     fn candidate(&self) -> Option<Rect> {
-        if self.selection.confirmed().is_none()
+        if self.multiple.is_none()
+            && self.selection.confirmed().is_none()
             && !self.selection.dragging()
             && self.selection.mode() == Mode::Rectangle
         {

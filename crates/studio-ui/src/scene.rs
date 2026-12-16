@@ -89,6 +89,7 @@ pub(super) struct Paint {
     pub pointer: Physical,
     pub guides: bool,
     pub rect: Option<Rect>,
+    pub additional: Vec<Rect>,
     pub mask: Option<Arc<Mask>>,
     pub trace: Vec<Physical>,
     pub handles: bool,
@@ -113,8 +114,23 @@ impl Paint {
                 w.paint_quad(fill(s.area(r), rgba(0x10102800 | u32::from(alpha))));
             }
         };
-        let single = self.rect.as_slice();
-        let parts = self.mask.as_deref().map_or(single, |mask| mask.as_ref());
+        let mut regions = self.additional;
+        for r in &regions {
+            if r.intersection(s.bounds).is_some() {
+                w.paint_quad(outline(
+                    s.area(*r).dilate(px(1.)),
+                    rgba(0xffffffdc),
+                    BorderStyle::Solid,
+                ));
+            }
+        }
+        if let Some(r) = self.rect {
+            regions.push(r)
+        }
+        let parts = self
+            .mask
+            .as_deref()
+            .map_or(regions.as_slice(), |mask| mask.as_ref());
         for cut in gaps(s.bounds, parts) {
             shade(cut, 108, w);
         }

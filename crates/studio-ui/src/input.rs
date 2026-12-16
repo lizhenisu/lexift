@@ -19,7 +19,7 @@ impl Board {
             .position(|f| f.bounds().contains(p))
     }
 
-    fn follow(&mut self, p: Physical) {
+    pub(super) fn follow(&mut self, p: Physical) {
         self.pointer = p;
         if let Some(host) = self.hit_screen(p)
             && host != self.host
@@ -30,6 +30,9 @@ impl Board {
 
     pub(super) fn request(&mut self, action: Action, cx: &mut Context<Self>) {
         if !self.active() || self.selection.busy() || self.menu.is_some() || self.confirm_reset {
+            return;
+        }
+        if self.multiple.is_some() {
             return;
         }
         let action = if self.picking {
@@ -117,6 +120,10 @@ impl Board {
         self.alt_only = false;
         self.shift_only = false;
         self.follow(p);
+        if self.multiple.is_some() {
+            self.batch_press(p, scale, cx);
+            return;
+        }
         let drawing = self.selection.confirmed().is_some()
             && self.selection.adjustment().is_none()
             && self.canvas.read(cx).tool() != Tool::Select;
@@ -192,12 +199,21 @@ impl Board {
     }
 
     pub(super) fn release(&mut self, p: Physical, m: Modifiers, cx: &mut Context<Self>) {
+        if self.held_refresh().is_some() {
+            self.stop_refresh();
+            cx.notify();
+            return;
+        }
         if self.canvas.read(cx).dragging() {
             self.canvas
                 .update(cx, |v, cx| v.finish((p.x as f32, p.y as f32), m.shift, cx));
             return;
         }
         if !self.active() || !self.selection.dragging() || self.selection.busy() {
+            return;
+        }
+        if self.multiple.is_some() {
+            self.batch_release(p, cx);
             return;
         }
         let confirmed = self.selection.confirmed().is_some();
@@ -222,6 +238,10 @@ impl Board {
         cx.notify();
     }
     pub(super) fn secondary(&mut self, p: Physical, cx: &mut Context<Self>) {
+        if self.active() && self.multiple.is_some() {
+            self.batch_back(cx);
+            return;
+        }
         if !self.active() || self.selection.busy() {
             return;
         }
@@ -255,6 +275,7 @@ impl Board {
             || self.selection.dragging()
             || self.confirm_reset
             || self.canvas.read(cx).dragging()
+            || self.multiple.is_some()
             || !delta.is_finite()
         {
             return;
@@ -287,6 +308,9 @@ impl Board {
         }
     }
     pub(super) fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.picking || self.multiple.is_some() {
+            return;
+        }
         self.menu = None;
         if self.selection.set_mode(mode) {
             self.targets.invalidate();
@@ -347,6 +371,10 @@ impl Board {
         self.shift_only = false;
         self.alt_only = false;
         if !self.active() {
+            return;
+        }
+        if self.multiple.is_some() {
+            self.batch_key(event, cx);
             return;
         }
         if self.confirm_reset {

@@ -203,3 +203,42 @@ fn contour_replacement_distinguishes_focus_loss_invalid_input_and_explicit_cance
         }
     }
 }
+
+#[test]
+fn freehand_hole_survives_a_disjoint_union_drag_and_keyboard_move() {
+    let bounds = Rect::new(0, 0, 800, 600);
+    let source = Frozen::new(vec![frame(bounds, 120, 41)]).unwrap();
+    let mut selection = Selection::new(&source);
+    selection.set_mode(Mode::Freehand);
+    let trace = |selection: &mut Selection, x: i32, y: i32, w: i32, h: i32| {
+        let first = p(x, y);
+        assert!(selection.begin(first, None, 1.25));
+        let mut start = first;
+        for end in [p(x + w, y), p(x + w, y + h), p(x, y + h), first] {
+            for step in 1..=10 {
+                let px = start.x + ((end.x - start.x) as f64 * step as f64 / 10.).round() as i32;
+                let py = start.y + ((end.y - start.y) as f64 * step as f64 / 10.).round() as i32;
+                selection.update(p(px, py), Default::default());
+            }
+            start = end
+        }
+        assert!(selection.finish(first).unwrap());
+    };
+    trace(&mut selection, 240, 236, 290, 205);
+    let hole = p(340, 326);
+    assert!(selection.filled(hole));
+    assert!(selection.adjust(combine::Mode::Remove));
+    trace(&mut selection, 300, 280, 90, 98);
+    assert!(!selection.filled(hole), "subtraction");
+    assert!(selection.adjust(combine::Mode::Add));
+    trace(&mut selection, 572, 271, 82, 104);
+    assert!(!selection.filled(hole), "re-adding a separate island");
+    assert!(selection.begin(p(282, 330), None, 1.25));
+    assert!(selection.finish(p(303, 349)).unwrap());
+    assert!(selection.nudge(RegionNudge::Move { dx: 1, dy: 0 }));
+    selection.finish_keyboard();
+    let output = selection.begin_output().unwrap().image().unwrap();
+    assert_eq!(read(&output, 362, 345)[3], 0);
+    assert_eq!(read(&output, 337, 268)[3], 255);
+    assert_eq!(read(&output, 637, 332)[3], 255);
+}

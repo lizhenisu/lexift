@@ -1,4 +1,5 @@
 use super::*;
+mod batch;
 
 fn icon(name: IconName) -> Icon {
     Icon::default().path(name.path()).size_4()
@@ -82,6 +83,7 @@ impl Viewport {
                     .small()
                     .ghost()
                     .selected(mode == chosen)
+                    .toggled(mode == chosen)
                     .icon(icon(symbol))
                     .label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -95,7 +97,35 @@ impl Viewport {
             .top_6()
             .w_full()
             .justify_center()
-            .child(card(cx).p_1p5().child(h_flex().gap_1().children(controls)))
+            .child(
+                card(cx)
+                    .occlude()
+                    .p_1p5()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .children(controls)
+                            .when(!board.historical, |row| {
+                                row.child(
+                                    Button::new("capture-multiple")
+                                        .accessibility_id("capture-multiple")
+                                        .accessibility_label(
+                                            lang.text("多区域截图", "Capture multiple regions"),
+                                        )
+                                        .tooltip(
+                                            lang.text("多区域截图", "Capture multiple regions"),
+                                        )
+                                        .small()
+                                        .ghost()
+                                        .icon(icon(IconName::Grid2x2))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.focus.focus(w, cx);
+                                            this.board.update(cx, |b, cx| b.start_multiple(cx));
+                                        })),
+                                )
+                            }),
+                    ),
+            )
             .into_any_element()
     }
     fn sampler(&self, s: Space, cx: &App) -> Option<AnyElement> {
@@ -181,6 +211,7 @@ impl Viewport {
             && board.selection.mode() == Mode::Rectangle
             && !board.selection.dragging()
             && !board.style.expanded()
+            && board.multiple.is_none()
             && !board.selection.busy();
         let caption = cx
             .global::<Appearance>()
@@ -266,8 +297,11 @@ impl Viewport {
                     this.board.update(cx, |b, cx| b.adjust(mode, cx));
                 }))
         });
+        // A press on this elevated strip must not also reach the frozen
+        // plane. A single outside click there dismisses a freehand outline.
         card(cx)
             .absolute()
+            .occlude()
             .left(position.x)
             .top(position.y)
             .p_1()
@@ -378,6 +412,9 @@ impl Viewport {
     ) -> Vec<AnyElement> {
         let mut children = Vec::new();
         let state = self.board.read(cx);
+        if state.multiple.is_some() {
+            return self.multiple_controls(s, lang, cx);
+        }
         let host = state.host == self.index;
         let pointer = s.bounds.contains(state.pointer);
         if state.historical && host && !state.confirm_reset && !state.selection.dragging() {

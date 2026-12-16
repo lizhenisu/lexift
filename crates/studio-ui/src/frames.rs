@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct Hold {
+    generation: u64,
+    start: Option<std::time::Instant>,
+    next: Option<Task<()>>,
+}
 pub enum FrameUpdate {
     Refresh,
     Recall {
@@ -12,6 +18,41 @@ pub enum FrameUpdate {
 }
 
 impl Board {
+    /// The press produces a single immediate refresh. Only its successful
+    /// completion may schedule another one, until this same press is released.
+    pub(super) fn press_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.can_change_frame(cx) || self.historical || self.multiple.is_some() {
+            return;
+        }
+        self.refresh.generation = self.refresh.generation.wrapping_add(1);
+        self.refresh.start = Some(std::time::Instant::now());
+        self.refresh.next = None;
+        self.request(Action::Refresh, cx);
+    }
+    pub fn stop_refresh(&mut self) {
+        self.refresh.start = None;
+        self.refresh.next = None;
+    }
+    pub fn held_refresh(&self) -> Option<u64> {
+        self.refresh.start.map(|_| self.refresh.generation)
+    }
+    pub fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(start) = self.refresh.start else {
+            return;
+        };
+        let token = self.refresh.generation;
+        let wait = std::time::Duration::from_millis(285)
+            .saturating_sub(start.elapsed())
+            .max(std::time::Duration::from_millis(34));
+        self.refresh.next = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = weak.update(cx, |b, cx| {
+                if b.held_refresh() == Some(token) && b.can_change_frame(cx) {
+                    cx.emit(Event::Requested(Action::RepeatRefresh(token)));
+                }
+            });
+        }));
+    }
     pub fn can_change_frame(&self, cx: &App) -> bool {
         self.active()
             && !self.selection.busy()
