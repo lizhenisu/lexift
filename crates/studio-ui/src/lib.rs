@@ -1,6 +1,14 @@
 //! On-screen selection and annotation for a single frozen desktop.
+pub mod countdown;
 mod frames;
+mod geometry;
 mod input;
+pub mod offer;
+pub mod parameters;
+pub mod regions;
+pub mod scroll;
+pub mod style;
+
 #[cfg(test)]
 mod tests;
 pub use frames::FrameUpdate;
@@ -21,6 +29,7 @@ pub use targets::Elements;
 
 pub const SCREENSHOT: CommandId = CommandId::new("capture.screen");
 pub const ANNOTATE: CommandId = CommandId::new("capture.annotate");
+pub const REGIONS: CommandId = CommandId::new("capture.regions");
 pub const CUSTOM: CommandId = CommandId::new("capture.custom");
 
 pub fn register(catalog: &mut Catalog) -> Result<(), RegistrationError> {
@@ -44,6 +53,43 @@ pub fn register(catalog: &mut Catalog) -> Result<(), RegistrationError> {
             "jt",
         ]),
     )?;
+    catalog.register(
+        Command::new(
+            CUSTOM,
+            "自定义截图…",
+            "Custom screenshot…",
+            "timer",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&[
+            "定时截图",
+            "延迟截图",
+            "截图预设",
+            "zidingyijietu",
+            "zdyjt",
+            "delay screenshot",
+            "capture timer",
+            "fixed size",
+        ]),
+    )?;
+    catalog.register(
+        Command::new(
+            REGIONS,
+            "区域预设…",
+            "Saved regions…",
+            "bookmark",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&[
+            "screenshot presets",
+            "capture region",
+            "fixed region",
+            "保存区域",
+            "区域截图",
+            "quyuyushe",
+            "qyys",
+        ]),
+    )?;
     Ok(())
 }
 
@@ -52,7 +98,11 @@ pub enum Action {
     Copy,
     Save,
     QuickSave,
+    Directory,
+    SaveRegion,
     Pin,
+    LivePin,
+    Size,
     Recognize,
     CopyText,
     Record,
@@ -73,6 +123,7 @@ pub enum Event {
     Cancel,
     Focus,
     ChangedDisplay,
+    Decoration(lexift_capture::decoration::Preference),
     MovePointer { dx: i32, dy: i32 },
     Requested(Action),
     Activate(usize),
@@ -101,6 +152,7 @@ pub struct Board {
     canvas: Entity<Canvas>,
     targets: targets::Targets,
     pointer: Physical,
+    anchor: Option<Physical>,
     host: usize,
     active: bool,
     done: bool,
@@ -123,6 +175,8 @@ pub struct Board {
     deferred: Option<Action>,
     confirm_pin: bool,
     remember_pin: bool,
+    style: style::State,
+    picking: bool,
 }
 impl EventEmitter<Event> for Board {}
 
@@ -155,6 +209,7 @@ impl Board {
             canvas,
             targets,
             pointer: scene.point,
+            anchor: None,
             host,
             active: false,
             done: false,
@@ -177,7 +232,17 @@ impl Board {
             deferred: None,
             confirm_pin: prefs.confirm_small_pin,
             remember_pin: false,
+            style: style::State::new(prefs.decoration),
+            picking: false,
         }
+    }
+    pub fn pick_region(&mut self, cx: &mut Context<Self>) {
+        self.selection.set_mode(Mode::Rectangle);
+        self.picking = true;
+        cx.notify();
+    }
+    pub fn swap_display_cycle(&mut self, cycle: &mut lexift_capture::region::DisplaySelection) {
+        std::mem::swap(&mut self.displays, cycle);
     }
     pub fn arm(&mut self, cx: &mut Context<Self>) {
         self.active = true;
@@ -223,7 +288,9 @@ impl Board {
         &self.canvas
     }
     pub fn export_snapshot(&self, pin: bool, cx: &App) -> lexift_annotation::Session {
-        self.canvas.read(cx).editor().export_snapshot(pin)
+        let mut session = self.canvas.read(cx).editor().export_snapshot(pin);
+        self.style.apply(&mut session, &self.selection);
+        session
     }
     pub fn pointer(&self) -> Physical {
         self.pointer

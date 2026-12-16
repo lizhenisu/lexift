@@ -32,7 +32,21 @@ impl Board {
         if !self.active() || self.selection.busy() || self.menu.is_some() || self.confirm_reset {
             return;
         }
-        if self.historical && matches!(action, Action::Refresh | Action::Record | Action::Scroll) {
+        let action = if self.picking {
+            match action {
+                Action::Copy | Action::Save | Action::SaveRegion => Action::SaveRegion,
+                Action::Size | Action::Back => action,
+                _ => return,
+            }
+        } else {
+            action
+        };
+        if self.historical
+            && matches!(
+                action,
+                Action::Refresh | Action::Record | Action::Scroll | Action::LivePin
+            )
+        {
             self.note(
                 "请先按句号键回到本次画面",
                 "Press . to return to the current screen",
@@ -43,8 +57,11 @@ impl Board {
         if matches!(action, Action::Frame { .. } | Action::Refresh) && !self.can_change_frame(cx) {
             return;
         }
-        let discard = matches!(action, Action::Back | Action::Frame { .. } | Action::Scroll)
-            && (self.canvas.read(cx).has_content() || self.canvas.read(cx).editor().has_draft());
+        let discard = matches!(
+            action,
+            Action::Back | Action::Frame { .. } | Action::Scroll | Action::LivePin
+        ) && (self.canvas.read(cx).has_content()
+            || self.canvas.read(cx).editor().has_draft());
         let small = action == Action::Pin
             && self.confirm_pin
             && self
@@ -126,7 +143,17 @@ impl Board {
             .drawn
             .filter(|(host, r)| *host == self.host && r.contains(p))
             .map(|(_, r)| r);
-        if self.selection.begin(p, candidate, scale) {
+        let origin = self.anchor.take().filter(|_| {
+            self.selection.confirmed().is_none() && self.selection.mode() == Mode::Rectangle
+        });
+        if self.selection.begin(
+            origin.unwrap_or(p),
+            candidate.filter(|_| origin.is_none()),
+            scale,
+        ) {
+            if origin.is_some() {
+                self.selection.update(p, Default::default());
+            }
             self.targets.invalidate();
             self.drawn = None;
             cx.notify();
@@ -347,7 +374,7 @@ impl Board {
             cx.notify();
             return;
         }
-        if self.selection.busy() || m.platform {
+        if self.selection.busy() || m.platform || (self.picking && key == "tab") {
             return;
         }
         if let Some((dx, dy)) = arrows(key) {
@@ -430,6 +457,13 @@ impl Board {
                 }
             }
             (true, false, false, "w") => self.cancel(cx),
+            (false, false, true, "w") if !self.selection.dragging() => {
+                self.request(Action::LivePin, cx)
+            }
+            (true, false, false, "i") if confirmed && self.selection.mode() == Mode::Rectangle => {
+                self.request(Action::Size, cx)
+            }
+            (true, false, true, "l") if confirmed => self.change_lock(cx),
             (false, false, false, "p") => self.sample.local = !self.sample.local,
             (false, false, false, "space") if self.selection.dragging() => self.space = true,
             (false, false, false, "space") if confirmed => self.bars = !self.bars,

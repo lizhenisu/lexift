@@ -15,6 +15,7 @@ use lexift_annotation_ui::{Action as Edit, AnnotationView, Toolbar, ToolbarEvent
 use lexift_screen_ui::Surface;
 
 mod controls;
+mod options;
 pub struct Viewport {
     index: usize,
     board: Entity<Board>,
@@ -22,6 +23,7 @@ pub struct Viewport {
     surface: Surface,
     cursor: Option<(Rect, Arc<RenderImage>)>,
     tools: Entity<Toolbar>,
+    style: Entity<style::Controls>,
     ink: Entity<AnnotationView>,
     shift: Point<Pixels>,
     _subscriptions: Vec<Subscription>,
@@ -48,6 +50,7 @@ impl Viewport {
                 &[
                     Edit::Back,
                     Edit::Ocr,
+                    Edit::LongCapture,
                     Edit::Record,
                     Edit::Pin,
                     Edit::Save,
@@ -55,7 +58,16 @@ impl Viewport {
                 ],
                 cx,
             );
+            let weak = board.downgrade();
+            let target = focus.clone();
+            tools.set_overflow(
+                move |menu, _, cx| options::menu(menu, weak.clone(), index, target.clone(), cx),
+                cx,
+            );
             tools
+        });
+        let style = cx.new(|cx| {
+            style::Controls::new(board.clone(), index, display, focus.clone(), window, cx)
         });
         let watch = cx.observe(&board, |this, board, cx| {
             let selected = board.read(cx).selection.confirmed();
@@ -163,6 +175,7 @@ impl Viewport {
             focus,
             ink,
             tools,
+            style,
             shift: point(px(0.), px(0.)),
             _subscriptions: vec![watch, canvas_events, toolbar, released, activation, resize],
         }
@@ -189,7 +202,10 @@ impl Viewport {
         }
     }
     fn typing(&self, cx: &App) -> bool {
-        self.tools.read(cx).input_active(cx) || self.board.read(cx).canvas.read(cx).text_editing()
+        let board = self.board.read(cx);
+        board.style.editing_color()
+            || self.tools.read(cx).input_active(cx)
+            || board.canvas.read(cx).text_editing()
     }
     fn image(&self, space: Space, cx: &App) -> impl IntoElement + use<> {
         let board = self.board.read(cx);
@@ -356,7 +372,11 @@ impl Render for Viewport {
             .role(Role::Group)
             .aria_label(lang.text("截图选区", "Screen selection"))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if this.style.update(cx, |s, cx| s.key_down(e, w, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.typing(cx) {
                     return;
                 }
@@ -367,7 +387,11 @@ impl Render for Viewport {
                 this.board.update(cx, |b, cx| b.key(e, cx));
                 cx.stop_propagation();
             }))
-            .on_key_up(cx.listener(|this, e: &KeyUpEvent, _, cx| {
+            .on_key_up(cx.listener(|this, e: &KeyUpEvent, w, cx| {
+                if this.style.update(cx, |s, cx| s.key_up(e, w, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if !this.typing(cx) {
                     this.board
                         .update(cx, |b, cx| b.key_up(&e.keystroke.key, cx));
@@ -379,6 +403,7 @@ impl Render for Viewport {
                 }
             }))
             .child(plane)
+            .child(self.style.clone())
             .children(controls)
     }
 }

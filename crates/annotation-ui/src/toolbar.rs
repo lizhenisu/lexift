@@ -5,6 +5,7 @@ use crate::{
     labels::Label,
     properties::{Property, Values},
 };
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point,
     Size, Subscription, Window, px, size,
@@ -84,7 +85,10 @@ struct Move {
     start: Point<Pixels>,
     sent: Point<Pixels>,
 }
+type Overflow = std::rc::Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
 pub struct Toolbar {
+    overflow: Option<Overflow>,
     actions: Vec<Action>,
     more: bool,
     canvas: Entity<Canvas>,
@@ -136,6 +140,7 @@ impl Toolbar {
         });
         let mut value = Self {
             actions: Action::for_host(host).to_vec(),
+            overflow: None,
             more: false,
             canvas,
             host,
@@ -338,6 +343,17 @@ impl Toolbar {
             self.more = false;
             self.resize(cx);
         }
+    }
+    /// A window may provide contextual entries without coupling the shared
+    /// drawing toolbar to capture, file or recording commands.
+    pub fn set_overflow(
+        &mut self,
+        build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.overflow = Some(std::rc::Rc::new(build));
+        self.more = false;
+        self.resize(cx);
     }
     pub fn actions(&self) -> &[Action] {
         &self.actions

@@ -1,0 +1,289 @@
+//! Numeric capture sheet for a new desktop or the active rectangle.
+mod model;
+mod view;
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        select::{Select, SelectEvent, SelectItem, SelectState},
+        switch::Switch,
+        v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use lexift_capture::{AspectRatio, CustomCapture, CustomPreferences, presets::CustomPresets};
+use lexift_ui::{Appearance, Language};
+pub use model::Applied;
+use model::Draft;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormEvent {
+    Cancel,
+    Drag,
+    Apply(Applied),
+    Manage(Option<CustomPreferences>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldChoice {
+    Current,
+    Builtin(u32, u32),
+    Saved(u64),
+    Delay(u32),
+}
+#[derive(Clone)]
+struct Choice(FieldChoice, SharedString);
+impl SelectItem for Choice {
+    type Value = FieldChoice;
+    fn value(&self) -> &FieldChoice {
+        &self.0
+    }
+    fn title(&self) -> SharedString {
+        self.1.clone()
+    }
+}
+type Picker = SelectState<Vec<Choice>>;
+fn options(list: &CustomPresets, latest: Option<[u32; 2]>, lang: Language) -> Vec<Choice> {
+    let mut items = vec![Choice(
+        FieldChoice::Current,
+        lang.text("自定义", "Custom").into(),
+    )];
+    if let Some([w, h]) = latest {
+        items.push(Choice(
+            FieldChoice::Builtin(w, h),
+            format!("{} · {w} × {h}", lang.text("上次选区", "Last selection")).into(),
+        ));
+    }
+    items.extend(
+        list.entries
+            .iter()
+            .map(|p| Choice(FieldChoice::Saved(p.id), p.title.clone().into())),
+    );
+    for (w, h) in [
+        (1920, 1080),
+        (1280, 720),
+        (1080, 1080),
+        (1080, 1920),
+        (800, 600),
+        (640, 480),
+    ] {
+        items.push(Choice(
+            FieldChoice::Builtin(w, h),
+            format!("{w} × {h}").into(),
+        ));
+    }
+    items
+}
+fn delays(lang: Language) -> Vec<Choice> {
+    CustomCapture::DELAYS
+        .map(|d| {
+            let name = if d == 0 {
+                lang.text("立即", "Now").into()
+            } else {
+                format!("{} {}", d as f32 / 1000., lang.text("秒", "s")).into()
+            };
+            Choice(FieldChoice::Delay(d), name)
+        })
+        .to_vec()
+}
+
+pub struct Parameters {
+    draft: Draft,
+    fields: [Entity<InputState>; 4],
+    choices: Entity<Picker>,
+    delays: Entity<Picker>,
+    presets: CustomPresets,
+    last: Option<[u32; 2]>,
+    new_capture: bool,
+    busy: bool,
+    error: bool,
+    _events: Vec<Subscription>,
+}
+impl EventEmitter<FormEvent> for Parameters {}
+impl Focusable for Parameters {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.fields[0].focus_handle(cx)
+    }
+}
+impl Parameters {
+    pub fn new(
+        data: CustomPreferences,
+        ratio: Option<AspectRatio>,
+        new_capture: bool,
+        presets: CustomPresets,
+        last: Option<[u32; 2]>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let lang = cx.global::<Appearance>().language();
+        let mut events = Vec::new();
+        let draft = Draft::new(data, ratio);
+        let fields = std::array::from_fn(|i| {
+            let field = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(draft.fields[i].clone())
+                    .validate(|s, _| s.len() <= 64)
+            });
+            events.push(cx.subscribe_in(&field, w, move |v, f, e, w, cx| match e {
+                InputEvent::Change if !f.read(cx).is_composing() => {
+                    let value = f.read(cx).value().to_string();
+                    if value != v.draft.fields[i] {
+                        v.error = false;
+                        if let Some(other) = v.draft.edit(i, value) {
+                            v.sync_field(other, w, cx);
+                        }
+                        v.choices.update(cx, |s, cx| {
+                            s.set_selected_value(&FieldChoice::Current, w, cx)
+                        });
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => v.submit(cx),
+                _ => {}
+            }));
+            field
+        });
+        let choices = cx.new(|cx| {
+            let mut state = SelectState::new(options(&presets, last, lang), None, w, cx);
+            state.set_selected_value(&FieldChoice::Current, w, cx);
+            state
+        });
+        let delays = cx.new(|cx| {
+            let mut state = SelectState::new(delays(lang), None, w, cx);
+            state.set_selected_value(&FieldChoice::Delay(data.delay_ms), w, cx);
+            state
+        });
+        for picker in [&choices, &delays] {
+            events.push(cx.subscribe_in(picker, w, |v, _, e, w, cx| {
+                if let SelectEvent::Confirm(Some(value)) = e {
+                    v.choose(*value, w, cx);
+                }
+            }));
+        }
+        let view = Self {
+            draft,
+            fields,
+            choices,
+            delays,
+            presets,
+            last,
+            new_capture,
+            busy: false,
+            error: false,
+            _events: events,
+        };
+        view.focus_first(w, cx);
+        view
+    }
+    pub fn focus_first(&self, w: &mut Window, cx: &mut App) {
+        self.fields[0].update(cx, |f, cx| {
+            f.focus(w, cx);
+            f.select_all(w, cx);
+        });
+    }
+    fn choose(&mut self, item: FieldChoice, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        match item {
+            FieldChoice::Current => {}
+            FieldChoice::Delay(d) => self.draft.delay = d,
+            FieldChoice::Saved(id) => {
+                let Some(saved) = self.presets.entries.iter().find(|p| p.id == id) else {
+                    self.error = true;
+                    cx.notify();
+                    return;
+                };
+                let mut data = saved.parameters;
+                if !self.new_capture {
+                    data.delay_ms = 0;
+                }
+                self.draft = Draft::new(data, None);
+                self.delays.update(cx, |s, cx| {
+                    s.set_selected_value(&FieldChoice::Delay(data.delay_ms), w, cx)
+                });
+                for i in 0..4 {
+                    self.sync_field(i, w, cx);
+                }
+            }
+            FieldChoice::Builtin(width, height) => {
+                self.draft.fields[0] = width.to_string();
+                self.draft.fields[1] = height.to_string();
+                self.draft.fixed_size = true;
+                self.draft.ratio = Some(AspectRatio::new(width.into(), height.into()));
+                self.sync_field(0, w, cx);
+                self.sync_field(1, w, cx);
+            }
+        }
+        self.error = false;
+        cx.notify();
+    }
+    fn sync_field(&self, i: usize, w: &mut Window, cx: &mut App) {
+        self.fields[i].update(cx, |f, cx| {
+            if f.value().as_ref() != self.draft.fields[i] {
+                f.set_value(self.draft.fields[i].clone(), w, cx);
+            }
+        });
+    }
+    fn composing(&self, cx: &App) -> bool {
+        self.fields.iter().any(|f| f.read(cx).is_composing())
+    }
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.busy && !self.composing(cx) {
+            cx.emit(FormEvent::Cancel);
+        }
+    }
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if !self.busy
+            && !self.composing(cx)
+            && let Some(data) = self.draft.submit()
+        {
+            self.busy = true;
+            cx.emit(FormEvent::Apply(data));
+            cx.notify();
+        }
+    }
+    fn manage(&mut self, add: bool, cx: &mut Context<Self>) {
+        if self.busy || self.composing(cx) {
+            return;
+        }
+        let request = if add {
+            let Some(value) = self.draft.submit() else {
+                return;
+            };
+            if !value.data.fixed_size && !value.data.fixed_position {
+                return;
+            }
+            Some(value.data)
+        } else {
+            None
+        };
+        self.busy = true;
+        cx.emit(FormEvent::Manage(request));
+        cx.notify();
+    }
+    pub fn resume(
+        &mut self,
+        list: Option<CustomPresets>,
+        failure: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = failure;
+        self.busy = false;
+        if let Some(list) = list {
+            let lang = cx.global::<Appearance>().language();
+            self.presets = list;
+            self.choices.update(cx, |s, cx| {
+                s.set_items(options(&self.presets, self.last, lang), w, cx);
+                s.set_selected_value(&FieldChoice::Current, w, cx);
+            });
+        }
+        self.focus_first(w, cx);
+        cx.notify();
+    }
+}

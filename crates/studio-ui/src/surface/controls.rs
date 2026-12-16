@@ -175,7 +175,17 @@ impl Viewport {
             .into_any_element()
     }
 
-    fn size_label(&self, s: Space, r: Rect, cx: &App) -> AnyElement {
+    fn size_label(&self, s: Space, r: Rect, cx: &Context<Self>) -> AnyElement {
+        let board = self.board.read(cx);
+        let editable = board.selection.confirmed() == Some(r)
+            && board.selection.mode() == Mode::Rectangle
+            && !board.selection.dragging()
+            && !board.style.expanded()
+            && !board.selection.busy();
+        let caption = cx
+            .global::<Appearance>()
+            .language()
+            .text("调整选区", "Adjust selection");
         let view = s.area(s.bounds).size;
         let a = s.area(r);
         let label = format!("{} × {}", r.width(), r.height());
@@ -207,7 +217,18 @@ impl Viewport {
             .font_weight(FontWeight::MEDIUM)
             .id("capture-size")
             .accessibility_id("capture-size")
-            .role(Role::Status)
+            .role(if editable { Role::Button } else { Role::Status })
+            .when(editable, |v| {
+                v.occlude()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().accent))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(caption).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.board.update(cx, |b, cx| b.request(Action::Size, cx))
+                    }))
+            })
             .aria_label(label.clone())
             .child(label)
             .into_any_element()
@@ -270,6 +291,13 @@ impl Viewport {
                     "Discard annotations and switch frames?",
                 ),
                 lang.text("切换画面", "Switch frame"),
+            ),
+            Some(Action::LivePin) => (
+                lang.text(
+                    "放弃标注并创建实时贴图？",
+                    "Discard annotations and pin the live window?",
+                ),
+                lang.text("实时贴图", "Pin live window"),
             ),
             Some(Action::Scroll) => (
                 lang.text(
@@ -411,8 +439,14 @@ impl Viewport {
         let drawing = state.canvas.read(cx).dragging() || state.canvas.read(cx).text_editing();
         let adjusting = selection.adjustment().is_some();
         let active = selection.dragging() || adjusting || !selection.contour().is_empty();
-        let want_tools = host && !active && selected.is_some() && state.bars && !drawing;
-        let want_modes = host && selected.is_none() && !active && state.notice.is_none();
+        let want_tools = host
+            && !active
+            && selected.is_some()
+            && state.bars
+            && !drawing
+            && !state.style.expanded();
+        let want_modes =
+            host && selected.is_none() && !active && state.notice.is_none() && !state.picking;
         let p = s.position(state.pointer);
         let help = host
             && (selected.is_none() || adjusting)
@@ -434,10 +468,67 @@ impl Viewport {
             && (if selection.dragging() { pointer } else { host })
             && !drawing
             && !adjusting
+            && !state.style.editing_color()
         {
             children.push(self.size_label(s, rect, cx));
         }
-        if want_tools && let Some(r) = selected {
+        if host && state.picking && !active && !state.confirm_reset {
+            let bar = if let Some(rect) = selected {
+                let pos = toolbar_position(
+                    view,
+                    s.area(rect),
+                    size(px(260.), px(48.)),
+                    point(px(0.), px(0.)),
+                );
+                h_flex()
+                    .absolute()
+                    .left(pos.x)
+                    .top(pos.y)
+                    .gap_2()
+                    .p_2()
+                    .child(
+                        Button::new("capture-region-back")
+                            .accessibility_id("capture-region-back")
+                            .ghost()
+                            .label(lang.text("重新框选", "Reselect"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.board.update(cx, |b, cx| b.request(Action::Back, cx))
+                            })),
+                    )
+                    .child(
+                        Button::new("capture-region-save")
+                            .accessibility_id("capture-region-save")
+                            .primary()
+                            .icon(icon(IconName::BookmarkPlus))
+                            .label(lang.text("保存区域…", "Save region…"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.board
+                                    .update(cx, |b, cx| b.request(Action::SaveRegion, cx))
+                            })),
+                    )
+            } else {
+                h_flex()
+                    .absolute()
+                    .left((view.width - px(232.)) / 2.)
+                    .top(px(24.))
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .text_sm()
+                    .child(icon(IconName::SquareDashed))
+                    .child(lang.text("框选要保存的区域", "Select an area to save"))
+            };
+            children.push(
+                bar.occlude()
+                    .rounded_lg()
+                    .bg(cx.theme().popover)
+                    .text_color(cx.theme().popover_foreground)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .shadow_lg()
+                    .into_any_element(),
+            );
+        } else if want_tools && let Some(r) = selected {
             let area = s.area(r);
             let bar = self.tools.read(cx).preferred_size();
             let at = toolbar_position(view, area, bar, self.shift);

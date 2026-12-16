@@ -13,6 +13,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
+        menu::DropdownMenu as _,
         slider::Slider,
         toolbar::Toolbar as KitBar,
         v_flex,
@@ -225,6 +226,17 @@ impl Toolbar {
             if self.has_more() && action.secondary() {
                 if !inserted {
                     inserted = true;
+                    if let Some(build) = self.overflow.clone() {
+                        let button =
+                            control("anno-output-more", IconId::Ellipsis, Label::More.get(cx))
+                                .disabled(editing);
+                        elements.push(
+                            button
+                                .dropdown_menu(move |menu, w, cx| build(menu, w, cx))
+                                .into_any_element(),
+                        );
+                        continue;
+                    }
                     elements.push(
                         control("anno-output-more", IconId::Ellipsis, Label::More.get(cx))
                             .aria_expanded(self.more)
