@@ -70,24 +70,13 @@ impl Thumbnails {
             let images = cx
                 .background_spawn(async move {
                     let mut strips = Vec::new();
-                    let n = artifact.info().frames.min(12);
-                    for i in 0..n {
-                        if cancel.load(Ordering::Acquire) {
-                            return vec![];
-                        }
-                        let index = (u128::from(i) * u128::from(artifact.info().frames - 1)
-                            / u128::from((n - 1).max(1)))
-                            as u64;
-                        let Ok(frame) = artifact.frame(index, None, &cancel) else {
-                            return vec![];
-                        };
-                        let Some(image) = image::RgbaImage::from_raw(
+                    let result = artifact.visit_timeline(&cancel, |frame| {
+                        let image = image::RgbaImage::from_raw(
                             frame.image.width(),
                             frame.image.height(),
                             frame.image.pixels,
-                        ) else {
-                            return vec![];
-                        };
+                        )
+                        .ok_or(Error::Decode)?;
                         let longest = image.width().max(image.height()).max(1);
                         let scaled =
                             |n: u32| (u64::from(n) * 128 / u64::from(longest)).clamp(1, 128) as u32;
@@ -97,8 +86,9 @@ impl Thumbnails {
                             scaled(image.height()),
                         );
                         strips.push(gpu_frame(image));
-                    }
-                    strips
+                        Ok(())
+                    });
+                    if result.is_ok() { strips } else { Vec::new() }
                 })
                 .await;
             let _ = owner.update(cx, |this, cx| {

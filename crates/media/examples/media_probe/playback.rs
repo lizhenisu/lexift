@@ -72,6 +72,22 @@ fn player(source: &Artifact) -> Result<(Preview, Receiver<PreviewNotice>)> {
     Ok((preview, rx))
 }
 
+/// Match the editor's actual lifetime: one paused preview reader already
+/// holds the MF runtime before the separate thumbnail task opens its reader.
+pub fn with_paused_preview(source: &Artifact, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    let (preview, events) = player(source)?;
+    let view = View::initial(source);
+    preview.request(view)?;
+    let serial = frame(&events, view.request, 0, false)?;
+    ack(&preview, &events, view.request, 0, serial)?;
+    let result = run();
+    preview.close();
+    if !matches!(event(&events)?, PreviewNotice::Retired) {
+        return Err(Error::new("timeline preview retirement"));
+    }
+    result
+}
+
 pub fn inspect(source: &Artifact, crop: FrameCrop) -> Result<()> {
     let (p, rx) = player(source)?;
     let mut view = View::initial(source);

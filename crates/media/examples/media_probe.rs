@@ -4,6 +4,12 @@
 #[path = "media_probe/playback.rs"]
 mod playback;
 #[cfg(all(windows, feature = "native-tests"))]
+#[path = "media_probe/publication.rs"]
+mod publication;
+#[cfg(all(windows, feature = "native-tests"))]
+#[path = "media_probe/timeline.rs"]
+mod timeline;
+#[cfg(all(windows, feature = "native-tests"))]
 mod controlled {
     use lexift_media::{
         Artifact, AudioMode, Destination, Edit, Error, Export, ExportAudio, ExportStage, Format,
@@ -212,6 +218,7 @@ mod controlled {
             return Err(Error::Encode);
         }
         save(root, &source, source.edit(), "long-source", Format::Mp4)?;
+        super::timeline::compare(&source)?;
         let edit = Edit {
             range: Range {
                 start: 30,
@@ -272,6 +279,7 @@ mod controlled {
                 }
             }
             println!("passed thumbnails={fps}");
+            super::timeline::compare(&source)?;
             super::playback::inspect(&source, CROP)?;
             println!("passed preview={fps}");
             let factor = u64::from(fps / 30);
@@ -312,6 +320,7 @@ mod controlled {
             }
             if fps == 30 {
                 failures(&root, &source, crop)?;
+                super::publication::inspect(&root, &source, crop)?;
             }
         }
         let silent = encode(&root, FrameRate::Fps30, false)?;

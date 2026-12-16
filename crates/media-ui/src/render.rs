@@ -293,6 +293,7 @@ impl Editor {
             )
             .child(
                 action("video-speed", speed_label, I::Gauge)
+                    .accessibility_label(format!("{speed_label}  {}", speed(current.edit.speed)))
                     .label(speed(current.edit.speed))
                     .disabled(blocked)
                     .dropdown_menu(move |mut menu, _, _| {
@@ -358,6 +359,7 @@ impl Editor {
         let start = time(r.start, fps);
         let duration = time(self.current.edit.speed.output_frames(r.len()), fps);
         let reset = l.text("恢复完整时段", "Restore full range");
+        let output = l.text("成品时长", "Output");
         let mut row = h_flex().w_full().gap_1().h_8().text_xs().flex_none().child(
             div()
                 .text_color(cx.theme().muted_foreground)
@@ -410,13 +412,14 @@ impl Editor {
                 })),
         )
         .child(div().flex_1().min_w_0())
+        .child(div().text_color(cx.theme().muted_foreground).child(output))
         .child(
             div()
-                .text_color(cx.theme().muted_foreground)
-                .child(l.text("成品时长", "Output")),
-        )
-        .child(
-            div()
+                .id("video-duration")
+                .test_support()
+                .accessibility_id("video-duration")
+                .role(Role::Status)
+                .aria_label(format!("{output} {duration}"))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().primary)
                 .child(duration),

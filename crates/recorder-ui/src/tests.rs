@@ -170,3 +170,87 @@ fn choices_are_reachable_with_real_button_dispatch_in_both_languages(cx: &mut Te
         cx.run_until_parked();
     }
 }
+
+#[gpui_kit::test]
+fn shortcut_feedback_keeps_the_clock_visible_and_the_controls_live(cx: &mut TestAppContext) {
+    use lexift_ui::{Language, Mode};
+    use std::time::Duration;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        super::init(cx);
+    });
+    for (language, theme, label) in [
+        (Language::English, Mode::Dark, "Pause shortcut unavailable"),
+        (Language::SimplifiedChinese, Mode::Light, "完成快捷键不可用"),
+    ] {
+        cx.update(|cx| {
+            Appearance::default()
+                .with_language(language)
+                .with_mode(theme)
+                .install(cx);
+        });
+        for phase in [Phase::Recording, Phase::Paused] {
+            let messages = Rc::new(RefCell::new(Vec::new()));
+            let log = messages.clone();
+            let window: AnyWindowHandle = cx
+                .open_window(size(px(620.), px(60.)), |w, cx| {
+                    let view = cx.new(|cx| {
+                        let mut view = Toolbar::new(
+                            presentation(phase).with_time(Duration::from_secs(3661)),
+                            cx,
+                        );
+                        view.report(label.into(), cx);
+                        view
+                    });
+                    view.focus_handle(cx).focus(w, cx);
+                    App::subscribe(cx, &view, move |_, event: &ToolbarEvent, _| {
+                        log.borrow_mut().push(event.clone())
+                    })
+                    .detach();
+                    Root::new(view, w, cx)
+                })
+                .into();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let timer = w.find("record-time");
+                assert!(timer.label().is_some_and(|t| t.contains("1:01:01")));
+                let alert = w.find("record-feedback");
+                assert_eq!(alert.label(), Some(label));
+                let mut edge = px(0.);
+                for id in [
+                    "record-time",
+                    "record-feedback",
+                    "record-drawing",
+                    "record-pause",
+                    "record-finish",
+                    "record-cancel",
+                ] {
+                    let node = w.find(id);
+                    let b = node.bounds();
+                    assert!(
+                        node.visible()
+                            && b.left() >= edge
+                            && b.right() <= px(620.)
+                            && b.top() >= px(0.)
+                            && b.bottom() <= px(60.),
+                        "overlap or clipping: {id}"
+                    );
+                    edge = b.right();
+                }
+                w.click("record-pause", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let toggle = if phase == Phase::Recording {
+                Event::Pause
+            } else {
+                Event::Resume
+            };
+            assert_eq!(&*messages.borrow(), &[ToolbarEvent::Request(toggle)]);
+            cx.update_window(window, |_, w, _| w.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+}

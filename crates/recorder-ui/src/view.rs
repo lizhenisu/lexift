@@ -279,12 +279,53 @@ impl Toolbar {
                 .into_any_element();
         }
         let (_, audio_icon, sound) = audio(p.audio, lang);
+        if !ready {
+            let status = if running {
+                lang.text("录制中", "Recording")
+            } else {
+                lang.text("已暂停", "Paused")
+            };
+            let elapsed = time(p.elapsed);
+            row = row
+                .child(
+                    icon(if running {
+                        IconName::Circle
+                    } else {
+                        IconName::Pause
+                    })
+                    .text_color(if running {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().muted_foreground
+                    }),
+                )
+                .child(
+                    div()
+                        .id("record-time")
+                        .flex_none()
+                        .test_support()
+                        .accessibility_id("record-time")
+                        .role(Role::Status)
+                        .aria_label(format!("{status} {elapsed}"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(elapsed),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(status),
+                )
+                .child(divider(cx));
+        }
         if let Some((feedback, _)) = &self.feedback {
             row = row
                 .child(icon(IconName::TriangleAlert).text_color(cx.theme().danger))
                 .child(
                     div()
                         .id("record-feedback")
+                        .test_support()
+                        .accessibility_id("record-feedback")
                         .role(Role::Alert)
                         .aria_label(feedback.clone())
                         .flex_1()
@@ -344,42 +385,7 @@ impl Toolbar {
                     ),
                 );
         } else {
-            let status = if running {
-                lang.text("录制中", "Recording")
-            } else {
-                lang.text("已暂停", "Paused")
-            };
-            let elapsed = time(p.elapsed);
             row = row
-                .child(
-                    icon(if running {
-                        IconName::Circle
-                    } else {
-                        IconName::Pause
-                    })
-                    .text_color(if running {
-                        cx.theme().danger
-                    } else {
-                        cx.theme().muted_foreground
-                    }),
-                )
-                .child(
-                    div()
-                        .id("record-time")
-                        .test_support()
-                        .accessibility_id("record-time")
-                        .role(Role::Status)
-                        .aria_label(format!("{status} {elapsed}"))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(elapsed),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(status),
-                )
-                .child(divider(cx))
                 .child(icon(audio_icon).text_color(cx.theme().muted_foreground))
                 .when(!compact, |r| {
                     r.child(
@@ -395,22 +401,24 @@ impl Toolbar {
         } else {
             lang.text("绘制标注", "Draw")
         };
-        row = row.child(div().flex_1()).child(
-            button(
-                "record-drawing",
-                drawing,
-                if p.drawing {
-                    IconName::MousePointer2
-                } else {
-                    IconName::Pencil
-                },
-            )
-            .selected(p.drawing)
-            .toggled(p.drawing)
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.emit(ToolbarEvent::Drawing(!this.presentation.drawing))
-            })),
-        );
+        row = row
+            .when(self.feedback.is_none(), |r| r.child(div().flex_1()))
+            .child(
+                button(
+                    "record-drawing",
+                    drawing,
+                    if p.drawing {
+                        IconName::MousePointer2
+                    } else {
+                        IconName::Pencil
+                    },
+                )
+                .selected(p.drawing)
+                .toggled(p.drawing)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.emit(ToolbarEvent::Drawing(!this.presentation.drawing))
+                })),
+            );
         if ready {
             let title = lang.text("开始录制", "Record");
             row.child(
