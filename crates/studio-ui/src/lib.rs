@@ -37,6 +37,26 @@ pub const CUSTOM: CommandId = CommandId::new("capture.custom");
 pub fn register(catalog: &mut Catalog) -> Result<(), RegistrationError> {
     catalog.register(
         Command::new(
+            ANNOTATE,
+            "屏幕标注",
+            "Annotate screen",
+            "pencil",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&[
+            "screen annotation",
+            "draw on screen",
+            "whiteboard",
+            "标注",
+            "屏幕画笔",
+            "桌面标注",
+            "biaozhu",
+            "pingmubiaozhu",
+            "pmbz",
+        ]),
+    )?;
+    catalog.register(
+        Command::new(
             SCREENSHOT,
             "截图",
             "Take screenshot",

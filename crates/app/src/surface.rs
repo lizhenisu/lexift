@@ -52,7 +52,7 @@ pub(crate) async fn prepare<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> anyhow::Result<WindowHandle<Root>> {
     set_rendering(cx, true).await?;
-    let auxiliary = role != WindowRole::Settings;
+    let auxiliary = !role.taskbar();
     let clear = role == WindowRole::Overlay
         || base.window_background == WindowBackgroundAppearance::Transparent;
     let options = WindowOptions {

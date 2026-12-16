@@ -12,8 +12,24 @@ use gpui_kit::QuitMode;
 use lexift_ui::LexiftAssets;
 
 fn main() -> anyhow::Result<()> {
+    if let Some(code) = lexift_live_pin::run_worker() {
+        std::process::exit(code);
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--selection-worker")) {
         return lexift_platform::selection::serve_worker().map_err(Into::into);
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--capture-elements-worker"))
+    {
+        return lexift_desktop_capture::serve_worker().map_err(Into::into);
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--recording-source-worker"))
+    {
+        return lexift_recorder::serve_worker().map_err(Into::into);
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--media-save-dialog")) {
+        return lexift_media::serve_dialog().map_err(Into::into);
     }
     let launch = Launch::parse()?;
     lexift_platform::enable_per_monitor_dpi()?;
@@ -36,6 +52,7 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             lexift_settings::init(cx);
+
             profile::appearance(profile.saved).install(cx);
             desktop::run(launch.target, profile, shell, standalone, cx);
         });

@@ -10,6 +10,7 @@ use gpui_kit::component::{
 pub enum SelectionAction {
     Translate,
     Copy,
+    History,
 }
 
 pub struct SelectionBar {
@@ -70,6 +71,12 @@ impl Render for SelectionBar {
                         SelectionAction::Copy,
                         IconName::Copy,
                         Label::CopySource,
+                    ),
+                    (
+                        "selection-history",
+                        SelectionAction::History,
+                        IconName::ClipboardList,
+                        Label::History,
                     ),
                 ]
                 .map(|(id, action, symbol, label)| {

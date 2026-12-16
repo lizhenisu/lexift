@@ -4,7 +4,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_NOT_READY, HWND, LPARAM, POINT},
+    Foundation::{ERROR_NOT_READY, HWND, LPARAM, POINT, RECT, WPARAM},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
@@ -96,7 +96,7 @@ impl Tray {
         self.labels = labels;
     }
 
-    pub(super) fn invoke(&self, message: LPARAM) -> Option<ShellEvent> {
+    pub(super) fn invoke(&self, position: WPARAM, message: LPARAM) -> Option<ShellEvent> {
         let (id, event) = (message as u32 >> 16, message as u32 & 0xffff);
         if self.registered.is_none() || id != ICON_ID {
             return None;
@@ -106,11 +106,16 @@ impl Tray {
             WM_CONTEXTMENU => {
                 let invocation = Invocation::capture();
                 let menu = Menu::create(&self.labels).ok()?;
-                match menu.show(self.hwnd) {
+                match menu.show(self.hwnd, position) {
                     1 => Some(ShellEvent::OpenPanel(invocation)),
                     2 => Some(ShellEvent::OpenSettings),
                     3 if self.labels.guide.is_some() => Some(ShellEvent::OpenGuide),
                     4 => Some(ShellEvent::Quit),
+                    value if value >= 10 => self
+                        .labels
+                        .actions
+                        .get((value - 10) as usize)
+                        .map(|(id, _)| ShellEvent::Command(id)),
                     _ => {
                         // SAFETY: No command will open another foreground window.
                         unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &self.data()) };
@@ -155,8 +160,21 @@ impl Menu {
                 (4, Some(&labels.quit)),
             ] {
                 let Some(text) = text else { continue };
-                if id == 4 && AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) == 0 {
-                    return Err(Error::last_os_error());
+                if id == 4 {
+                    if !labels.actions.is_empty() {
+                        if AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) == 0 {
+                            return Err(Error::last_os_error());
+                        }
+                        for (i, (_, label)) in labels.actions.iter().enumerate() {
+                            let wide: Vec<_> = label.encode_utf16().chain([0]).collect();
+                            if AppendMenuW(menu.0, MF_STRING, 10 + i, wide.as_ptr()) == 0 {
+                                return Err(Error::last_os_error());
+                            }
+                        }
+                    }
+                    if AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) == 0 {
+                        return Err(Error::last_os_error());
+                    }
                 }
                 let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
                 if AppendMenuW(menu.0, MF_STRING, id, wide.as_ptr()) == 0 {
@@ -167,14 +185,34 @@ impl Menu {
         }
     }
 
-    fn show(&self, owner: HWND) -> i32 {
-        let mut point = POINT::default();
+    fn show(&self, owner: HWND, position: WPARAM) -> i32 {
+        let mut point = POINT {
+            x: position as i16 as i32,
+            y: (position >> 16) as i16 as i32,
+        };
         // SAFETY: The hidden top-level HWND owns the modal menu. TrackPopupMenu
         // returns the selected ID directly, so there is no deferred WM_COMMAND
         // callback tied to this transient HMENU.
         unsafe {
-            if GetCursorPos(&mut point) == 0 {
-                return 0;
+            // NOTIFYICON_VERSION_4 carries signed virtual-screen coordinates.
+            // Keyboard invocation can provide the context-menu sentinel.
+            if (point.x == -1 && point.y == -1) || position == 0 {
+                let reference = NOTIFYICONIDENTIFIER {
+                    cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                    hWnd: owner,
+                    uID: ICON_ID,
+                    ..Default::default()
+                };
+                let mut rect = RECT::default();
+                if Shell_NotifyIconGetRect(&reference, &mut rect) == 0
+                    && rect.left < rect.right
+                    && rect.top < rect.bottom
+                {
+                    point.x = rect.left + (rect.right - rect.left) / 2;
+                    point.y = rect.top + (rect.bottom - rect.top) / 2;
+                } else if GetCursorPos(&mut point) == 0 {
+                    return 0;
+                }
             }
             SetForegroundWindow(owner);
             let chosen = TrackPopupMenu(

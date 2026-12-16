@@ -1,6 +1,6 @@
 //! Recognition is serialized across screen, editor and history. The ordinary
 //! dispatcher carries only opaque identities. Physical pixels never enter it.
-mod overlay;
+pub(super) mod overlay;
 mod result;
 mod settings;
 use super::*;
@@ -97,7 +97,7 @@ impl Hub {
         self.serial = self.serial.wrapping_add(1);
         self.serial
     }
-    fn schedule(&mut self, dispatch: &Dispatch, cx: &AsyncApp) {
+    pub(super) fn schedule(&mut self, dispatch: &Dispatch, cx: &AsyncApp) {
         self.deadline = Some(Instant::now() + IDLE);
         self.alarm(dispatch, cx);
     }
@@ -159,6 +159,15 @@ impl Desktop {
             .await;
     }
 
+    pub(super) fn result_has_focus(&self, cx: &mut AsyncApp) -> bool {
+        self.ocr.output.is_some_and(|h| {
+            h.update(cx, |_, w, _| {
+                NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground())
+            })
+            .unwrap_or(false)
+        })
+    }
+
     pub(super) fn ocr_closed(&mut self, cx: &mut AsyncApp) {
         if self
             .ocr
@@ -213,7 +222,7 @@ impl Desktop {
         }
     }
 
-    fn capture_status(&self, busy: bool, cx: &AsyncApp) {
+    pub(super) fn capture_status(&self, busy: bool, cx: &AsyncApp) {
         cx.update(|cx| {
             let status = cx.global::<OcrStatus>().clone().with_capture_busy(busy);
             cx.set_global(status);
@@ -225,6 +234,10 @@ impl Desktop {
         invocation: Invocation,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        if self.studio.active() || self.scrolling.active() {
+            self.studio_busy(cx);
+            return Ok(());
+        }
         if self.ocr.running.is_some() {
             self.end_ocr(cx);
             return Ok(());

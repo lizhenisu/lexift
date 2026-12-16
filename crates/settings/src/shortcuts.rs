@@ -141,6 +141,11 @@ macro_rules! scoped {
             Binding::Panel => $id,
             Binding::Action(Feature::Translation) => concat!("translate-", $id),
             Binding::Action(Feature::Ocr) => concat!("ocr-", $id),
+            Binding::Action(Feature::Annotate) => concat!("annotate-", $id),
+            Binding::Action(Feature::Capture) => concat!("capture-", $id),
+            Binding::Action(Feature::CustomCapture) => concat!("custom-", $id),
+            Binding::Action(Feature::RecordPause) => concat!("pause-", $id),
+            Binding::Action(Feature::RecordStop) => concat!("stop-", $id),
         }
     };
 }
@@ -237,7 +242,7 @@ impl Shortcuts {
         }
         match self.pending {
             Some(ShortcutEvent::Apply(key)) => {
-                if status.active == Some(key)
+                if (status.active == Some(key) || self.standby(status))
                     && status.configured == key
                     && status.hotkey_error.is_none()
                 {
@@ -351,7 +356,8 @@ impl Shortcuts {
         }
         cx.stop_propagation();
         self.recording = None;
-        if Some(key) != self.status(cx).active {
+        let status = self.status(cx);
+        if Some(key) != status.active && !(self.standby(status) && key == status.configured) {
             self.candidate = Some(Candidate { key, failure: None });
             self.apply.focus(window, cx);
         }
@@ -393,53 +399,116 @@ impl Shortcuts {
             language.label(Msg::ShortcutRecord)
         };
         let key = status.active.unwrap_or(status.configured);
-        let state = if status.active.is_some() {
-            language.label(Msg::ShortcutCurrent)
-        } else {
-            language.label(Msg::ShortcutInactive)
+        let (symbol, name) = match self.binding {
+            Binding::Panel => (IconName::Keyboard, Msg::CommandPanel),
+            Binding::Action(Feature::Translation) => (IconName::Languages, Msg::TranslateSelection),
+            Binding::Action(Feature::Ocr) => (IconName::ScanText, Msg::TranslateRegion),
+            Binding::Action(Feature::Annotate) => (IconName::Pencil, Msg::AnnotateScreen),
+            Binding::Action(Feature::Capture) => (IconName::SquareDashed, Msg::CaptureScreen),
+            Binding::Action(Feature::CustomCapture) => (IconName::Timer, Msg::CustomCapture),
+            Binding::Action(Feature::RecordPause) => (IconName::Pause, Msg::PauseRecording),
+            Binding::Action(Feature::RecordStop) => (IconName::Square, Msg::StopRecording),
         };
-        h_flex()
-            .gap_4()
-            .w_full()
+        let fixed = matches!(self.binding,Binding::Action(f) if f.fixed());
+        let inactive = status.active.is_none() && !self.standby(status);
+        let state = if self.standby(status) {
+            language.text("仅在录制时启用", "During recording")
+        } else if inactive {
+            language.label(Msg::ShortcutInactive)
+        } else {
+            language.label(Msg::ShortcutCurrent)
+        };
+        let id = scoped!(self, "shortcut-current");
+        let value = key.to_string();
+        let stacked = value.len() > 14;
+        let heading = h_flex()
+            .min_w_0()
+            .flex_1()
+            .gap_3()
+            .child(
+                icon(symbol)
+                    .size_5()
+                    .text_color(cx.theme().muted_foreground),
+            )
             .child(
                 v_flex()
-                    .flex_1()
                     .min_w_0()
-                    .gap_2()
+                    .flex_1()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                icon(match self.binding {
-                                    Binding::Panel => IconName::Keyboard,
-                                    Binding::Action(Feature::Translation) => IconName::Languages,
-                                    Binding::Action(Feature::Ocr) => IconName::ScanText,
-                                })
-                                .size_5()
-                                .text_color(cx.theme().muted_foreground),
-                            )
-                            .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(
-                                language.label(match self.binding {
-                                    Binding::Panel => Msg::CommandPanel,
-                                    Binding::Action(Feature::Translation) => {
-                                        Msg::TranslateSelection
-                                    }
-                                    Binding::Action(Feature::Ocr) => Msg::TranslateRegion,
-                                }),
-                            )),
+                        div()
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .child(language.label(name)),
                     )
-                    .child(key_label(scoped!(self, "shortcut-current"), state, key, cx)),
-            )
+                    .when(status.active.is_none(), |v| {
+                        v.child(
+                            div()
+                                .text_xs()
+                                .text_color(if inactive {
+                                    cx.theme().danger
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(state),
+                        )
+                    }),
+            );
+        // Keep full localized action text and the complete key sequence.
+        // A long chord takes its own row with the action aligned to the edge.
+        let controls = h_flex()
+            .gap_3()
+            .min_h_9()
+            .when(stacked, |row| row.w_full().justify_between())
             .child(
-                Button::new(scoped!(self, "shortcut-record"))
-                    .accessibility_id(scoped!(self, "shortcut-record"))
-                    .track_focus(&self.record)
-                    .outline()
-                    .selected(self.is_recording())
-                    .disabled(self.busy(cx))
-                    .label(action)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_recording(window, cx))),
+                h_flex()
+                    .id(id)
+                    .test_support()
+                    .role(Role::Status)
+                    .accessibility_id(id)
+                    .aria_label(state)
+                    .aria_value(value.clone())
+                    .child(
+                        Kbd::label(value)
+                            .text_sm()
+                            .py_1()
+                            .px_2()
+                            .text_color(cx.theme().foreground),
+                    ),
             )
+            .when(fixed, |row| {
+                row.child(
+                    h_flex()
+                        .gap_1()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(icon(IconName::Lock).size_3())
+                        .child(language.text("固定", "Fixed")),
+                )
+            })
+            .when(!fixed, |row| {
+                row.child(
+                    Button::new(scoped!(self, "shortcut-record"))
+                        .accessibility_id(scoped!(self, "shortcut-record"))
+                        .track_focus(&self.record)
+                        .outline()
+                        .selected(self.is_recording())
+                        .disabled(self.busy(cx))
+                        .label(action)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_recording(window, cx)),
+                        ),
+                )
+            });
+        if stacked {
+            v_flex().w_full().gap_2().child(heading).child(controls)
+        } else {
+            h_flex()
+                .w_full()
+                .min_h_9()
+                .gap_3()
+                .child(heading)
+                .child(controls)
+        }
     }
 
     fn review(
@@ -484,6 +553,11 @@ impl Shortcuts {
             )
     }
 
+    fn standby(&self, status: ShortcutStatus) -> bool {
+        matches!(self.binding,Binding::Action(f) if f.temporary())
+            && status.active.is_none()
+            && status.hotkey_error.is_none()
+    }
     fn recovery(
         &self,
         status: ShortcutStatus,
@@ -530,9 +604,7 @@ impl Render for Shortcuts {
         let language = cx.global::<Appearance>().language();
         let status = self.status(cx);
         let failure = self.candidate.and_then(|draft| draft.failure).or_else(|| {
-            status
-                .active
-                .is_none()
+            (status.active.is_none() && !self.standby(status))
                 .then_some(status.hotkey_error.unwrap_or(ShortcutError::Registration))
         });
         v_flex()
@@ -602,7 +674,7 @@ impl Render for Shortcuts {
                         .child(note("tray-error", error.message(language), true, cx)),
                 )
             })
-            .when(status.can_retry(), |page| {
+            .when(status.can_retry() && !self.standby(status), |page| {
                 page.child(self.recovery(status, language, cx))
             })
     }

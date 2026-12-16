@@ -1,0 +1,151 @@
+//! The desktop owns one clipboard service, one passive text window, and a
+//! separate process-only image browser. Never route text or pixels as commands.
+use super::*;
+use lexift_history::{clipboard::EntryId, images::Ticket};
+use lexift_history_native::{self as native, Service};
+use lexift_history_ui::{
+    self as ui, ClipboardEvent, ClipboardHistory, ClipboardStatus, Failure, ImageEvent,
+    ImageHistory, ImageStatus, PreferenceEvent as HistoryPreference,
+};
+use lexift_platform::{Monitor, NativeWindow, WindowRole};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[cfg(feature = "native-tests")]
+mod fixture;
+mod image;
+mod text;
+mod worker;
+
+type Handle = WindowHandle<Root>;
+
+#[derive(Clone, Copy)]
+pub(super) enum Input {
+    Enable(AnyWindowHandle),
+    Settings(AnyWindowHandle),
+    Delete(AnyWindowHandle, EntryId),
+    Images(AnyWindowHandle, ImageEvent),
+    Finished(Ticket, Result<bool, Failure>),
+}
+
+pub(super) struct Hub {
+    dispatch: Dispatch,
+    service: Option<Arc<Service>>,
+    listener: Option<Task<()>>,
+    shutdown: Option<Subscription>,
+    clipboard: Option<Handle>,
+    images: Option<Handle>,
+    output: Option<image::Output>,
+    #[cfg(feature = "native-tests")]
+    seeded: bool,
+}
+
+impl Hub {
+    pub(super) fn new(profile: &Profile, dispatch: Dispatch, cx: &mut App) -> Self {
+        cx.set_global(ClipboardStatus {
+            preferences: profile.clipboard,
+            ..Default::default()
+        });
+        cx.set_global(ImageStatus::default());
+        Self {
+            dispatch,
+            service: None,
+            listener: None,
+            shutdown: None,
+            clipboard: None,
+            images: None,
+            output: None,
+            #[cfg(feature = "native-tests")]
+            seeded: false,
+        }
+    }
+}
+
+struct HistoryService(std::sync::Weak<Service>);
+impl Global for HistoryService {}
+
+pub(super) fn temporary_provider(cx: &App) -> std::sync::Weak<Service> {
+    cx.try_global::<HistoryService>()
+        .map(|s| s.0.clone())
+        .unwrap_or_default()
+}
+
+fn options() -> WindowOptions {
+    WindowOptions {
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
+}
+fn owns(handle: Option<Handle>, candidate: AnyWindowHandle, cx: &AsyncApp) -> bool {
+    handle.map(Into::into) == Some(candidate) && cx.update(|cx| cx.windows().contains(&candidate))
+}
+fn failure(error: native::Error) -> Failure {
+    use native::Error::*;
+    match error {
+        Busy => Failure::Busy,
+        Corrupt => Failure::Corrupt,
+        Changed => Failure::Changed,
+        Monitoring => Failure::Monitoring,
+        Storage => Failure::Storage,
+        TooLarge => Failure::TooLarge,
+        UnsupportedTarget => Failure::UnsupportedTarget,
+        Clipboard => Failure::Clipboard,
+        Paste => Failure::Paste,
+        Invalid | Unavailable | Cancelled => Failure::Unavailable,
+    }
+}
+fn queue(dispatch: &Dispatch, input: Input, window: &mut Window, cx: &mut App) {
+    if dispatch.try_send(ActionRequest::History(input)).is_err() {
+        let message = cx.global::<Appearance>().language().label(Msg::QueueFull);
+        window.push_notification(feedback(NotificationType::Error, message), cx);
+    }
+}
+
+impl Desktop {
+    pub(super) fn history_closed(&mut self, cx: &mut AsyncApp) {
+        if self
+            .history
+            .clipboard
+            .is_some_and(|window| !owns(Some(window), window.into(), cx))
+        {
+            self.history.clipboard = None;
+        }
+        if self
+            .history
+            .images
+            .is_some_and(|window| !owns(Some(window), window.into(), cx))
+        {
+            self.history.images = None;
+            self.cancel_history_output();
+            cx.update(|cx| cx.set_global(ImageStatus::default()));
+        }
+    }
+
+    pub(super) async fn history_input(
+        &mut self,
+        input: Input,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        match input {
+            Input::Enable(owner) if owns(self.history.clipboard, owner, cx) => {
+                let mut next = self.profile.clipboard;
+                if !next.enabled {
+                    next.enabled = true;
+                    self.update_clipboard(HistoryPreference::Save(next), cx)
+                        .await;
+                }
+            }
+            Input::Settings(owner) if owns(self.history.clipboard, owner, cx) => {
+                self.open_settings(Some(Page::History), cx).await?;
+            }
+            Input::Delete(owner, key) if owns(self.history.clipboard, owner, cx) => {
+                self.history_delete(key, cx).await;
+            }
+            Input::Images(owner, event) if owns(self.history.images, owner, cx) => {
+                self.history_photo_action(event, cx).await?;
+            }
+            Input::Finished(ticket, result) => self.finish_history_output(ticket, result, cx),
+            _ => {}
+        }
+        Ok(())
+    }
+}

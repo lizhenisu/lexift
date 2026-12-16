@@ -11,6 +11,7 @@ pub(super) struct Action {
     target: CopyTarget,
     version: u32,
     pid: u32,
+    history: std::sync::Weak<lexift_history_native::Service>,
 }
 
 impl Action {
@@ -18,7 +19,7 @@ impl Action {
         self.target.return_guard()
     }
 
-    pub(super) fn prepare(backend: &Backend, window: &Window) -> Result<Self, Msg> {
+    pub(super) fn prepare(backend: &Backend, window: &Window, cx: &App) -> Result<Self, Msg> {
         let Backend::Native {
             target: Some(source),
             version: Some(version),
@@ -32,6 +33,7 @@ impl Action {
             target,
             version: *version,
             pid: source.process_id(),
+            history: history::temporary_provider(cx),
         })
     }
 
@@ -40,14 +42,31 @@ impl Action {
             clipboard::Error::Changed => Msg::SourceChanged,
             _ => Msg::CopyManually,
         })?;
+        // Failed backup or a cancelled dispatcher permit never starts a copy.
+        let history = self
+            .history
+            .upgrade()
+            .map(|service| service.begin_temporary());
         let confirmed = match self.target.request(&backup, self.version) {
             Ok(()) => true,
             Err(selection::Error::CopyUnconfirmed) => false,
-            Err(selection::Error::Protected) => return Err(Msg::SelectionProtected),
-            Err(selection::Error::Stale) => return Err(Msg::SelectAgain),
-            Err(_) => return Err(Msg::CopyManually),
+            // request() reports CopyUnconfirmed as soon as it has attempted
+            // WM_COPY. Every other refusal is before dispatch.
+            Err(e) => {
+                if let Some(scope) = history {
+                    scope.finish(None, None);
+                }
+                return Err(match e {
+                    selection::Error::Protected => Msg::SelectionProtected,
+                    selection::Error::Stale => Msg::SelectAgain,
+                    _ => Msg::CopyManually,
+                });
+            }
         };
         let version = wait_for_copy(self.version, self.pid)?;
+        if let Some(scope) = &history {
+            scope.exclude(version);
+        }
         let captured = if confirmed {
             clipboard::copied_text(version, self.pid)
         } else {
@@ -55,12 +74,14 @@ impl Action {
         };
         // Do not early-return after reading the copy: even unsupported or
         // empty text must give the original formats back to their owner.
-        backup
-            .restore_if_current(version, self.pid)
-            .map_err(|e| match e {
-                clipboard::Error::Changed => Msg::SourceChanged,
-                _ => Msg::ClipboardRestoreFailed,
-            })?;
+        let restored = backup.restore_if_current(version, self.pid);
+        if let Some(scope) = history {
+            scope.finish(Some(version), restored.as_ref().ok().copied());
+        }
+        restored.map_err(|e| match e {
+            clipboard::Error::Changed => Msg::SourceChanged,
+            _ => Msg::ClipboardRestoreFailed,
+        })?;
         match captured {
             Ok(Some(text)) if !text.trim().is_empty() => Ok(Item::selection(text, revision)),
             _ => Err(Msg::CopyManually),

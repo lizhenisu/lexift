@@ -114,6 +114,9 @@ impl Desktop {
                                 SettingsEvent::FeatureShortcut(feature, event) => {
                                     ActionRequest::FeatureShortcut(feature, event)
                                 }
+                                SettingsEvent::History(event) => {
+                                    ActionRequest::HistoryPreference(window.window_handle(), event)
+                                }
                                 SettingsEvent::Capture => {
                                     ActionRequest::CaptureSettings(window.window_handle())
                                 }
@@ -236,11 +239,10 @@ impl Desktop {
 
     pub(super) async fn receipt(&mut self, message: Msg, cx: &mut AsyncApp) -> anyhow::Result<()> {
         self.hide_tip(cx);
-        let warning = matches!(
-            message,
-            Msg::HistorySaveFailed | Msg::CopyFailed | Msg::SourceChanged
-        );
-        let bounds = if warning {
+        let receipt = Receipt(message);
+        let warning = receipt.is_warning();
+        let guidance = matches!(message, Msg::PinThroughEnabled);
+        let bounds = if warning || guidance {
             hint_bounds(352, 96)?
         } else {
             hint_bounds(264, 72)?
@@ -257,7 +259,7 @@ impl Desktop {
             options,
             move |window, cx| {
                 sync_appearance(window, cx);
-                cx.new(|_| Receipt(message))
+                cx.new(|_| receipt)
             },
         )
         .await?;
@@ -265,7 +267,13 @@ impl Desktop {
             handle,
             cx.spawn(async move |cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(if warning { 3200 } else { 1750 }))
+                    .timer(Duration::from_millis(if warning {
+                        3200
+                    } else if guidance {
+                        2600
+                    } else {
+                        1750
+                    }))
                     .await;
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }),
@@ -294,7 +302,7 @@ impl Desktop {
             Some(display) => display,
             None => Monitor::at_cursor()?,
         };
-        let catalog = self.catalog.clone();
+        let catalog = Arc::new(self.catalog.filtered(|id| self.window_eligible(id)));
         let height = cx.update(|cx| Panel::initial_height(&catalog, cx).round() as i32);
         let bounds = monitor.position(568, height, 0.23);
         let work = monitor.work_area();

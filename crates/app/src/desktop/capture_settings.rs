@@ -67,6 +67,29 @@ fn test_selection(root: PathBuf) -> Choice {
 }
 
 impl Desktop {
+    pub(super) async fn initialize_capture_presets(&mut self, cx: &mut AsyncApp) {
+        use lexift_capture::presets::CustomPresets;
+        use lexift_capture_settings::presets::Current;
+        let Some(store) = self.profile.preference_store() else {
+            cx.update(|cx| cx.set_global(Current::default()));
+            return;
+        };
+        let presets = cx
+            .background_spawn(async move {
+                store
+                    .preferences::<CustomPresets>(lexift_storage::PreferenceFile::CustomPresets)
+                    .and_then(|p| {
+                        p.valid()
+                            .then_some(p)
+                            .ok_or(lexift_storage::Error::InvalidConfig)
+                    })
+            })
+            .await;
+        if let Err(reason) = presets {
+            self.profile.read_error.get_or_insert(reason);
+        }
+        cx.update(|cx| cx.set_global(Current(presets.unwrap_or_default())));
+    }
     pub(super) fn capture_saved(&self, error: Option<CaptureChange>, cx: &AsyncApp) {
         let saved = self.profile.capture.clone();
         cx.update(|cx| {

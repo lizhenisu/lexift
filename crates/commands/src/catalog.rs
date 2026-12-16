@@ -233,6 +233,19 @@ impl Catalog {
         Ok(())
     }
 
+    /// Omit unavailable window-scoped commands from one presentation snapshot.
+    /// Their stable IDs remain in the original catalog used to load history.
+    pub fn filtered(&self, include: impl Fn(CommandId) -> bool) -> Self {
+        Self {
+            entries: self
+                .entries
+                .iter()
+                .filter(|c| include(c.id()))
+                .cloned()
+                .collect(),
+        }
+    }
+
     pub fn get(&self, id: CommandId) -> Option<&Command> {
         self.entries.iter().find(|entry| entry.id() == id)
     }

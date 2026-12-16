@@ -117,6 +117,8 @@ pub(super) struct Profile {
     system: data::Language,
     pub(super) saved: Settings,
     pub(super) capture: lexift_capture::preferences::Preferences,
+    pub(super) clipboard: lexift_history::clipboard::Preferences,
+    pub(super) history_root: std::path::PathBuf,
     pub(super) translations: lexift_translation::Store,
     pub(super) ocr: lexift_ocr::LocalOcr,
     #[cfg(feature = "native-tests")]
@@ -138,6 +140,10 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    pub(super) fn preference_store(&self) -> Option<Store> {
+        self.store.clone()
+    }
+
     pub(super) fn load(
         mut store: Option<Store>,
         system: data::Language,
@@ -163,6 +169,17 @@ impl Profile {
             .transpose()
             .map(Option::unwrap_or_default)
             .and_then(|p| p.valid().then_some(p).ok_or(data::Error::InvalidConfig));
+        // An invalid or future configuration never enables background reading.
+        let clipboard = store
+            .as_ref()
+            .map(|db| {
+                db.preferences::<lexift_history::clipboard::Preferences>(
+                    data::PreferenceFile::Clipboard,
+                )
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .and_then(|p| p.valid().then_some(p).ok_or(data::Error::InvalidConfig));
         let loaded = store.as_ref().map(Store::load).transpose();
         let saved = loaded
             .unwrap_or_default()
@@ -175,7 +192,12 @@ impl Profile {
             ocr,
             #[cfg(feature = "native-tests")]
             ocr_archives: None,
-            read_error: loaded.err().or_else(|| capture.as_ref().err().copied()),
+            read_error: loaded
+                .err()
+                .or_else(|| capture.as_ref().err().copied())
+                .or_else(|| clipboard.err()),
+            clipboard: clipboard.unwrap_or_default(),
+            history_root: Default::default(),
             capture: capture.unwrap_or_default(),
             recent,
             startup,
@@ -223,6 +245,29 @@ impl Profile {
         }
         self.saved = proposed;
         self.read_error = None;
+        Ok(())
+    }
+
+    pub(super) async fn save_clipboard(
+        &mut self,
+        next: lexift_history::clipboard::Preferences,
+        cx: &mut AsyncApp,
+    ) -> data::Result<()> {
+        if !next.valid() || self.history_root.as_os_str().is_empty() {
+            return Err(data::Error::InvalidChange);
+        }
+        let mut store = self.store.take().ok_or(data::Error::ConfigIo)?;
+        let previous = self.clipboard;
+        let (store, result) = cx
+            .background_spawn(async move {
+                let result =
+                    store.replace_preferences(data::PreferenceFile::Clipboard, &previous, &next);
+                (store, result)
+            })
+            .await;
+        self.store = Some(store);
+        result?;
+        self.clipboard = next;
         Ok(())
     }
 

@@ -14,6 +14,7 @@ struct External {
 pub(super) struct Host {
     pub(super) physical: bool,
     keys: Option<External>,
+    temporary: Option<External>,
     epoch: u64,
 }
 
@@ -26,6 +27,7 @@ impl Host {
         Self {
             physical,
             keys: None,
+            temporary: None,
             epoch: 0,
         }
     }
@@ -35,6 +37,11 @@ fn platform(feature: Feature) -> FeatureKey {
     match feature {
         Feature::Translation => FeatureKey::Translate,
         Feature::Ocr => FeatureKey::Ocr,
+        Feature::Annotate => FeatureKey::Annotate,
+        Feature::Capture => FeatureKey::Capture,
+        Feature::CustomCapture => FeatureKey::CustomCapture,
+        Feature::RecordPause => FeatureKey::RecordPause,
+        Feature::RecordStop => FeatureKey::RecordStop,
     }
 }
 
@@ -47,6 +54,77 @@ fn registration(failure: io::Error) -> ShortcutError {
 }
 
 impl Desktop {
+    pub(super) async fn arm_recording_keys(
+        &mut self,
+        session: u64,
+        cx: &mut AsyncApp,
+    ) -> (Option<SharedString>, Option<SharedString>) {
+        self.disarm_recording_keys(cx).await;
+        if !self.features.physical {
+            return (None, None);
+        }
+        let Ok(native) = cx.background_spawn(async { FeatureHotkeys::start() }).await else {
+            return (None, None);
+        };
+        let receiver = native.events();
+        let sender = self.dispatch.clone();
+        let events = cx.spawn(async move |_| {
+            while let Ok(event) = receiver.recv().await {
+                let finish = match event.key {
+                    FeatureKey::RecordPause => false,
+                    FeatureKey::RecordStop => true,
+                    _ => continue,
+                };
+                let action = recording::Input::Hotkey { session, finish };
+                if sender.send(ActionRequest::Recording(action)).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let control = native.clone();
+        let shutdown = cx.update(|cx| {
+            cx.on_app_quit(move |_| {
+                control.shutdown();
+                std::future::ready(())
+            })
+        });
+        let mut values = [None, None];
+        let mut errors = [None, None];
+        let features = [Feature::RecordPause, Feature::RecordStop];
+        for (i, f) in features.into_iter().enumerate() {
+            let key = self.profile.saved.feature_hotkey(f);
+            let ok = match entry::shortcut(key) {
+                Ok(combo) => native.bind(platform(f), combo).await,
+                Err(error) => Err(error),
+            };
+            match ok {
+                Ok(()) => values[i] = Some(key.to_string().into()),
+                Err(error) => errors[i] = Some(registration(error)),
+            }
+        }
+        self.features.temporary = Some(External {
+            native,
+            _events: events,
+            _shutdown: shutdown,
+        });
+        for (f, e) in features.into_iter().zip(errors) {
+            self.publish_feature(f, e, cx);
+        }
+        let [pause, stop] = values;
+        (pause, stop)
+    }
+    pub(super) async fn disarm_recording_keys(&mut self, cx: &mut AsyncApp) {
+        let Some(host) = self.features.temporary.take() else {
+            return;
+        };
+        for feature in [Feature::RecordPause, Feature::RecordStop] {
+            if host.native.active(platform(feature)).is_some() {
+                let _ = host.native.unbind(platform(feature)).await;
+            }
+            self.publish_feature(feature, None, cx);
+        }
+        host.native.shutdown();
+    }
     pub(super) async fn start_features(&mut self, cx: &mut AsyncApp) {
         cx.update(|cx| cx.set_global(FeatureStatus::default()));
         for feature in Feature::ALL {
@@ -97,7 +175,9 @@ impl Desktop {
         }
         self.features.keys = None;
         for feature in Feature::ALL {
-            self.publish_feature(feature, Some(ShortcutError::Unavailable), cx);
+            if !feature.temporary() {
+                self.publish_feature(feature, Some(ShortcutError::Unavailable), cx);
+            }
         }
     }
 
@@ -108,7 +188,14 @@ impl Desktop {
         cx: &mut AsyncApp,
     ) {
         let key = self.profile.saved.feature_hotkey(feature);
-        let active = if self.features.physical {
+        let active = if feature.temporary() {
+            self.features
+                .temporary
+                .as_ref()
+                .and_then(|h| h.native.active(platform(feature)))
+                .filter(|actual| Some(*actual) == entry::shortcut(key).ok())
+                .map(|_| key)
+        } else if self.features.physical {
             self.features
                 .keys
                 .as_ref()
@@ -156,6 +243,12 @@ impl Desktop {
         key: Hotkey,
         cx: &mut AsyncApp,
     ) -> Result<Option<PendingFeatureHotkey>, ShortcutError> {
+        if feature.temporary() {
+            if self.features.temporary.is_some() {
+                return Err(ShortcutError::Unavailable);
+            }
+            return Ok(None);
+        }
         self.start_keys(cx).await?;
         let Some(host) = &self.features.keys else {
             return Ok(None);
@@ -177,6 +270,8 @@ impl Desktop {
     ) -> Result<(), ShortcutError> {
         let saved = self.profile.saved;
         if key == saved.hotkey()
+            || (feature.fixed() && (persist || key != feature.hotkey()))
+            || (!feature.fixed() && key == Hotkey::custom_capture())
             || (persist
                 && Feature::ALL
                     .into_iter()

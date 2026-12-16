@@ -46,6 +46,7 @@ pub enum ShellEvent {
     OpenPanel(Invocation),
     OpenSettings,
     OpenGuide,
+    Command(&'static str),
     Quit,
     StatusChanged(ShellStatus),
 }
@@ -76,6 +77,7 @@ pub struct TrayLabels {
     pub(crate) panel: String,
     pub(crate) settings: String,
     pub(crate) guide: Option<String>,
+    pub(crate) actions: Vec<(&'static str, String)>,
     pub(crate) quit: String,
 }
 
@@ -85,8 +87,21 @@ impl TrayLabels {
             panel: panel.to_owned(),
             settings: settings.to_owned(),
             guide: None,
+            actions: Vec::new(),
             quit: quit.to_owned(),
         }
+    }
+
+    pub fn with_action(mut self, key: &'static str, label: &str) -> Self {
+        if !key.is_empty()
+            && !label.trim().is_empty()
+            && !label.contains('\0')
+            && self.actions.len() < 32
+            && !self.actions.iter().any(|(id, _)| *id == key)
+        {
+            self.actions.push((key, label.replace('&', "&&")));
+        }
+        self
     }
 
     pub fn with_guide(mut self, guide: &str) -> Self {

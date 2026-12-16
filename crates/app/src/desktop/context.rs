@@ -270,6 +270,16 @@ impl Session {
             return;
         };
         let work = match request.target.id {
+            actions::PIN_TEXT => {
+                if self
+                    .dispatch
+                    .try_send(ActionRequest::PinText(window.window_handle(), request))
+                    .is_err()
+                {
+                    panel.update(cx, |view, cx| view.fail(request, Msg::QueueFull, cx));
+                }
+                return;
+            }
             lexift_translate_ui::TRANSLATE => {
                 let input = translate::Input::Panel(window.window_handle(), request);
                 if self
@@ -306,7 +316,7 @@ impl Session {
                     return;
                 }
             },
-            ACQUIRE => match acquire::Action::prepare(&self.backend, window) {
+            ACQUIRE => match acquire::Action::prepare(&self.backend, window, cx) {
                 Ok(action) => Work::Acquire(action),
                 Err(message) => {
                     panel.update(cx, |view, cx| view.fail(request, message, cx));
@@ -472,4 +482,94 @@ enum Outcome {
     Acquired(Item),
     Committed,
     Cancelled,
+}
+
+impl Desktop {
+    pub(super) async fn pin_clipboard_text(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        #[cfg(feature = "native-tests")]
+        let payload = self
+            .profile
+            .evidence
+            .as_ref()
+            .map(|_| String::from("  Lexift\r\n中英 🚀\r\nLine 3  "));
+        #[cfg(not(feature = "native-tests"))]
+        let payload = {
+            use lexift_platform::clipboard::{self, Snapshot};
+            let Some(version) = clipboard::version() else {
+                return self.receipt(Msg::ClipboardUnavailable, cx).await;
+            };
+            let before = Foreground::capture();
+            let item = cx
+                .background_spawn(async move { clipboard::snapshot(version) })
+                .await;
+            if before != Foreground::capture()
+                || !clipboard::version_matches(version, clipboard::version())
+            {
+                return Ok(());
+            }
+            if let Ok(Some(Snapshot::Text(text))) = item {
+                Some(text)
+            } else {
+                None
+            }
+        };
+        if let Some(text) = payload.filter(|s| !s.trim().is_empty()) {
+            self.pin_text(text, cx).await
+        } else {
+            self.receipt(Msg::ClipboardUnavailable, cx).await
+        }
+    }
+    pub(super) async fn pin_panel_text(
+        &mut self,
+        owner: AnyWindowHandle,
+        request: PanelRequest,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        let Some(h) = self.panel.filter(|h| AnyWindowHandle::from(*h) == owner) else {
+            return Ok(());
+        };
+        let Ok(Some((panel, text))) = h.update(cx, |root, w, cx| {
+            let panel = root.view().clone().downcast::<Panel>().ok()?;
+            let state = panel.read(cx);
+            if request.target.id != actions::PIN_TEXT
+                || !state.is_current(request)
+                || !NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground())
+            {
+                return None;
+            }
+            let session = state.session::<Session>()?;
+            match session.read(cx).translation_text(request) {
+                Ok(text) => Some((panel, text)),
+                Err(msg) => {
+                    panel.update(cx, |v, cx| {
+                        if msg == Msg::SourceChanged {
+                            v.stale(request, cx)
+                        } else {
+                            v.fail(request, msg, cx)
+                        }
+                    });
+                    None
+                }
+            }
+        }) else {
+            return Ok(());
+        };
+        if let Err(error) = self.pin_text(text.to_string(), cx).await {
+            let feedback = match error.downcast_ref::<lexift_picture::Error>() {
+                Some(lexift_picture::Error::Limit) => Msg::TextPinLimit,
+                Some(lexift_picture::Error::TooLarge) => Msg::TextPinTooLarge,
+                _ => Msg::ActionFailed,
+            };
+            panel.update(cx, |v, cx| v.fail(request, feedback, cx));
+            return Ok(());
+        }
+        if cx.update(|cx| panel.read(cx).is_current(request)) {
+            self.dismiss_panel(cx);
+        }
+        if self.profile.record(actions::PIN_TEXT, cx).await.is_err() {
+            notify(cx, Msg::HistorySaveFailed);
+        }
+        self.sync_system(None, cx);
+        Ok(())
+    }
 }

@@ -25,6 +25,7 @@ pub(super) enum Input {
     Selection(u64, SelectionGesture),
     Ready(u64),
     Bar(AnyWindowHandle),
+    History(AnyWindowHandle),
     Copied(Result<(), Notice>),
     Panel(AnyWindowHandle, PanelRequest),
     Settings(AnyWindowHandle),
@@ -114,6 +115,18 @@ impl Desktop {
             Input::Toolbar(enabled) => self.toggle_toolbar(enabled, cx).await,
             Input::Ready(id) => self.selection_ready(id, cx).await?,
             Input::Bar(owner) => self.open_from_bar(owner, cx).await?,
+            Input::History(owner) => {
+                if self
+                    .translation
+                    .bar
+                    .as_ref()
+                    .is_some_and(|bar| AnyWindowHandle::from(bar.window) == owner)
+                    && cx.update(|cx| cx.windows().contains(&owner))
+                {
+                    self.close_bar(cx);
+                    self.open_text_history(cx).await?;
+                }
+            }
             Input::Copied(result) => {
                 let message = match result {
                     Ok(()) => {

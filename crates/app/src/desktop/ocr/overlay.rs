@@ -10,7 +10,7 @@ pub(super) fn region(rect: Rect) -> Region {
         rect.y() + rect.height(),
     )
 }
-pub(super) fn native(rect: Region) -> Rect {
+pub(in crate::desktop) fn native(rect: Region) -> Rect {
     Rect::new(
         rect.left,
         rect.top,
@@ -18,7 +18,7 @@ pub(super) fn native(rect: Region) -> Rect {
         rect.height() as i32,
     )
 }
-pub(super) fn current(source: &Frozen) -> bool {
+pub(in crate::desktop) fn current(source: &Frozen) -> bool {
     Monitor::all().is_ok_and(|monitors| {
         monitors.len() == source.frames().len()
             && source.frames().iter().all(|frame| {

@@ -23,6 +23,7 @@ labels! {
     From,"源语言","Source language";
     Into,"目标语言","Target language";
     CopySource,"复制原文","Copy source";
+    History,"剪贴板历史","Clipboard history";
     CopyOutput,"复制译文","Copy translation";
     ReadSource,"朗读原文","Read source aloud";
     ReadOutput,"朗读译文","Read translation aloud";

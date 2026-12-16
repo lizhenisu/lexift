@@ -28,25 +28,79 @@ impl Default for Hotkey {
     }
 }
 
-/// Features offering a global user-editable binding. The launcher is a
+/// Features with independent global bindings. The launcher is a
 /// distinct recovery path and is registered with the tray host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Feature {
     Translation,
     Ocr,
+    Annotate,
+    Capture,
+    CustomCapture,
+    RecordPause,
+    RecordStop,
 }
 
 impl Feature {
-    pub const ALL: [Self; 2] = [Self::Translation, Self::Ocr];
+    pub const ALL: [Self; 7] = [
+        Self::Translation,
+        Self::Ocr,
+        Self::Annotate,
+        Self::Capture,
+        Self::CustomCapture,
+        Self::RecordPause,
+        Self::RecordStop,
+    ];
+    pub const fn fixed(self) -> bool {
+        matches!(self, Self::CustomCapture)
+    }
+    pub const fn temporary(self) -> bool {
+        matches!(self, Self::RecordPause | Self::RecordStop)
+    }
     pub const fn hotkey(self) -> Hotkey {
         match self {
             Self::Translation => Hotkey::translation(),
             Self::Ocr => Hotkey::ocr(),
+            Self::Annotate => Hotkey::annotate(),
+            Self::Capture => Hotkey::capture(),
+            Self::CustomCapture => Hotkey::custom_capture(),
+            Self::RecordPause => Hotkey::record_pause(),
+            Self::RecordStop => Hotkey::record_stop(),
         }
     }
 }
 
 impl Hotkey {
+    pub const fn custom_capture() -> Self {
+        Self {
+            modifiers: ALT,
+            key: "1",
+        }
+    }
+    pub const fn record_pause() -> Self {
+        Self {
+            modifiers: CTRL | ALT,
+            key: "F9",
+        }
+    }
+    pub const fn record_stop() -> Self {
+        Self {
+            modifiers: CTRL | ALT,
+            key: "F10",
+        }
+    }
+    pub const fn annotate() -> Self {
+        Self {
+            modifiers: ALT,
+            key: "A",
+        }
+    }
+    pub const fn capture() -> Self {
+        Self {
+            modifiers: ALT,
+            key: "S",
+        }
+    }
     pub const fn ocr() -> Self {
         Self {
             modifiers: ALT,

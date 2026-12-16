@@ -87,6 +87,7 @@ impl Desktop {
     pub(super) fn gesture(&mut self, gesture: SelectionGesture, cx: &mut AsyncApp) {
         self.translation.pending = None;
         self.close_bar(cx);
+        self.close_unpinned_history(cx);
         if let SelectionGesture::Completed {
             target,
             end,
@@ -152,7 +153,8 @@ impl Desktop {
                     .await?;
             }
             Payload::Gesture(target, monitor, end, snapshot) => {
-                let Some(bounds) = selection::toolbar_bounds(monitor, &snapshot.rects, end, 84, 42)
+                let Some(bounds) =
+                    selection::toolbar_bounds(monitor, &snapshot.rects, end, 120, 42)
                 else {
                     return Ok(());
                 };
@@ -186,6 +188,15 @@ impl Desktop {
                                         window.remove_window();
                                         return;
                                     };
+                                    if *event == SelectionAction::History {
+                                        let action = ActionRequest::Translation(Input::History(
+                                            window.window_handle(),
+                                        ));
+                                        if send.try_send(action).is_err() {
+                                            window.remove_window();
+                                        }
+                                        return;
+                                    }
                                     let Some(permit) = context::Permit::acquire(&READS, 2) else {
                                         window.remove_window();
                                         return;

@@ -11,8 +11,14 @@ publish.workspace = true
 workspace = true
 
 [features]
-native-tests = ["lexift-platform/native-tests", "image/png", "dep:sha2"]
+native-tests = [
+    "lexift-platform/native-tests", "lexift-desktop-capture/native-tests",
+    "lexift-live-pin/native-tests",
+    "lexift-recorder/native-tests", "lexift-history-native/native-tests",
+    "lexift-media/native-tests", "image/png", "dep:sha2"
+]
 heap-stats = ["native-tests"]
+recording-images = ["native-tests","gpui-kit/test-support"]
 
 [[bin]]
 name = "lexift-next-probe"
@@ -36,6 +42,21 @@ lexift-capture-settings.workspace = true
 lexift-ocr-ui.workspace = true
 lexift-screen-ui.workspace = true
 lexift-capture.workspace = true
+lexift-annotation.workspace = true
+lexift-studio-ui.workspace = true
+lexift-desktop-capture.workspace = true
+lexift-picture.workspace = true
+lexift-picture-ui.workspace = true
+lexift-live-pin.workspace = true
+lexift-history.workspace = true
+lexift-history-native.workspace = true
+lexift-history-ui.workspace = true
+lexift-media.workspace = true
+lexift-recorder-ui.workspace = true
+lexift-media-ui.workspace = true
+lexift-annotation-ui.workspace = true
+lexift-recorder.workspace = true
+time = { version = "0.3", features = ["local-offset"] }
 sha2 = { version = "0.10.9", optional = true }
 sys-locale = "0.3"
 anyhow.workspace = true

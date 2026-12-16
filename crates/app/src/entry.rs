@@ -24,6 +24,15 @@ pub(super) enum Target {
     TranslationSettings,
     OcrSettings,
     CaptureSettings,
+    HistorySettings,
+    ClipboardHistory,
+    ImageHistory,
+    OpenImage,
+    PinImage,
+    PinText,
+    Capture,
+    Annotate,
+    CustomCapture,
     Ocr,
 }
 
@@ -168,6 +177,15 @@ impl Launch {
                 "--translation-settings" => launch.target = Target::TranslationSettings,
                 "--ocr-settings" => launch.target = Target::OcrSettings,
                 "--capture-settings" => launch.target = Target::CaptureSettings,
+                "--history-settings" => launch.target = Target::HistorySettings,
+                "--clipboard-history" => launch.target = Target::ClipboardHistory,
+                "--image-history" => launch.target = Target::ImageHistory,
+                "--open-image" => launch.target = Target::OpenImage,
+                "--pin-image" => launch.target = Target::PinImage,
+                "--pin-text" => launch.target = Target::PinText,
+                "--capture" => launch.target = Target::Capture,
+                "--annotate" => launch.target = Target::Annotate,
+                "--custom-capture" => launch.target = Target::CustomCapture,
                 "--ocr" => launch.target = Target::Ocr,
                 #[cfg(feature = "native-tests")]
                 "--test-ocr-source" => wants_desktop = true,
@@ -304,16 +322,36 @@ impl Launch {
             .map(|dir| dir.join("ocr"))
             .unwrap_or_default();
         let ocr = lexift_ocr::LocalOcr::new(ocr_root);
+        let history_root = directory
+            .as_ref()
+            .map(|path| path.join("history"))
+            .unwrap_or_default();
         let store = directory.map(|path| Store::new(path, system));
-        let profile = Profile::load(store, system, self.startup().ok(), translations, ocr);
+        let mut profile = Profile::load(store, system, self.startup().ok(), translations, ocr);
+        profile.history_root = history_root;
         #[cfg(feature = "native-tests")]
         if self.test_profile.is_some() {
             let mut profile = profile;
             profile.evidence = self.directory()?;
+            #[cfg(windows)]
+            if let Some(id) = self
+                .test_profile
+                .as_deref()
+                .and_then(|s| s.rsplit('-').next())
+                && id.len() == 32
+                && id.as_bytes().iter().all(u8::is_ascii_hexdigit)
+            {
+                lexift_media::restrict_dialog_for_test(id)
+                    .map_err(|_| io::ErrorKind::InvalidInput)?;
+            }
             profile.ocr_archives = self.ocr_archives.clone();
             #[cfg(windows)]
             if let Some((pid, windows)) = &self.ocr_source {
                 lexift_platform::freeze::restrict_desktop_for_test(*pid, windows)?;
+                lexift_desktop_capture::restrict_capture_for_test(*pid)?;
+                lexift_desktop_capture::restrict_viewport_for_test(*pid, windows)?;
+                lexift_recorder::restrict_recording_for_test(*pid, windows)
+                    .map_err(|_| io::ErrorKind::InvalidInput)?;
                 lexift_platform::restrict_selection_for_test(*pid)?;
                 profile.test_selection = true;
             }
@@ -427,6 +465,8 @@ pub(super) fn catalog() -> Catalog {
     lexift_tools::register(&mut catalog).expect("valid local tool metadata");
     lexift_translate_ui::register(&mut catalog).expect("valid translation metadata");
     lexift_screen_ui::register(&mut catalog).expect("valid screen metadata");
+    lexift_studio_ui::register(&mut catalog).expect("valid capture metadata");
+    crate::desktop::actions::register(&mut catalog).expect("valid desktop commands");
     catalog
 }
 

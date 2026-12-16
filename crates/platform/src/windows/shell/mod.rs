@@ -326,7 +326,7 @@ impl Pump<'_> {
                 WM_HOTKEY if self.keys.accepts(message.wParam, message.lParam) => {
                     Some(ShellEvent::TogglePanel(Invocation::capture()))
                 }
-                TRAY_ACTION => self.tray.invoke(message.lParam),
+                TRAY_ACTION => self.tray.invoke(message.wParam, message.lParam),
                 RESTORE if !self.fail_tray => {
                     let tray = error_code(self.tray.install());
                     self.shared.status.lock().unwrap().tray = tray;

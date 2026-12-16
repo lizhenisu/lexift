@@ -154,7 +154,7 @@ impl Desktop {
         self.open_result(ui::View::Failed(err), monitor, cx).await
     }
 
-    async fn open_result(
+    pub(in crate::desktop) async fn open_result(
         &mut self,
         initial: ui::View,
         monitor: Monitor,

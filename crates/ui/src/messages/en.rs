@@ -183,6 +183,8 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::PanelRun => "Run",
         Msg::PanelSearchPlaceholder => "Search commands…",
         Msg::PanelSearch => "Search commands",
+        Msg::CustomCapture => "Custom screenshot",
+        Msg::AnnotateScreen => "Annotate screen",
         Msg::CaptureScreen => "Take screenshot",
         Msg::PauseRecording => "Pause or resume recording",
         Msg::StopRecording => "Finish recording",
@@ -217,6 +219,7 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::TranslationFailed => "Couldn’t open the translator. Try again.",
         Msg::TranslationWindow => "Lexift Next · Translation",
         Msg::CopySucceeded => "Plain text copied",
+        Msg::ImageCopySucceeded => "Image copied",
         Msg::TrimSucceeded => "Trimmed text copied",
         Msg::SaveSucceeded => "PNG image saved",
         Msg::CopyFailed => "Couldn’t write to the clipboard. Try again.",
@@ -224,6 +227,14 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::SavingPng => "Saving PNG image…",
         Msg::WritingText => "Copying…",
         Msg::SaveFailed => "Couldn’t save the image. Check the location and permissions.",
+        Msg::AutoSaveFailed => "Image copied. Auto-save failed. Check the save folder.",
+        Msg::PinCopyFailed => "Image pinned. Copy failed. Right-click the pin to retry.",
+        Msg::TextPinLimit => "Close one of the 20 text pins first.",
+        Msg::TextPinTooLarge => "Text pins support up to 64 KiB.",
+        Msg::PinThroughEnabled => "Click-through is on. Restore input in Manage pins.",
+        Msg::PinAutoSaveFailed => {
+            "Image pinned and copied. Auto-save failed. Check the save folder."
+        }
         Msg::SaveChanged => "The file changed. Choose the location again.",
         Msg::SaveLocked => "The file is in use. Close it and try again.",
         Msg::PngOnly => "Use the .png extension.",

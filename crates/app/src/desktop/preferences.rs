@@ -216,6 +216,9 @@ impl Desktop {
         };
         let mut features = Vec::with_capacity(Feature::ALL.len());
         for feature in Feature::ALL {
+            if feature.fixed() {
+                continue;
+            }
             if let Some(reservation) = self
                 .reserve_feature(feature, feature.hotkey(), cx)
                 .await
@@ -254,15 +257,23 @@ impl Desktop {
             .save_capture(Default::default(), cx)
             .await
             .is_ok();
-        if !capture_reset || self.profile.apply(Change::Reset, cx).await.is_err() {
+        let clipboard = self.profile.clipboard;
+        let paused = lexift_history::clipboard::Preferences {
+            enabled: false,
+            ..clipboard
+        };
+        let privacy_reset = capture_reset && self.profile.save_clipboard(paused, cx).await.is_ok();
+        if !privacy_reset || self.profile.apply(Change::Reset, cx).await.is_err() {
             if let Some(reservation) = reservation {
                 let _ = reservation.rollback().await;
             }
             let capture_ok =
                 !capture_reset || self.profile.save_capture(previous, cx).await.is_ok();
+            let privacy_ok =
+                !privacy_reset || self.profile.save_clipboard(clipboard, cx).await.is_ok();
             let startup_ok = !undo_startup || self.set_startup(true, cx).await.is_ok();
             self.capture_saved(None, cx);
-            if !capture_ok || !startup_ok {
+            if !capture_ok || !startup_ok || !privacy_ok {
                 return Err(Failure::Rollback);
             }
             return Err(Failure::Storage);
@@ -278,6 +289,7 @@ impl Desktop {
         for reservation in features {
             feature_failed |= reservation.commit().await.is_err();
         }
+        let paused = self.pause_history_after_reset(cx).await;
         self.stop_selection_monitor(cx);
         self.publish_toolbar(cx);
         for feature in Feature::ALL {
@@ -298,6 +310,9 @@ impl Desktop {
         });
         self.reset_editors(cx);
         self.publish(None, cx).await;
+        if !paused {
+            return Err(Failure::Storage);
+        }
         if host_failed || feature_failed {
             let _ = self.open_settings(Some(Page::Shortcuts), cx).await;
             return Err(Failure::HostLost);

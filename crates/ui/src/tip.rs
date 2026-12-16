@@ -10,15 +10,30 @@ use gpui_kit::{
 /// status key, so neither clipboard contents nor file names can be displayed.
 pub struct Receipt(pub Msg);
 
+impl Receipt {
+    /// The host uses the same classification for size and dismissal time.
+    /// Only confirmed successes may use a checkmark.
+    pub const fn is_warning(&self) -> bool {
+        !matches!(
+            self.0,
+            Msg::CopySucceeded
+                | Msg::ImageCopySucceeded
+                | Msg::PinThroughEnabled
+                | Msg::TrimSucceeded
+                | Msg::SaveSucceeded
+                | Msg::HistoryCleared
+                | Msg::DefaultsRestored
+        )
+    }
+}
+
 impl Render for Receipt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = cx.global::<Appearance>().language().label(self.0);
         let theme = cx.theme();
-        let warning = matches!(
-            self.0,
-            Msg::HistorySaveFailed | Msg::CopyFailed | Msg::SourceChanged
-        );
-        let (icon, color) = if warning {
+        let (icon, color) = if matches!(self.0, Msg::PinThroughEnabled) {
+            (IconName::MousePointer2, theme.primary)
+        } else if self.is_warning() {
             (IconName::TriangleAlert, theme.warning)
         } else {
             (IconName::CircleCheck, theme.primary)

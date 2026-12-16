@@ -1,0 +1,241 @@
+use super::*;
+
+pub(super) fn screen(monitor: Monitor) -> Screen {
+    let area = monitor.work_area();
+    Screen::new(
+        Region::new(
+            area.x(),
+            area.y(),
+            area.x() + area.width(),
+            area.y() + area.height(),
+        ),
+        f64::from(monitor.dpi()) / 96.,
+    )
+}
+pub(super) fn native(area: Region) -> Rect {
+    Rect::new(
+        area.left,
+        area.top,
+        area.width() as i32,
+        area.height() as i32,
+    )
+}
+pub(super) fn editor_bounds(size: [u32; 2], screen: Screen) -> Rect {
+    let [w, h] = ui::editor_size(size, screen.area, screen.scale as f32);
+    let a = screen.area;
+    Rect::new(
+        a.left + ((a.width() - w) / 2) as i32,
+        a.top + ((a.height() - h) / 2) as i32,
+        w as i32,
+        h as i32,
+    )
+}
+
+pub(super) struct Opening {
+    pub document: Document,
+    pub pin: Option<(PinId, PinState)>,
+    pub source: Identity,
+    pub monitor: Screen,
+    pub hidden: bool,
+}
+
+impl Desktop {
+    pub(super) async fn mount_picture(
+        &mut self,
+        document: Document,
+        pin: bool,
+        hidden: bool,
+        source: Identity,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        let monitor = screen(Monitor::at_cursor()?);
+        if !pin
+            && let Some(entry) = self
+                .pictures
+                .entries
+                .values()
+                .find(|entry| entry.pin.is_none())
+        {
+            if entry.source.origin == source.origin {
+                entry
+                    .handle
+                    .update(cx, |_, window, _| NativeWindow::from_window(window)?.show())??;
+                return Ok(());
+            }
+            return Err(Error::Busy.into());
+        }
+        let mut opening = Opening {
+            document,
+            pin: None,
+            source,
+            monitor,
+            hidden,
+        };
+        if pin {
+            let placement = Placement::fit(opening.document.pin_size(), monitor)?;
+            let id = self
+                .pictures
+                .pins
+                .insert(opening.document.clone(), placement)?;
+            if hidden
+                && let Some(change) = self.pictures.pins.request(id, PinAction::HideMarks(true))?
+            {
+                self.pictures.pins.ack(&change, true);
+            }
+            let accepted = self.pictures.pins.get(id).ok_or(Error::Stale)?;
+            opening.document = accepted.document().clone();
+            opening.pin = Some((id, accepted.state()));
+        }
+        let pin = opening.pin;
+        if let Err(error) = self.display_picture(opening, cx).await {
+            if let Some((id, _)) = pin {
+                self.pictures.pins.discard(id);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn display_picture(
+        &mut self,
+        opening: Opening,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<u64> {
+        let Opening {
+            document,
+            pin,
+            source,
+            monitor,
+            hidden,
+        } = opening;
+        let id = self.pictures.next()?;
+        let dispatch = self.dispatch.clone();
+        let language = cx.update(|cx| cx.global::<Appearance>().language());
+        let (role, title, bounds, options) = match pin {
+            Some((_, state)) => (
+                WindowRole::ImagePin,
+                language.text("Lexift Next · 图片贴图", "Lexift Next · Image pin"),
+                native(state.placement.bounds()),
+                WindowOptions {
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+            ),
+            None => (
+                WindowRole::ImageEditor,
+                language.text("Lexift Next · 图片编辑器", "Lexift Next · Image editor"),
+                editor_bounds(document.size(), monitor),
+                WindowOptions {
+                    window_min_size: Some(size(px(440.), px(348.))),
+                    ..TitleBar::window_options()
+                },
+            ),
+        };
+        let foreground = Foreground::capture();
+        let (ready, wait) = async_channel::bounded::<Result<(), Error>>(1);
+        let ocr = self.profile.saved.ocr_enabled();
+        let handle = surface::prepare(cx, role, title, bounds, options, move |window, cx| {
+            windows::sync_appearance(window, cx);
+            let owner = cx.new(|cx| {
+                let mut editor = match pin {
+                    Some((id, state)) => PictureEditor::pin(id, document, state, window, cx),
+                    None => PictureEditor::new(document, window, cx),
+                };
+                editor.set_screen(monitor, cx);
+                editor.set_output_enabled(OutputKind::Ocr, ocr, cx);
+                if hidden && pin.is_none() {
+                    editor.set_marks_hidden(true, cx);
+                }
+                editor
+            });
+            if pin.is_none() {
+                owner.focus_handle(cx).focus(window, cx);
+            }
+            let weak = owner.downgrade();
+            window.on_window_should_close(cx, move |w, cx| {
+                let Some(owner) = weak.upgrade() else {
+                    return true;
+                };
+                owner.update(cx, |editor, cx| editor.request_close(w, cx));
+                false
+            });
+            window
+                .subscribe(&owner, cx, move |owner, event: &PictureEvent, w, cx| {
+                    let input = match *event {
+                        PictureEvent::Ready { .. } => {
+                            let _ = ready.try_send(Ok(()));
+                            return;
+                        }
+                        PictureEvent::Failed(failure) => {
+                            let _ = ready.try_send(Err(failure));
+                            return;
+                        }
+                        PictureEvent::Menu { anchor } => Input::Menu(id, anchor),
+                        PictureEvent::Output(ref output) => Input::Output(id, output.id),
+                        PictureEvent::CancelOutput(request) => Input::CancelOutput(id, request),
+                        PictureEvent::Close => Input::Close(id),
+                        PictureEvent::PinAction(action) => Input::Window(id, action),
+                        PictureEvent::BeginEdit => Input::Edit(id, true),
+                        PictureEvent::EndEdit => Input::Edit(id, false),
+                        PictureEvent::Freeze => Input::Freeze(id),
+                        PictureEvent::Changed { .. } => Input::Changed(id),
+                    };
+                    if dispatch.try_send(ActionRequest::Pictures(input)).is_err() {
+                        match input {
+                            Input::Close(_) => w.remove_window(),
+                            Input::Output(_, op) => {
+                                owner.update(cx, |editor, cx| {
+                                    editor.finish_output(op, Outcome::Failed(Error::Busy), w, cx)
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .detach();
+            owner
+        })
+        .await?;
+        let shown = async {
+            wait.recv().await??;
+            if pin.is_none() && foreground != Foreground::capture() {
+                return Err(Error::Cancelled.into());
+            }
+            handle.update(cx, |_, window, _| {
+                let native = NativeWindow::from_window(window)?;
+                if let Some((_, state)) = pin {
+                    lexift_platform::pictures::apply(
+                        &native,
+                        bounds,
+                        state.topmost,
+                        state.policy.passthrough,
+                        false,
+                        true,
+                        state.shadow,
+                    )?;
+                } else {
+                    native.show()?;
+                }
+                window.refresh();
+                Ok::<(), std::io::Error>(())
+            })??;
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        if let Err(error) = shown {
+            remove(handle, cx);
+            return Err(error);
+        }
+        self.pictures.entries.insert(
+            id,
+            Entry {
+                handle,
+                source,
+                pin: pin.map(|p| p.0),
+            },
+        );
+        self.history_images_changed(cx);
+        self.refresh_manager(cx);
+        Ok(id)
+    }
+}

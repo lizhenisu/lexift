@@ -59,6 +59,18 @@ fn default_translation(value: &Hotkey) -> bool {
     *value == Hotkey::translation()
 }
 
+fn default_pause(v: &Hotkey) -> bool {
+    *v == Hotkey::record_pause()
+}
+fn default_stop(v: &Hotkey) -> bool {
+    *v == Hotkey::record_stop()
+}
+fn default_annotate(value: &Hotkey) -> bool {
+    *value == Hotkey::annotate()
+}
+fn default_capture(value: &Hotkey) -> bool {
+    *value == Hotkey::capture()
+}
 fn default_ocr(value: &Hotkey) -> bool {
     *value == Hotkey::ocr()
 }
@@ -136,6 +148,30 @@ struct Fields {
         skip_serializing_if = "default_ocr"
     )]
     ocr_hotkey: Hotkey,
+    #[serde(
+        default = "Hotkey::capture",
+        with = "shortcut",
+        skip_serializing_if = "default_capture"
+    )]
+    capture_hotkey: Hotkey,
+    #[serde(
+        default = "Hotkey::annotate",
+        with = "shortcut",
+        skip_serializing_if = "default_annotate"
+    )]
+    annotation_hotkey: Hotkey,
+    #[serde(
+        default = "Hotkey::record_pause",
+        with = "shortcut",
+        skip_serializing_if = "default_pause"
+    )]
+    record_pause_hotkey: Hotkey,
+    #[serde(
+        default = "Hotkey::record_stop",
+        with = "shortcut",
+        skip_serializing_if = "default_stop"
+    )]
+    record_stop_hotkey: Hotkey,
     #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
     ocr_enabled: bool,
     #[serde(
@@ -187,6 +223,10 @@ impl Settings {
             translation_hotkey: Hotkey::translation(),
             selection_toolbar: false,
             ocr_hotkey: Hotkey::ocr(),
+            capture_hotkey: Hotkey::capture(),
+            annotation_hotkey: Hotkey::annotate(),
+            record_pause_hotkey: Hotkey::record_pause(),
+            record_stop_hotkey: Hotkey::record_stop(),
             ocr_enabled: true,
             ocr_language: OcrLanguage::auto(),
             ocr_korean_auto: false,
@@ -218,6 +258,11 @@ impl Settings {
         match feature {
             Feature::Translation => self.0.translation_hotkey,
             Feature::Ocr => self.0.ocr_hotkey,
+            Feature::Capture => self.0.capture_hotkey,
+            Feature::Annotate => self.0.annotation_hotkey,
+            Feature::CustomCapture => Hotkey::custom_capture(),
+            Feature::RecordPause => self.0.record_pause_hotkey,
+            Feature::RecordStop => self.0.record_stop_hotkey,
         }
     }
     pub const fn ocr_enabled(self) -> bool {
@@ -251,6 +296,13 @@ impl Settings {
             Change::Hotkey(value) => self.0.hotkey = value,
             Change::FeatureHotkey(Feature::Translation, value) => self.0.translation_hotkey = value,
             Change::FeatureHotkey(Feature::Ocr, value) => self.0.ocr_hotkey = value,
+            Change::FeatureHotkey(Feature::CustomCapture, _) => return Err(Error::InvalidChange),
+            Change::FeatureHotkey(Feature::Annotate, value) => self.0.annotation_hotkey = value,
+            Change::FeatureHotkey(Feature::Capture, value) => self.0.capture_hotkey = value,
+            Change::FeatureHotkey(Feature::RecordPause, value) => {
+                self.0.record_pause_hotkey = value
+            }
+            Change::FeatureHotkey(Feature::RecordStop, value) => self.0.record_stop_hotkey = value,
             Change::OcrEnabled(value) => self.0.ocr_enabled = value,
             Change::OcrKoreanAuto(value) => self.0.ocr_korean_auto = value,
             Change::OcrLanguage(code) => {
@@ -447,6 +499,25 @@ mod tests {
     }
 
     #[test]
+    fn desktop_annotation_is_optional_in_existing_files_and_round_trips_independently() {
+        let language = Language::SimplifiedChinese;
+        let initial = Settings::defaults(language);
+        let old = toml::to_string(&initial.0).unwrap();
+        assert!(!old.contains("annotation_hotkey"));
+        let value = Settings::decode(old.as_bytes()).unwrap();
+        assert_eq!(value.feature_hotkey(Feature::Annotate).to_string(), "Alt+A");
+        let key = "Ctrl+Shift+F3".parse().unwrap();
+        let changed = value
+            .changed(Change::FeatureHotkey(Feature::Annotate, key), language)
+            .unwrap();
+        let bytes = toml::to_string(&changed.0).unwrap();
+        let restored = Settings::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(restored.feature_hotkey(Feature::Annotate), key);
+        assert_eq!(restored.feature_hotkey(Feature::Capture), Hotkey::capture());
+        assert_eq!(restored.changed(Change::Reset, language).unwrap(), initial);
+    }
+
+    #[test]
     fn ocr_distinguishes_new_auto_and_explicit_interface_and_rejects_unknown_locales() {
         let system = Language::SimplifiedChinese;
         let defaults = Settings::defaults(system);
@@ -477,6 +548,17 @@ mod tests {
             Err(Error::InvalidChange)
         );
         assert_eq!(defaults.feature_hotkey(Feature::Ocr).to_string(), "Alt+T");
+        assert_eq!(
+            defaults.feature_hotkey(Feature::CustomCapture).to_string(),
+            "Alt+1"
+        );
+        assert!(matches!(
+            defaults.changed(
+                Change::FeatureHotkey(Feature::CustomCapture, Hotkey::capture()),
+                system
+            ),
+            Err(Error::InvalidChange)
+        ));
     }
 
     #[test]

@@ -97,6 +97,10 @@ impl Settings {
                 .capture
                 .as_ref()
                 .is_some_and(|page| page.read(cx).has_draft(cx))
+            || self
+                .history
+                .as_ref()
+                .is_some_and(|page| page.read(cx).has_draft(cx))
             || self.panel.read(cx).has_draft()
             || self
                 .feature_shortcuts
@@ -115,6 +119,9 @@ impl Settings {
         }
         if let Some(services) = &self.services {
             services.update(cx, |edit, cx| edit.discard(window, cx));
+        }
+        if let Some(page) = &self.history {
+            page.update(cx, |edit, cx| edit.discard(window, cx));
         }
         if let Some(page) = &self.capture {
             page.update(cx, |edit, cx| edit.discard(window, cx));

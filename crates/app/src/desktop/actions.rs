@@ -1,0 +1,220 @@
+//! One registry for panel, selection and tray entry points. If a pin changes
+//! while the native menu is open, execution checks its availability again.
+use super::*;
+use lexift_commands::{Command, Intent, RegistrationError};
+use lexift_platform::TrayLabels;
+use lexift_ui::Language;
+
+pub(super) const OPEN: CommandId = CommandId::new("image.open");
+pub(super) const IMAGES: CommandId = CommandId::new("history.images");
+pub(super) const TEXT: CommandId = CommandId::new("history.clipboard");
+pub(super) const PIN: CommandId = CommandId::new("pin.image");
+pub(super) const PIN_TEXT: CommandId = CommandId::new("pin.text");
+pub(super) const VISIBILITY: CommandId = CommandId::new("pin.toggle-visibility");
+pub(super) const RESTORE: CommandId = CommandId::new("pin.restore");
+pub(super) const RECOVER: CommandId = CommandId::new("pin.recover-input");
+
+pub(super) const MANAGE: CommandId = CommandId::new("pin.manage");
+const CAPTURE: [CommandId; 5] = [
+    lexift_studio_ui::ANNOTATE,
+    lexift_studio_ui::SCREENSHOT,
+    lexift_studio_ui::CUSTOM,
+    lexift_studio_ui::REGIONS,
+    lexift_studio_ui::MULTIPLE,
+];
+const WINDOWS: [CommandId; 8] = [
+    OPEN, IMAGES, TEXT, PIN, MANAGE, VISIBILITY, RESTORE, RECOVER,
+];
+
+pub(crate) fn register(catalog: &mut Catalog) -> Result<(), RegistrationError> {
+    for command in [
+        Command::new(
+            OPEN,
+            "打开图片…",
+            "Open image…",
+            "file-image",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&[
+            "edit image",
+            "import",
+            "picture",
+            "打开图像",
+            "编辑图片",
+            "dakaitupian",
+            "dktp",
+        ]),
+        Command::new(
+            IMAGES,
+            "图片历史",
+            "Image history",
+            "images",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&["screenshot history", "截图历史", "tupianlishi", "tpls"]),
+        Command::new(
+            TEXT,
+            "剪贴板历史",
+            "Clipboard history",
+            "clipboard-list",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&[
+            "text history",
+            "文字历史",
+            "剪切板",
+            "jiantiebanlishi",
+            "jtbls",
+        ]),
+        Command::new(
+            PIN_TEXT,
+            "文字贴图",
+            "Pin text",
+            "file-text",
+            Intent::OpenWindow,
+        )
+        .when(|s| matches!(s, Source::Selection(_) | Source::ClipboardText(_)))
+        .with_aliases(&["text pin", "pin text", "文字贴图", "wenzitietu", "wztt"]),
+        Command::new(
+            PIN,
+            "贴出剪贴板图片",
+            "Pin clipboard image",
+            "pin",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&["pin image", "贴图", "钉图", "tietu", "tt"]),
+        Command::new(
+            MANAGE,
+            "管理贴图",
+            "Manage pins",
+            "layers",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&["pin manager", "贴图管理", "guanlitietu", "gltt"]),
+        Command::new(
+            VISIBILITY,
+            "隐藏或显示贴图",
+            "Hide or show pins",
+            "eye",
+            Intent::CloseOnSuccess,
+        )
+        .with_aliases(&["toggle pins", "隐藏贴图", "显示贴图", "yincangtietu"]),
+        Command::new(
+            RESTORE,
+            "恢复上次关闭的贴图",
+            "Restore last pin",
+            "rotate-ccw",
+            Intent::OpenWindow,
+        )
+        .with_aliases(&["reopen pin", "恢复贴图", "huifutietu"]),
+        Command::new(
+            RECOVER,
+            "取消全部贴图穿透",
+            "Restore interaction on all pins",
+            "mouse-pointer-2",
+            Intent::CloseOnSuccess,
+        )
+        .with_aliases(&["click through", "穿透", "quxiaochuantou"]),
+    ] {
+        catalog.register(command)?;
+    }
+    Ok(())
+}
+
+pub(super) fn is_window_command(id: CommandId) -> bool {
+    WINDOWS.contains(&id)
+}
+
+impl Desktop {
+    pub(super) fn available_windows(&self) -> (bool, bool, bool) {
+        (
+            self.pictures.has_pins(),
+            self.pictures.can_restore(),
+            self.pictures.has_passthrough(),
+        )
+    }
+    pub(super) fn window_eligible(&self, id: CommandId) -> bool {
+        match id {
+            VISIBILITY | MANAGE => self.pictures.has_pins(),
+            RESTORE => self.pictures.can_restore(),
+            RECOVER => self.pictures.has_passthrough(),
+            _ => true,
+        }
+    }
+    pub(super) fn menu_eligible(&self, id: CommandId) -> bool {
+        CAPTURE.contains(&id) || (is_window_command(id) && self.window_eligible(id))
+    }
+    pub(super) fn menu_labels(&self, lang: Language, key: Option<Hotkey>) -> TrayLabels {
+        let mut labels = entry::labels(lang, key);
+        for id in CAPTURE
+            .into_iter()
+            .chain(WINDOWS)
+            .filter(|id| self.menu_eligible(*id))
+        {
+            if let Some(command) = self.catalog.get(id) {
+                labels = labels.with_action(id.as_str(), lang.text(command.zh(), command.en()));
+            }
+        }
+        labels
+    }
+    pub(super) async fn refresh_menu(&self, cx: &mut AsyncApp) {
+        if let Some(shell) = &self.shell {
+            let (lang, key) = cx.update(|cx| {
+                (
+                    cx.global::<Appearance>().language(),
+                    cx.global::<ShortcutStatus>().active(),
+                )
+            });
+            let _ = shell.native.set_labels(self.menu_labels(lang, key)).await;
+        }
+    }
+    pub(super) async fn window_command(
+        &mut self,
+        owner: Option<AnyWindowHandle>,
+        id: CommandId,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        if !self.window_eligible(id) {
+            return Ok(());
+        }
+        if self.studio.active() || self.scrolling.active() {
+            self.studio_busy(cx);
+            return Ok(());
+        }
+        if owner.is_some() {
+            self.dismiss_panel(cx);
+            if self.panel.is_some() {
+                return Ok(());
+            }
+        }
+        let Some(request) = self.active.begin(id, Source::App) else {
+            return Ok(());
+        };
+        let count = self.pictures.window_count();
+        let result = match id {
+            OPEN => self.open_image(cx).await,
+            IMAGES => self.open_image_history(cx).await,
+            TEXT => self.open_text_history(cx).await,
+            PIN => self.pin_clipboard_image(cx).await,
+            MANAGE => self.manage_pins(cx).await,
+            VISIBILITY => self.toggle_pins(cx).await,
+            RESTORE => self.restore_pin(cx).await,
+            RECOVER => self.recover_pins(cx).await,
+            _ => Err(anyhow::anyhow!("unrecognized window action")),
+        };
+        if !self.active.finish(request) {
+            return Ok(());
+        }
+        if result.is_err() {
+            return self.receipt(Msg::ActionFailed, cx).await;
+        }
+        if id == OPEN && self.pictures.window_count() <= count {
+            return Ok(());
+        }
+        if self.profile.record(id, cx).await.is_err() {
+            notify(cx, Msg::HistorySaveFailed);
+        }
+        self.sync_system(None, cx);
+        Ok(())
+    }
+}

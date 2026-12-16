@@ -1,4 +1,43 @@
 use super::{ALL_MESSAGES, Language, Msg};
+use crate::Receipt;
+
+#[test]
+fn image_feedback_distinguishes_partial_success_from_a_completed_action() {
+    let partial = [
+        Msg::AutoSaveFailed,
+        Msg::PinCopyFailed,
+        Msg::PinAutoSaveFailed,
+    ];
+    for key in partial.into_iter().chain([
+        Msg::CaptureFailed,
+        Msg::CaptureChanged,
+        Msg::SettingsSaveFailed,
+        Msg::SaveFailed,
+        Msg::ClipboardUnavailable,
+    ]) {
+        assert!(Receipt(key).is_warning());
+    }
+    for key in [
+        Msg::CopySucceeded,
+        Msg::ImageCopySucceeded,
+        Msg::PinThroughEnabled,
+        Msg::SaveSucceeded,
+        Msg::TrimSucceeded,
+    ] {
+        assert!(!Receipt(key).is_warning());
+    }
+    for lang in Language::ALL {
+        let labels = partial.map(|key| lang.label(key));
+        assert!(labels.iter().all(|s| *s != lang.label(Msg::SaveFailed)));
+        assert_ne!(labels[0], labels[1]);
+        assert_ne!(labels[1], labels[2]);
+        assert_ne!(labels[0], labels[2]);
+        assert_ne!(
+            lang.label(Msg::ImageCopySucceeded),
+            lang.label(Msg::CopySucceeded)
+        );
+    }
+}
 
 #[test]
 fn all_embedded_messages_are_complete_and_non_parametric() {

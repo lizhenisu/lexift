@@ -25,9 +25,16 @@ lexift-capture = { path = "crates/capture" }
 lexift-screen-ui = { path = "crates/screen-ui" }
 lexift-capture-settings = { path = "crates/capture-settings" }
 lexift-picture = { path = "crates/picture" }
+lexift-picture-ui = { path = "crates/picture-ui" }
+lexift-live-pin = { path = "crates/live-pin" }
 lexift-media = { path = "crates/media" }
 lexift-recorder = { path = "crates/recorder" }
+lexift-recorder-ui = { path = "crates/recorder-ui" }
+lexift-media-ui = { path = "crates/media-ui" }
 lexift-history = { path = "crates/history" }
+lexift-history-native = { path = "crates/history-native" }
+lexift-history-ui = { path = "crates/history-ui" }
+lexift-studio-ui = { path = "crates/studio-ui" }
 lexift-annotation = { path = "crates/annotation" }
 lexift-annotation-ui = { path = "crates/annotation-ui" }
 lexift-desktop-capture = { path = "crates/desktop-capture" }

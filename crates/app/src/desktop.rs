@@ -1,12 +1,20 @@
 //! One bounded dispatcher serializes desktop commands and preference commits.
 //! Disk work is delegated to the background executor. Native entry points are
 //! owned independently, so a missing hotkey cannot strand a usable tray.
+pub(super) mod actions;
+mod annotate;
 mod capture_settings;
 mod context;
 mod features;
+mod history;
 mod idle;
 mod ocr;
+mod pictures;
 mod preferences;
+mod publication;
+mod recording;
+mod scrolling;
+mod studio;
 mod translate;
 mod windows;
 use crate::{
@@ -55,7 +63,15 @@ enum ActionRequest {
     FeatureShortcut(Feature, ShortcutEvent),
     Ocr(ocr::Input),
     CaptureSettings(AnyWindowHandle),
+    Studio(studio::Input),
+    Annotation(annotate::Input),
+    Scroll(scrolling::Input),
     CaptureDirectory(u64),
+    History(history::Input),
+    Pictures(pictures::Input),
+    Recording(recording::Input),
+    PinText(AnyWindowHandle, lexift_panel::PanelRequest),
+    HistoryPreference(AnyWindowHandle, lexift_history_ui::PreferenceEvent),
     Closed,
     Suspend,
     ReleasePages,
@@ -75,6 +91,12 @@ struct Desktop {
     features: features::Host,
     ocr: ocr::Hub,
     folders: capture_settings::Dialogs,
+    studio: studio::Hub,
+    annotation: annotate::Hub,
+    scrolling: scrolling::Hub,
+    pictures: pictures::Hub,
+    recording: recording::Hub,
+    history: history::Hub,
     standalone: bool,
     profile: Profile,
     idle: idle::Idle,
@@ -145,6 +167,8 @@ pub(super) fn run(
         tip: None,
         previous: None,
         catalog: Arc::new(entry::catalog()),
+        history: history::Hub::new(&profile, dispatch.clone(), cx),
+        recording: recording::Hub::new(&profile, dispatch.clone(), cx),
         dispatch,
         active: InFlight::default(),
         shell,
@@ -152,6 +176,10 @@ pub(super) fn run(
         features: features::Host::new(&profile),
         ocr: ocr::Hub::new(&profile, cx),
         folders: capture_settings::Dialogs::new(&profile, cx),
+        studio: studio::Hub::default(),
+        annotation: annotate::Hub::default(),
+        scrolling: scrolling::Hub::default(),
+        pictures: pictures::Hub::default(),
         standalone,
         profile,
         idle: idle::Idle::default(),
@@ -190,8 +218,13 @@ pub(super) fn run(
                 closed += 1;
                 crate::memory::sample(&desktop.profile, closed, cx).await;
             }
+            let before = desktop.available_windows();
             if desktop.perform(action, cx).await.is_err() {
                 desktop.report_failure(cx);
+            }
+            desktop.resume_annotation(cx);
+            if desktop.available_windows() != before {
+                desktop.refresh_menu(cx).await;
             }
             desktop.track_idle(cx);
         }
@@ -202,8 +235,10 @@ pub(super) fn run(
 impl Desktop {
     async fn start(&mut self, target: Target, cx: &mut AsyncApp) -> anyhow::Result<()> {
         self.initialize_ocr(cx).await;
+        self.initialize_capture_presets(cx).await;
         self.start_features(cx).await;
         self.start_translations(cx).await;
+        self.history_start(cx).await;
         let status = self.publish(None, cx).await;
         if status.needs_recovery() {
             return self.open_settings(Some(Page::Shortcuts), cx).await;
@@ -214,6 +249,15 @@ impl Desktop {
             Target::TestResult(sample) => self.test_ocr_result(sample, cx).await,
             Target::OcrSettings => self.open_settings(Some(Page::Ocr), cx).await,
             Target::CaptureSettings => self.open_settings(Some(Page::Capture), cx).await,
+            Target::HistorySettings => self.open_settings(Some(Page::History), cx).await,
+            Target::ImageHistory => self.open_image_history(cx).await,
+            Target::ClipboardHistory => self.open_text_history(cx).await,
+            Target::OpenImage => self.open_image(cx).await,
+            Target::PinImage => self.pin_clipboard_image(cx).await,
+            Target::PinText => self.pin_clipboard_text(cx).await,
+            Target::Annotate => self.toggle_annotation(cx).await,
+            Target::Capture => self.capture_screen(Invocation::capture(), cx).await,
+            Target::CustomCapture => self.custom_capture(cx).await,
             Target::Ocr => self.toggle_ocr(Invocation::capture(), cx).await,
             Target::TranslationSettings => self.open_settings(Some(Page::Translation), cx).await,
             Target::Translation => self.command(None, lexift_translate_ui::MANUAL, cx).await,
@@ -257,6 +301,9 @@ impl Desktop {
                     match event.key {
                         FeatureKey::Translate => self.read_selection(event.invocation, cx),
                         FeatureKey::Ocr => self.toggle_ocr(event.invocation, cx).await?,
+                        FeatureKey::Annotate => self.toggle_annotation(cx).await?,
+                        FeatureKey::Capture => self.capture_screen(event.invocation, cx).await?,
+                        FeatureKey::CustomCapture => self.custom_capture(cx).await?,
                         _ => {}
                     }
                 }
@@ -266,6 +313,18 @@ impl Desktop {
                 self.feature_shortcut(feature, event, cx).await
             }
             ActionRequest::Ocr(input) => self.ocr_input(input, cx).await?,
+            ActionRequest::Annotation(input) => self.annotation_event(input, cx).await?,
+            ActionRequest::Studio(input) => self.studio_event(input, cx).await?,
+            ActionRequest::Scroll(input) => self.scroll_input(input, cx).await?,
+            ActionRequest::Pictures(input) => self.pictures_input(input, cx).await?,
+            ActionRequest::Recording(input) => self.recording_input(input, cx).await?,
+            ActionRequest::PinText(owner, request) => {
+                self.pin_panel_text(owner, request, cx).await?
+            }
+            ActionRequest::History(input) => self.history_input(input, cx).await?,
+            ActionRequest::HistoryPreference(owner, event) => {
+                self.save_history_preference(owner, event, cx).await
+            }
             ActionRequest::CaptureSettings(owner) => self.capture_setting(owner, cx).await,
             ActionRequest::CaptureDirectory(id) => self.capture_directory(id, cx).await,
             ActionRequest::Translation(input) => self.translation_input(input, cx).await?,
@@ -282,6 +341,13 @@ impl Desktop {
                 }
                 ShellEvent::OpenPanel(invocation) => self.open_panel(invocation, cx).await?,
                 ShellEvent::OpenSettings => self.command(None, OPEN_SETTINGS, cx).await?,
+                ShellEvent::Command(key) => {
+                    if let Some(id) = self.catalog.resolve(key)
+                        && self.menu_eligible(id)
+                    {
+                        self.command(None, id, cx).await?;
+                    }
+                }
                 ShellEvent::OpenGuide => self.command(None, OPEN_GUIDE, cx).await?,
                 ShellEvent::Quit => self.command(None, QUIT, cx).await?,
                 ShellEvent::StatusChanged(_) => {
@@ -337,6 +403,12 @@ impl Desktop {
             }
             ActionRequest::Closed => {
                 self.ocr_closed(cx);
+                self.scroll_closed(cx);
+                self.studio_closed(cx);
+                self.annotation_closed(cx);
+                self.pictures_closed(cx);
+                self.recording_closed(cx);
+                self.history_closed(cx);
                 cx.update(|cx| {
                     self.translation.prune(cx);
                     if self.settings.is_some_and(|w| w.read(cx).is_err()) {
@@ -392,11 +464,32 @@ impl Desktop {
         {
             return Ok(());
         }
+        if actions::is_window_command(id) {
+            return self.window_command(owner, id, cx).await;
+        }
+        if id == lexift_studio_ui::ANNOTATE {
+            return self.toggle_annotation(cx).await;
+        }
+        if id == lexift_studio_ui::MULTIPLE {
+            return self.capture_multiple(cx).await;
+        }
+        if id == lexift_studio_ui::REGIONS {
+            return self.region_library(false, cx).await;
+        }
+        if id == lexift_studio_ui::CUSTOM {
+            return self.custom_capture(cx).await;
+        }
+        if id == lexift_studio_ui::SCREENSHOT {
+            return self.capture_screen(Invocation::capture(), cx).await;
+        }
         if id == lexift_screen_ui::OCR_TRANSLATE {
             if owner.is_some() {
                 self.dismiss_panel(cx);
             }
             return self.toggle_ocr(Invocation::capture(), cx).await;
+        }
+        if id == QUIT && self.recording_busy() {
+            return self.receipt(Msg::FinishRecordingFirst, cx).await;
         }
         if id == QUIT && self.confirm_quit(cx).await? {
             return Ok(());
@@ -442,7 +535,12 @@ impl Desktop {
                 }
                 Ok(())
             }
-            QUIT => Ok(()),
+            QUIT => {
+                self.end_scrolling(cx);
+                self.close_annotation(cx);
+                self.end_studio(cx);
+                Ok(())
+            }
             _ => Err(anyhow::anyhow!("command unavailable")),
         };
         if self.active.finish(request) && result.is_ok() {
@@ -508,7 +606,7 @@ impl Desktop {
             let lang = profile::appearance(self.profile.saved).language();
             let _ = shell
                 .native
-                .set_labels(entry::labels(lang, current().active()))
+                .set_labels(self.menu_labels(lang, current().active()))
                 .await;
         }
         let status = current();

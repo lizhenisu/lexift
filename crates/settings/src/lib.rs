@@ -9,6 +9,7 @@ pub mod shortcuts;
 use gpui_kit::prelude::FluentBuilder as _;
 use lexift_capture_settings::{CaptureSettings, CaptureStatus};
 use lexift_commands::Feature;
+use lexift_history_ui::{HistoryPreferences, PreferenceEvent as HistoryPreference};
 use lexift_ocr_settings::{OcrEvent, OcrSettings};
 use lexift_service_settings::ServiceSettings;
 use shortcuts::{FeatureStatus, ShortcutEvent, Shortcuts};
@@ -44,6 +45,7 @@ pub enum Page {
     Translation,
     Ocr,
     Capture,
+    History,
     Shortcuts,
     Privacy,
     Guide,
@@ -59,6 +61,7 @@ impl Page {
             Self::Translation => language.label(Msg::PageTranslation),
             Self::Ocr => language.label(Msg::PageOcr),
             Self::Capture => language.text("截图", "Screenshots"),
+            Self::History => language.text("剪贴板历史", "Clipboard history"),
             Self::Privacy => language.label(Msg::PagePrivacy),
             Self::Guide => language.label(Msg::PageGuide),
             Self::About => language.label(Msg::PageAbout),
@@ -75,6 +78,7 @@ pub enum SettingsEvent {
     FeatureShortcut(Feature, ShortcutEvent),
     Ocr(OcrEvent),
     Capture,
+    History(HistoryPreference),
     SelectionToolbar(bool),
     Operation(Operation),
     Panel(PanelEvent),
@@ -88,6 +92,7 @@ pub struct Settings {
     feature_shortcuts: Vec<Entity<Shortcuts>>,
     ocr: Option<Entity<OcrSettings>>,
     capture: Option<Entity<CaptureSettings>>,
+    history: Option<Entity<HistoryPreferences>>,
     services: Option<Entity<ServiceSettings>>,
     panel: Entity<PanelPreferences>,
     _subscriptions: Vec<Subscription>,
@@ -223,6 +228,7 @@ impl Settings {
             feature_shortcuts,
             ocr: None,
             capture: None,
+            history: None,
             services: None,
             panel,
             focus,
@@ -249,6 +255,11 @@ impl Settings {
                 && let Some(ocr) = &self.ocr
             {
                 ocr.update(cx, |editor, cx| editor.left_page(window, cx));
+            }
+            if self.page == Page::History
+                && let Some(page) = &self.history
+            {
+                page.update(cx, |v, cx| v.left_page(window, cx));
             }
             if self.page == Page::Capture
                 && let Some(capture) = &self.capture
@@ -278,6 +289,7 @@ impl Settings {
             (Page::Translation, "translation", IconName::Languages),
             (Page::Ocr, "ocr", IconName::ScanText),
             (Page::Capture, "capture", IconName::SquareDashed),
+            (Page::History, "history", IconName::ClipboardList),
             (Page::Shortcuts, "shortcuts", IconName::Keyboard),
             (Page::Privacy, "privacy", IconName::ShieldCheck),
             (Page::Guide, "guide", IconName::BookOpen),
@@ -289,12 +301,20 @@ impl Settings {
         let preferred = entries.len() as f32 * 2.82 - 0.5;
         let roomy = available >= preferred + 3.25;
         let header = available >= entries.len() as f32 * 2.25 + 3.0;
+        let dense = available < entries.len() as f32 * 2.25;
         let menu = SidebarMenu::new()
-            .gap(if roomy { rems(0.5) } else { rems(0.25) })
+            .gap(if roomy {
+                rems(0.5)
+            } else if dense {
+                rems(0.125)
+            } else {
+                rems(0.25)
+            })
             .children(entries.map(|(page, id, symbol)| {
                 let name = page.label(language);
                 let visible = match (layout.narrow, page) {
                     (true, Page::Ocr) => "OCR",
+                    (true, Page::History) => language.text("剪贴板", "Clipboard"),
                     (true, Page::Panel) => language.label(Msg::PagePanelShort),
                     (true, Page::Privacy) => language.label(Msg::PagePrivacyShort),
                     _ => name,
@@ -303,7 +323,14 @@ impl Settings {
                     .id(id)
                     .accessibility_label(name)
                     .icon(icon(symbol).size_4())
-                    .min_h(if roomy { rems(2.32) } else { rems(2.) })
+                    .min_h(if roomy {
+                        rems(2.32)
+                    } else if dense {
+                        rems(1.875)
+                    } else {
+                        rems(2.)
+                    })
+                    .when(dense, |item| item.py_1())
                     .px_3()
                     .gap_3()
                     .active(self.page == page)
@@ -430,15 +457,27 @@ impl Render for Settings {
             Page::About => self.about(language, cx).into_any_element(),
             Page::Shortcuts => v_flex()
                 .w_full()
-                .gap_5()
+                .gap(if compact { rems(0.5) } else { rems(0.875) })
                 .child(self.shortcuts.clone())
                 .children(self.feature_shortcuts.iter().map(|editor| {
                     div()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .pt_5()
+                        .pt(if compact { rems(0.5) } else { rems(0.875) })
                         .child(editor.clone())
                 }))
+                .into_any_element(),
+            Page::History => self
+                .history
+                .get_or_insert_with(|| {
+                    let page = cx.new(|cx| HistoryPreferences::new(window, cx));
+                    self._subscriptions
+                        .push(cx.subscribe(&page, |_, _, event, cx| {
+                            cx.emit(SettingsEvent::History(*event))
+                        }));
+                    page
+                })
+                .clone()
                 .into_any_element(),
             Page::Capture => self
                 .capture

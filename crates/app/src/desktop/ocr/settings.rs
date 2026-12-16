@@ -39,7 +39,7 @@ impl Desktop {
             )
         });
     }
-    pub(super) fn ocr_strategy(&self) -> lexift_ocr::Result<Strategy> {
+    pub(in crate::desktop) fn ocr_strategy(&self) -> lexift_ocr::Result<Strategy> {
         let settings = self.profile.saved;
         let lang = match settings.language() {
             lexift_storage::Language::English => "en-US",
