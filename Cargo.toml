@@ -25,6 +25,8 @@ lexift-capture = { path = "crates/capture" }
 lexift-screen-ui = { path = "crates/screen-ui" }
 lexift-capture-settings = { path = "crates/capture-settings" }
 lexift-picture = { path = "crates/picture" }
+lexift-media = { path = "crates/media" }
+lexift-recorder = { path = "crates/recorder" }
 lexift-history = { path = "crates/history" }
 lexift-annotation = { path = "crates/annotation" }
 lexift-annotation-ui = { path = "crates/annotation-ui" }

@@ -1,0 +1,25 @@
+use crate::{Control, Error, Identity, Listener, Prepare, Result};
+use std::path::PathBuf;
+
+pub struct Recorder(std::convert::Infallible);
+impl Recorder {
+    pub fn new(_: PathBuf) -> Result<Self> {
+        Err(Error::Unsupported)
+    }
+    pub fn prepare(&self, _: Prepare, _: Listener) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn control(&self, _: Identity, _: Control) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn release(&self, _: Identity) -> Result<()> {
+        match self.0 {}
+    }
+    pub fn shutdown(&self, _: Box<dyn FnOnce() + Send>) -> Result<()> {
+        match self.0 {}
+    }
+}
+#[cfg(feature = "native-tests")]
+pub fn restrict_recording_for_test(_: u32, _: &[isize]) -> Result<()> {
+    Err(Error::Unsupported)
+}

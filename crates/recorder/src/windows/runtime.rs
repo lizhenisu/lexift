@@ -1,0 +1,47 @@
+//! WGC can execute internal teardown work after the last apartment retires.
+//! Close has no public completion fence for that work. Keep only its code image
+//! mapped for the process; sessions, callbacks, devices and workers still retire.
+use std::sync::OnceLock;
+use windows::{
+    Win32::{
+        Foundation::{FreeLibrary, HMODULE},
+        System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
+            GetModuleHandleExW, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        },
+    },
+    core::{PCWSTR, Result, w},
+};
+
+/// Load from the system directory before any WGC activation, then pin the exact
+/// image by address. One temporary LoadLibrary reference is always released,
+/// including failure; the successful Windows pin lasts until process exit.
+pub(super) fn keep_code_loaded() -> Result<()> {
+    static READY: OnceLock<Result<()>> = OnceLock::new();
+    READY
+        .get_or_init(|| {
+            struct Loaded(HMODULE);
+            impl Drop for Loaded {
+                fn drop(&mut self) {
+                    let _ = unsafe { FreeLibrary(self.0) };
+                }
+            }
+            let loaded = Loaded(unsafe {
+                LoadLibraryExW(
+                    w!("GraphicsCapture.dll"),
+                    None,
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )?
+            });
+            let mut pinned = HMODULE::default();
+            unsafe {
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    PCWSTR(loaded.0.0.cast()),
+                    &mut pinned,
+                )?;
+            }
+            Ok(())
+        })
+        .clone()
+}

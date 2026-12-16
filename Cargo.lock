@@ -4284,6 +4284,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexift-media"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gif",
+ "lexift-capture",
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
+name = "lexift-media-ui"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "async-channel",
+ "gpui-kit",
+ "image",
+ "lexift-capture",
+ "lexift-media",
+ "lexift-ui",
+]
+
+[[package]]
 name = "lexift-next"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -4387,6 +4410,27 @@ dependencies = [
  "windows-future 0.3.2",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "lexift-recorder"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "lexift-capture",
+ "lexift-media",
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "lexift-recorder-ui"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "gpui-kit",
+ "lexift-recorder",
+ "lexift-ui",
 ]
 
 [[package]]

@@ -1,0 +1,140 @@
+//! Test-only authorization. WGC can target exactly one of the registered
+//! full-screen synthetic client windows. CreateForMonitor is compiled out.
+use crate::{Error, Result};
+use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
+};
+use windows::Win32::{
+    Foundation::{E_ACCESSDENIED, HANDLE, HWND, RECT, WAIT_TIMEOUT},
+    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    UI::WindowsAndMessaging::*,
+};
+struct Fixture {
+    pid: u32,
+    owner: OwnedHandle,
+    windows: Vec<(isize, u32)>,
+}
+static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+pub(super) fn owner() -> Option<u32> {
+    FIXTURE.get().map(|f| f.pid)
+}
+pub(crate) fn approved(bounds: lexift_capture::Rect) -> bool {
+    window(RECT {
+        left: bounds.left,
+        top: bounds.top,
+        right: bounds.right,
+        bottom: bounds.bottom,
+    })
+    .is_ok()
+}
+
+pub fn restrict_recording_for_test(pid: u32, windows: &[isize]) -> Result<()> {
+    if pid == 0 || pid == std::process::id() || !(1..=64).contains(&windows.len()) {
+        return Err(Error::PermissionDenied);
+    }
+    // SAFETY: Synchronization only; no target memory or user content.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
+        .map_err(|_| Error::PermissionDenied)?;
+    // SAFETY: OpenProcess returned ownership of this fresh handle.
+    let owner = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    let mut approved = Vec::with_capacity(windows.len());
+    for &raw in windows {
+        let mut actual = 0;
+        // SAFETY: Validate identity before retaining the controlled token.
+        let thread = unsafe { GetWindowThreadProcessId(HWND(raw as _), Some(&mut actual)) };
+        if actual != pid || thread == 0 || approved.iter().any(|&(hwnd, _)| hwnd == raw) {
+            return Err(Error::PermissionDenied);
+        }
+        approved.push((raw, thread));
+    }
+    FIXTURE
+        .set(Fixture {
+            pid,
+            owner,
+            windows: approved,
+        })
+        .map_err(|_| Error::Stale)
+}
+
+pub(super) fn window(display: RECT) -> windows::core::Result<HWND> {
+    let denied = || windows::core::Error::from_hresult(E_ACCESSDENIED);
+    let owner = FIXTURE.get().ok_or_else(denied)?;
+    // SAFETY: A live process and exact HWND, PID, TID are checked first.
+    // WGC receives only this opaque, fully sized window, never a monitor.
+    unsafe {
+        if WaitForSingleObject(HANDLE(owner.owner.as_raw_handle()), 0) != WAIT_TIMEOUT {
+            return Err(denied());
+        }
+        for &(raw, tid) in &owner.windows {
+            let hwnd = HWND(raw as _);
+            let mut pid = 0;
+            if GetWindowThreadProcessId(hwnd, Some(&mut pid)) != tid || pid != owner.pid {
+                return Err(denied());
+            }
+            let mut area = RECT::default();
+            GetWindowRect(hwnd, &mut area)?;
+            if display != area {
+                continue;
+            }
+            let mut client = RECT::default();
+            GetClientRect(hwnd, &mut client)?;
+            let style = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
+            let mut class = [0u16; 64];
+            let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
+            if GetAncestor(hwnd, GA_ROOT) != hwnd
+                || !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
+                || GetForegroundWindow() == hwnd
+                || style.contains(WS_EX_TOPMOST)
+                || !style.contains(WS_EX_NOACTIVATE)
+                || !class[..len]
+                    .iter()
+                    .copied()
+                    .eq("LexiftNextRecorderFixture".encode_utf16())
+                || style.0 & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP).0 != 0
+                || client.right != display.right - display.left
+                || client.bottom != display.bottom - display.top
+            {
+                return Err(denied());
+            }
+            return Ok(hwnd);
+        }
+    }
+    Err(denied())
+}
+
+/// Set only for an explicitly authorized fixture process. No ambient
+/// environment variable can enable an input device or alter production.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Fault {
+    None,
+    AudioUnavailable,
+    AudioDenied,
+    DeviceChanged,
+    ServiceStopped,
+    AudioBacklog,
+    SourceClosed,
+    DisplayChanged,
+    CaptureLost,
+    Write,
+    Finalize,
+    Delay20,
+    Delay50,
+    Delay100,
+}
+static FAULT: AtomicU8 = AtomicU8::new(0);
+pub fn inject_recording_fault_for_test(fault: Fault) -> Result<()> {
+    if FIXTURE.get().is_none() {
+        return Err(Error::PermissionDenied);
+    }
+    FAULT.store(fault as u8, Ordering::Release);
+    Ok(())
+}
+pub(super) fn active(fault: Fault) -> bool {
+    FAULT.load(Ordering::Acquire) == fault as u8
+}

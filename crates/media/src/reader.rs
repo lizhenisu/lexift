@@ -1,0 +1,204 @@
+//! One MTA, one sealed artifact, one bounded packed NV12 decode buffer.
+//! Crop before colour conversion so 4:2:0 chroma never samples a neighbour
+//! outside the selected rectangle. No presentation, audio or file dialogs.
+use crate::{
+    ArtifactInfo, Error, FrameCrop, Range, Result, codec::Runtime, encoder, export::check,
+};
+use std::{os::windows::ffi::OsStrExt, path::Path, sync::atomic::AtomicBool};
+use windows::{
+    Win32::{Media::MediaFoundation::*, System::Com::StructuredStorage::PROPVARIANT},
+    core::{GUID, Interface, PCWSTR},
+};
+const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+pub(crate) fn decode_error(_: windows::core::Error) -> Error {
+    Error::Decode
+}
+
+pub(crate) fn dimensions(kind: &IMFMediaType, info: &ArtifactInfo) -> Result<(usize, usize)> {
+    // SAFETY: All returned type attributes are scalar and validated before use.
+    let (format, size) = unsafe {
+        (
+            kind.GetGUID(&MF_MT_SUBTYPE).map_err(decode_error)?,
+            kind.GetUINT64(&MF_MT_FRAME_SIZE).map_err(decode_error)?,
+        )
+    };
+    let (w, h) = ((size >> 32) as u32, size as u32);
+    if format != MFVideoFormat_NV12
+        || w < info.width
+        || h < info.height
+        || w - info.width >= 32
+        || h - info.height >= 32
+        || !w.is_multiple_of(2)
+        || !h.is_multiple_of(2)
+        || u64::from(w) * u64::from(h) > 16 * 1024 * 1024 / 3 * 2
+    {
+        return Err(Error::Decode);
+    }
+    Ok((w as usize, h as usize))
+}
+
+pub(crate) fn unpack(sample: &IMFSample, (w, h): (usize, usize), out: &mut Vec<u8>) -> Result<()> {
+    let bytes = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(3))
+        .map(|n| n / 2)
+        .filter(|n| *n > 0 && *n <= 16 * 1024 * 1024)
+        .ok_or(Error::Decode)?;
+    if out.len() != bytes {
+        *out = Vec::new();
+        out.try_reserve_exact(bytes).map_err(|_| Error::Decode)?;
+        out.resize(bytes, 0);
+    }
+    // SAFETY: IMF2DBuffer performs signed-stride normalization. For a plain
+    // buffer require the exact packed byte count; never infer or guess pitch.
+    unsafe {
+        let buffer = sample.GetBufferByIndex(0).map_err(decode_error)?;
+        if let Ok(two) = buffer.cast::<IMF2DBuffer>() {
+            if two.GetContiguousLength().map_err(decode_error)? as usize != bytes {
+                return Err(Error::Decode);
+            }
+            two.ContiguousCopyTo(out).map_err(decode_error)?;
+        } else {
+            let buffer = sample.ConvertToContiguousBuffer().map_err(decode_error)?;
+            let mut data = std::ptr::null_mut();
+            let mut len = 0;
+            buffer
+                .Lock(&mut data, None, Some(&mut len))
+                .map_err(decode_error)?;
+            if data.is_null() || len as usize != bytes {
+                let _ = buffer.Unlock();
+                return Err(Error::Decode);
+            }
+            std::ptr::copy_nonoverlapping(data, out.as_mut_ptr(), bytes);
+            buffer.Unlock().map_err(decode_error)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct Reader {
+    reader: IMFSourceReader,
+    info: ArtifactInfo,
+    coded: (usize, usize),
+    raw: Vec<u8>,
+    last: Option<u64>,
+    _runtime: Runtime,
+}
+impl Reader {
+    pub fn open(path: &Path, info: ArtifactInfo) -> Result<Self> {
+        let runtime = Runtime::start()?;
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: A null-terminated private path. Select video only and
+        // request the encoder's exact limited-range NV12 output type.
+        let (reader, coded) = unsafe {
+            let reader =
+                MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None).map_err(decode_error)?;
+            reader
+                .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
+                .map_err(decode_error)?;
+            reader
+                .SetStreamSelection(VIDEO, true)
+                .map_err(decode_error)?;
+            let kind =
+                encoder::video_type(&MFVideoFormat_NV12, info.width, info.height, info.video)
+                    .map_err(decode_error)?;
+            reader
+                .SetCurrentMediaType(VIDEO, None, &kind)
+                .map_err(decode_error)?;
+            let coded = dimensions(
+                &reader.GetCurrentMediaType(VIDEO).map_err(decode_error)?,
+                &info,
+            )?;
+            (reader, coded)
+        };
+        Ok(Self {
+            reader,
+            info,
+            coded,
+            raw: vec![],
+            last: None,
+            _runtime: runtime,
+        })
+    }
+    pub fn read(
+        &mut self,
+        index: u64,
+        crop: FrameCrop,
+        cancel: &AtomicBool,
+    ) -> Result<crate::DecodedFrame> {
+        check(cancel)?;
+        let video = self.info;
+        let fps = video.video.frame_rate.get();
+        if index >= video.frames
+            || (crop != FrameCrop::full(video.width, video.height)
+                && !crop.valid(video.width, video.height))
+        {
+            return Err(Error::new("Invalid requested frame"));
+        }
+        // SAFETY: All native objects belong to this MTA. Each iteration
+        // replaces one sample. No queue or retention of intervening frames.
+        unsafe {
+            if self
+                .last
+                .is_some_and(|last| last >= index || index - last > u64::from(fps) * 2)
+                || self.last.is_none() && index != 0
+            {
+                let ticks = Range::ticks(index, fps).ok_or(Error::Decode)?;
+                self.reader
+                    .SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(ticks))
+                    .map_err(decode_error)?;
+                self.last = None;
+            }
+            let mut gaps = 0;
+            loop {
+                check(cancel)?;
+                let (mut flags, mut stamp, mut sample) = (0, 0, None);
+                self.reader
+                    .ReadSample(
+                        VIDEO,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        Some(&mut stamp),
+                        Some(&mut sample),
+                    )
+                    .map_err(decode_error)?;
+                if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                    return Err(Error::Decode);
+                }
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    let kind = self
+                        .reader
+                        .GetCurrentMediaType(VIDEO)
+                        .map_err(decode_error)?;
+                    self.coded = dimensions(&kind, &video)?;
+                }
+                let Some(sample) = sample else {
+                    gaps += 1;
+                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || gaps > 64 {
+                        return Err(Error::Decode);
+                    }
+                    continue;
+                };
+                gaps = 0;
+                let stamp = sample.GetSampleTime().unwrap_or(stamp);
+                let actual =
+                    ((i128::from(stamp) * i128::from(fps) + 5_000_000) / 10_000_000).max(0) as u64;
+                if actual > index || self.last.is_some_and(|last| actual != last + 1) {
+                    return Err(Error::Decode);
+                }
+                self.last = Some(actual);
+                if actual < index {
+                    continue;
+                }
+                unpack(&sample, self.coded, &mut self.raw)?;
+                let image = crate::color::rgba(&self.raw, self.coded, crop, cancel)?;
+                return Ok(crate::DecodedFrame {
+                    index,
+                    pts_100ns: stamp,
+                    image,
+                });
+            }
+        }
+    }
+}

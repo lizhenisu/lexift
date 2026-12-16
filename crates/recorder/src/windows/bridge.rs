@@ -1,0 +1,646 @@
+//! Each native WGC stream owns one child job and one unnamed shared BGRA
+//! slot. Provider or injected overlay allocations cannot survive its process.
+use super::{
+    arrival::Notice,
+    capture::{self, Timing},
+};
+use lexift_capture::Rect;
+use std::{
+    env, fs,
+    io::{self, ErrorKind, Read, Write},
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    process::{self, Child, Command, Stdio},
+    ptr::null,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use windows::Win32::Foundation::{E_FAIL, RO_E_CLOSED};
+use windows_sys::Win32::{
+    Foundation::{
+        DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    },
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        },
+        Memory::*,
+        Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
+        Threading::{
+            CREATE_NO_WINDOW, GetCurrentProcess, GetProcessId, OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
+        },
+    },
+};
+fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Called only after receiving a new, unshared kernel handle.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+fn job() -> io::Result<OwnedHandle> {
+    // SAFETY: Unnamed non-inheritable job. All limit structures are local.
+    unsafe {
+        let handle = owned(CreateJobObjectW(null(), null()))?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = 256 * 1024 * 1024;
+        if SetInformationJobObject(
+            handle.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(handle)
+    }
+}
+
+fn actual_parent() -> io::Result<u32> {
+    // SAFETY: Only read the parent ID of the current helper. Never inspect
+    // any foreign process's memory, command line or documents.
+    unsafe {
+        let list = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))?;
+        let mut info = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(list.as_raw_handle(), &mut info);
+        while more != 0 {
+            if info.th32ProcessID == process::id() {
+                return Ok(info.th32ParentProcessID);
+            }
+            more = Process32NextW(list.as_raw_handle(), &mut info);
+        }
+    }
+    denied()
+}
+
+pub(super) fn private_parent() -> io::Result<()> {
+    let parent = actual_parent()?;
+    for pipe in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle()] {
+        let (mut server, mut client) = (0, 0);
+        // SAFETY: Inputs must be local anonymous pipes with both creating
+        // endpoints in the verified image, not a console or arbitrary file.
+        if unsafe {
+            GetNamedPipeServerProcessId(pipe, &mut server) == 0
+                || GetNamedPipeClientProcessId(pipe, &mut client) == 0
+        } || parent == 0
+            || server != parent
+            || client != parent
+        {
+            return denied();
+        }
+    }
+    same_image(parent)
+}
+
+fn same_image(parent: u32) -> io::Result<()> {
+    let mut buffer = vec![0u16; 32768];
+    let mut length = buffer.len() as u32;
+    // SAFETY: Query only the image path for the already validated parent,
+    // with a full-size buffer. The path is never logged or sent to the host.
+    unsafe {
+        let handle = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, parent))?;
+        if QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buffer.as_mut_ptr(), &mut length)
+            == 0
+        {
+            return denied();
+        }
+    }
+    let path = std::ffi::OsString::from_wide(&buffer[..length as usize]);
+    if fs::canonicalize(path)? != fs::canonicalize(env::current_exe()?)? {
+        return denied();
+    }
+    Ok(())
+}
+
+fn denied<T>() -> io::Result<T> {
+    Err(ErrorKind::PermissionDenied.into())
+}
+
+struct Slot {
+    memory: MEMORY_MAPPED_VIEW_ADDRESS,
+    len: usize,
+}
+impl Slot {
+    fn open(file: &OwnedHandle, len: usize, access: FILE_MAP) -> io::Result<Self> {
+        // SAFETY: Private unnamed section, never inherited. Requested bytes
+        // are exactly the validated physical BGRA extent.
+        let memory = unsafe { MapViewOfFile(file.as_raw_handle(), access, 0, 0, len) };
+        if memory.Value.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { memory, len })
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // SAFETY: Never unmap while the current process accesses the slot.
+        unsafe {
+            UnmapViewOfFile(self.memory);
+        }
+    }
+}
+
+fn bytes(roi: Rect, monitor: Rect) -> io::Result<usize> {
+    if crate::capture_bytes(roi).is_err() || !monitor.contains_rect(roi) {
+        return denied();
+    }
+    roi.pixel_bytes()
+        .map_err(|_| ErrorKind::InvalidInput.into())
+}
+
+const READY: i64 = 0;
+const FRAME: i64 = 1;
+const ERROR: i64 = 2;
+const CLOSED: i64 = 3;
+const LAYOUT: i64 = 4;
+const GRANTED: i64 = 5;
+const BEGIN: u8 = 2;
+const FINAL: u8 = 3;
+const PAUSED_FINAL: u8 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Authority {
+    Prepared(i64),
+    Streaming(i64),
+    Final,
+}
+impl Authority {
+    fn grant(self, command: u8, timestamp: i64, now: i64) -> io::Result<Self> {
+        if timestamp <= 0 || timestamp > now {
+            return denied();
+        }
+        match (self, command) {
+            (Self::Prepared(at), BEGIN) if timestamp >= at => Ok(Self::Streaming(timestamp)),
+            (Self::Streaming(last), FINAL) if timestamp > last => Ok(Self::Final),
+            (Self::Prepared(at), PAUSED_FINAL) if timestamp >= at => Ok(Self::Final),
+            _ => denied(),
+        }
+    }
+}
+
+fn write(pipe: &mut impl Write, words: [i64; 3]) -> io::Result<()> {
+    let mut data = [0; 24];
+    for (dst, v) in data.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+        *dst = v.to_le_bytes()
+    }
+    pipe.write_all(&data)?;
+    pipe.flush()
+}
+fn read(pipe: &mut impl Read) -> io::Result<[i64; 3]> {
+    let mut bytes = [0; 24];
+    pipe.read_exact(&mut bytes)?;
+    Ok(std::array::from_fn(|i| {
+        i64::from_le_bytes(bytes.as_chunks::<8>().0[i])
+    }))
+}
+
+const MAGIC: [u8; 4] = *b"LXR1";
+fn request(roi: Rect, monitor: Rect, handle: HANDLE, pid: u32, hwnd: isize) -> [u8; 56] {
+    let mut data = [0; 56];
+    data[..4].copy_from_slice(&MAGIC);
+    data[4..12].copy_from_slice(&(handle as i64).to_le_bytes());
+    data[12..16].copy_from_slice(&pid.to_le_bytes());
+    data[16..24].copy_from_slice(&(hwnd as i64).to_le_bytes());
+    let coords = [
+        roi.left,
+        roi.top,
+        roi.right,
+        roi.bottom,
+        monitor.left,
+        monitor.top,
+        monitor.right,
+        monitor.bottom,
+    ];
+    for (dst, n) in data[24..].as_chunks_mut::<4>().0.iter_mut().zip(coords) {
+        *dst = n.to_le_bytes()
+    }
+    data
+}
+
+struct Config {
+    section: OwnedHandle,
+    roi: Rect,
+    monitor: Rect,
+}
+fn receive_config() -> io::Result<Config> {
+    let mut data = [0; 56];
+    io::stdin().lock().read_exact(&mut data)?;
+    if data[..4] != MAGIC {
+        return denied();
+    }
+    let raw = i64::from_le_bytes(data[4..12].try_into().unwrap());
+    let pid = u32::from_le_bytes(data[12..16].try_into().unwrap());
+    let hwnd = i64::from_le_bytes(data[16..24].try_into().unwrap());
+    if raw <= 0 {
+        return denied();
+    }
+    let section = owned(raw as HANDLE)?;
+    #[cfg(feature = "native-tests")]
+    super::guarded::restrict_recording_for_test(pid, &[hwnd as isize])
+        .map_err(|_| ErrorKind::PermissionDenied)?;
+    #[cfg(not(feature = "native-tests"))]
+    if pid != 0 || hwnd != 0 {
+        return denied();
+    }
+    let coords = data[24..].as_chunks::<4>().0;
+    let n = |k: usize| i32::from_le_bytes(coords[k]);
+    let roi = Rect::new(n(0), n(1), n(2), n(3));
+    let monitor = Rect::new(n(4), n(5), n(6), n(7));
+    bytes(roi, monitor)?;
+    Ok(Config {
+        section,
+        roi,
+        monitor,
+    })
+}
+
+/// The producer writes a single mapped frame and then waits for an explicit
+/// release. WGC coalesces arrivals while the GUI process owns the slot.
+pub fn serve() -> io::Result<()> {
+    if private_parent().is_err() {
+        return Ok(());
+    }
+    let cfg = receive_config()?;
+    let slot = Slot::open(&cfg.section, bytes(cfg.roi, cfg.monitor)?, FILE_MAP_WRITE)?;
+    enum Wake {
+        Arrived,
+        Authorize(u8, i64),
+        Release,
+        Exit,
+    }
+    let (events, wait) = mpsc::sync_channel(2);
+    let mut stdout = io::stdout().lock();
+    let Ok(device) = capture::Device::new(cfg.roi, cfg.monitor) else {
+        return write(&mut stdout, [ERROR, 0, 0]);
+    };
+    let clock = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
+    write(&mut stdout, [READY, 0, clock])?;
+    let mut authority = Authority::Prepared(clock);
+    let mut active = None;
+    let ready = events.clone();
+    thread::Builder::new()
+        .name("lexift-source-ack".into())
+        .spawn(move || {
+            let mut input = io::stdin().lock();
+            loop {
+                let mut command = [0];
+                let event = match input.read_exact(&mut command).map(|()| command[0]) {
+                    Ok(1) => Wake::Release,
+                    Ok(op @ (BEGIN | FINAL | PAUSED_FINAL)) => {
+                        let mut bytes = [0; 8];
+                        if input.read_exact(&mut bytes).is_err() {
+                            let _ = events.send(Wake::Exit);
+                            break;
+                        }
+                        Wake::Authorize(op, i64::from_le_bytes(bytes))
+                    }
+                    _ => {
+                        let _ = events.send(Wake::Exit);
+                        break;
+                    }
+                };
+                if events.send(event).is_err() {
+                    break;
+                }
+            }
+        })?;
+    let mut owned = true;
+    loop {
+        let wake = if active.is_none() {
+            wait.recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        } else {
+            wait.recv_timeout(Duration::from_millis(250))
+        };
+        match wake {
+            Ok(Wake::Exit) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Wake::Authorize(op, time)) => {
+                let now = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
+                authority = authority.grant(op, time, now)?;
+                // Granting the final sample releases any outstanding frame.
+                // Retire the old pool and callback before opening a fresh
+                // session. A process has at most one producer at a time.
+                drop(active.take());
+                owned = true;
+                let notify = ready.clone();
+                let notice = Notice::new(move || {
+                    let _ = notify.try_send(Wake::Arrived);
+                });
+                match device.start(notice, time) {
+                    Ok(stream) => {
+                        write(&mut stdout, [GRANTED, time, stream.texture_bytes() as i64])?;
+                        active = Some(stream);
+                    }
+                    Err(_) => return write(&mut stdout, [ERROR, 0, 0]),
+                }
+            }
+            Ok(Wake::Release) if !owned => owned = true,
+            Ok(Wake::Release) => return denied(),
+            _ if !owned => continue,
+            _ => {}
+        }
+        let Some(source) = active.as_ref() else {
+            continue;
+        };
+        // SAFETY: Access is serialized by the Ready/Frame/Release pipe.
+        // Never access a frame after transfer until the host releases it.
+        let target =
+            unsafe { std::slice::from_raw_parts_mut(slot.memory.Value.cast::<u8>(), slot.len) };
+        match source.read(target, 0) {
+            Ok(None) => continue,
+            Ok(Some(timing)) => {
+                owned = false;
+                write(
+                    &mut stdout,
+                    [FRAME, timing.source_100ns, (timing.read_ms * 1e6) as i64],
+                )?;
+            }
+            Err(e) => {
+                let code = if e.code() == RO_E_CLOSED {
+                    CLOSED
+                } else if e.message().contains("layout") {
+                    LAYOUT
+                } else {
+                    ERROR
+                };
+                return write(&mut stdout, [code, 0, 0]);
+            }
+        }
+    }
+}
+
+pub(super) struct Capture {
+    child: Child,
+    job: Option<OwnedHandle>,
+    pump: Option<JoinHandle<()>>,
+    updates: Receiver<[i64; 3]>,
+    slot: Slot,
+    notice: Arc<Notice>,
+    texture: u64,
+}
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if let Some(mut input) = self.child.stdin.take() {
+            let _ = input.write_all(&[0]);
+        }
+        // Graceful producer retirement first; a stuck driver cannot keep
+        // the private Job, shared slot or reader thread alive indefinitely.
+        if unsafe { WaitForSingleObject(self.child.as_raw_handle(), 700) } != WAIT_OBJECT_0 {
+            self.job.take();
+        }
+        let _ = self.child.wait();
+        if let Some(pump) = self.pump.take() {
+            let _ = pump.join();
+        }
+    }
+}
+impl Capture {
+    pub fn new(roi: Rect, monitor: Rect, notice: Arc<Notice>) -> windows::core::Result<Self> {
+        Self::start(roi, monitor, notice).map_err(|_| windows::core::Error::from_hresult(E_FAIL))
+    }
+    fn start(roi: Rect, monitor: Rect, notice: Arc<Notice>) -> io::Result<Self> {
+        let len = bytes(roi, monitor)?;
+        #[cfg(feature = "native-tests")]
+        let (pid, hwnd) = {
+            let r = windows::Win32::Foundation::RECT {
+                left: monitor.left,
+                top: monitor.top,
+                right: monitor.right,
+                bottom: monitor.bottom,
+            };
+            use windows::Win32::UI::HiDpi::{
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+            };
+            // SAFETY: The host's worker may not inherit the test controller's
+            // thread-local awareness. Always restore its previous mode.
+            let previous =
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            if previous.is_invalid() {
+                return denied();
+            }
+            let checked = super::guarded::window(r);
+            unsafe { SetThreadDpiAwarenessContext(previous) };
+            let h = checked.map_err(|_| ErrorKind::PermissionDenied)?;
+            (
+                super::guarded::owner().ok_or(ErrorKind::PermissionDenied)?,
+                h.0 as isize,
+            )
+        };
+        #[cfg(not(feature = "native-tests"))]
+        let (pid, hwnd) = (0, 0);
+        // SAFETY: Anonymous pagefile mapping. Only the verified spawned child
+        // receives a duplicated handle, the host view is read-only.
+        let section = owned(unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                null(),
+                PAGE_READWRITE,
+                0,
+                len as u32,
+                null(),
+            )
+        })?;
+        let slot = Slot::open(&section, len, FILE_MAP_READ)?;
+        let job = job()?;
+        let mut child = Command::new(env::current_exe()?)
+            .arg("--recording-source-worker")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // SAFETY: Unassigned or mismatched processes never receive config.
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return denied();
+        }
+        let (tx, updates) = mpsc::sync_channel(3);
+        let mut source = Self {
+            child,
+            job: Some(job),
+            pump: None,
+            updates,
+            slot,
+            notice: notice.clone(),
+            texture: 0,
+        };
+        let h = source.child.as_raw_handle();
+        if unsafe { GetProcessId(h) } != source.child.id() {
+            return denied();
+        }
+        same_image(source.child.id())?;
+        let mut mapped = std::ptr::null_mut();
+        if unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                section.as_raw_handle(),
+                h,
+                &mut mapped,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        } == 0
+        {
+            return denied();
+        }
+        let mut output = source.child.stdout.take().ok_or(ErrorKind::BrokenPipe)?;
+        source.pump = Some(
+            thread::Builder::new()
+                .name("lexift-source-reader".into())
+                .spawn(move || {
+                    while let Ok(response) = read(&mut output) {
+                        if tx.try_send(response).is_err() {
+                            break;
+                        }
+                        if response[0] != READY {
+                            notice.signal()
+                        }
+                    }
+                    drop(tx);
+                    notice.signal();
+                })?,
+        );
+        let input = source.child.stdin.as_mut().ok_or(ErrorKind::BrokenPipe)?;
+        input.write_all(&request(roi, monitor, mapped, pid, hwnd))?;
+        let reply = source
+            .updates
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| ErrorKind::TimedOut)?;
+        if reply[0] != READY || reply[1] != 0 || reply[2] <= 0 {
+            return denied();
+        }
+        Ok(source)
+    }
+    pub fn authorize(&mut self, finishing: bool) -> windows::core::Result<i64> {
+        let time = capture::qpc_100ns()?;
+        let command = if finishing {
+            if self.texture == 0 {
+                PAUSED_FINAL
+            } else {
+                FINAL
+            }
+        } else {
+            BEGIN
+        };
+        let mut grant = [command; 9];
+        grant[1..].copy_from_slice(&time.to_le_bytes());
+        let reject = || windows::core::Error::from_hresult(E_FAIL);
+        self.child
+            .stdin
+            .as_mut()
+            .ok_or_else(reject)?
+            .write_all(&grant)
+            .map_err(|_| reject())?;
+        let end = Instant::now() + Duration::from_secs(4);
+        loop {
+            let reply = self
+                .updates
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .map_err(|_| reject())?;
+            match reply {
+                [FRAME, _, _] if finishing => continue,
+                [GRANTED, stamp, texture] if stamp == time && texture > 0 => {
+                    self.texture = texture as u64;
+                    return Ok(time);
+                }
+                _ => return Err(reject()),
+            }
+        }
+    }
+    pub fn texture_bytes(&self) -> u64 {
+        self.texture
+    }
+    pub fn read(&mut self, out: &mut [u8], fresh: i64) -> windows::core::Result<Option<Timing>> {
+        self.notice.consume();
+        let received = Instant::now();
+        let [code, time, ns] = match self.updates.try_recv() {
+            Ok(reply) => reply,
+            Err(TryRecvError::Empty) => return Ok(None),
+            Err(TryRecvError::Disconnected) => {
+                return Err(windows::core::Error::from_hresult(RO_E_CLOSED));
+            }
+        };
+        if code == CLOSED {
+            return Err(windows::core::Error::from_hresult(RO_E_CLOSED));
+        }
+        if code == LAYOUT {
+            return Err(windows::core::Error::new(E_FAIL, "layout"));
+        }
+        if code != FRAME || self.slot.len != out.len() || time <= 0 || ns < 0 {
+            return Err(windows::core::Error::from_hresult(E_FAIL));
+        }
+        if time >= fresh {
+            // SAFETY: Read only while the producer is waiting for this
+            // frame's release. No other frame can overwrite this region.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.slot.memory.Value.cast::<u8>(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            }
+        }
+        self.child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(&[1])
+            .map_err(|_| windows::core::Error::from_hresult(RO_E_CLOSED))?;
+        Ok((time >= fresh).then_some(Timing {
+            received,
+            source_100ns: time,
+            read_ms: ns as f64 / 1e6,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn admissions_require_a_fresh_unreplayed_grant() {
+        let start = Authority::Prepared(8);
+        for (command, stamp) in [
+            (FINAL, 10),
+            (BEGIN, 0),
+            (BEGIN, 7),
+            (BEGIN, 11),
+            (1, 9),
+            (0, 9),
+        ] {
+            assert!(start.grant(command, stamp, 10).is_err())
+        }
+        let live = start.grant(BEGIN, 10, 11).unwrap();
+        assert!(live.grant(BEGIN, 11, 11).is_err());
+        assert!(live.grant(PAUSED_FINAL, 11, 11).is_err());
+        assert!(live.grant(FINAL, 10, 11).is_err());
+        let done = live.grant(FINAL, 11, 12).unwrap();
+        assert_eq!(done, Authority::Final);
+        assert!(done.grant(BEGIN, 12, 12).is_err());
+        assert!(done.grant(FINAL, 12, 12).is_err());
+        assert_eq!(start.grant(PAUSED_FINAL, 10, 11).unwrap(), Authority::Final);
+    }
+}
