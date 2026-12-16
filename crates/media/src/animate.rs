@@ -157,6 +157,37 @@ fn mapped(
     Ok(())
 }
 
+/// For low-motion clips reuse an index absent from the changed pixels.
+/// Keep disposal restores unchanged pixels from the composited canvas. The
+/// old index buffer doubles as scratch, then becomes the next output buffer.
+fn sparse_update(previous: &mut [u8], current: &[u8], colors: usize) -> Option<u8> {
+    let mut used = [false; 256];
+    let mut changed = 0;
+    for (&old, &new) in previous.iter().zip(current) {
+        if old != new {
+            changed += 1;
+            if changed > current.len() / 4 {
+                return None;
+            }
+            used[usize::from(new)] = true;
+        }
+    }
+    let clear = used[..colors].iter().position(|&present| !present)? as u8;
+    for (old, &new) in previous.iter_mut().zip(current) {
+        *old = if *old == new { clear } else { new };
+    }
+    Some(clear)
+}
+
+fn pixel_budget((cw, ch): (u32, u32), (w, h): (u32, u32)) -> u128 {
+    // One normalized NV12 surface, one cropped RGBA frame, two index
+    // buffers and headroom for GIF/LZW output, lookup and histogram.
+    16 * 1024 * 1024
+        + u128::from(cw) * u128::from(ch) * 4
+        + u128::from(w) * u128::from(h) * 6
+        + 4 * 1024 * 1024
+}
+
 pub fn export(
     source: &Path,
     output: &Path,
@@ -171,13 +202,7 @@ pub fn export(
     let crop = edit
         .crop
         .unwrap_or(FrameCrop::full(info.width, info.height));
-    // Account for the largest decoded planes, RGBA output, lookup and
-    // histogram, global palette analysis, index map and encoder scratch.
-    let (cw, ch) = crop.size();
-    let bound = 16 * 1024 * 1024
-        + u64::from(cw) * u64::from(ch) * 4
-        + u64::from(plan.width) * u64::from(plan.height) * 6
-        + 4 * 1024 * 1024;
+    let bound = pixel_budget(crop.size(), (plan.width, plan.height));
     if bound > 64 * 1024 * 1024 {
         return Err(Error::new("GIF pixel buffer budget exceeded"));
     }
@@ -217,23 +242,73 @@ pub fn export(
         .set_repeat(Repeat::Infinite)
         .map_err(|_| Error::Encode)?;
     let mut indices = vec![0; width as usize * height as usize];
+    let mut previous = indices.clone();
     emit(ExportStage::EncodingGif, 0, plan.frames)?;
     for i in 0..plan.frames {
         let target = plan.source_frame(i).ok_or(Error::Decode)?;
         let frame = reader.read(target, crop, cancel)?;
         mapped(&frame.image, &plan, &mapping, &mut indices, cancel)?;
+        let transparent = if i == 0 {
+            None
+        } else {
+            sparse_update(&mut previous, &indices, palette.len())
+        };
+        check(cancel)?;
         let indexed = Frame {
             width,
             height,
             delay: plan.delay_cs(i).ok_or(Error::Encode)?,
             dispose: DisposalMethod::Keep,
-            buffer: Cow::Borrowed(&indices),
+            transparent,
+            buffer: Cow::Borrowed(if transparent.is_some() {
+                &previous
+            } else {
+                &indices
+            }),
             ..Default::default()
         };
         encoder.write_frame(&indexed).map_err(|_| Error::Encode)?;
+        std::mem::swap(&mut indices, &mut previous);
         emit(ExportStage::EncodingGif, i + 1, plan.frames)?;
     }
     emit(ExportStage::Finalizing, 0, 1)?;
     encoder.into_inner().map_err(|_| Error::Finalize)?.flush()?;
     emit(ExportStage::Finalizing, 1, 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_updates_keep_every_pixel_including_unchanged_and_reused_colors() {
+        let mut canvas = [0, 1, 2, 2, 1, 2, 1, 0];
+        for current in [canvas, [0, 0, 2, 1, 1, 2, 1, 0], [2, 0, 2, 1, 1, 2, 1, 2]] {
+            let mut delta = canvas;
+            let clear = sparse_update(&mut delta, &current, 3).unwrap();
+            for (pixel, change) in canvas.iter_mut().zip(delta) {
+                if change != clear {
+                    *pixel = change;
+                }
+            }
+            assert_eq!(canvas, current);
+        }
+        assert_eq!(sparse_update(&mut [0; 8], &[1; 8], 2), None);
+        let previous = [1, 0, 0, 0, 0, 0, 0, 0];
+        let mut backup = previous;
+        assert_eq!(
+            sparse_update(&mut backup, &[0, 1, 0, 0, 0, 0, 0, 0], 2),
+            None
+        );
+        assert_eq!(backup, previous);
+    }
+
+    #[test]
+    fn gif_budget_is_bounded_even_for_forged_dimensions() {
+        let limit = 64 * 1024 * 1024;
+        assert_eq!(pixel_budget((2560, 1440), (960, 540)), 38_827_520);
+        assert!(pixel_budget((3840, 2160), (960, 540)) < limit);
+        assert!(pixel_budget((4096, 4096), (960, 960)) > limit);
+        assert!(pixel_budget((u32::MAX, u32::MAX), (u32::MAX, u32::MAX)) > limit);
+    }
 }

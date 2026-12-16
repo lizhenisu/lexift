@@ -1,6 +1,9 @@
 //! Synthetic NV12 + stereo only. Never opens a desktop, audio device, or
 //! user-selected source. Requires a fresh, dedicated target/m15 directory.
 #[cfg(all(windows, feature = "native-tests"))]
+#[path = "media_probe/palette.rs"]
+mod palette;
+#[cfg(all(windows, feature = "native-tests"))]
 #[path = "media_probe/playback.rs"]
 mod playback;
 #[cfg(all(windows, feature = "native-tests"))]
@@ -252,8 +255,11 @@ mod controlled {
             .join(stamp)
             .join("media");
         fs::create_dir(&root)?;
-        if std::env::args().nth(2).as_deref() == Some("--long") {
-            return extended(&root);
+        match std::env::args().nth(2).as_deref() {
+            Some("--long") => return extended(&root),
+            Some("--palette") => return super::palette::run(&root),
+            Some(_) => return Err(Error::PermissionDenied),
+            None => {}
         }
         let cancel = AtomicBool::new(false);
         for rate in [FrameRate::Fps30, FrameRate::Fps60] {
