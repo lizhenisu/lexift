@@ -1,5 +1,5 @@
 use super::*;
-use crate::Format;
+use crate::{Format, export::Stamp};
 use std::{
     env,
     ffi::OsString,
@@ -29,8 +29,10 @@ use windows::{
 mod shell;
 
 const PROPERTY: PCWSTR = w!("LexiftNext.Media.SaveOwner");
-const MAGIC: [u8; 4] = *b"LXD1";
+const MAGIC: [u8; 4] = *b"LXD2";
 const MAX_UNITS: usize = 32767;
+const MAX_REPLY: usize = 2 + size_of::<Stamp>() + MAX_UNITS * 2;
+type Selection = (PathBuf, Format, Option<Stamp>);
 struct Kernel(HANDLE);
 impl Drop for Kernel {
     fn drop(&mut self) {
@@ -259,7 +261,7 @@ impl SaveDialog {
             .spawn(move || {
                 let mut bytes = vec![];
                 let result = output
-                    .take((MAX_UNITS * 2 + 7) as u64)
+                    .take((MAX_REPLY + 1) as u64)
                     .read_to_end(&mut bytes)
                     .map(|_| bytes);
                 let _ = tx.send(result);
@@ -290,22 +292,19 @@ impl SaveDialog {
             return Err(Error::Unavailable);
         }
         let chosen = decode(&bytes, self.gif)?;
-        let Some((path, format, replace)) = chosen else {
+        let Some((path, format, approved)) = chosen else {
             return Ok(None);
         };
         check_scope(&path, self.profile)?;
-        Destination::new(path, format, replace).map(Some)
+        Destination::from_dialog(path, format, approved).map(Some)
     }
 }
 
-fn decode(data: &[u8], gif: bool) -> Result<Option<(PathBuf, Format, bool)>> {
+fn decode(data: &[u8], gif: bool) -> Result<Option<Selection>> {
     if data == [0] {
         return Ok(None);
     }
-    if !(4..=MAX_UNITS * 2 + 2).contains(&data.len())
-        || !data.len().is_multiple_of(2)
-        || data[1] > 1
-    {
+    if !(4..=MAX_REPLY).contains(&data.len()) || !data.len().is_multiple_of(2) || data[1] > 1 {
         return Err(Error::Unavailable);
     }
     let format = match data[0] {
@@ -313,7 +312,18 @@ fn decode(data: &[u8], gif: bool) -> Result<Option<(PathBuf, Format, bool)>> {
         2 if gif => Format::Gif,
         _ => return Err(Error::Unavailable),
     };
-    let wide: Vec<_> = data[2..]
+    let (approved, encoded) = if data[1] != 0 {
+        let (id, name) = data[2..]
+            .split_first_chunk::<{ size_of::<Stamp>() }>()
+            .ok_or(Error::Unavailable)?;
+        (Some(*id), name)
+    } else {
+        (None, &data[2..])
+    };
+    if encoded.is_empty() || encoded.len() > MAX_UNITS * 2 {
+        return Err(Error::Unavailable);
+    }
+    let wide: Vec<_> = encoded
         .as_chunks::<2>()
         .0
         .iter()
@@ -329,7 +339,7 @@ fn decode(data: &[u8], gif: bool) -> Result<Option<(PathBuf, Format, bool)>> {
     {
         return Err(Error::PermissionDenied);
     }
-    Ok(Some((path, format, data[1] != 0)))
+    Ok(Some((path, format, approved)))
 }
 
 fn folder(profile: [u8; 32]) -> Result<Option<PathBuf>> {
@@ -397,25 +407,86 @@ pub(super) fn serve() -> io::Result<()> {
     let target = folder(profile).map_err(|_| io::ErrorKind::PermissionDenied)?;
     let selected = shell::show(owner, packet[24] != 0, packet[25] != 0, target)
         .map_err(|_| io::ErrorKind::Other)?;
+    if let Some((path, _, _)) = &selected {
+        check_scope(path, profile).map_err(|_| io::ErrorKind::PermissionDenied)?;
+    }
     let mut stdout = io::stdout().lock();
-    if let Some((path, format, replace)) = selected {
-        check_scope(&path, profile).map_err(|_| io::ErrorKind::PermissionDenied)?;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-        if wide.is_empty() || wide.len() > MAX_UNITS {
+    stdout.write_all(&reply(selected)?)?;
+    stdout.flush()
+}
+
+fn reply(selected: Option<Selection>) -> io::Result<Vec<u8>> {
+    let Some((path, format, approved)) = selected else {
+        return Ok(vec![0]);
+    };
+    let mut bytes = vec![
+        match format {
+            Format::Mp4 => 1,
+            Format::Gif => 2,
+        },
+        approved.is_some().into(),
+    ];
+    if let Some(id) = approved {
+        bytes.extend_from_slice(&id);
+    }
+    if path.as_os_str().is_empty() {
+        return denied();
+    }
+    for (i, value) in path.as_os_str().encode_wide().enumerate() {
+        if i >= MAX_UNITS || value == 0 {
             return denied();
         }
-        stdout.write_all(&[
-            match format {
-                Format::Mp4 => 1,
-                Format::Gif => 2,
-            },
-            replace.into(),
-        ])?;
-        for value in wide {
-            stdout.write_all(&value.to_le_bytes())?;
-        }
-    } else {
-        stdout.write_all(&[0])?;
+        bytes.extend_from_slice(&value.to_le_bytes());
     }
-    stdout.flush()
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_only_accepts_complete_approved_targets() {
+        assert_eq!(decode(&reply(None).unwrap(), false).unwrap(), None);
+        for format in [Format::Mp4, Format::Gif] {
+            for token in [None, Some([42; 28])] {
+                let path = PathBuf::from(format!(r"C:\LexiftTest\片段.{}", format.extension()));
+                let choice = Some((path, format, token));
+                let bytes = reply(choice.clone()).unwrap();
+                assert_eq!(decode(&bytes, true).unwrap(), choice);
+                if format == Format::Gif {
+                    assert!(decode(&bytes, false).is_err());
+                }
+                for n in 0..bytes.len() {
+                    assert!(decode(&bytes[..n], true).is_err());
+                }
+                let mut invalid = bytes;
+                invalid[1] = 9;
+                assert!(decode(&invalid, true).is_err());
+            }
+        }
+        assert!(decode(&vec![1; MAX_REPLY + 2], true).is_err());
+    }
+
+    #[test]
+    fn a_confirmation_cannot_approve_a_different_file_at_the_same_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("recording.mp4");
+        fs::write(&path, b"AAAA").unwrap();
+        let approved = crate::export::stamp(&path).unwrap();
+        let accept = |id| Destination::from_dialog(path.clone(), Format::Mp4, id);
+        assert!(accept(approved).is_ok());
+        assert!(matches!(accept(None), Err(Error::Exists)));
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::rename(&path, root.path().join("original")).unwrap();
+        assert!(matches!(accept(approved), Err(Error::Stale)));
+        let mut replacement = fs::File::create_new(&path).unwrap();
+        replacement.write_all(b"BBBB").unwrap();
+        replacement.set_modified(time).unwrap();
+        drop(replacement);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
+        assert!(matches!(accept(approved), Err(Error::Stale)));
+        assert_eq!(fs::read(&path).unwrap(), b"BBBB");
+        assert!(accept(crate::export::stamp(&path).unwrap()).is_ok());
+    }
 }

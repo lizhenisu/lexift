@@ -25,13 +25,13 @@ pub struct ExportProgress {
     pub total: u64,
 }
 
+#[cfg(not(windows))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     size: u64,
     modified: std::time::SystemTime,
-    #[cfg(windows)]
-    id: (u32, u32, u32),
 }
+#[cfg(not(windows))]
 fn stamp(path: &Path) -> Result<Option<Stamp>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -41,30 +41,51 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
     if !meta.file_type().is_file() {
         return Err(Error::PermissionDenied);
     }
-    #[cfg(windows)]
-    let id = {
-        use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
-        use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err(Error::PermissionDenied);
-        }
-        let file = File::open(path)?;
-        let mut facts = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: Only inspect the metadata of this explicitly selected file.
-        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut facts) }
-            .map_err(|_| Error::PermissionDenied)?;
-        (
-            facts.dwVolumeSerialNumber,
-            facts.nFileIndexHigh,
-            facts.nFileIndexLow,
-        )
-    };
     Ok(Some(Stamp {
         size: meta.len(),
         modified: meta.modified()?,
-        #[cfg(windows)]
-        id,
     }))
+}
+
+#[cfg(windows)]
+pub(crate) type Stamp = [u8; 28];
+
+/// Fetch all properties from the same open handle. A name-only query
+/// followed by a second open could accidentally describe two different files.
+#[cfg(windows)]
+pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut facts = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The owned file handle remains live through this metadata query.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut facts) }
+        .map_err(|_| Error::PermissionDenied)?;
+    if facts.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
+        return Err(Error::PermissionDenied);
+    }
+    let fields = [
+        facts.dwVolumeSerialNumber,
+        facts.nFileIndexHigh,
+        facts.nFileIndexLow,
+        facts.nFileSizeHigh,
+        facts.nFileSizeLow,
+        facts.ftLastWriteTime.dwHighDateTime,
+        facts.ftLastWriteTime.dwLowDateTime,
+    ];
+    let mut stamp = Stamp::default();
+    for (bytes, field) in stamp.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
+        *bytes = field.to_le_bytes();
+    }
+    Ok(Some(stamp))
 }
 
 /// Construct after an explicit save decision. Existing files require explicit
@@ -100,6 +121,18 @@ impl Destination {
     }
     pub fn format(&self) -> Format {
         self.format
+    }
+    #[cfg(windows)]
+    pub(crate) fn from_dialog(
+        path: PathBuf,
+        format: Format,
+        approved: Option<Stamp>,
+    ) -> Result<Self> {
+        let destination = Self::new(path, format, approved.is_some())?;
+        if destination.prior != approved {
+            return Err(Error::Stale);
+        }
+        Ok(destination)
     }
     fn check(&self) -> Result<()> {
         if stamp(&self.path)? != self.prior {

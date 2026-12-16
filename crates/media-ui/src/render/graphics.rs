@@ -2,6 +2,22 @@
 //! Pixel literals here describe physical one-pixel guides, not control sizes.
 use super::*;
 
+// Keep the middle of a tiny crop visible and movable. A grip may sit just
+// outside the image edge, within the regular pointer hit area.
+fn grip_centers(
+    start: Pixels,
+    end: Pixels,
+    radius: Pixels,
+) -> impl Iterator<Item = (bool, Pixels)> {
+    let span = end - start;
+    let outward = ((radius * 4. - span) / 2.).max(px(0.));
+    let middle = (span >= radius * 6.).then_some((true, (start + end) / 2.));
+    [(false, start - outward)]
+        .into_iter()
+        .chain(middle)
+        .chain([(false, end + outward)])
+}
+
 fn show_crop(
     w: &mut Window,
     area: Bounds<Pixels>,
@@ -33,10 +49,12 @@ fn show_crop(
     }
     let selected = Bounds::new(point(left, top), size(right - left, bottom - top));
     w.paint_quad(outline(selected, theme.1, BorderStyle::Solid));
-    let radius = w.rem_size() * 0.26;
-    for a in [left, (left + right) / 2., right] {
-        for b in [top, (top + bottom) / 2., bottom] {
-            if a != left && a != right && b != top && b != bottom {
+    let radius = ((right - left).min(bottom - top) * 0.2)
+        .max(px(1.75 / w.scale_factor()))
+        .min(w.rem_size() * 0.26);
+    for (middle_x, a) in grip_centers(left, right, radius) {
+        for (middle_y, b) in grip_centers(top, bottom, radius) {
+            if middle_x && middle_y {
                 continue;
             }
             let grip = Bounds::new(
@@ -48,6 +66,7 @@ fn show_crop(
         }
     }
 }
+
 impl Editor {
     pub(super) fn screen(&self, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.weak_entity();
@@ -194,5 +213,22 @@ impl Editor {
                 .size_full(),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grip_centers, px};
+
+    #[test]
+    fn minimum_selection_keeps_grips_separate_and_the_center_open() {
+        for span in [1., 2., 4., 8., 12., 16., 32., 160.] {
+            let radius = px((span * 0.2_f32).clamp(1.75, 4.16));
+            let points = grip_centers(px(-4.), px(span - 4.), radius).collect::<Vec<_>>();
+            assert_eq!(points.len(), if span < 32. { 2 } else { 3 });
+            assert!(points.windows(2).all(|p| p[1].1 - p[0].1 > radius * 2.));
+            assert!(points[0].1 >= px(-11.));
+            assert!(points.last().unwrap().1 <= px(span + 3.));
+        }
     }
 }

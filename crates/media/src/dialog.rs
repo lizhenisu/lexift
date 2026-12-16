@@ -1,5 +1,6 @@
 //! A per-request native save dialog. Only the owner, localization flags and
-//! selected path cross the private channel. All encoding stays with the host.
+//! selected path and approved file identity cross the private channel.
+//! All encoding stays with the host.
 use crate::{Destination, Error, Result};
 use lexift_capture::WindowToken;
 use std::sync::atomic::AtomicBool;

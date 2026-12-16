@@ -1,5 +1,6 @@
 //! Apartment-owned shared-mode WASAPI endpoint. Initialization never records;
 //! Start/Stop and every buffer operation remain on the creating source thread.
+use super::audio_convert::MAX_NATIVE_PACKET_BYTES;
 use lexift_media::audio::MAX_QUEUE_FRAMES;
 use std::collections::VecDeque;
 use windows::{
@@ -18,7 +19,6 @@ pub(super) struct Packet {
     pub discontinuity: bool,
     pub frames: Vec<[f32; 2]>,
 }
-const MAX_NATIVE_PACKET_BYTES: u64 = 1024 * 1024;
 // Two owned native-format copies plus bounded conversion/queue/transfer PCM
 // for each endpoint; one encoder input block. MF internals are reported apart.
 const _: () = assert!(

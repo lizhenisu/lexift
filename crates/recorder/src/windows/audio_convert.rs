@@ -9,13 +9,28 @@ use windows::{
     },
     core::*,
 };
+#[cfg(test)]
+mod tests;
+
+pub(super) const MAX_NATIVE_PACKET_BYTES: u64 = 1024 * 1024;
 pub(super) struct Converter {
     transform: IMFTransform,
     rate: u32,
+    alignment: u16,
 }
 impl Converter {
+    /// # Safety
+    /// The supplied format and its declared extension are readable for the
+    /// duration of this call. The converter does not retain the pointer.
     pub unsafe fn new(format: *const WAVEFORMATEX) -> Result<Self> {
         unsafe {
+            if format.is_null()
+                || (*format).nSamplesPerSec == 0
+                || (*format).nBlockAlign == 0
+                || (*format).cbSize > 256
+            {
+                return Err(Error::from_hresult(E_INVALIDARG));
+            }
             let transform: IMFTransform =
                 CoCreateInstance(&CLSID_AudioResamplerMediaObject, None, CLSCTX_INPROC_SERVER)?;
             let input = MFCreateMediaType()?;
@@ -40,6 +55,7 @@ impl Converter {
             Ok(Self {
                 transform,
                 rate: (*format).nSamplesPerSec,
+                alignment: (*format).nBlockAlign,
             })
         }
     }
@@ -52,8 +68,17 @@ impl Converter {
         }
     }
     pub fn input(&self, bytes: &[u8], frames: u32, qpc: u64) -> Result<Vec<(u64, Vec<[f32; 2]>)>> {
+        let size = u64::from(frames) * u64::from(self.alignment);
+        if frames == 0
+            || frames > self.rate / 2
+            || size > MAX_NATIVE_PACKET_BYTES
+            || size != bytes.len() as u64
+        {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        let start = i64::try_from(qpc).map_err(|_| Error::from_hresult(E_INVALIDARG))?;
         unsafe {
-            let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
+            let buffer = MFCreateMemoryBuffer(size as u32)?;
             let mut pointer = std::ptr::null_mut();
             buffer.Lock(&mut pointer, None, None)?;
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
@@ -61,9 +86,7 @@ impl Converter {
             buffer.SetCurrentLength(bytes.len() as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime(
-                i64::try_from(qpc).map_err(|_| Error::from_hresult(E_INVALIDARG))?,
-            )?;
+            sample.SetSampleTime(start)?;
             sample.SetSampleDuration(
                 (u64::from(frames) * 10_000_000 / u64::from(self.rate)) as i64,
             )?;

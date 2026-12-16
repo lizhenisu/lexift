@@ -10,9 +10,11 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 mod interaction;
 mod playback;
 mod pointer;
+mod presentation;
 mod render;
 use interaction::{Drag, Handle};
 use playback::{Frame, Thumbnails};
+use presentation::{Presentation, Receipt};
 
 pub const WIDTH: i32 = 960;
 pub const HEIGHT: i32 = 760;
@@ -67,7 +69,7 @@ pub struct Editor {
     waiting: bool,
     ready: bool,
     ended: bool,
-    presented: Option<(u64, i64)>,
+    presentation: Presentation,
     picture: Option<Frame>,
     thumbs: Option<Thumbnails>,
     preview_error: Option<Error>,
@@ -115,7 +117,7 @@ impl Editor {
             waiting: false,
             ready: false,
             ended: false,
-            presented: None,
+            presentation: Presentation::new(current),
             picture: None,
             thumbs: None,
             preview_error: None,
@@ -136,7 +138,7 @@ impl Editor {
         self.current.edit
     }
     pub fn displayed(&self) -> Option<(u64, i64)> {
-        self.presented
+        self.presentation.displayed
     }
     pub fn playing(&self) -> bool {
         self.current.playing
@@ -160,14 +162,20 @@ impl Editor {
     fn available(&self) -> bool {
         self.saving == SaveState::Idle && self.drag.is_none() && self.draft.is_none()
     }
+    fn can_save(&self) -> bool {
+        self.available() && self.presentation.can_save(self.current)
+    }
+    fn editable(&self) -> bool {
+        self.available() && self.preview_error.is_none()
+    }
     fn has_audio(&self) -> bool {
         self.info.audio != AudioMode::Silent
     }
     fn sound(&self) -> bool {
-        self.has_audio() && self.current.edit.audio != ExportAudio::RemoveTrack
+        self.has_audio() && self.presentation.confirmed.edit.audio != ExportAudio::RemoveTrack
     }
     fn commit_edit(&mut self, next: Edit, cx: &mut Context<Self>) {
-        if !self.available() || self.info.validate(next).is_err() {
+        if !self.editable() || self.info.validate(next).is_err() {
             return;
         }
         self.current.edit = next;
@@ -179,7 +187,7 @@ impl Editor {
         self.request(cx);
     }
     fn toggle(&mut self, cx: &mut Context<Self>) {
-        if !self.available() || self.preview_error.is_some() {
+        if !self.editable() {
             return;
         }
         if !self.current.playing
@@ -191,14 +199,14 @@ impl Editor {
         self.request(cx);
     }
     fn mute(&mut self, cx: &mut Context<Self>) {
-        if !self.available() || !self.sound() {
+        if !self.editable() || !self.sound() {
             return;
         }
         self.current.muted = !self.current.muted;
         self.request(cx)
     }
     fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.available() {
+        if !self.can_save() {
             return;
         }
         self.pause(cx);
@@ -221,7 +229,7 @@ impl Editor {
         }
     }
     fn start_crop(&mut self, cx: &mut Context<Self>) {
-        if !self.available() || self.preview_error.is_some() {
+        if !self.editable() {
             return;
         }
         let full = FrameCrop::full(self.info.width, self.info.height);

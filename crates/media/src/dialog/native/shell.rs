@@ -1,5 +1,5 @@
 //! A fresh STA and one shell dialog, tied to the measured parent epoch.
-use super::{Format, Owner};
+use super::{Format, Owner, Selection, Stamp};
 use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
@@ -49,12 +49,14 @@ fn format(dialog: &IFileDialog) -> Result<Format> {
     }
 }
 
+type PendingReplacement = Arc<Mutex<Option<(PathBuf, Stamp)>>>;
+
 #[implement(IFileDialogEvents)]
 struct Events {
     chinese: bool,
     gif: bool,
     scope: Option<PathBuf>,
-    overwrite: Arc<Mutex<Option<PathBuf>>>,
+    overwrite: PendingReplacement,
 }
 impl Events_Impl {
     fn accepts(&self, dialog: &IFileDialog, chosen: &Path) -> Result<bool> {
@@ -111,10 +113,26 @@ impl IFileDialogEvents_Impl for Events_Impl {
         item: Ref<IShellItem>,
     ) -> Result<FDE_OVERWRITE_RESPONSE> {
         let file = path(item.ok()?)?;
-        if !self.accepts(d.ok()?, &file)? {
+        let dialog = d.ok()?;
+        if !self.accepts(dialog, &file)? {
             return Ok(FDEOR_REFUSE);
         }
-        *self.overwrite.lock().unwrap() = Some(file);
+        // The Shell asks for permission after this callback. Do not admit a
+        // different file that arrives while its confirmation is on screen.
+        let Ok(Some(identity)) = crate::export::stamp(&file) else {
+            let controls: IFileDialogCustomize = dialog.cast()?;
+            let note = if self.chinese {
+                w!("文件已改变或无法访问，请另选保存位置。")
+            } else {
+                w!("File changed or inaccessible. Choose another destination.")
+            };
+            unsafe {
+                controls.SetControlLabel(NOTE, note)?;
+                controls.SetControlState(NOTE, CDCS_ENABLEDVISIBLE)?;
+            }
+            return Ok(FDEOR_REFUSE);
+        };
+        *self.overwrite.lock().unwrap() = Some((file, identity));
         Ok(FDEOR_DEFAULT)
     }
     fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> Result<()> {
@@ -169,7 +187,7 @@ pub(super) fn show(
     chinese: bool,
     gif: bool,
     scope: Option<PathBuf>,
-) -> Result<Option<(PathBuf, Format, bool)>> {
+) -> Result<Option<Selection>> {
     // SAFETY: The STA exclusively owns every Shell object through cleanup.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -249,7 +267,11 @@ pub(super) fn show(
         outcome?;
         let selected = format(&dialog.cast()?)?;
         let chosen = path(&dialog.GetResult()?)?;
-        let replace = overwrite.lock().unwrap().as_ref() == Some(&chosen);
-        Ok(Some((chosen, selected, replace)))
+        let approved = overwrite
+            .lock()
+            .unwrap()
+            .take()
+            .and_then(|(path, id)| (path == chosen).then_some(id));
+        Ok(Some((chosen, selected, approved)))
     }
 }

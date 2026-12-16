@@ -137,7 +137,11 @@ impl Editor {
         }
     }
     fn fail(&mut self, error: Error, cx: &mut Context<Self>) {
-        self.current.playing = false;
+        self.retire_frame(cx);
+        self.drag = None;
+        self.draft = None;
+        self.current = self.presentation.recover(self.current);
+        self.ended = false;
         self.waiting = false;
         self.preview_error = Some(error);
         if !self.ready {
@@ -211,16 +215,30 @@ impl Editor {
                     self.fail(Error::Decode, cx)
                 }
             }
-            Message::State(PreviewNotice::Presented { request, index, .. })
-                if request == wanted =>
-            {
+            Message::State(PreviewNotice::Presented {
+                request,
+                index,
+                playing,
+            }) if request == wanted => {
                 let Some(frame) = &self.picture else { return };
-                if frame.request != request || frame.index != index {
+                if frame.request != request || frame.index != index || frame.ticket.is_some() {
+                    return;
+                }
+                let receipt = Receipt {
+                    request,
+                    playing,
+                    index,
+                    pts: frame.stamp,
+                };
+                if !self.presentation.accept(
+                    self.current,
+                    receipt,
+                    self.drag.is_some() || self.draft.is_some(),
+                ) {
                     return;
                 }
                 self.waiting = false;
                 self.current.index = index;
-                self.presented = Some((index, frame.stamp));
                 self.ready(cx);
                 if self.thumbs.is_none() {
                     self.thumbs = Some(Thumbnails::begin(self.artifact.clone(), cx));

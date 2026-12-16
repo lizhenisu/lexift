@@ -31,13 +31,22 @@ enum Axis {
     Draw,
 }
 fn pick(p: f32, start: f32, end: f32, grip: f32) -> Axis {
-    if (p - start).abs().min((p - end).abs()) <= grip {
+    // The visual handle may be wider than a 16 px crop on a scaled-down
+    // preview. Leave its middle half available to move, retaining the full
+    // outside hit target for edges and corners.
+    let inside = p > start && p < end;
+    let reach = if inside {
+        grip.min((end - start) / 4.)
+    } else {
+        grip
+    };
+    if (p - start).abs().min((p - end).abs()) <= reach {
         if (p - start).abs() <= (p - end).abs() {
             Axis::Start
         } else {
             Axis::End
         }
-    } else if p > start && p < end {
+    } else if inside {
         Axis::Move
     } else {
         Axis::Draw
@@ -240,6 +249,35 @@ mod tests {
         assert_eq!((out.right, out.bottom), (160, 128));
         let edge = CropDrag::new(crop, (12., 70.), 4.).at((110., 3.), (160, 128));
         assert_eq!(edge, FrameCrop { left: 104, ..crop });
+    }
+    #[test]
+    fn smallest_crop_still_has_a_move_target_when_the_preview_is_scaled_down() {
+        let crop = FrameCrop {
+            left: 48,
+            top: 32,
+            right: 64,
+            bottom: 48,
+        };
+        let drag = CropDrag::new(crop, (56., 40.), 36.);
+        assert_eq!(
+            drag.at((108., 88.), (3840, 2160)),
+            FrameCrop {
+                left: 100,
+                top: 80,
+                right: 116,
+                bottom: 96
+            }
+        );
+        let edge = CropDrag::new(crop, (63., 40.), 36.);
+        assert_eq!(
+            edge.at((111., 500.), (3840, 2160)),
+            FrameCrop { right: 112, ..crop }
+        );
+        let outside = CropDrag::new(crop, (20., 40.), 36.);
+        assert_eq!(
+            outside.at((9., 500.), (3840, 2160)),
+            FrameCrop { left: 10, ..crop }
+        );
     }
     #[test]
     fn long_clock_includes_hours() {

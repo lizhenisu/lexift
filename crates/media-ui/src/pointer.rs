@@ -9,7 +9,7 @@ impl Editor {
         }
     }
     pub(super) fn step(&mut self, delta: i64, cx: &mut Context<Self>) {
-        if !self.available() {
+        if !self.editable() {
             return;
         }
         let range = self.current.edit.range;
@@ -67,7 +67,7 @@ impl Editor {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.available() {
+        if !self.editable() {
             return;
         }
         self.focus.focus(w, cx);

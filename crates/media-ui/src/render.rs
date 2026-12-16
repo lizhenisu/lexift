@@ -58,7 +58,8 @@ fn speed(speed: Speed) -> &'static str {
 impl Editor {
     fn header(&self, l: Language, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let range = self
-            .current
+            .presentation
+            .confirmed
             .edit
             .crop
             .unwrap_or(FrameCrop::full(self.info.width, self.info.height));
@@ -107,7 +108,7 @@ impl Editor {
                     .label(save)
                     .accessibility_id("video-save")
                     .accessibility_label(save)
-                    .disabled(!self.available())
+                    .disabled(!self.can_save())
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             );
         } else {
@@ -161,6 +162,8 @@ impl Editor {
     fn crop_options(&self, crop: FrameCrop, l: Language, cx: &mut Context<Self>) -> AnyElement {
         let full = FrameCrop::full(self.info.width, self.info.height);
         let (w, h) = crop.size();
+        let dimensions = format!("{w} × {h}");
+        let label = l.text("画面裁剪尺寸", "Crop size");
         let cancel = l.text("取消", "Cancel");
         let reset = l.text("完整画面", "Full frame");
         let accept = l.text("应用裁剪", "Apply crop");
@@ -172,9 +175,14 @@ impl Editor {
             .child(icon(I::Crop).text_color(cx.theme().primary))
             .child(
                 div()
+                    .id("video-crop-size")
+                    .test_support()
+                    .accessibility_id("video-crop-size")
+                    .role(Role::Status)
+                    .aria_label(format!("{label}  {dimensions}"))
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{w} × {h}")),
+                    .child(dimensions),
             )
             .child(div().flex_1())
             .child(
@@ -205,15 +213,11 @@ impl Editor {
             .into_any_element()
     }
     fn playback(&self, l: Language, wide: bool, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.current;
+        let current = self.presentation.confirmed;
         let fps = self.info.video.frame_rate.get();
-        let index = if self.waiting {
-            self.presented.map_or(current.index, |p| p.0)
-        } else {
-            current.index
-        };
+        let index = self.displayed().map_or(current.index, |p| p.0);
         let stamp = format!("{} / {}", time(index, fps), time(self.info.frames, fps));
-        let paused = !current.playing;
+        let paused = !self.current.playing;
         let play = if paused {
             l.text("播放", "Play")
         } else {
@@ -228,7 +232,7 @@ impl Editor {
         } else {
             l.text("试听静音", "Mute preview")
         };
-        let blocked = !self.available();
+        let blocked = !self.editable();
         let crop = l.text("裁剪画面", "Crop");
         let speed_label = l.text("播放与导出速度", "Playback and export speed");
         let (volume, icon) = if self.has_audio() {
@@ -248,7 +252,7 @@ impl Editor {
                 action("video-play", play, if paused { I::Play } else { I::Pause })
                     .primary()
                     .w_9()
-                    .disabled(blocked || self.preview_error.is_some())
+                    .disabled(blocked)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
             )
             .child(
@@ -283,12 +287,7 @@ impl Editor {
                 action("video-crop", crop, I::Crop)
                     .when(wide, |b| b.label(crop))
                     .selected(current.edit.crop.is_some())
-                    .disabled(
-                        blocked
-                            || self.info.width < 16
-                            || self.info.height < 16
-                            || self.preview_error.is_some(),
-                    )
+                    .disabled(blocked || self.info.width < 16 || self.info.height < 16)
                     .on_click(cx.listener(|this, _, _, cx| this.start_crop(cx))),
             )
             .child(
@@ -357,7 +356,14 @@ impl Editor {
         let r = self.range();
         let end = time(r.end, fps);
         let start = time(r.start, fps);
-        let duration = time(self.current.edit.speed.output_frames(r.len()), fps);
+        let duration = time(
+            self.presentation
+                .confirmed
+                .edit
+                .speed
+                .output_frames(r.len()),
+            fps,
+        );
         let reset = l.text("恢复完整时段", "Restore full range");
         let output = l.text("成品时长", "Output");
         let mut row = h_flex().w_full().gap_1().h_8().text_xs().flex_none().child(
@@ -387,7 +393,7 @@ impl Editor {
                     .label(text)
                     .tooltip(l.text("左右键逐帧调整", "Use arrow keys to adjust by one frame"))
                     .selected(self.handle == handle)
-                    .disabled(!self.available())
+                    .disabled(!self.editable())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.handle = handle;
                         this.focus.focus(w, cx);
@@ -397,7 +403,7 @@ impl Editor {
         }
         row.child(
             action("video-reset", reset, I::RotateCcw)
-                .disabled(!self.available() || r == Range::full(self.info.frames))
+                .disabled(!self.editable() || r == Range::full(self.info.frames))
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.current.index = 0;
                     this.handle = Handle::Position;
@@ -460,6 +466,11 @@ impl Render for Editor {
                         l.text(
                             "预览失败，仍可保存录制",
                             "Preview unavailable. You can still save.",
+                        )
+                    } else if matches!(self.save_error, Some(Error::Exists | Error::Stale)) {
+                        l.text(
+                            "保存位置或文件已改变，请重新确认",
+                            "Destination changed. Choose the file again.",
                         )
                     } else {
                         l.text(
@@ -549,6 +560,8 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
                     this.drag_to(e.position, cx)
+                } else if this.drag.is_some() {
+                    this.cancel_drag(cx)
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::up))

@@ -5,7 +5,7 @@ mod arrival;
 mod audio;
 #[cfg(not(feature = "native-tests"))]
 mod audio_capture;
-#[cfg(not(feature = "native-tests"))]
+#[cfg(any(test, not(feature = "native-tests")))]
 mod audio_convert;
 #[cfg(not(feature = "native-tests"))]
 mod audio_source;
