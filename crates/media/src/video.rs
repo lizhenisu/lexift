@@ -33,12 +33,16 @@ impl Video {
             Quality::Standard => 8_000_000u64,
             Quality::High => 12_000_000,
         };
+        // A tiny region still carries headers and changing fine detail.
+        // The minimum rate is 64/96 kbit/s at 30 Hz, doubled at 60 Hz.
+        let minimum = (base / 125) * u64::from(self.frame_rate.get()) / 30;
         base.checked_mul(u64::from(width))
             .and_then(|v| v.checked_mul(u64::from(height)))
             .and_then(|v| v.checked_mul(u64::from(self.frame_rate.get())))
             .map(|v| v / (1920 * 1080 * 30))
-            .and_then(|v| u32::try_from(v).ok())
             .filter(|v| *v > 0)
+            .map(|v| v.max(minimum))
+            .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(|| Error::new("Recording bitrate is unsupported"))
     }
 }

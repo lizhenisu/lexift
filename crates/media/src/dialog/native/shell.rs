@@ -49,6 +49,31 @@ fn format(dialog: &IFileDialog) -> Result<Format> {
     }
 }
 
+fn entered_name(dialog: &IFileDialog) -> Result<PathBuf> {
+    // SAFETY: GetFileName returns a fresh, NUL-terminated COM allocation.
+    unsafe {
+        let name = dialog.GetFileName()?;
+        let text = name.as_wide();
+        let text = text
+            .strip_prefix(&[u16::from(b'"')])
+            .and_then(|s| s.strip_suffix(&[u16::from(b'"')]))
+            .unwrap_or(text);
+        let path = PathBuf::from(OsString::from_wide(text));
+        CoTaskMemFree(Some(name.0.cast()));
+        Ok(path)
+    }
+}
+
+fn matches_extension(selected: Format, entered: &Path, chosen: &Path) -> bool {
+    // The Shell can append the default suffix to a mismatched one before
+    // returning the item. Check the user's edit as well as the resolved path.
+    let matches = |s: &std::ffi::OsStr| {
+        s.to_str()
+            .is_some_and(|ext| selected.accepts_extension(ext))
+    };
+    chosen.extension().is_some_and(matches) && entered.extension().is_none_or(matches)
+}
+
 type PendingReplacement = Arc<Mutex<Option<(PathBuf, Approval)>>>;
 
 #[implement(IFileDialogEvents)]
@@ -77,11 +102,7 @@ impl Events_Impl {
             } else {
                 w!("Choose the current test directory.")
             }
-        } else if !chosen
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| selected.accepts_extension(e))
-        {
+        } else if !matches_extension(selected, &entered_name(dialog)?, chosen) {
             if self.chinese {
                 w!("文件扩展名与格式不一致。")
             } else {
@@ -162,19 +183,16 @@ impl IFileDialogEvents_Impl for Events_Impl {
                 Format::Mp4 => w!("mp4"),
                 Format::Gif => w!("gif"),
             })?;
-            if let Ok(name) = d.GetFileName() {
-                let current = PathBuf::from(OsString::from_wide(name.as_wide()));
-                CoTaskMemFree(Some(name.0.cast()));
-                if current
+            if let Ok(current) = entered_name(d)
+                && current
                     .extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|s| s.eq_ignore_ascii_case("gif") || s.eq_ignore_ascii_case("mp4"))
-                {
-                    let next = current.with_extension(selected.extension());
-                    if current != next {
-                        let wide: Vec<_> = next.as_os_str().encode_wide().chain([0]).collect();
-                        d.SetFileName(PCWSTR(wide.as_ptr()))?;
-                    }
+            {
+                let next = current.with_extension(selected.extension());
+                if current != next {
+                    let wide: Vec<_> = next.as_os_str().encode_wide().chain([0]).collect();
+                    d.SetFileName(PCWSTR(wide.as_ptr()))?;
                 }
             }
         }
@@ -273,5 +291,29 @@ pub(super) fn show(
             .take()
             .and_then(|(path, id)| (path == chosen).then_some(id));
         Ok(Some((chosen, selected, approved)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_both_the_edit_and_the_item_before_accepting_a_save() {
+        for (format, typed, resolved, ok) in [
+            (Format::Mp4, "示例", "示例.mp4", true),
+            (Format::Mp4, "示例.Mp4", "示例.Mp4", true),
+            (Format::Gif, "示例.片段.GiF", "示例.片段.GiF", true),
+            (Format::Mp4, "示例.GiF", "示例.GiF.mp4", false),
+            (Format::Gif, "示例.mP4", "示例.mP4.GIF", false),
+            (Format::Mp4, "示例.mp4", "示例.gif", false),
+            (Format::Gif, "示例.txt", "示例.txt.gif", false),
+            (Format::Gif, "示例", "示例", false),
+        ] {
+            assert_eq!(
+                matches_extension(format, Path::new(typed), Path::new(resolved)),
+                ok
+            );
+        }
     }
 }

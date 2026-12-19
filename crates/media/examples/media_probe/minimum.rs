@@ -177,3 +177,74 @@ pub fn input(root: &Path) -> Result<()> {
     println!("passed release");
     Ok(())
 }
+
+/// Reproduce small moving cells rather than the uniform whole-frame marker
+/// used to exercise aperture geometry. No external inputs or device access.
+pub fn details(root: &Path) -> Result<()> {
+    use lexift_media::{AudioMode, FrameRate, Quality, Video, clock::Clock, codec::Writer};
+    use std::{fs, time::Duration};
+    for frame_rate in [FrameRate::Fps30, FrameRate::Fps60] {
+        let fps = frame_rate.get();
+        for (suffix, quality) in [("standard", Quality::Standard), ("high", Quality::High)] {
+            let video = Video {
+                frame_rate,
+                quality,
+            };
+            for size in [16usize, 34] {
+                let writer = Writer::new(
+                    &root.join("scratch"),
+                    size as u32,
+                    size as u32,
+                    AudioMode::Silent,
+                    video,
+                )?;
+                let clock = Clock::new(fps, Duration::ZERO).ok_or(Error::Encode)?;
+                let mut pixels = vec![128u8; size * size * 3 / 2];
+                pixels[..size * size].fill(126);
+                let frames = u64::from(fps) * 3;
+                for index in 0..frames {
+                    let time = index * 200 / u64::from(fps);
+                    let value = 73_808 + time + if time >= 230 { 316 } else { 0 };
+                    for bit in 0..18 {
+                        let x = 2 + (bit % 6) * 2;
+                        let y = 2 + (bit / 6) * 4;
+                        let level = if value & (1 << bit) == 0 { 16 } else { 235 };
+                        for row in y..y + 4 {
+                            pixels[row * size + x..row * size + x + 2].fill(level);
+                        }
+                    }
+                    let (pts, dt) = clock.sample(index).ok_or(Error::Encode)?;
+                    writer.write(&pixels, pts, dt)?;
+                }
+                let artifact = writer.finish(None)?;
+                for (mode, range) in [
+                    ("source", Range::full(frames)),
+                    (
+                        "trim",
+                        Range {
+                            start: 1,
+                            end: frames - 1,
+                        },
+                    ),
+                ] {
+                    let edit = Edit {
+                        range,
+                        ..artifact.edit()
+                    };
+                    super::controlled::save(
+                        root,
+                        &artifact,
+                        edit,
+                        &format!("{mode}-{size}-{fps}-{suffix}"),
+                        Format::Mp4,
+                    )?;
+                }
+            }
+        }
+    }
+    if fs::read_dir(root.join("scratch"))?.next().is_some() || fs::read_dir(root)?.count() != 17 {
+        return Err(Error::new("detail encoding leaked files"));
+    }
+    println!("passed release");
+    Ok(())
+}

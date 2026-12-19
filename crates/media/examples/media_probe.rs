@@ -186,7 +186,7 @@ mod controlled {
         println!("passed cancellation=7 conflict=1 replace=1");
         Ok(())
     }
-    fn extended(root: &Path) -> Result<()> {
+    fn extended(root: &Path, preview_clock: bool) -> Result<()> {
         let rate = FrameRate::Fps60;
         let video = Video {
             frame_rate: rate,
@@ -233,6 +233,17 @@ mod controlled {
             return Err(Error::Encode);
         }
         save(root, &source, source.edit(), "long-source", Format::Mp4)?;
+        if preview_clock {
+            super::playback::clock(&source, root)?;
+            drop(source);
+            if fs::read_dir(root.join("scratch"))?.next().is_some()
+                || fs::read_dir(root)?.count() != 2
+            {
+                return Err(Error::new("preview clock retained files"));
+            }
+            println!("passed release");
+            return Ok(());
+        }
         super::timeline::compare(&source)?;
         let edit = Edit {
             range: Range {
@@ -293,12 +304,14 @@ mod controlled {
         let root = folder.join("media");
         fs::create_dir(&root)?;
         match mode.as_deref() {
-            Some("--long") => return extended(&root),
+            Some("--long") => return extended(&root, false),
+            Some("--preview-clock") => return extended(&root, true),
             Some("--palette") => return super::palette::run(&root),
             Some("--motion") => return super::motion::run(&root, false),
             Some("--motion-matrix") => return super::motion::run(&root, true),
             Some("--limits") => return super::limits::run(&root),
             Some("--minimum-input") => return super::minimum::input(&root),
+            Some("--details") => return super::minimum::details(&root),
             Some("--minimum") => {
                 for rate in [FrameRate::Fps30, FrameRate::Fps60] {
                     let source = encode(&root, rate, true)?;

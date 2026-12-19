@@ -55,7 +55,7 @@ fn transcode_rate(w: u32, h: u32, fps: u32) -> Result<u32> {
     u64::from(w)
         .checked_mul(u64::from(h))
         .and_then(|pixels| pixels.checked_mul(u64::from(fps)))
-        .and_then(|total| u32::try_from(total / 2).ok())
+        .and_then(|total| u32::try_from((total / 2).max(u64::from(fps) * 3_200)).ok())
         .filter(|&rate| rate > 0)
         .ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG))
 }
@@ -340,10 +340,17 @@ mod tests {
                     quality,
                 };
                 assert_eq!(live.bitrate(1920, 1080).unwrap(), base * factor);
+                assert_eq!(live.bitrate(16, 16).unwrap(), base / 125 * factor);
+                assert_eq!(live.bitrate(34, 34).unwrap(), base / 125 * factor);
+                assert!(live.bitrate(0, 16).is_err());
             }
             assert_eq!(
                 transcode_rate(1920, 1080, frame_rate.get()).unwrap(),
                 31_104_000 * factor
+            );
+            assert_eq!(
+                transcode_rate(34, 34, frame_rate.get()).unwrap(),
+                96_000 * factor
             );
         }
         assert!(transcode_rate(16, 16, 0).is_err());

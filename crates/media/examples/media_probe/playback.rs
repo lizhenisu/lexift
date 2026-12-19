@@ -179,3 +179,88 @@ pub fn inspect(source: &Artifact, crop: FrameCrop) -> Result<()> {
     }
     Ok(())
 }
+
+/// Real-time, muted playback through the normal decoder and presentation
+/// acknowledgements. The observer is a bounded test sink, not a sound
+/// device or GPUI compositor. Never open a physical input or output.
+pub fn clock(source: &Artifact, root: &std::path::Path) -> Result<()> {
+    use std::{
+        fs::File,
+        io::{BufWriter, Write},
+        time::Instant,
+    };
+    let folder = root.parent().ok_or(Error::PermissionDenied)?;
+    let mut rows = BufWriter::new(File::create_new(folder.join("preview-clock.csv"))?);
+    let (preview, events) = player(source)?;
+    let view = View {
+        playing: true,
+        muted: true,
+        ..View::initial(source)
+    };
+    let origin = Instant::now();
+    preview.request(view)?;
+    let mut previous = None;
+    let mut count = 0u64;
+    loop {
+        match event(&events)? {
+            PreviewNotice::Frame {
+                request,
+                serial,
+                frame,
+            } if request == view.request => {
+                let index = frame.index;
+                if frame.image.width() != 320
+                    || frame.image.height() != 192
+                    || index >= 36_000
+                    || previous.map_or(index != 0, |last| index <= last)
+                {
+                    return Err(Error::new("preview sequence"));
+                }
+                let mut identity = 0;
+                for bit in 0..10 {
+                    let sample = frame.image.pixels[(64 * 320 + 72 + 16 * bit) * 4];
+                    if (40..=210).contains(&sample) {
+                        return Err(Error::new("preview contrast"));
+                    }
+                    if sample > 127 {
+                        identity |= 1u64 << bit;
+                    }
+                }
+                let pulse = u8::from(frame.image.pixels[(108 * 320 + 100) * 4] > 125);
+                let pts = frame.pts_100ns;
+                drop(frame);
+                let before = origin.elapsed().as_micros();
+                preview.presented(serial)?;
+                let after = origin.elapsed().as_micros();
+                writeln!(rows, "{index},{identity},{pts},{before},{after},{pulse}")?;
+                if identity != index % 1024 || pulse != u8::from((60..72).contains(&(index % 120)))
+                {
+                    return Err(Error::new("preview identity"));
+                }
+                if !matches!(event(&events)?,PreviewNotice::Presented{request:r,index:i,playing:true} if r==request&&i==index)
+                {
+                    return Err(Error::new("presentation receipt"));
+                }
+                count += 1;
+                previous = Some(index);
+                if count.is_multiple_of(600) {
+                    rows.flush()?;
+                }
+            }
+            PreviewNotice::Ended { request, index }
+                if request == view.request && index == 35_999 && previous == Some(index) =>
+            {
+                let end = origin.elapsed().as_micros();
+                rows.flush()?;
+                println!("passed preview count={count} end={end}");
+                break;
+            }
+            _ => return Err(Error::new("unexpected preview event")),
+        }
+    }
+    preview.close();
+    if !matches!(event(&events)?, PreviewNotice::Retired) {
+        return Err(Error::new("preview clock retirement"));
+    }
+    Ok(())
+}

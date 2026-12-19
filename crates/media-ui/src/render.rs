@@ -461,24 +461,25 @@ impl Render for Editor {
             .when(
                 self.preview_error.is_some() || self.save_error.is_some(),
                 |r| {
-                    let loading = self.preview_error.is_some();
-                    let issue = if loading {
-                        l.text(
-                            "预览失败，仍可保存录制",
-                            "Preview unavailable. You can still save.",
-                        )
-                    } else if matches!(self.save_error, Some(Error::Exists | Error::Stale)) {
-                        l.text(
+                    let retry_preview =
+                        self.preview_error.is_some() && self.saving == SaveState::Idle;
+                    // A failed preview still permits saving the sealed source.
+                    // If that save fails too, surface the newer, actionable error.
+                    let issue = match self.save_error {
+                        Some(Error::Exists | Error::Stale) => l.text(
                             "保存位置或文件已改变，请重新确认",
                             "Destination changed. Choose the file again.",
-                        )
-                    } else {
-                        l.text(
+                        ),
+                        Some(_) => l.text(
                             "保存失败，请更换位置后重试",
                             "Couldn’t save. Try another location.",
-                        )
+                        ),
+                        None => l.text(
+                            "预览失败，仍可保存录制",
+                            "Preview unavailable. You can still save.",
+                        ),
                     };
-                    let retry = l.text("重试", "Retry");
+                    let retry = l.text("重试预览", "Retry preview");
                     r.child(
                         h_flex()
                             .absolute()
@@ -499,7 +500,7 @@ impl Render for Editor {
                                     .aria_label(issue)
                                     .child(issue),
                             )
-                            .when(loading, |row| {
+                            .when(retry_preview, |row| {
                                 row.child(
                                     action("video-retry", retry, I::RefreshCw)
                                         .label(retry)
