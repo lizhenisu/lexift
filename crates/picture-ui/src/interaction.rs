@@ -36,7 +36,7 @@ impl PictureEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.navigation_blocked()
+        if (self.navigation_blocked() && self.passive_copy().is_none())
             || self.gesture.is_some()
             || self.draft.is_some()
             || self.confirm_close

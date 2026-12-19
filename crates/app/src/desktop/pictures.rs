@@ -80,6 +80,7 @@ pub(super) struct Hub {
     manager: Option<(u64, Handle)>,
     locator: Option<(Handle, Task<()>)>,
     saving: Option<save::Pending>,
+    copying: output::Copies,
     reading: recognition::Reading,
     output: bool,
 }
@@ -118,11 +119,20 @@ impl Hub {
             .count()
     }
 }
+#[derive(Clone, Copy, Default)]
+pub(super) struct CopyGuard {
+    #[cfg(not(feature = "native-tests"))]
+    foreground: Option<Foreground>,
+    #[cfg(not(feature = "native-tests"))]
+    version: Option<u32>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Input {
     Menu(u64, lexift_capture::Point),
     Popup(u64, PinMenuEvent),
-    Output(u64, u64),
+    Output(u64, u64, CopyGuard),
+    Copied(u64, u64),
     CancelOutput(u64, u64),
     Saved(u64, u64),
     Recognized(u64, u64),
@@ -186,6 +196,7 @@ impl Desktop {
             self.pictures.live = None;
         }
         self.pictures.reading.cancel(id, None);
+        self.cancel_picture_copy(id, None, cx);
         self.cancel_picture_save(id, None, cx);
         if self.pictures.menu.as_ref().is_some_and(|m| m.owner == id) {
             self.dismiss_picture_menu(true, cx);
@@ -228,9 +239,13 @@ impl Desktop {
             }
             Input::Menu(id, anchor) => self.picture_menu(id, anchor, cx).await?,
             Input::Popup(id, event) => self.picture_choice(id, event, cx)?,
-            Input::Output(id, request) => self.picture_output(id, request, cx).await?,
+            Input::Output(id, request, guard) => {
+                self.picture_output(id, request, guard, cx).await?
+            }
+            Input::Copied(id, request) => self.picture_copied(id, request, cx).await?,
             Input::CancelOutput(id, request) => {
                 self.pictures.reading.cancel(id, Some(request));
+                self.cancel_picture_copy(id, Some(request), cx);
                 self.cancel_picture_save(id, Some(request), cx);
             }
             Input::Recognized(id, request) => self.recognition_ready(id, request, cx).await?,

@@ -1,0 +1,81 @@
+use super::{
+    ActionRequest, Arc, AtomicBool, Copies, Dispatch, Error, Input, Request, Ticket, forward,
+    images,
+};
+use futures_lite::future::{block_on, poll_once};
+
+fn request(window: u64, id: u64) -> Request {
+    let mut history = images::History::new();
+    let origin = history.origin().unwrap();
+    Request {
+        ticket: Ticket::new(window, id, Arc::new(AtomicBool::new(false))),
+        history: history.begin(origin),
+        origin,
+    }
+}
+
+#[test]
+fn close_and_late_cancel_do_not_retire_the_replacement() {
+    let mut copies = Copies {
+        current: Some(request(1, 12)),
+        ..Default::default()
+    };
+    assert!(!copies.owns(1, 13));
+    assert!(copies.cancel(2, None).is_none());
+    assert!(copies.cancel(1, Some(11)).is_none());
+    let first = copies.cancel(1, Some(12)).unwrap();
+    assert!(first.ticket.cancelled());
+    assert!(first.history.is_some());
+    copies.current = Some(request(1, 13));
+    assert!(copies.cancel(1, Some(12)).is_none());
+    assert!(copies.owns(1, 13));
+    let replacement = copies.cancel(1, None).unwrap();
+    assert!(replacement.ticket.cancelled());
+    assert!(copies.cancel(1, None).is_none());
+    copies.current = Some(request(2, 13));
+    assert!(copies.cancel(1, None).is_none());
+    assert!(copies.owns(2, 13));
+}
+
+#[test]
+fn copy_result_waits_for_saturated_dispatch_without_dropping_the_only_notification() {
+    let (sender, receiver) = Dispatch::channel();
+    let count = receiver.capacity().unwrap();
+    for _ in 0..count {
+        assert!(sender.try_send(ActionRequest::Suspend).is_ok());
+    }
+    let (tx, rx) = async_channel::bounded(1);
+    block_on(async {
+        let mut completion = std::pin::pin!(forward(
+            sender,
+            Input::Copied(8, 3),
+            tx,
+            Err(Error::Cancelled),
+        ));
+        assert!(poll_once(&mut completion).await.is_none());
+        assert!(matches!(rx.try_recv(), Ok(Err(Error::Cancelled))));
+        assert!(matches!(receiver.try_recv(), Ok(ActionRequest::Suspend)));
+        assert!(poll_once(&mut completion).await.is_some());
+    });
+    let mut remaining = 0;
+    while let Ok(event) = receiver.try_recv() {
+        if matches!(event, ActionRequest::Pictures(Input::Copied(8, 3))) {
+            remaining += 1;
+        }
+    }
+    assert_eq!(remaining, 1);
+}
+
+#[test]
+fn dropped_copy_receiver_suppresses_a_late_completion() {
+    let (sender, inbox) = Dispatch::channel();
+    let (tx, rx) = async_channel::bounded(1);
+    drop(rx);
+    block_on(forward(
+        sender,
+        Input::Copied(8, 3),
+        tx,
+        Err(Error::Cancelled),
+    ));
+    assert!(inbox.is_empty());
+}

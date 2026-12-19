@@ -53,6 +53,7 @@ pub fn menu_placement(anchor: Point, area: Rect, dpi_scale: f32, logical_height:
 pub enum PinCommand {
     Freeze,
     CancelRecognition,
+    CancelCopy(u64),
     BeginEdit,
     EndEdit,
     ToggleTools,
@@ -145,6 +146,13 @@ impl PictureEditor {
             self.request_close(window, cx);
             return;
         }
+        if let C::CancelCopy(request) = command {
+            if self.passive_copy() == Some(request) {
+                self.stop_output(cx);
+                cx.notify();
+            }
+            return;
+        }
         if self.recognizing() {
             match command {
                 C::CancelRecognition => {
@@ -229,6 +237,20 @@ impl PictureEditor {
             |id: &str, page: Page, icon: I| Row::new(id, page.title().get(cx), icon, Sub(page));
         let color = self.document.session().image_color;
         let movable = !self.locked();
+        if let Some(request) = self.passive_copy()
+            && page == Page::Root
+        {
+            rows.push(Row::new(
+                "cancel-copy",
+                cx.global::<Appearance>()
+                    .language()
+                    .text("取消复制", "Cancel copy"),
+                I::Square,
+                Do(C::CancelCopy(request)),
+            ));
+            rows.push(item("close", L::Close, I::X, C::Close));
+            return rows;
+        }
         if self.recognizing() && page == Page::Root {
             rows.push(item(
                 "cancel-ocr",
@@ -579,10 +601,12 @@ impl PinMenu {
         // The first row changes from Cancel to Edit. A completion or
         // preference change must never reinterpret a stationary pointer.
         let reading = owner.read(cx).recognizing();
+        let copying = owner.read(cx).passive_copy();
         let available = owner.read(cx).output_enabled(OutputKind::Ocr);
         subscriptions.push(cx.observe(&owner, move |this, view, cx| {
             let editor = view.read(cx);
             if editor.recognizing() != reading
+                || editor.passive_copy() != copying
                 || editor.output_enabled(OutputKind::Ocr) != available
             {
                 this.end(PinMenuEvent::Dismiss, cx);

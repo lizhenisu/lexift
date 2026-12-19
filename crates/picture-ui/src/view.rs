@@ -829,14 +829,27 @@ impl PictureEditor {
     }
 
     fn status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.passive_state().is_some() && self.recognizing() {
-            let label = L::Reading.get(cx);
+        if self.copy_delay.is_some() {
+            return None;
+        }
+        let language = cx.global::<Appearance>().language();
+        let copying = language.text("正在复制图片…", "Copying image…");
+        if self.passive_state().is_some() && (self.recognizing() || self.passive_copy().is_some()) {
+            let (id, label) = if self.recognizing() {
+                ("picture-pin-reading", L::Reading.get(cx))
+            } else if self.layout.width() >= 48. && self.layout.height() >= 40. {
+                ("picture-pin-copying", copying)
+            } else {
+                // A pin can be as small as a single pixel. It still has a
+                // separately hosted menu with Cancel copy and Close.
+                return None;
+            };
             return Some(
                 h_flex()
-                    .id("picture-pin-reading")
+                    .id(id)
                     .role(Role::Status)
                     .test_support()
-                    .accessibility_id("picture-pin-reading")
+                    .accessibility_id(id)
                     .aria_label(label)
                     .absolute()
                     .bottom(px(8.))
@@ -856,22 +869,32 @@ impl PictureEditor {
         if self.passive_state().is_some() || matches!(self.draft, Some(Draft::Resize(_))) {
             return None;
         }
-        let text = if let Some(e) = self.error {
-            issue(e)
+        let label = if let Some(e) = self.error {
+            match (self.retry, e) {
+                (Some(OutputKind::Copy), Error::Write) => {
+                    language.label(lexift_ui::Msg::CopyFailed)
+                }
+                (Some(OutputKind::Copy), Error::Conflict) => language.text(
+                    "剪贴板或焦点已更改，请重试",
+                    "Clipboard or focus changed. Try again.",
+                ),
+                _ => issue(e).get(cx),
+            }
         } else if let Some(op) = &self.pending {
             if op.kind.recognizes() {
-                L::Reading
+                L::Reading.get(cx)
             } else if op.kind.saves() {
-                L::Saving
+                L::Saving.get(cx)
+            } else if op.kind == OutputKind::Copy {
+                copying
             } else {
-                L::Processing
+                L::Processing.get(cx)
             }
         } else if self.proposed || !self.ready() {
-            L::Processing
+            L::Processing.get(cx)
         } else {
             return None;
         };
-        let label = text.get(cx);
         Some(
             h_flex()
                 .absolute()
@@ -881,6 +904,9 @@ impl PictureEditor {
                 .p_2()
                 .rounded_md()
                 .shadow_sm()
+                // Keep a retry or cancellation press out of the canvas
+                // underneath. Starting a pan would reject the same output.
+                .occlude()
                 .id("picture-feedback")
                 .role(Role::Status)
                 .test_support()

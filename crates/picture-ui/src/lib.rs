@@ -72,6 +72,7 @@ pub struct PictureEditor {
     after_save: bool,
     next_output: u64,
     pending: Option<Output>,
+    copy_delay: Option<gpui_kit::Task<()>>,
     retry: Option<OutputKind>,
     enabled: HashSet<OutputKind>,
     skip_canvas: u64,
@@ -215,6 +216,7 @@ impl PictureEditor {
             after_save: false,
             next_output: 0,
             pending: None,
+            copy_delay: None,
             retry: None,
             enabled: OutputKind::ALL.into_iter().collect(),
             skip_canvas,
@@ -409,6 +411,13 @@ impl PictureEditor {
     }
     fn passive_state(&self) -> Option<PinState> {
         self.pin_state.filter(|_| !self.editing)
+    }
+    fn passive_copy(&self) -> Option<u64> {
+        self.passive_state().filter(|state| state.interactive())?;
+        self.pending
+            .as_ref()
+            .filter(|job| job.kind == OutputKind::Copy && !job.cancelled())
+            .map(|job| job.id)
     }
     fn locked(&self) -> bool {
         self.pin_state.is_some_and(|p| p.policy.locked)

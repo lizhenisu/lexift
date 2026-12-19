@@ -679,6 +679,7 @@ fn mixed_manager_height_and_navigation_stay_on_whole_rows(cx: &mut TestAppContex
     );
 }
 
+mod copy;
 mod dimensions;
 mod fit;
 mod manager_list;

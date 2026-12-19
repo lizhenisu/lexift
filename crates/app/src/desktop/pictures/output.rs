@@ -1,6 +1,9 @@
 use super::super::publication::Target;
 use super::*;
 
+mod copy;
+pub(super) use copy::Copies;
+
 #[cfg(feature = "native-tests")]
 mod fixture;
 
@@ -46,6 +49,7 @@ impl Desktop {
         &mut self,
         id: u64,
         request: u64,
+        guard: CopyGuard,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let Some(entry) = self.pictures.entries.get(&id).copied() else {
@@ -57,6 +61,10 @@ impl Desktop {
         let Some(job) = cx.update(|cx| owner.read(cx).pending_output(request)) else {
             return Ok(());
         };
+        self.retire_cancelled_copy(cx);
+        if self.pictures.copying.owns(id, request) {
+            return Ok(());
+        }
         if job.kind.recognizes() {
             return self.recognize_picture(id, job, cx).await;
         }
@@ -66,6 +74,10 @@ impl Desktop {
                     e.finish_output(request, Outcome::Failed(Error::Busy), window, cx)
                 })
             })?;
+            return Ok(());
+        }
+        if job.kind == OutputKind::Copy {
+            self.begin_picture_copy(id, entry, job, guard, cx);
             return Ok(());
         }
         if job.kind.saves() {
@@ -203,16 +215,9 @@ impl Desktop {
         // A retained long-image history entry or an ordinary pin has its own
         // output semantics. Only a live long-capture editor opt-in applies.
         let long_editor = job.snapshot.origin() == Origin::LongCapture;
-        let auto_save =
-            (job.kind == OutputKind::Copy && long_editor && self.profile.capture.auto_save)
-                .then(|| Target::still(&self.profile, &self.automatic));
         let pin_copy =
             (job.kind == OutputKind::Pin && long_editor && self.profile.capture.pin_copy)
                 .then(|| Target::still(&self.profile, &self.automatic));
-        #[cfg(not(feature = "native-tests"))]
-        let stamp = (job.kind == OutputKind::Copy)
-            .then(lexift_platform::clipboard::version)
-            .flatten();
         let render = job.clone();
         let image = Arc::new(cx.background_spawn(async move { render.render() }).await?);
         if job.cancelled() {
@@ -235,6 +240,7 @@ impl Desktop {
                 }
             }
             OutputKind::Save
+            | OutputKind::Copy
             | OutputKind::SaveAs
             | OutputKind::Folder
             | OutputKind::Ocr
@@ -256,51 +262,6 @@ impl Desktop {
                         .map_err(|_| Error::Write)
                 })
                 .await?;
-            }
-            OutputKind::Copy => {
-                let cancel = job.cancel.clone();
-                let frame = image.clone();
-                #[cfg(feature = "native-tests")]
-                let scope = save::destination::Scope::new(&self.profile);
-                cx.background_spawn(async move {
-                    #[cfg(feature = "native-tests")]
-                    {
-                        let path = fixture::copy_path(&scope, &cancel)?;
-                        SaveTarget::new_file(path, lexift_picture::ImageFormat::Png)?
-                            .save(&frame, &cancel)
-                            .map(|_| ())
-                    }
-                    #[cfg(not(feature = "native-tests"))]
-                    {
-                        let bytes = lexift_picture::encode(
-                            &frame,
-                            lexift_picture::ImageFormat::Png,
-                            &cancel,
-                        )?;
-                        lexift_platform::clipboard::write_image_if_checked(
-                            stamp.ok_or(Error::Conflict)?,
-                            frame.width(),
-                            frame.height(),
-                            &frame.pixels,
-                            &bytes,
-                            || {
-                                active.is_some()
-                                    && Foreground::capture() == active
-                                    && !cancel.load(Ordering::Acquire)
-                            },
-                        )
-                        .map(|_| ())
-                        .map_err(|failure| match failure {
-                            lexift_platform::clipboard::Error::Busy => Error::Busy,
-                            lexift_platform::clipboard::Error::Changed => Error::Conflict,
-                            _ => Error::Write,
-                        })
-                    }
-                })
-                .await?;
-                receipt = auto_save
-                    .and_then(|target| target.enqueue_auto_save(&image, false))
-                    .or(Some(Msg::ImageCopySucceeded));
             }
         }
         Ok(Delivery(Outcome::Done, Some(image), receipt))

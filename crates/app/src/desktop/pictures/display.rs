@@ -195,7 +195,9 @@ impl Desktop {
                                 },
                             )
                         }
-                        PictureEvent::Output(ref output) => Input::Output(id, output.id),
+                        PictureEvent::Output(ref job) => {
+                            Input::Output(id, job.id, CopyGuard::capture(job.kind))
+                        }
                         PictureEvent::CancelOutput(request) => Input::CancelOutput(id, request),
                         PictureEvent::Close => Input::Close(id),
                         PictureEvent::PinAction(action) => Input::Window(id, action),
@@ -207,7 +209,7 @@ impl Desktop {
                     if dispatch.try_send(ActionRequest::Pictures(input)).is_err() {
                         match input {
                             Input::Close(_) => w.remove_window(),
-                            Input::Output(_, op) => {
+                            Input::Output(_, op, _) => {
                                 owner.update(cx, |editor, cx| {
                                     editor.finish_output(op, Outcome::Failed(Error::Busy), w, cx)
                                 });

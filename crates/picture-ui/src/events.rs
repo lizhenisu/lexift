@@ -159,6 +159,22 @@ impl PictureEditor {
                 .and_then(|_| self.document.published_image(self.hide_marks).cloned()),
         };
         self.pending = Some(request.clone());
+        // Most copies finish immediately. Only display activity when the
+        // same request is still running after a brief delay.
+        let id = request.id;
+        self.copy_delay = (kind == OutputKind::Copy).then(|| {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(180))
+                    .await;
+                let _ = view.update(cx, |this, cx| {
+                    if this.pending.as_ref().is_some_and(|op| op.id == id) {
+                        this.copy_delay = None;
+                        cx.notify();
+                    }
+                });
+            })
+        });
         self.retry = None;
         self.error = None;
         cx.emit(PictureEvent::Output(request));
@@ -176,6 +192,7 @@ impl PictureEditor {
             return false;
         }
         let request = self.pending.take().expect("verified output");
+        self.copy_delay = None;
         let close = std::mem::take(&mut self.after_save);
         let current = self.document.current(&request.snapshot);
         if !current || request.cancelled() {
@@ -231,6 +248,7 @@ impl PictureEditor {
     }
     pub(crate) fn cancel_output(&mut self) {
         self.after_save = false;
+        self.copy_delay = None;
         if let Some(request) = self.pending.take() {
             request.cancel.store(true, Ordering::Release)
         }
