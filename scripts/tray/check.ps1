@@ -21,6 +21,11 @@ Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
 . (Join-Path $PSScriptRoot 'conflict.ps1')
 . (Join-Path $PSScriptRoot 'guide.ps1')
 . (Join-Path $PSScriptRoot 'scenario.ps1')
+. (Join-Path $PSScriptRoot 'keys.ps1')
+if($rows.Count -ne 14 -or @($rows.Keys)[-1] -cne 'tray-app.quit'){throw 'tray groups unexpected'}
+foreach ($values in $rows.Values) {
+    if ($values.Count -notin 2,3 -or !$values[0] -or !$values[1]){throw 'invalid bilingual tray entry'}
+}
 
 $cache = New-Cache
 if ($null -eq $cache) { throw 'UIA cache missing' }

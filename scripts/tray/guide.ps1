@@ -67,10 +67,9 @@ function Test-Guide {
     if ([Desktop]::Find($app.Id, $settingsTitle) -ne $Existing) { throw 'unexpected initial settings window' }
     $mode = if ($reuse) { 'keyboard' } else { 'right' }
     $popup = Open-Popup $mode
-    # The menu has already been checked against the fixture and registration.
-    # Compare the guide to that actual native shortcut, including its absence.
-    $panel = [TrayProbe]::Label($popup, 1)
-    $key = if ($panel.Contains([char]9)) { $panel.Split([char]9)[1] } else { '' }
+    # The full menu label has already been checked against the registered
+    # shortcut. Its absence during a conflict matters in both surfaces.
+    $key = $panelShortcut
     Select-Command $popup 3 -Keyboard:$reuse
     $script:stage = 'guide-window'
     $window = Wait-Window $settingsTitle

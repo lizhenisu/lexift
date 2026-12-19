@@ -23,7 +23,7 @@ function Assert-Background {
 }
 
 function Save-TestSurface {
-    param([IntPtr]$Window, [ValidateSet('tip', 'guide')][string]$Surface, [string]$Stem)
+    param([IntPtr]$Window, [ValidateSet('tip', 'guide', 'menu')][string]$Surface, [string]$Stem)
     $script:stage = "$Surface-capture"
     $shield = [IntPtr]::Zero
     try {

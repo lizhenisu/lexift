@@ -8,7 +8,9 @@ param(
     [ValidateSet('en','zh')][string[]]$Languages = @('en','zh'),
     [ValidateRange(1,100)][int]$Rounds = 1,
     [switch]$Conflict,
-    [switch]$AlternateKey
+    [switch]$AlternateKey,
+    [switch]$ExerciseKeys,
+    [ValidateRange(0,100)][int]$StressCycles=0
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -24,6 +26,7 @@ Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
 . (Join-Path $PSScriptRoot 'conflict.ps1')
 . (Join-Path $PSScriptRoot 'guide.ps1')
 . (Join-Path $PSScriptRoot 'scenario.ps1')
+. (Join-Path $PSScriptRoot 'keys.ps1')
 
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $executable = [IO.Path]::GetFullPath($Binary, $root)
@@ -40,6 +43,8 @@ $script:app = $null
 $script:reserved = $false
 $script:stage = 'session'
 $script:tipImages = 0
+$script:captureTrayMenus=$true
+$script:trayOpened=[IntPtr]::Zero
 $script:guideImages = 0
 $completed = 0
 $previous = [Desktop]::UsePhysicalCoordinates()
@@ -67,12 +72,23 @@ try {
         $script:trayHost = [IntPtr]::Zero
         $clock = [Diagnostics.Stopwatch]::StartNew()
         if ($Conflict) { Start-Conflict }
+        if(!$Conflict){
+            New-Item -ItemType Directory -Path $profileDir|Out-Null
+            $preference=if($locale -eq 'en'){'dark'}else{'light'}
+            $config=(New-ConflictConfig $locale $shortcut).Replace('theme = "system"',('theme = "'+$preference+'"'))
+            [IO.File]::WriteAllText((Join-Path $profileDir 'config.toml'),$config)
+            [IO.File]::WriteAllText((Join-Path $profileDir 'context'),'empty')
+        }
         Start-Background
         foreach ($round in 1..$Rounds) {
             Test-TrayRound
             $completed++
         }
+        if($ExerciseKeys){Test-TrayKeys}
+        if($StressCycles -gt 0){Test-TrayStress $StressCycles}
         Stop-Background
+        Close-TrayOverflow $trayOpened
+        $script:trayOpened=[IntPtr]::Zero
         $app.Dispose()
         $script:app = $null
     }
@@ -112,9 +128,12 @@ try {
                 $app.Dispose()
             }
         } finally {
-            if ($null -ne $source) { $source.Dispose() }
-            [Desktop]::Move($cursor.X, $cursor.Y)
-            [Desktop]::RestoreCoordinates($previous)
+            try { Close-TrayOverflow $trayOpened }
+            finally {
+                if ($null -ne $source) { $source.Dispose() }
+                [Desktop]::Move($cursor.X, $cursor.Y)
+                [Desktop]::RestoreCoordinates($previous)
+            }
         }
     }
 }

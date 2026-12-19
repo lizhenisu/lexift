@@ -29,6 +29,17 @@ namespace Lexift.Background
         public IntPtr Window { get; private set; }
         public bool Active() => SetForegroundWindow(Window);
 
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowW(string cls, string title);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        // Report only known shell hosts. Never read the title or any user content.
+        public static string FocusKind()
+        {
+            IntPtr front = GetForegroundWindow();
+            if(front == IntPtr.Zero) return "none";
+            foreach(var cls in new [] { "Shell_TrayWnd","Shell_SecondaryTrayWnd","TopLevelWindowForOverflowXamlIsland","NotifyIconOverflowWindow","Progman","WorkerW" })
+                if(front == FindWindowW(cls, null)) return cls;
+            return "other";
+        }
         public Source(uint modifiers = 0, uint key = 0)
         {
             this.modifiers = modifiers;

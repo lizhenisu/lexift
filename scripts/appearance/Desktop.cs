@@ -41,6 +41,7 @@ namespace Lexift.Appearance
             [FieldOffset(8)] public ushort Key;
             [FieldOffset(10)] public ushort Scan;
             [FieldOffset(12)] public uint Flags;
+            [FieldOffset(16)] public int MouseData;
             [FieldOffset(20)] public uint MouseFlags;
         }
 
@@ -78,6 +79,7 @@ namespace Lexift.Appearance
         [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+        [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr hwnd, int index);
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
@@ -122,6 +124,11 @@ namespace Lexift.Appearance
             return displays.ToArray();
         }
 
+        public static bool Alive(int pid, IntPtr window)
+        {
+            return GetWindowThreadProcessId(window, out uint owner) != 0 && owner == pid;
+        }
+
         public static bool Owned(int pid, IntPtr window)
         {
             GetWindowThreadProcessId(window, out uint owner);
@@ -131,11 +138,14 @@ namespace Lexift.Appearance
         public static IntPtr Find(int pid, string title) => FindExcept(pid, title, IntPtr.Zero);
 
         public static IntPtr FindExcept(int pid, string title, IntPtr except)
+            => FindAtDpi(pid, title, 0, except);
+
+        public static IntPtr FindAtDpi(int pid, string title, uint dpi, IntPtr except)
         {
             IntPtr found = IntPtr.Zero;
             bool unique = EnumWindows((window, _) =>
             {
-                if (window == except || !Owned(pid, window)) return true;
+                if (window == except || !Owned(pid, window) || (dpi != 0 && GetDpiForWindow(window) != dpi)) return true;
                 var value = new StringBuilder(128);
                 GetWindowTextW(window, value, value.Capacity);
                 if (!String.Equals(value.ToString(), title, StringComparison.Ordinal)) return true;
@@ -217,6 +227,30 @@ namespace Lexift.Appearance
             ClickAt(window, x, y);
         }
 
+        public static void AbortCapturedDrag(int pid, IntPtr window)
+        {
+            if (GetAsyncKeyState(1) >= 0 || GetAsyncKeyState(27) < 0 ||
+                !Owned(pid,window) || GetForegroundWindow() != window)
+                throw new InvalidOperationException("lost drag before cancellation");
+            foreach (int key in new[] { 2,4,0x10,0x11,0x12,0x5b,0x5c })
+                if (GetAsyncKeyState(key) < 0) throw new InvalidOperationException("operator input active");
+            Send(new[] { new Input { Type = 1, Key = 27 }, new Input { Type = 1, Key = 27, Flags = 2 } });
+        }
+
+        public static void Wheel(int pid, IntPtr window, int x, int y, int steps)
+        {
+            if (!Owned(pid,window) || steps < -8 || steps > 8 || steps == 0)
+                throw new InvalidOperationException("invalid wheel gesture");
+            Move(x, y);
+            Thread.Sleep(35);
+            CheckInput();
+            var pointer = Cursor();
+            if (!Owned(pid,window) || pointer.X != x || pointer.Y != y ||
+                GetAncestor(window, 2) != GetForegroundWindow() || WindowFromPoint(pointer) != window)
+                throw new InvalidOperationException("lost wheel target");
+            Send(new[] { new Input { MouseFlags = 0x0800, MouseData = 120 * steps } });
+        }
+
         public static void RightClick(int pid, IntPtr window, int x, int y)
         {
             Move(x, y);
@@ -280,13 +314,28 @@ namespace Lexift.Appearance
         {
             var inputs = new List<Input>();
             if (modifier != 0) inputs.Add(new Input { Type = 1, Key = modifier });
-            inputs.Add(new Input { Type = 1, Key = key });
-            inputs.Add(new Input { Type = 1, Key = key, Flags = 2 });
+            // Navigation keys on the dedicated keypad have an E0 prefix.
+            // Omitting it can turn Shift+Up into a numeric keypad gesture.
+            uint extended = (key >= 0x21 && key <= 0x28) || key == 0x2D || key == 0x2E ? 1u : 0u;
+            inputs.Add(new Input { Type = 1, Key = key, Flags = extended });
+            inputs.Add(new Input { Type = 1, Key = key, Flags = extended | 2 });
             if (modifier != 0) inputs.Add(new Input { Type = 1, Key = modifier, Flags = 2 });
             CheckInput();
             if (!Owned(pid, window) || window != GetForegroundWindow())
                 throw new InvalidOperationException("lost keyboard target");
             Send(inputs.ToArray());
+        }
+
+        public static void QuickSave(int pid, IntPtr window)
+        {
+            CheckInput();
+            if (!Owned(pid, window) || window != GetForegroundWindow())
+                throw new InvalidOperationException("lost save target");
+            Send(new[] {
+                new Input { Type=1, Key=17 }, new Input { Type=1, Key=16 },
+                new Input { Type=1, Key=83 }, new Input { Type=1, Key=83, Flags=2 },
+                new Input { Type=1, Key=16, Flags=2 }, new Input { Type=1, Key=17, Flags=2 }
+            });
         }
 
         public static void Unicode(int pid, IntPtr window, string text)
@@ -352,7 +401,10 @@ namespace Lexift.Appearance
         // disclosing anything that may be underneath the tested client area.
         public static IntPtr Backdrop(IntPtr window, Rect client)
         {
-            IntPtr surface = CreateWindowExW(0x08000080, "STATIC", "", 0x80000005,
+            // Use the same topmost band as the tested window. An ordinary
+            // backdrop cannot rise above the shell's notification overflow.
+            uint top = (uint)GetWindowLongW(window, -20) & 8u;
+            IntPtr surface = CreateWindowExW(0x08000080u | top, "STATIC", "", 0x80000005,
                 client.Left, client.Top, client.Width, client.Height,
                 IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             if (surface == IntPtr.Zero) throw new Win32Exception();

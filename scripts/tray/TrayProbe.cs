@@ -127,6 +127,14 @@ namespace Lexift.TrayTest
             return found;
         }
 
+        public static bool AppMenu(int pid, IntPtr host, IntPtr window)
+        {
+            const int tool = 0x80, noActivate = 0x08000000, app = 0x40000, top = 0x8;
+            return IsHost(pid, host) && Desktop.Owned(pid, window)
+                && Desktop.GetForegroundWindow() == window && IsWindowVisible(window)
+                && (GetWindowLongW(window, -20) & (tool | noActivate | app | top)) == (tool | top);
+        }
+
         public static bool IsPassiveHint(int pid, IntPtr window)
         {
             const int tool = 0x80, noActivate = 0x08000000, app = 0x40000;
@@ -314,13 +322,18 @@ namespace Lexift.TrayTest
         }
 
         // UIA focus and the notification range are checked in the same dispatch path.
-        public static void OpenWithKeyboard(int pid, IntPtr host, IntPtr shell, int x, int y)
+        public static void OpenWithKeyboard(int pid, IntPtr host, IntPtr shell, int x, int y, bool appKey)
         {
             Idle();
             if (shell == IntPtr.Zero || (shell != Shell(true) && shell != Shell(false)) ||
                 ProcessId(shell) != ProcessId(Desktop.GetForegroundWindow()) ||
                 !In(Registered(pid, host), x, y) || !Hit(shell, x, y))
                 throw new InvalidOperationException("notification focus changed");
+            if (appKey)
+            {
+                Send(new Input { Type = 1, Key = 0x5D, Flags = 1 }, new Input { Type = 1, Key = 0x5D, Flags = 3 });
+                return;
+            }
             Send(new Input { Type = 1, Key = 0x10 }, new Input { Type = 1, Key = 0x79 },
                  new Input { Type = 1, Key = 0x79, Flags = 2 }, new Input { Type = 1, Key = 0x10, Flags = 2 });
         }

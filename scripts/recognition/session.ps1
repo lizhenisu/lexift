@@ -86,7 +86,8 @@ function Wait-Region([int]$Scale,[Diagnostics.Stopwatch]$Clock) {
 }
 function Wait-RegionClosed([hashtable]$Pair) {
     $timer=[Diagnostics.Stopwatch]::StartNew()
-    while ([Desktop]::Owned($app.Id,$Pair.main) -or [Desktop]::Owned($app.Id,$Pair.second)) {
+    # Hiding a frozen frame while a preview owns it is not destruction.
+    while ([Desktop]::Alive($app.Id,$Pair.main) -or [Desktop]::Alive($app.Id,$Pair.second)) {
         if ($app.HasExited -or $timer.ElapsedMilliseconds -gt 3200) {throw 'overlay did not retire'}
         [Threading.Thread]::Sleep(18)
     }

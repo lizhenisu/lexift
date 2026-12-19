@@ -97,6 +97,10 @@ function Read-Controls {
     foreach ($node in $nodes) {
         $info = $node.Cached
         $id = $info.AutomationId
+        if ($info.ControlType -in [ControlType]::MenuItem,[ControlType]::Button) {
+            if ($info.Name -in '保存区域…','Save region…' -and $id -ne 'capture-region-save') { $id = 'capture-save-area' }
+            if ($info.Name -in '更改快速保存位置…','Change quick save folder…') { $id = 'capture-quick-folder' }
+        }
         if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '通用','General') { $id = 'nav-general' }
         if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '外观','Appearance') { $id = 'nav-appearance' }
         if ($info.ControlType -eq [ControlType]::TreeItem -and $info.Name -in '快捷键','Shortcuts') { $id = 'nav-shortcuts' }
@@ -106,9 +110,17 @@ function Read-Controls {
             if ($info.Name -in '使用指南','User guide') { $id = 'nav-guide' }
             if ($info.Name -in '翻译','Translation') { $id = 'nav-translation' }
             if ($info.Name -in 'OCR','文字识别','Text recognition') { $id = 'nav-ocr' }
+            if ($info.Name -in '截图','Screenshots') { $id = 'nav-capture' }
+            if ($info.Name -in '剪贴板','Clipboard','剪贴板历史','Clipboard history') { $id = 'nav-history' }
             if ($info.Name -in '关于','About') { $id = 'nav-about' }
         }
         if ($info.ControlType -in [ControlType]::Button,[ControlType]::CheckBox,[ControlType]::ComboBox) {
+            if ($info.Name -in '不再询问',"Don't ask again") { $id = 'capture-offer-silent' }
+            if ($info.Name -in '固定大小','Fixed size') { $id = 'capture-fixed-size' }
+            if ($info.Name -in '固定位置','Fixed position') { $id = 'capture-fixed-position' }
+            if ($info.Name -in '延迟截图','Capture delay') { $id = 'capture-delay' }
+            if ($info.Name -in '截图预设','Capture presets') { $id = 'capture-form-presets' }
+            if ($info.Name -in '记录剪贴板文字','Record clipboard text') { $id = 'history-record' }
             if ($info.Name -in '启用文字识别','Enable text recognition') { $id = 'ocr-enabled' }
             if ($info.Name -in '识别语言','Recognition language') { $id = 'ocr-language' }
         }
@@ -118,15 +130,15 @@ function Read-Controls {
             if ($info.Name -in '登录时启动 Lexift Next','Start Lexift Next at sign-in') { $id = 'startup' }
             if ($info.Name -in '划词工具条','Selection toolbar') { $id = 'selection-toolbar' }
             if ($info.Name -in '显示最近使用的命令','Show recently used commands') { $id = 'panel-show-recent' }
-            if ($info.Name -in '取消','Cancel','继续编辑','Keep editing' -and $id -notin 'shortcut-cancel','translate-shortcut-cancel','ocr-shortcut-cancel','capture-shortcut-cancel','capture-keep') { $id = 'dialog-cancel' }
-            if ($info.Name -in '清空记录','Clear history','恢复默认','Restore defaults','放弃更改','Discard changes','放弃并退出','Discard and quit') { $id = 'dialog-ok' }
+            if ($info.Name -in '取消','Cancel','继续编辑','Keep editing' -and $id -notin 'shortcut-cancel','translate-shortcut-cancel','ocr-shortcut-cancel','annotate-shortcut-cancel','capture-shortcut-cancel','stop-shortcut-cancel','pause-shortcut-cancel','capture-keep','capture-form-cancel','region-cancel','anno-cancel','anno-text-cancel') { $id = 'dialog-cancel' }
+            if ($id -ne 'capture-prefix-default' -and $info.Name -in '清空记录','Clear history','恢复默认','Restore defaults','放弃更改','Discard changes','放弃并退出','Discard and quit') { $id = 'dialog-ok' }
         }
-        if ($id -notmatch '^(services-(?:source|target|select|prompt)|service-(?:deepl|ollama|lmstudio|deepseek)|translator(?:-(?:settings|pin|close))?|translation-(?:from|into|input|output|notice|error|pending|configure)|(?:copy|speak)-(?:source|output)|translate-(?:submit|shortcut-[a-z-]+)|ocr-(?:shortcut-[a-z-]+|enabled|language|refresh|error|retry)|region-(?:screen|hint|dimensions)|picture-[a-z0-9.-]+|pin-menu(?:-[a-z0-9.-]+)?|capture-(?:screen|rectangle|polygon|freehand|windows|size|add|remove|feedback|keep|reset)|anno-(?:copy|save|pin|ocr|pointer|pencil|rectangle|arrow|text|collapse|undo|redo|delete|long|record|back|output-more)|(?:recent-)?ocr\.translate|selection-(?:toolbar|translate|copy|history|description)|(?:recent-)?(?:(?:selection|clipboard)-)?translate\.(?:text|open)|shortcut-[a-z-]+|tray-error|tip-status|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-(search|show-recent|recent-limit|limit-error|show-error|retry)|(?:recent-)?app\.(toggle-theme|settings|guide|quit)|nav-(general|appearance|panel|shortcuts|translation|ocr|privacy|guide|about)|open-panel|zh-CN|en|startup(?:-retry)?|history-(count|clear)|preferences-reset|app-feedback|panel-(preview|feedback)|source-(selection|clipboard|app)|context\.acquire|count-(words|characters|nonspace|lines)|(?:recent-)?(?:selection|clipboard)-(?:context\.preview|text\.(copy-plain|trim|count)|image\.save-png)|startup-description|history-description|reset-description|reset-progress|guide-(shortcuts|key|access|type|select|run|escape|tray|translation)|about-(project|feedback|license)|product-version|dialog-(ok|cancel))$') {
+        if ($id -notmatch '^(services-(?:source|target|select|prompt)|service-(?:deepl|ollama|lmstudio|deepseek)|translator(?:-(?:settings|pin|close))?|translation-(?:from|into|input|output|notice|error|pending|configure)|(?:copy|speak)-(?:source|output)|translate-(?:submit|shortcut-[a-z-]+)|ocr-(?:title|text|copy-selection|copy-all|feedback|close|shortcut-[a-z-]+|enabled|language|refresh|error|retry)|region-(?:screen|hint|dimensions|library|close|list|name|item-\d+|commit|use|cancel|existing|new|rename|remove|reselect|add)|picture-[a-z0-9.-]+|pin-menu(?:-[a-z0-9.-]+)?|capture-[a-z0-9-]+|images-(?:title|clear|close|error|preview|row-\d+|edit|save|pin|copy)|style-refresh|anno-(?:option-\d+|field-(?:next|previous)|history|input-error|value|font-retry|plus|minus|apply|cancel|inherit|channel-[0-2]|color-[a-fA-F0-9]{6}|(?:variant-)?(?:polyline|ellipse|rectangle|mosaic-(?:area|brush)|texture-(?:area|brush)|highlight-(?:box|line)|spot-(?:rect|ellipse)|eraser(?:-box)?)|watermark|copy|save|pin|ocr|pointer|pencil|arrow|text|collapse|undo|redo|delete|long|record|back|output-more|move|close|capture|capture-options|delay-(?:3|5|10)|custom|regions|multiple|clear|number|mosaic-area|lens|text-editor|text-input|text-submit|text-cancel|prop-[a-z]+)|(?:recent-)?(?:ocr\.translate|capture\.(?:screen|annotate|custom|regions|multiple)|image\.open|history\.(?:images|clipboard)|pin\.(?:image|manage|restore|toggle-visibility|recover-input)|(?:selection|clipboard)-pin\.text)|selection-(?:toolbar|translate|copy|history|description)|(?:recent-)?(?:(?:selection|clipboard)-)?translate\.(?:text|open)|(?:(?:pause|stop|annotate|custom)-)?shortcut-[a-z-]+|tray-(?:error|menu|panel|(?:app|capture|history|image|pin)\.[a-z.-]+)(?:-binding)?|tip-status|theme-(light|dark|system)|accent-(lavender|lake|teal|amber|rose|graphite)|panel-(search|show-recent|recent-limit|limit-error|show-error|retry)|(?:recent-)?app\.(toggle-theme|settings|guide|quit)|nav-(general|appearance|panel|shortcuts|translation|ocr|capture|history|privacy|guide|about)|open-panel|zh-CN|en|startup(?:-retry)?|history-(count|clear|limit|record|apply)|preferences-reset|app-feedback|panel-(preview|feedback)|source-(selection|clipboard|app)|context\.acquire|count-(words|characters|nonspace|lines)|(?:recent-)?(?:selection|clipboard)-(?:context\.preview|text\.(copy-plain|trim|count)|image\.save-png)|startup-description|history-description|reset-description|reset-progress|guide-(shortcuts|key(?:-translation|-ocr|-capture|-annotation|-custom)?|access|type|select|run|escape|tray|translation|ocr|capture|scroll|images)|about-(project|feedback|license)|product-version|dialog-(ok|cancel))$') {
             continue
         }
         if ($items.ContainsKey($id)) { throw "duplicate id $id" }
         $bounds = $info.BoundingRectangle
-        if ($bounds.IsEmpty) { continue }
+        if ($null -eq $bounds -or $bounds.IsEmpty) { continue }
         $toggle = $node.GetCachedPropertyValue([TogglePattern]::ToggleStateProperty, $true)
         $selection = $node.GetCachedPropertyValue([SelectionItemPattern]::IsSelectedProperty, $true)
         $selected = if ($toggle -is [ToggleState]) { $toggle -eq [ToggleState]::On }
@@ -150,10 +162,20 @@ function Read-Controls {
 
 function Wait-Controls {
     param([IntPtr]$Window, [string[]]$Ids, [string[]]$Selected = @())
+    $retried=$false
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         try { $tree = Read-Controls $Window }
         catch [ElementNotAvailableException] { $tree = @{} }
+        catch [Runtime.InteropServices.COMException] {
+            # A filtered list can retire a cached row while UIA reads its
+            # bounds. Retry a snapshot, never the action, on this same HWND.
+            if ($app.HasExited -or ![Desktop]::Owned($app.Id,$Window) -or
+                $clock.ElapsedMilliseconds -ge 3400 -or $retried) { throw }
+            $retried=$true
+            Write-Record 'uia-retry.jsonl' @{hresult=$_.Exception.GetBaseException().HResult}
+            $tree = @{}
+        }
         $script:lastTree = $tree
         $found = $true
         foreach ($id in $Ids) {

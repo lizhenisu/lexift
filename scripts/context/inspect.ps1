@@ -10,8 +10,8 @@ $script:clipboardTrim = 'clipboard-text.trim'
 $script:imageSave = 'clipboard-image.save-png'
 $script:selectionTranslation = 'selection-translate.text'
 $script:clipboardTranslation = 'clipboard-translate.text'
-$script:selectionActions = @($selectionRow,$selectionCopy,$selectionCount,$selectionTranslation)
-$script:clipboardActions = @($clipboardRow,$clipboardCopy,$clipboardTrim,$clipboardTranslation)
+$script:selectionActions = @($selectionRow,$selectionCopy,$selectionCount,$selectionTranslation,'selection-pin.text')
+$script:clipboardActions = @($clipboardRow,$clipboardCopy,$clipboardTrim,$clipboardTranslation,'clipboard-pin.text')
 $script:countFields = @('count-words','count-characters','count-nonspace','count-lines')
 . (Join-Path $PSScriptRoot '../panel-catalog.ps1')
 $script:knownRows = $selectionActions + $clipboardActions + @($imageSave,'context.acquire') + $appRows

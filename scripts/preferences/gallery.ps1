@@ -15,7 +15,9 @@ $registry = [ordered]@{
     panel = @('panel-show-recent','panel-recent-limit')
     translation = @('services-source','services-target','services-select')
     ocr = @('ocr-enabled','ocr-language','ocr-refresh')
-    shortcuts = @('shortcut-current','shortcut-record','translate-shortcut-current','translate-shortcut-record','ocr-shortcut-current','ocr-shortcut-record')
+    capture = @('capture-directory','capture-prefix-default','capture-prefix','capture-prefix-save','capture-prefix-example')
+    history = @('history-record','history-limit','history-apply')
+    shortcuts = @('shortcut-current','shortcut-record','translate-shortcut-current','translate-shortcut-record','ocr-shortcut-current','ocr-shortcut-record','annotate-shortcut-current','annotate-shortcut-record','custom-shortcut-current','capture-shortcut-current','capture-shortcut-record','pause-shortcut-current','pause-shortcut-record','stop-shortcut-current','stop-shortcut-record')
     privacy = @('history-count','history-clear','preferences-reset','history-description','reset-description')
     guide = @('guide-key','guide-shortcuts','guide-access','guide-type','guide-select','guide-run','guide-escape','guide-tray')
     about = @('product-version','about-project','about-feedback','about-license')
@@ -35,6 +37,7 @@ function Test-Page {
         throw 'settings not fully inside chosen work area'
     }
     if ($Page -eq 'appearance') { Test-Controls $Window $tree $mode lavender }
+    if ($Page -eq 'capture' -and ($tree.ContainsKey('capture-directory-name') -or $tree['capture-prefix-save'].enabled -or !$tree['capture-directory'].enabled)){throw 'unexpected initial screenshot preferences'}
     if ($Page -eq 'privacy' -and $tree['history-clear'].enabled) { throw 'empty history can be cleared' }
     if ($Page -eq 'guide' -and $tree['guide-key'].name -cne 'Alt+Space') { throw 'wrong effective shortcut' }
     $previous = @()

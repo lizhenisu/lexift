@@ -99,7 +99,10 @@ function Wait-Notification {
                 $stable = 1
                 [Desktop]::Move($icon.X, $icon.Y)
             }
-            if ($stable -ge 3) { return $icon }
+            if ($stable -ge 3) {
+                if ($expanded -and $icon.Overflow){$script:trayOpened = $icon.Shell}
+                return $icon
+            }
         } elseif (-not $expanded -and $timer.ElapsedMilliseconds -gt 250 -and
             [TrayProbe]::Shell($true) -eq [IntPtr]::Zero) {
             $script:stage = 'show-overflow'
@@ -115,30 +118,85 @@ function Wait-Notification {
 }
 
 function Invoke-Notification {
-    param([ValidateSet('left','right','keyboard')][string]$Mode)
-    $script:stage = 'find-icon'
-    $target = Wait-Notification
-    if ($Mode -eq 'keyboard') {
-        $script:stage = 'focus-icon'
-        $target.Element.SetFocus()
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        do {
-            if (Test-IconNode ([AutomationElement]::FocusedElement) $target.Bounds $target.Shell) { break }
-            [Threading.Thread]::Sleep(25)
-        } while ($timer.ElapsedMilliseconds -lt 1500)
+    param([ValidateSet('left','right','keyboard','appkey')][string]$Mode)
+    # Changing the tooltip on a successful rebind may recycle the shell
+    # element during SetFocus. Reacquire the exact registration before any
+    # physical input. No key, click or command is retried.
+    $live=$null
+    foreach($attempt in 1..3){
+        $script:stage='find-icon'
+        $target=Wait-Notification
+        $keyboard=$Mode -in 'keyboard','appkey'
+        try {
+            if ($keyboard){
+                $script:stage='focus-icon'
+                $target.Element.SetFocus()
+                $timer=[Diagnostics.Stopwatch]::StartNew()
+                do {
+                    if (Test-IconNode ([AutomationElement]::FocusedElement) $target.Bounds $target.Shell) {break}
+                    [Threading.Thread]::Sleep(25)
+                }while($timer.ElapsedMilliseconds -lt 1050)
+            }
+            $script:stage="input-icon-$Mode"
+            $check=Find-Notification
+            if($null -ne $check -and $check.Shell -eq $target.Shell -and $check.Bounds.Equals($target.Bounds) -and
+                (!$keyboard -or (Test-IconNode ([AutomationElement]::FocusedElement) $check.Bounds $check.Shell))){
+                $live=$check
+                break
+            }
+        }catch [ElementNotAvailableException]{}
+        Write-Step 'icon-reacquire' @{input=$Mode;attempt=$attempt}
+        [Threading.Thread]::Sleep(140)
     }
-    $script:stage = "input-icon-$Mode"
-    $live = Find-Notification
-    if ($null -eq $live -or $live.Shell -ne $target.Shell -or -not $live.Bounds.Equals($target.Bounds)) {
-        throw 'notification changed'
-    }
-    if ($Mode -eq 'keyboard') {
+    if($null -eq $live){throw 'notification changed'}
+    if ($Mode -in 'keyboard','appkey') {
         if (-not (Test-IconNode ([AutomationElement]::FocusedElement) $live.Bounds $live.Shell)) {
             throw 'lost notification keyboard focus'
         }
-        [TrayProbe]::OpenWithKeyboard($app.Id, $trayHost, $live.Shell, $live.X, $live.Y)
+        [TrayProbe]::OpenWithKeyboard($app.Id, $trayHost, $live.Shell, $live.X, $live.Y, ($Mode -eq 'appkey'))
     } else {
         [TrayProbe]::PressIcon($app.Id, $trayHost, $live.Shell, $live.X, $live.Y, ($Mode -eq 'right'))
     }
     Write-Step 'notification' @{ input = $Mode; overflow = $live.Overflow; dpi = [Desktop]::GetDpiForWindow($live.Shell) }
+}
+
+function Close-TrayOverflow {
+    param([IntPtr]$Opened,[switch]$FinalAttempt)
+    if ($Opened -eq [IntPtr]::Zero) { return }
+    # Explorer may leave its flyout open after selecting a custom popup.
+    # Only collapse the exact flyout expanded for this notification.
+    $active = [TrayProbe]::Shell($true)
+    if ($active -eq [IntPtr]::Zero) { return }
+    if ($active -ne $Opened) { throw 'notification overflow changed' }
+    $shell = [TrayProbe]::Shell($false)
+    if ($shell -eq [IntPtr]::Zero) { throw 'notification area unavailable' }
+    $rootNode = [AutomationElement]::FromHandle($shell)
+    $names = [OrCondition]::new(
+        [PropertyCondition]::new([AutomationElement]::NameProperty,'显示隐藏的图标'),
+        [PropertyCondition]::new([AutomationElement]::NameProperty,'Show hidden icons'))
+    foreach ($button in $rootNode.FindAll([TreeScope]::Descendants,$names)) {
+        $info = $button.Current
+        $bounds = $info.BoundingRectangle
+        if ($info.IsOffscreen -or -not $info.IsEnabled -or $bounds.IsEmpty -or
+            $info.ProcessId -ne [TrayProbe]::ProcessId($shell) -or
+            -not [TrayProbe]::Hit($shell,($bounds.Left+$bounds.Width/2),($bounds.Top+$bounds.Height/2))) { continue }
+        $pattern = $null
+        if (-not $button.TryGetCurrentPattern([InvokePattern]::Pattern,[ref]$pattern)) { continue }
+        if ([TrayProbe]::Shell($true) -eq $active) { $pattern.Invoke() }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ([TrayProbe]::Shell($true) -eq [IntPtr]::Zero) {
+                Write-Step 'overflow-closed' @{own_flyout=$true}
+                return
+            }
+            [Threading.Thread]::Sleep(40)
+        } while ($timer.ElapsedMilliseconds -lt 1000)
+        break
+    }
+    if(!$FinalAttempt -and [TrayProbe]::Shell($true) -eq $Opened -and [Desktop]::GetForegroundWindow() -eq $Opened){
+        Write-Step 'overflow-recheck' @{owned=$true}
+        Close-TrayOverflow $Opened -FinalAttempt
+        return
+    }
+    throw 'notification overflow did not close'
 }
