@@ -22,7 +22,7 @@
 | W-09 | 被动窗口不夺前台，独立编辑窗口进入任务切换 | 按新角色策略重做，不依赖标题或语言 | 首次显示、激活编辑、固定、拖动、DPI 切换、菜单与系统对话框、关闭重开都核对任务栏及 Alt+Tab。无权限或准备失败不能短暂泄露辅助窗口。关闭后撤销至所属线程的监听和消息，继续输入原应用 | `windows/window_shell_policy.rs` `windows/popup.rs` 计划 | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md) |
 | W-10 | 低级输入回调、目标识别、鼠标穿透和跨线程派发 | 保留专用线程与有界投递，防止 UI 阻塞系统鼠标 | 高频划词同时首次开标注和菜单，计量指针延迟和来源窗口点击。回调不读 UIA 正文、不做磁盘操作，关功能后停止监听，重新启用没有双派发。切出时主应用仍收到 Ctrl+C、Ctrl+X、Ctrl+Z 和鼠标滚轮 | `windows/hook_thread.rs` `platform/mouse-input-isolation.md` `platform/selection-input-isolation.md` | 待验 |
 | W-11 | Windows 剪贴板文本、图像、文件及敏感排除标记 | 保留版本检查、所有权与格式边界 | 普通文本 UTF-16、DIBV5 方向与 Alpha、单文件路径、剪贴板忙、无效头部、序列变化。敏感项标记和模拟获取恢复由面板与历史两矩阵交叉复测。白名单夹具以外不读取或打印正文，不在真实用户剪贴板做破坏性试验 | `windows/clipboard.rs` `windows/clipboard/image.rs` `windows/clipboard_selection.rs` | 待验 |
-| W-12 | 系统凭证管理器，普通配置仅保存引用 | 保留平台凭证服务，隔离命名空间 | 用随机测试引用和非真实凭证，在隔离用户内读写、删除、缺失、不可用及事务恢复。拒绝越界引用，凭证值不出现在错误、日志或数据库中。卸载保留数据时仍可用，明确清除时仅清本安装所属引用 | `credential/windows.rs` `lexift-app/src/llm_credentials.rs` | 待验 |
+| W-12 | 系统凭证管理器，普通配置仅保存引用 | 保留平台凭证服务，隔离命名空间 | 用随机测试引用和非真实凭证，在隔离用户内读写、删除、缺失、不可用及事务恢复。拒绝越界引用，凭证值不出现在错误、日志或数据库中。卸载保留数据时仍可用，明确清除时仅清本安装所属引用 | `credential/windows.rs` `lexift-app/src/llm_credentials.rs` | [原生通过](../m3-results.md)、[自动化通过](../deployment-results.md)、[原生通过](../deployment-results.md)、待验 |
 | W-13 | Windows 语音、浏览器入口、用户级配置、日志与崩溃诊断 | 保留各自故障隔离及最小记录 | 无语音包或浏览器失败可恢复。只有明确点击才打开固定 URL。诊断用类型、耗时与计数，禁止写原文、图片、个人路径、密钥。检查普通、错误与崩溃路径、日志轮转和磁盘不可用时不阻塞 UI。旧版滚动日志最多 5 份 | `windows/speech.rs` `windows/browser.rs` `lexift-observability/src/tracing.rs` `lexift-observability/src/panic.rs` | 待验 |
 | W-14 | 窗口、模型、截图、编码和播放的原生生命周期 | 保留平台抽象，按实际退出顺序验收 | 设置、贴图管理、录制、导出、播放、模型下载中分别退出。撤销托盘、热键、输入桥、订阅及任务。临时文件和锁释放。记录退出码及遗留线程、进程、GPU、句柄归属。不能通过杀掉应用或让工作集变小判定正常退出 | `lexift-app/src/bootstrap.rs` `releases/pin-exit-stability.md` `releases/recording-preview-validation.md` | 待验 |
 
@@ -32,7 +32,7 @@
 |---|---|---|---|---|---|
 | W-15 | 旧版 NSIS 当前用户安装，独立产品元数据与本地化 | 重做为单一 Next 安装包，按已确认计划不交付便携包 | 干净账户无管理员权限安装，确认开始菜单、桌面选项、EXE 图标、卸载条目、版本、语言、普通启动、二次启动和退出。核对安装器与可执行文件实际路径，排除错误命中开发版。模型和旧版文件不被误用 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
 | W-16 | 同产品升级与启动项路径变更，旧版降级保护 | 保留独立 Next 升级链 | 用同一 Next 产品 ID 前序测试包先写隔离配置、命令历史和测试凭证，升级后读回。安装目录或权限变化、运行中升级、取消、失败后仍能安全启动原版。禁止把旧 Lexift 当作同一产品卸载。变更前后核对登记项差异 | `packager.toml` `packaging/windows/installer.nsi` `releases/release-checklist.md` | [自动化通过](../m7-results.md)、[原生通过](../m7-results.md) |
-| W-17 | 卸载默认保留数据，明确删除另行选择 | 保留安全默认，限定删除作用域 | 只在隔离安装环境分别卸载新、旧两版，逐次重测另一版启动、配置及快捷键。确认当前版本的程序、卸载键、启动项、快捷方式和对应托盘登记消失。默认保留及明确清除合成数据各测。拒绝空路径、链接越界和目录归属不明时递归删除 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
+| W-17 | 卸载默认保留数据，明确删除另行选择 | 保留安全默认，限定删除作用域 | 只在隔离安装环境分别卸载新、旧两版，逐次重测另一版启动、配置及快捷键。确认当前版本的程序、卸载键、启动项、快捷方式和对应托盘登记消失。默认保留及明确清除合成数据各测。拒绝空路径、链接越界和目录归属不明时递归删除 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | [原生通过](../m7-results.md)、[自动化通过](../deployment-results.md)、[原生通过](../deployment-results.md)、[环境未覆盖](../m7-results.md)、待验 |
 | W-18 | 正式候选完整性、校验和、许可证与回退 | 重做为可复核的版本对应关系 | 格式、严格 Clippy、单元、集成、实机、Release 各自退出码与跳过数齐备。比对 Cargo、PE、安装与关于版本。按最终安装器字节复算 SHA256、签名状态、第三方许可、禁止数据及构建摘要。仅推送已验证新版提交，保留旧标签与回退包。主分支切换及公开发布单独授权 | `scripts/package-release.ps1` `scripts/sign-windows.ps1` `releases/release-checklist.md` 计划 | [自动化通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
 
 ## 旧版隔离核对

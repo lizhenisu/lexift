@@ -47,3 +47,14 @@ pwsh -NoProfile -File scripts/lifecycle/device.ps1
 ## 无效计数器读数
 
 `GpuCounters.Read` 在一次原始采集返回 `PDH_CSTATUS_INVALID_DATA` 或数组大小发生变化时，等待 16 毫秒再收集一次所有字段。第二次失败或其他错误使本轮失败。成功重采时 `samples.jsonl` 的 `gpu_retried_status` 保留第一个错误码，没有对应进程实例时数值为空。计数器服务的分项状态不合法时不累加该项。使用 `check.ps1` 注入单次错误、重复错误和不可重试错误，并核对本会话 DWM 的实际计数器。参见 [PDH 错误代码](https://learn.microsoft.com/en-us/windows/win32/perfctrs/pdh-error-codes) 和 [格式化计数器数组](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)。
+
+## 设备创建分段对照
+
+仅用于 Windows x64 的原生计时。用当前工作树的同版探针，串行执行下列命令。
+
+~~~powershell
+cargo build --offline --locked --release -p lexift-platform --features native-tests --example graphics_cost --target-dir target/platform-check
+pwsh -NoProfile -File scripts/lifecycle/graphics.ps1 -Cycles 10 -PauseMs 700
+~~~
+
+[设备对照程序](../../crates/platform/examples/graphics_cost.rs)不创建窗口、不读取桌面。依次采用全部释放、仅保留 DXGI 工厂、仅保留适配器、保留无渲染内容的设备和[清理内部缓冲区](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim)后保留设备五种条件。轮换顺序，等待后采样专用及共享显存、进程私有内存和线程等数据，再独立创建一套设备。输出记录工厂创建、枚举首个适配器及查询描述、创建设备和释放的微秒数，保存在 `target/lifecycle/<UTC>`。退回其他适配器的样本标记失败。所有保留条件仅为进程内开销对照，不改变正式版的图形会话策略。探针不测 UIA、交换链、真实输入和后续渲染时间。
