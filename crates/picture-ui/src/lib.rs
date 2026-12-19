@@ -14,6 +14,8 @@ pub use menu::{PinCommand, PinMenu, PinMenuEvent, menu_placement, pin_menu_bound
 pub use text::{TextCommand, TextPin};
 mod rendering;
 mod save;
+#[cfg(feature = "native-tests")]
+pub mod timing;
 pub use save::{SaveEvent, SaveOptions, SavePreview, SaveReply, Thumbnail};
 #[cfg(test)]
 mod tests;
@@ -29,6 +31,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription,
     Window,
 };
+pub use interaction::DimensionClipboard;
 use interaction::{Draft, EditInput, Gesture};
 use lexift_annotation::{Key, Session, Tool};
 use lexift_annotation_ui::{Action, Canvas, CanvasEvent, Host, Toolbar, ToolbarEvent};
@@ -63,6 +66,7 @@ pub struct PictureEditor {
     layout: Layout,
     gesture: Option<Gesture>,
     draft: Option<Draft>,
+    dimensions: Option<Arc<dyn DimensionClipboard>>,
     edit_input: Option<EditInput>,
     confirm_close: bool,
     after_save: bool,
@@ -77,6 +81,10 @@ pub struct PictureEditor {
     live: Option<live::Channel>,
     proposed: bool,
     render_epoch: u64,
+    #[cfg(feature = "native-tests")]
+    probe: timing::Probe,
+    #[cfg(feature = "native-tests")]
+    pending_paint: Option<u64>,
     error: Option<Error>,
     postponed: Option<PinCommand>,
     _subscriptions: Vec<Subscription>,
@@ -89,7 +97,23 @@ impl Focusable for PictureEditor {
 }
 impl PictureEditor {
     pub fn new(document: Document, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build(document, None, window, cx)
+        Self::build(
+            document,
+            None,
+            #[cfg(feature = "native-tests")]
+            timing::Probe::default(),
+            window,
+            cx,
+        )
+    }
+    #[cfg(feature = "native-tests")]
+    pub fn measured(
+        document: Document,
+        probe: timing::Probe,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(document, None, probe, window, cx)
     }
     pub fn pin(
         id: PinId,
@@ -98,11 +122,19 @@ impl PictureEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(document, Some((id, state)), window, cx)
+        Self::build(
+            document,
+            Some((id, state)),
+            #[cfg(feature = "native-tests")]
+            timing::Probe::default(),
+            window,
+            cx,
+        )
     }
     fn build(
         document: Document,
         pin: Option<(PinId, PinState)>,
+        #[cfg(feature = "native-tests")] probe: timing::Probe,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -138,11 +170,17 @@ impl PictureEditor {
         let focus = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.release_gesture(cx);
+                if let Some(Draft::Resize(form)) = &mut this.draft {
+                    form.deactivate();
+                    cx.notify();
+                }
             }
         });
         let theme = cx.observe_global::<Appearance>(|_, cx| cx.notify());
         let keys = Self::shortcuts(window, cx);
         let release = cx.on_release(|this, cx| {
+            #[cfg(feature = "native-tests")]
+            this.probe.mark(0, "closing");
             this.release_live(cx);
             this.cancel_output();
             this.stop_rendering();
@@ -168,6 +206,7 @@ impl PictureEditor {
             layout,
             gesture: None,
             draft: None,
+            dimensions: None,
             edit_input: None,
             confirm_close: false,
             after_save: false,
@@ -182,6 +221,10 @@ impl PictureEditor {
             live: None,
             proposed: false,
             render_epoch: 0,
+            #[cfg(feature = "native-tests")]
+            probe,
+            #[cfg(feature = "native-tests")]
+            pending_paint: None,
             error: None,
             postponed: None,
             _subscriptions: vec![drawing, tools, bounds, focus, theme, release, keys],
@@ -207,7 +250,61 @@ impl PictureEditor {
         self.dirty
     }
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.proposed
+        self.pending.is_some() || self.proposed || self.reading_pan()
+    }
+    pub fn recognizing(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|job| job.kind.recognizes())
+    }
+    fn reading_pan(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Pan { reading: true }))
+    }
+    fn browsing_during_ocr(&self) -> bool {
+        self.recognizing() || self.reading_pan()
+    }
+    fn navigation_blocked(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|op| !op.kind.recognizes())
+            || self.proposed
+            || self.pin_state.is_some_and(|p| !p.interactive())
+    }
+    fn recognition_blocked(&self, cx: &App) -> bool {
+        self.blocked()
+            || self.confirm_close
+            || self.draft.is_some()
+            || self.gesture.is_some()
+            || self.live.is_some()
+            || self.toolbar.read(cx).busy(cx)
+            || self
+                .edit_input
+                .as_ref()
+                .is_some_and(|t| t.field.read(cx).is_composing())
+    }
+    fn request_recognition(
+        &mut self,
+        kind: OutputKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !kind.recognizes() || !self.output_enabled(kind) || self.recognition_blocked(cx) {
+            return false;
+        }
+        if self.edit_input.is_some() {
+            self.close_text(true, cx);
+            if self.edit_input.is_some() {
+                return false;
+            }
+            self.focus.focus(window, cx);
+        }
+        if !self
+            .toolbar
+            .update(cx, |bar, cx| bar.commit_for_recording(window, cx))
+        {
+            return false;
+        }
+        self.output(kind, cx)
     }
     pub fn ready(&self) -> bool {
         self.installed.is_some() || self.live.is_some()
@@ -231,6 +328,7 @@ impl PictureEditor {
         if self.pin.is_none() {
             return;
         }
+        self.stop_output(cx);
         self.stop_rendering();
         if self
             .document
@@ -345,7 +443,7 @@ impl PictureEditor {
                     self.output(OutputKind::Save, cx);
                 }
                 Action::Ocr => {
-                    self.output(OutputKind::Ocr, cx);
+                    self.request_recognition(OutputKind::Ocr, window, cx);
                 }
                 Action::Copy => {
                     self.output(OutputKind::Copy, cx);
@@ -440,6 +538,13 @@ impl PictureEditor {
         }
     }
     fn committed(&mut self, cx: &mut Context<Self>) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|job| !self.document.current(&job.snapshot))
+        {
+            self.stop_output(cx);
+        }
         self.retry = None;
         self.dirty = !content_equal(self.saved.session(), self.document.session());
         cx.emit(PictureEvent::Changed {

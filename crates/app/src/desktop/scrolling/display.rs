@@ -124,10 +124,21 @@ impl Windows {
         bounds: Region,
         state: State,
         dispatch: Dispatch,
+        #[cfg(feature = "native-tests")] reject_exclusion: bool,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<Self> {
         let mut created = Vec::new();
-        let result = Self::prepare(id, bounds, state, dispatch, &mut created, cx).await;
+        let result = Self::prepare(
+            id,
+            bounds,
+            state,
+            dispatch,
+            &mut created,
+            #[cfg(feature = "native-tests")]
+            reject_exclusion,
+            cx,
+        )
+        .await;
         if result.is_err() {
             for handle in created.into_iter().rev() {
                 remove(handle, cx);
@@ -142,6 +153,7 @@ impl Windows {
         state: State,
         dispatch: Dispatch,
         created: &mut Vec<Handle>,
+        #[cfg(feature = "native-tests")] reject_exclusion: bool,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<Self> {
         let lang = cx.update(|cx| cx.global::<Appearance>().language());
@@ -269,6 +281,10 @@ impl Windows {
         )
         .await?;
         created.push(toolbar);
+        // Fail at the last exclusion, after all owners have been created.
+        // No unprotected guide may be revealed by this negative control.
+        #[cfg(feature = "native-tests")]
+        anyhow::ensure!(!reject_exclusion, "controlled capture exclusion failure");
         let control = exclude(toolbar, cx)?;
         excluded.push(control);
         let controls = child::<ui::Controls>(toolbar, cx)?.downgrade();

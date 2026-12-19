@@ -55,7 +55,7 @@ impl Scope {
         }
     }
     #[cfg(feature = "native-tests")]
-    fn marker(&self, name: &str) -> Result<String, Error> {
+    pub(in crate::desktop::pictures) fn marker(&self, name: &str) -> Result<String, Error> {
         let root = self.root.as_ref().ok_or(Error::InvalidSource)?;
         self.validate(root)?;
         let path = root.join(name);

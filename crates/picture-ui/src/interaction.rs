@@ -7,7 +7,7 @@ use lexift_annotation::TextRequest;
 use lexift_picture::{Axis, ResizeDraft, image_crop::Crop};
 
 pub(super) enum Gesture {
-    Pan,
+    Pan { reading: bool },
     Draw,
     Crop,
     Move { start: [f64; 2] },
@@ -16,13 +16,9 @@ pub(super) struct EditInput {
     pub field: Entity<TextareaState>,
     pub request: TextRequest,
 }
-pub(super) struct Resize {
-    pub model: ResizeDraft,
-    pub width: Entity<InputState>,
-    pub height: Entity<InputState>,
-    pub valid: bool,
-    _events: Vec<Subscription>,
-}
+mod resize;
+pub use resize::DimensionClipboard;
+use resize::Resize;
 pub(super) enum Draft {
     Crop { model: Crop, before: Box<Layout> },
     Resize(Box<Resize>),
@@ -40,7 +36,11 @@ impl PictureEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked() || self.draft.is_some() || self.confirm_close || self.edit_input.is_some()
+        if self.navigation_blocked()
+            || self.gesture.is_some()
+            || self.draft.is_some()
+            || self.confirm_close
+            || self.edit_input.is_some()
         {
             return;
         }
@@ -59,7 +59,7 @@ impl PictureEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked()
+        if self.navigation_blocked()
             || self.confirm_close
             || self.edit_input.is_some()
             || self.gesture.is_some()
@@ -87,9 +87,8 @@ impl PictureEditor {
             cx.notify();
         } else if self.draft.is_none() {
             let tool = self.canvas.read(cx).tool();
-            if tool == Tool::Select || !self.tools {
-                self.layout.view.begin_pan(point);
-                self.gesture = Some(Gesture::Pan);
+            if tool == Tool::Select || !self.tools || self.recognizing() {
+                self.start_pan(point);
             } else if self.layout.view.contains(point) {
                 let at = (p[0] as f32, p[1] as f32);
                 let scale = self.layout.units();
@@ -113,7 +112,7 @@ impl PictureEditor {
         }
     }
     pub(super) fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.blocked() || self.confirm_close || self.edit_input.is_some() {
+        if self.navigation_blocked() || self.confirm_close || self.edit_input.is_some() {
             return;
         }
         if self.gesture.is_some() && event.pressed_button != Some(MouseButton::Left) {
@@ -130,7 +129,7 @@ impl PictureEditor {
                     cx.emit(PictureEvent::PinAction(PinAction::Move { dx, dy, screen }));
                 }
             }
-            Some(Gesture::Pan) => {
+            Some(Gesture::Pan { .. }) => {
                 self.layout.view.pan_to(point);
                 self.update_viewport(cx);
             }
@@ -141,7 +140,9 @@ impl PictureEditor {
                     cx.notify();
                 }
             }
-            Some(Gesture::Draw) | None if self.tools && self.draft.is_none() => {
+            Some(Gesture::Draw) | None
+                if self.tools && !self.recognizing() && self.draft.is_none() =>
+            {
                 let p = self.layout.source(point);
                 self.canvas.update(cx, |canvas, cx| {
                     canvas.update((p[0] as f32, p[1] as f32), event.modifiers.shift, cx)
@@ -154,7 +155,7 @@ impl PictureEditor {
         let point = self.layout.local(event.position);
         let p = self.layout.source(point);
         match self.gesture.take() {
-            Some(Gesture::Pan) => {
+            Some(Gesture::Pan { .. }) => {
                 self.layout.view.pan_to(point);
                 self.layout.view.finish_pan();
                 self.update_viewport(cx);
@@ -175,7 +176,7 @@ impl PictureEditor {
         }
     }
     pub(super) fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.blocked()
+        if self.navigation_blocked()
             || self.gesture.is_some()
             || self.confirm_close
             || self.edit_input.is_some()
@@ -208,7 +209,7 @@ impl PictureEditor {
         cx.stop_propagation();
     }
     pub(super) fn zoom(&mut self, scale: f64, cx: &mut Context<Self>) {
-        if self.blocked() || self.gesture.is_some() {
+        if self.navigation_blocked() || self.gesture.is_some() {
             return;
         }
         if !self.layout.view.zoom_at(self.layout.center(), scale) {
@@ -221,17 +222,26 @@ impl PictureEditor {
         self.layout.fit();
         self.update_viewport(cx);
     }
+    // A recognition request can finish or be cancelled while the user
+    // is still dragging. Keep the gesture in browse mode until mouse-up.
+    pub(super) fn start_pan(&mut self, at: [f64; 2]) {
+        self.layout.view.begin_pan(at);
+        self.gesture = Some(Gesture::Pan {
+            reading: self.recognizing(),
+        });
+    }
     pub(super) fn release_gesture(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.gesture, Some(Gesture::Pan)) {
+        if matches!(self.gesture, Some(Gesture::Pan { .. })) {
             self.gesture = None;
             self.layout.view.finish_pan();
+            cx.notify();
         } else {
             self.cancel_gesture(cx);
         }
     }
     pub(super) fn cancel_gesture(&mut self, cx: &mut Context<Self>) -> bool {
         match self.gesture.take() {
-            Some(Gesture::Pan) => {
+            Some(Gesture::Pan { .. }) => {
                 self.layout.view.cancel_pan();
                 self.update_viewport(cx);
             }
@@ -262,78 +272,10 @@ impl PictureEditor {
         self.show_full_crop(cx);
         cx.notify();
     }
-    pub(super) fn start_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.blocked() || self.locked() || self.draft.is_some() {
-            return;
-        }
-        let [w, h] = self.document.size();
-        let mut field = |n: u32| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(n.to_string())
-                    .validate(|text, _| {
-                        text.len() <= 12 && text.bytes().all(|b| b.is_ascii_digit())
-                    })
-            })
-        };
-        let width = field(w);
-        let height = field(h);
-        let mut events = Vec::new();
-        for (entity, axis) in [(&width, Axis::Width), (&height, Axis::Height)] {
-            let sub = cx.subscribe_in(entity, window, move |this, entity, event, window, cx| {
-                let Some(Draft::Resize(form)) = &mut this.draft else {
-                    return;
-                };
-                if &form.width != entity && &form.height != entity {
-                    return;
-                }
-                match event {
-                    InputEvent::Change => {
-                        let value = entity.read(cx).value();
-                        match form.model.input(axis, value.as_ref()) {
-                            Ok([w, h]) => {
-                                let (other, n) = match axis {
-                                    Axis::Width => (&form.height, h),
-                                    Axis::Height => (&form.width, w),
-                                };
-                                other.update(cx, |field, cx| {
-                                    field.set_value(n.to_string(), window, cx)
-                                });
-                                form.valid = true;
-                                this.error = None;
-                            }
-                            Err(error) => {
-                                form.valid = false;
-                                this.error = Some(error);
-                            }
-                        }
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } if !entity.read(cx).is_composing() => {
-                        this.apply_draft(cx);
-                    }
-                    _ => {}
-                }
-            });
-            events.push(sub);
-        }
-        width.update(cx, |field, cx| {
-            field.focus(window, cx);
-            field.select_all(window, cx);
-        });
-        self.draft = Some(Draft::Resize(Box::new(Resize {
-            model: self.document.resize_draft(),
-            width,
-            height,
-            valid: true,
-            _events: events,
-        })));
-        cx.notify();
-    }
     pub(super) fn apply_draft(&mut self, cx: &mut Context<Self>) {
         let action = match &self.draft {
             Some(Draft::Crop { model, .. }) if !model.dragging() => Change::Crop(model.bounds),
-            Some(Draft::Resize(form)) if form.valid => Change::Resize(form.model.scale()),
+            Some(Draft::Resize(form)) if form.can_apply(cx) => Change::Resize(form.model.scale()),
             _ => return,
         };
         if !self.change(action, cx) && self.error.is_none() {
@@ -453,6 +395,23 @@ impl PictureEditor {
             }
             return false;
         }
+        if let Some(Draft::Resize(form)) = &mut self.draft {
+            if form.composing(cx) {
+                return false;
+            }
+            if !alt && (ctrl && key == "v" || shift && key == "insert") {
+                self.paste_dimension(window, cx);
+                return true;
+            }
+            if key == "tab" && !ctrl && !alt {
+                form.cycle(window, cx);
+                return true;
+            }
+            if key == "escape" && form.cancel_drag() {
+                cx.notify();
+                return true;
+            }
+        }
         if self.draft.is_some() {
             if key == "escape" {
                 if !self.cancel_gesture(cx) {
@@ -494,10 +453,13 @@ impl PictureEditor {
             }
             return true;
         }
-        if self.blocked() {
+        let menu =
+            !ctrl && !alt && ((shift && key == "f10") || matches!(key, "menu" | "contextmenu"));
+        let browse = !alt && ctrl && matches!(key, "0" | "=" | "+" | "-");
+        if self.blocked() && !(self.recognizing() && self.gesture.is_none() && (browse || menu)) {
             return false;
         }
-        if !ctrl && !alt && ((shift && key == "f10") || matches!(key, "menu" | "contextmenu")) {
+        if menu {
             self.release_gesture(cx);
             if self.pin.is_some() {
                 cx.emit(PictureEvent::Menu {

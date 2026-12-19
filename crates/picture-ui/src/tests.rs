@@ -678,3 +678,6 @@ fn mixed_manager_height_and_navigation_stay_on_whole_rows(cx: &mut TestAppContex
         &[Manage::Locate(21), Manage::Locate(20), Manage::Locate(1)]
     );
 }
+
+mod dimensions;
+mod recognition;

@@ -52,6 +52,7 @@ pub fn menu_placement(anchor: Point, area: Rect, dpi_scale: f32, logical_height:
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PinCommand {
     Freeze,
+    CancelRecognition,
     BeginEdit,
     EndEdit,
     ToggleTools,
@@ -144,12 +145,36 @@ impl PictureEditor {
             self.request_close(window, cx);
             return;
         }
+        if self.recognizing() {
+            match command {
+                C::CancelRecognition => {
+                    self.stop_output(cx);
+                    cx.notify();
+                }
+                C::Window(
+                    action @ (PinAction::Topmost(_)
+                    | PinAction::Shadow(_)
+                    | PinAction::Preset(_)
+                    | PinAction::Fit),
+                ) if self.pin.is_some() => {
+                    cx.emit(PictureEvent::PinAction(action));
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.live.is_some() {
             match command {
                 C::Freeze => cx.emit(PictureEvent::Freeze),
                 C::Window(action) => cx.emit(PictureEvent::PinAction(action)),
                 _ => {}
             }
+            return;
+        }
+        if let C::Output(kind) = command
+            && kind.recognizes()
+        {
+            self.request_recognition(kind, window, cx);
             return;
         }
         if self.blocked() || self.confirm_close || self.draft.is_some() || self.edit_input.is_some()
@@ -204,6 +229,17 @@ impl PictureEditor {
             |id: &str, page: Page, icon: I| Row::new(id, page.title().get(cx), icon, Sub(page));
         let color = self.document.session().image_color;
         let movable = !self.locked();
+        if self.recognizing() && page == Page::Root {
+            rows.push(item("cancel-ocr", L::StopOcr, I::X, C::CancelRecognition));
+            if self.pin.is_some() {
+                if !self.editing {
+                    rows.push(sub("zoom", Page::Zoom, I::ZoomIn).available(movable));
+                }
+                rows.push(sub("window", Page::Window, I::PanelTop));
+            }
+            rows.push(item("close", L::Close, I::X, C::Close));
+            return rows;
+        }
         if self.live.is_some() && page == Page::Root {
             let lang = cx.global::<Appearance>().language();
             rows.push(Row::new(
@@ -262,6 +298,7 @@ impl PictureEditor {
                     ("save", L::Save, I::Save, OutputKind::Save),
                     ("save-as", L::SaveAs, I::SaveAll, OutputKind::SaveAs),
                     ("ocr", L::Ocr, I::ScanText, OutputKind::Ocr),
+                    ("ocr-view", L::ViewText, I::Eye, OutputKind::ViewText),
                     ("pin", L::Pin, I::Pin, OutputKind::Pin),
                 ] {
                     if self.output_enabled(kind)
@@ -409,6 +446,9 @@ impl PictureEditor {
                         )
                         .active(pin.shadow),
                     );
+                    if self.recognizing() {
+                        return rows;
+                    }
                     rows.push(
                         item(
                             "lock",
@@ -530,6 +570,19 @@ impl PinMenu {
         });
         let lost = cx.observe_release(&owner, |this, _, cx| this.end(PinMenuEvent::Dismiss, cx));
         let appearance = cx.observe_global::<Appearance>(|_, cx| cx.notify());
+        let mut subscriptions = vec![blur, lost, appearance];
+        // The first row changes from Cancel to Edit. A completion or
+        // preference change must never reinterpret a stationary pointer.
+        let reading = owner.read(cx).recognizing();
+        let available = owner.read(cx).output_enabled(OutputKind::Ocr);
+        subscriptions.push(cx.observe(&owner, move |this, view, cx| {
+            let editor = view.read(cx);
+            if editor.recognizing() != reading
+                || editor.output_enabled(OutputKind::Ocr) != available
+            {
+                this.end(PinMenuEvent::Dismiss, cx);
+            }
+        }));
         let mut result = Self {
             owner: owner.downgrade(),
             focus: cx.focus_handle(),
@@ -538,7 +591,7 @@ impl PinMenu {
             selected: 0,
             scroll: ScrollHandle::new(),
             ended: false,
-            _subscriptions: vec![blur, lost, appearance],
+            _subscriptions: subscriptions,
         };
         result.selected = result
             .rows(cx)
@@ -560,6 +613,9 @@ impl PinMenu {
         }
     }
     fn choose(&mut self, index: usize, enter_only: bool, cx: &mut Context<Self>) {
+        if self.ended {
+            return;
+        }
         let rows = self.rows(cx);
         let Some(row) = rows.get(index).filter(|row| row.enabled) else {
             return;

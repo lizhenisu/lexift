@@ -10,9 +10,10 @@ pub enum OutputKind {
     Copy,
     Pin,
     Ocr,
+    ViewText,
 }
 impl OutputKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Save,
         Self::SaveAs,
         Self::Quick,
@@ -20,9 +21,13 @@ impl OutputKind {
         Self::Copy,
         Self::Pin,
         Self::Ocr,
+        Self::ViewText,
     ];
     pub fn saves(self) -> bool {
         matches!(self, Self::Save | Self::SaveAs)
+    }
+    pub fn recognizes(self) -> bool {
+        matches!(self, Self::Ocr | Self::ViewText)
     }
 }
 
@@ -42,13 +47,14 @@ impl Output {
         if self.cancelled() {
             return Err(Error::Cancelled);
         }
+        if self.kind.recognizes() {
+            return self.snapshot.ocr(&self.cancel);
+        }
         if let Some(frame) = &self.published {
             return Ok((**frame).clone());
         }
-        self.snapshot.render_visible(
-            self.include_annotations && self.kind != OutputKind::Ocr,
-            &self.cancel,
-        )
+        self.snapshot
+            .render_visible(self.include_annotations, &self.cancel)
     }
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
@@ -103,11 +109,12 @@ impl PictureEditor {
     pub fn pending_output(&self, id: u64) -> Option<Output> {
         self.pending
             .as_ref()
-            .filter(|o| o.id == id && !o.cancelled())
+            .filter(|o| o.id == id && !o.cancelled() && self.document.current(&o.snapshot))
             .cloned()
     }
     pub fn output_enabled(&self, kind: OutputKind) -> bool {
         self.enabled.contains(&kind)
+            && (kind != OutputKind::ViewText || self.enabled.contains(&OutputKind::Ocr))
             && (self.pin.is_none() || !matches!(kind, OutputKind::Quick | OutputKind::Folder))
     }
     pub fn set_output_enabled(&mut self, kind: OutputKind, enabled: bool, cx: &mut Context<Self>) {
@@ -126,6 +133,7 @@ impl PictureEditor {
             || self.confirm_close
             || self.draft.is_some()
             || self.edit_input.is_some()
+            || self.gesture.is_some()
         {
             return false;
         }
@@ -144,10 +152,10 @@ impl PictureEditor {
                 None
             },
             cancel: Arc::new(AtomicBool::new(false)),
-            include_annotations: !self.hide_marks && kind != OutputKind::Ocr,
+            include_annotations: !self.hide_marks && !kind.recognizes(),
             published: self
                 .passive_state()
-                .filter(|_| kind != OutputKind::Ocr)
+                .filter(|_| !kind.recognizes())
                 .and_then(|_| self.document.published_image(self.hide_marks).cloned()),
         };
         self.pending = Some(request.clone());
@@ -195,7 +203,7 @@ impl PictureEditor {
             Outcome::Done if !request.kind.saves() => {}
             _ => self.fail(Error::InvalidAction, cx),
         }
-        if self.pin.is_none() || self.editing {
+        if !request.kind.recognizes() && (self.pin.is_none() || self.editing) {
             self.focus.focus(window, cx);
         }
         cx.notify();

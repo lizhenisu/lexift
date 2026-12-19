@@ -4,6 +4,7 @@ mod codec;
 mod document;
 mod files;
 mod pins;
+pub mod recognition;
 mod text;
 pub use text::{MAX_TEXT_PIN_BYTES, MAX_TEXT_PINS, PinnedText};
 mod placement;

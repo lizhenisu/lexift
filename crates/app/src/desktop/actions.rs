@@ -198,6 +198,7 @@ impl Desktop {
             return Ok(());
         };
         let count = self.pictures.window_count();
+        let recovering = (id == RECOVER).then(|| self.pictures.passthrough_count());
         let result = match id {
             OPEN => self.open_image(cx).await,
             IMAGES => self.open_image_history(cx).await,
@@ -213,7 +214,10 @@ impl Desktop {
             return Ok(());
         }
         if result.is_err() {
-            return self.receipt(Msg::ActionFailed, cx).await;
+            let feedback = recovering.map_or(Msg::ActionFailed, |before| {
+                recovery_error(before, self.pictures.passthrough_count())
+            });
+            return self.receipt(feedback, cx).await;
         }
         if id == OPEN && self.pictures.window_count() <= count {
             return Ok(());
@@ -226,10 +230,29 @@ impl Desktop {
     }
 }
 
+fn recovery_error(before: usize, remaining: usize) -> Msg {
+    if (1..before).contains(&remaining) {
+        Msg::PinRecoveryPartial
+    } else {
+        Msg::ActionFailed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MANAGE, RECOVER, RESTORE, VISIBILITY, entry};
     use lexift_commands::{QUIT, Source, TOGGLE_THEME};
+
+    #[test]
+    fn recovery_feedback_requires_at_least_one_success_and_one_failure() {
+        use super::{Msg, recovery_error};
+        for (before, after) in [(0, 0), (1, 1), (3, 3), (3, 0), (1, 2)] {
+            assert_eq!(recovery_error(before, after), Msg::ActionFailed);
+        }
+        for (before, after) in [(2, 1), (3, 2), (3, 1)] {
+            assert_eq!(recovery_error(before, after), Msg::PinRecoveryPartial);
+        }
+    }
 
     #[test]
     fn search_in_an_empty_workspace_ranks_quit_above_partial_alias_matches() {

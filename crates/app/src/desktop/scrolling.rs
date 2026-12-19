@@ -27,6 +27,11 @@ impl Hub {
     pub(super) fn active(&self) -> bool {
         self.session.is_some()
     }
+    pub(super) fn recognizing(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.job.as_ref().is_some_and(|job| job.reading))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -124,7 +129,23 @@ impl Desktop {
             confirm_clear: prefs.confirm_clear_long,
             notice: Notice::Normal,
         };
-        let windows = display::Windows::open(id, bounds, state, self.dispatch.clone(), cx).await?;
+        #[cfg(feature = "native-tests")]
+        let reject_exclusion = pictures::inject_fault(
+            pictures::save::destination::Scope::new(&self.profile),
+            "exclude",
+            cx,
+        )
+        .await;
+        let windows = display::Windows::open(
+            id,
+            bounds,
+            state,
+            self.dispatch.clone(),
+            #[cfg(feature = "native-tests")]
+            reject_exclusion,
+            cx,
+        )
+        .await?;
         let worker = worker::spawn(id, &windows, state, self.dispatch.clone(), cx);
         let mut session = Session {
             id,
@@ -153,7 +174,12 @@ impl Desktop {
         if let Some(mut session) = self.scrolling.session.take() {
             drop(session.worker);
             if let Some(job) = session.job.take() {
+                let reading = job.reading;
                 job.close(cx);
+                if reading {
+                    self.refresh_capture_status(cx);
+                    self.ocr.schedule(&self.dispatch, cx);
+                }
             }
             session.windows.close(cx);
         }

@@ -54,6 +54,9 @@ impl Desktop {
         let Some(job) = cx.update(|cx| owner.read(cx).pending_output(request)) else {
             return Ok(());
         };
+        if job.kind.recognizes() {
+            return self.recognize_picture(id, job, cx).await;
+        }
         if self.pictures.output {
             entry.handle.update(cx, |_, window, cx| {
                 owner.update(cx, |e, cx| {
@@ -68,7 +71,7 @@ impl Desktop {
         }
         self.pictures.output = true;
         self.history_images_changed(cx);
-        let ticket = if matches!(job.kind, OutputKind::Ocr | OutputKind::Folder) {
+        let ticket = if job.kind == OutputKind::Folder {
             None
         } else {
             self.studio.images.begin(entry.source.origin)
@@ -228,7 +231,11 @@ impl Desktop {
                         .await;
                 }
             }
-            OutputKind::Save | OutputKind::SaveAs | OutputKind::Folder => {
+            OutputKind::Save
+            | OutputKind::SaveAs
+            | OutputKind::Folder
+            | OutputKind::Ocr
+            | OutputKind::ViewText => {
                 return Err(Error::InvalidAction);
             }
             OutputKind::Quick => {
@@ -295,38 +302,6 @@ impl Desktop {
                 receipt = auto_save
                     .and_then(|target| target.enqueue_auto_save(&image, false))
                     .or(Some(Msg::ImageCopySucceeded));
-            }
-            OutputKind::Ocr => {
-                if !self.profile.saved.ocr_enabled() || self.ocr.resources_busy {
-                    return Err(Error::Busy);
-                }
-                let engine = self.profile.ocr.clone();
-                let strategy = self.ocr_strategy().map_err(|_| Error::InvalidAction)?;
-                let stop = job.cancel.clone();
-                let text = cx
-                    .background_spawn(async move {
-                        engine.recognize(
-                            image.width(),
-                            image.height(),
-                            &image.pixels,
-                            strategy,
-                            &stop,
-                        )
-                    })
-                    .await;
-                self.ocr.schedule(&self.dispatch, cx);
-                if job.cancelled() || active.is_none() || Foreground::capture() != active {
-                    return Err(Error::Cancelled);
-                }
-                let text = text.map_err(|_| Error::InvalidSource)?;
-                if text.trim().is_empty() {
-                    return Err(Error::InvalidSource);
-                }
-                let monitor = Monitor::at_cursor().map_err(|_| Error::Render)?;
-                self.open_result(lexift_ocr_ui::View::Ready(text), monitor, cx)
-                    .await
-                    .map_err(|_| Error::Render)?;
-                return Ok(Delivery(Outcome::Done, None, None));
             }
         }
         Ok(Delivery(Outcome::Done, Some(image), receipt))

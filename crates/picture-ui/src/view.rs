@@ -13,7 +13,7 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, TitleBar,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, Textarea},
+        input::{Input, Paste, Textarea},
         menu::{ContextMenuExt as _, DropdownMenu as _},
         spinner::Spinner,
         v_flex,
@@ -190,9 +190,18 @@ impl PictureEditor {
             ] {
                 if self.output_enabled(target) && !(self.pin.is_some() && target == OutputKind::Pin)
                 {
-                    row = row.child(action(id, label, symbol, cx).disabled(busy).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.output(target, cx);
+                    let disabled = if target.recognizes() {
+                        self.recognition_blocked(cx)
+                    } else {
+                        busy
+                    };
+                    row = row.child(action(id, label, symbol, cx).disabled(disabled).on_click(
+                        cx.listener(move |this, _, w, cx| {
+                            if target.recognizes() {
+                                this.request_recognition(target, w, cx);
+                            } else {
+                                this.output(target, cx);
+                            }
                         }),
                     ));
                 }
@@ -257,7 +266,7 @@ impl PictureEditor {
         let scale = self.layout.view.scale;
         let zoom_out = self.layout.view.next_scale(false);
         let zoom_in = self.layout.view.next_scale(true);
-        let busy = self.busy() || self.confirm_close || self.draft.is_some();
+        let busy = self.navigation_blocked() || self.confirm_close || self.draft.is_some();
         let readout = format!("{w} × {h} px");
         let zoom = if scale < 0.01 {
             format!("{:.1}%", scale * 100.)
@@ -374,7 +383,8 @@ impl PictureEditor {
 
     fn handles(&self, cx: &App) -> Vec<AnyElement> {
         let mut items = Vec::new();
-        if self.hide_marks || !self.tools || self.edit_input.is_some() {
+        if self.hide_marks || !self.tools || self.edit_input.is_some() || self.browsing_during_ocr()
+        {
             return items;
         }
         let Some(item) = self.canvas.read(cx).editor().selected() else {
@@ -609,14 +619,55 @@ impl PictureEditor {
             .border_1()
             .border_color(cx.theme().border)
             .p_5()
-            .gap_4()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
+            .gap_4();
         if let Some(Draft::Resize(form)) = &self.draft {
+            let [x, y] = form.offset(&self.layout);
             let fields = [
                 (&form.width, "picture-width", L::ImageWidth),
                 (&form.height, "picture-height", L::ImageHeight),
             ];
             body = body
+                .relative()
+                .left(px(x))
+                .top(px(y))
+                .capture_action(cx.listener(|this, _: &Paste, w, cx| this.paste_dimension(w, cx)))
+                .child(
+                    h_flex()
+                        .id("picture-size-title")
+                        .accessibility_id("picture-size-title")
+                        .role(Role::Group)
+                        .aria_label(title)
+                        .w_full()
+                        .gap_2()
+                        .cursor_move()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon(I::Scaling).text_color(cx.theme().primary))
+                        .child(title)
+                        .when(form.reading() || self.proposed, |header| {
+                            header.child(div().flex_1()).child(
+                                div()
+                                    .id("picture-size-progress")
+                                    .accessibility_id("picture-size-progress")
+                                    .aria_label(L::Processing.get(cx))
+                                    .role(Role::Group)
+                                    .child(Spinner::new().small()),
+                            )
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                                if let Some(Draft::Resize(form)) = &mut this.draft
+                                    && !this.proposed
+                                {
+                                    form.start_drag(
+                                        [event.position.x.as_f32(), event.position.y.as_f32()],
+                                        &this.layout,
+                                    );
+                                    cx.stop_propagation();
+                                }
+                            }),
+                        ),
+                )
                 .child(
                     h_flex()
                         .gap_3()
@@ -630,19 +681,29 @@ impl PictureEditor {
                                 .child(
                                     Input::new(field)
                                         .id(id)
+                                        .disabled(self.proposed)
                                         .accessibility_id(id)
                                         .aria_label(label.get(cx)),
                                 )
                         })),
                 )
-                .when_some(self.error, |panel, error| {
-                    panel.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                            .child(issue(error).get(cx)),
-                    )
-                })
+                .when_some(
+                    form.problem.or_else(|| self.error.map(issue)),
+                    |panel, label| {
+                        let message = label.get(cx);
+                        panel.child(
+                            div()
+                                .id("picture-size-error")
+                                .test_support()
+                                .accessibility_id("picture-size-error")
+                                .role(Role::Group)
+                                .aria_label(message)
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(message),
+                        )
+                    },
+                )
                 .child(
                     h_flex()
                         .gap_2()
@@ -651,18 +712,9 @@ impl PictureEditor {
                                 .disabled(self.proposed)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(Draft::Resize(form)) = &mut this.draft {
-                                        form.model.reset();
-                                        if let Ok([w, h]) = form.model.size() {
-                                            form.width.update(cx, |f, cx| {
-                                                f.set_value(w.to_string(), window, cx)
-                                            });
-                                            form.height.update(cx, |f, cx| {
-                                                f.set_value(h.to_string(), window, cx)
-                                            });
-                                            form.valid = true;
-                                            this.error = None;
-                                            cx.notify();
-                                        }
+                                        form.reset(window, cx);
+                                        this.error = None;
+                                        cx.notify();
                                     }
                                 })),
                         )
@@ -679,7 +731,7 @@ impl PictureEditor {
                         .child(
                             text_button("picture-size-apply", L::Apply, cx)
                                 .primary()
-                                .disabled(!form.valid || self.proposed)
+                                .disabled(!form.can_apply(cx) || self.proposed)
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     this.apply_draft(cx);
                                     this.focus.focus(w, cx);
@@ -689,6 +741,7 @@ impl PictureEditor {
         } else {
             let save = self.output_enabled(OutputKind::Save);
             body = body
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(
                     div()
                         .text_sm()
@@ -737,19 +790,78 @@ impl PictureEditor {
                 .justify_center()
                 .occlude()
                 .bg(gpui_kit::rgba(0x14121d66))
+                .when(resize, |panel| {
+                    panel
+                        .on_mouse_move(cx.listener(
+                            |this, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                                if let Some(Draft::Resize(form)) = &mut this.draft {
+                                    if event.pressed_button != Some(MouseButton::Left) {
+                                        form.finish_drag();
+                                    } else if form.drag(
+                                        [event.position.x.as_f32(), event.position.y.as_f32()],
+                                        &this.layout,
+                                    ) {
+                                        cx.notify();
+                                    }
+                                }
+                            },
+                        ))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                if let Some(Draft::Resize(form)) = &mut this.draft {
+                                    form.finish_drag();
+                                }
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                if let Some(Draft::Resize(form)) = &mut this.draft {
+                                    form.finish_drag();
+                                }
+                            }),
+                        )
+                })
                 .child(body)
                 .into_any_element(),
         )
     }
 
     fn status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.passive_state().is_some() && self.recognizing() {
+            let label = L::Reading.get(cx);
+            return Some(
+                h_flex()
+                    .id("picture-pin-reading")
+                    .role(Role::Status)
+                    .test_support()
+                    .accessibility_id("picture-pin-reading")
+                    .aria_label(label)
+                    .absolute()
+                    .bottom(px(8.))
+                    .left(px(8.))
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(cx.theme().background)
+                    .text_color(cx.theme().muted_foreground)
+                    .text_xs()
+                    .child(Spinner::new().small())
+                    .when(self.layout.width() > 180., |r| r.child(label))
+                    .into_any_element(),
+            );
+        }
         if self.passive_state().is_some() || matches!(self.draft, Some(Draft::Resize(_))) {
             return None;
         }
         let text = if let Some(e) = self.error {
             issue(e)
         } else if let Some(op) = &self.pending {
-            if op.kind.saves() {
+            if op.kind.recognizes() {
+                L::Reading
+            } else if op.kind.saves() {
                 L::Saving
             } else {
                 L::Processing
@@ -825,11 +937,15 @@ impl PictureEditor {
             .when(
                 self.gesture.is_none()
                     && !passive
-                    && (!self.tools || self.canvas.read(cx).tool() == Tool::Select),
+                    && (!self.tools
+                        || self.browsing_during_ocr()
+                        || self.canvas.read(cx).tool() == Tool::Select),
                 |b| b.cursor_grab(),
             )
             .when(
-                self.tools && self.canvas.read(cx).tool() != Tool::Select,
+                self.tools
+                    && !self.browsing_during_ocr()
+                    && self.canvas.read(cx).tool() != Tool::Select,
                 |b| b.cursor_crosshair(),
             )
             .children(self.image())
@@ -857,6 +973,10 @@ impl PictureEditor {
 impl Render for PictureEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stage_paint(window, cx);
+        #[cfg(feature = "native-tests")]
+        if let Some(epoch) = self.pending_paint.take() {
+            self.probe.paint(epoch, window);
+        }
         let passive = self.passive_state().is_some();
         let title = if self.pin.is_some() {
             L::PinTitle
@@ -875,13 +995,16 @@ impl Render for PictureEditor {
         if !passive {
             if let Some(Draft::Crop { model, .. }) = &self.draft {
                 area = area.child(self.crop_overlay(model, cx));
-            } else if self.tools && self.draft.is_none() && self.edit_input.is_none() {
+            } else if self.tools
+                && !self.browsing_during_ocr()
+                && self.draft.is_none()
+                && self.edit_input.is_none()
+            {
                 area = area.child(self.tool_surface(cx));
             }
-            area = area
-                .children(self.editor_text(cx))
-                .children(self.status(cx));
+            area = area.children(self.editor_text(cx));
         }
+        area = area.children(self.status(cx));
         v_flex()
             .id("picture-root")
             .test_support()

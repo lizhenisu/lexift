@@ -23,6 +23,7 @@ pub(super) struct Plan {
 }
 pub(super) struct Job {
     request: u64,
+    pub(super) reading: bool,
     opened: Rc<Cell<bool>>,
     stop: Arc<AtomicBool>,
     popup: Rc<Cell<Option<display::Handle>>>,
@@ -100,6 +101,10 @@ impl Plan {
         let source = image.ok_or(Notice::Failed)?;
         let mut output = source.clone();
         if kind == Output::Save {
+            #[cfg(feature = "native-tests")]
+            if pictures::inject_fault(directory, "preview", cx).await {
+                return Err(Notice::Failed);
+            }
             let result = picker.output();
             match picker.run(source.clone(), None, stop.clone(), cx).await {
                 Ok(_) => {
@@ -248,6 +253,12 @@ impl Desktop {
         let Some(plan) = s.plan.take() else {
             return;
         };
+        let reading = plan.ocr.is_some();
+        if reading && self.ocr.resources_busy {
+            s.controls.notice = Notice::Unavailable;
+            s.sync(cx);
+            return;
+        }
         if Foreground::capture() != Some(plan.owner) || !s.windows.active(cx) {
             s.controls.notice = Notice::Failed;
             s.sync(cx);
@@ -288,6 +299,7 @@ impl Desktop {
         });
         s.job = Some(Job {
             request,
+            reading,
             opened,
             stop,
             popup,
@@ -295,6 +307,9 @@ impl Desktop {
             _task: task,
         });
         s.sync(cx);
+        if reading {
+            self.refresh_capture_status(cx);
+        }
     }
 
     fn resume_scroll(&mut self, notice: Notice, cx: &mut AsyncApp) {
@@ -322,6 +337,10 @@ impl Desktop {
         let Some(job) = s.job.take() else {
             return Ok(());
         };
+        if job.reading {
+            self.refresh_capture_status(cx);
+            self.ocr.schedule(&self.dispatch, cx);
+        }
         let answer = job.done.try_recv().unwrap_or(Err(Notice::Failed));
         let mut pin = None;
         let mut warning = None;
@@ -376,7 +395,11 @@ impl Desktop {
                 warning = warn;
                 if matches!(kind, Output::Edit | Output::Pin) {
                     let as_pin = kind == Output::Pin;
-                    if !s.windows.active(cx)
+                    if !self
+                        .scrolling
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.windows.active(cx))
                         || self
                             .show_picture(document, as_pin, origin, cx)
                             .await

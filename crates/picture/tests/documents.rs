@@ -252,3 +252,50 @@ fn direct_frozen_sampling_matches_full_composition_for_crops_and_transforms() {
         }
     }
 }
+
+#[test]
+fn dimensions_accept_whole_width_digits_without_losing_the_fraction() {
+    let mut doc = fixture();
+    let mut form = doc.resize_draft();
+    assert_eq!(form.input(Axis::Width, " ２4０ "), Ok([240, 153]));
+    let old = form.scale();
+    assert_eq!(old, ImageScale::new(240, 121).unwrap());
+    assert!(form.matches_fields("２4０", "１５３"));
+    assert_eq!(form.input(Axis::Height, "１５３"), Ok([240, 153]));
+    assert_eq!(form.scale(), old);
+    for invalid in [
+        "0",
+        "０",
+        "-1",
+        "−３",
+        "1.2",
+        "１．２",
+        "1。2",
+        "3e7",
+        "١",
+        " 2 4 ",
+        "2,4",
+        "2\r\n4",
+        "2\t4",
+        "\n１２",
+        "１２\0",
+        "1_000",
+        "123px",
+    ] {
+        assert_eq!(form.input(Axis::Width, invalid), Err(Error::InvalidSize));
+        assert!(!form.matches_fields(invalid, "153"));
+        assert_eq!(form.scale(), old);
+    }
+    assert_eq!(form.input(Axis::Width, "4294967296"), Err(Error::TooLarge));
+    assert_eq!(form.input(Axis::Width, "40000001"), Err(Error::TooLarge));
+    assert_eq!(
+        form.input(Axis::Width, &"0".repeat(65)),
+        Err(Error::InvalidSize)
+    );
+    assert_eq!(form.scale(), old);
+    assert_eq!(form.input(Axis::Width, "１"), Ok([1, 1]));
+    form.reset();
+    assert!(form.matches_fields("121", "77"));
+    assert!(!form.apply(&mut doc).unwrap());
+    assert!(!doc.session().can_undo());
+}

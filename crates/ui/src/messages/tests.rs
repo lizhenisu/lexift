@@ -7,6 +7,7 @@ fn image_feedback_distinguishes_partial_success_from_a_completed_action() {
         Msg::AutoSaveFailed,
         Msg::PinCopyFailed,
         Msg::PinAutoSaveFailed,
+        Msg::PinRecoveryPartial,
     ];
     for key in partial.into_iter().chain([
         Msg::CaptureFailed,
@@ -14,6 +15,8 @@ fn image_feedback_distinguishes_partial_success_from_a_completed_action() {
         Msg::SettingsSaveFailed,
         Msg::SaveFailed,
         Msg::ClipboardUnavailable,
+        Msg::PictureNoText,
+        Msg::PictureOcrResources,
     ]) {
         assert!(Receipt(key).is_warning());
     }
@@ -32,6 +35,12 @@ fn image_feedback_distinguishes_partial_success_from_a_completed_action() {
         assert_ne!(labels[0], labels[1]);
         assert_ne!(labels[1], labels[2]);
         assert_ne!(labels[0], labels[2]);
+        assert_ne!(labels[3], lang.label(Msg::ActionFailed));
+        assert_ne!(lang.label(Msg::PictureNoText), lang.label(Msg::OcrNoText));
+        assert_ne!(
+            lang.label(Msg::PictureOcrResources),
+            lang.label(Msg::OcrFailed)
+        );
         assert_ne!(
             lang.label(Msg::ImageCopySucceeded),
             lang.label(Msg::CopySucceeded)

@@ -134,14 +134,26 @@ impl Desktop {
         let foreground = Foreground::capture();
         let (ready, wait) = async_channel::bounded::<Result<(), Error>>(1);
         let ocr = self.profile.saved.ocr_enabled();
+        let latest = self.pictures.reading.latest.clone();
+        let dimensions = dimensions::reader(&self.profile);
+        #[cfg(feature = "native-tests")]
+        let probe = if pin.is_some() {
+            Default::default()
+        } else {
+            timing::meter(&self.profile, cx).await
+        };
         let handle = surface::prepare(cx, role, title, bounds, options, move |window, cx| {
             windows::sync_appearance(window, cx);
             let owner = cx.new(|cx| {
                 let mut editor = match pin {
                     Some((id, state)) => PictureEditor::pin(id, document, state, window, cx),
+                    #[cfg(feature = "native-tests")]
+                    None => PictureEditor::measured(document, probe, window, cx),
+                    #[cfg(not(feature = "native-tests"))]
                     None => PictureEditor::new(document, window, cx),
                 };
                 editor.set_screen(monitor, cx);
+                editor.set_dimension_clipboard(dimensions);
                 editor.set_output_enabled(OutputKind::Ocr, ocr, cx);
                 if hidden && pin.is_none() {
                     editor.set_marks_hidden(true, cx);
@@ -202,6 +214,10 @@ impl Desktop {
                             }
                             _ => {}
                         }
+                    } else if let PictureEvent::Output(output) = event
+                        && output.kind.recognizes()
+                    {
+                        latest.posted(&output.cancel);
                     }
                 })
                 .detach();

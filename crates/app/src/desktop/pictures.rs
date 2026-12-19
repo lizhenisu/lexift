@@ -1,12 +1,16 @@
 //! Orchestrates image windows, pins and publication on the desktop thread.
 //! Queued messages carry only IDs. Pixel buffers stay in their owning views.
+mod dimensions;
 mod display;
 mod live;
 mod manager;
 mod output;
 mod pins;
+mod recognition;
 pub(in crate::desktop) mod save;
 mod text;
+#[cfg(feature = "native-tests")]
+mod timing;
 use super::*;
 use gpui_kit::component::TitleBar;
 use lexift_capture::{Image, Rect as Region};
@@ -24,6 +28,18 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 type Handle = WindowHandle<Root>;
+
+/// Only the isolated test profile can inject a failure. An absent or
+/// unverifiable marker always leaves the real operation untouched.
+#[cfg(feature = "native-tests")]
+pub(super) async fn inject_fault(
+    scope: save::destination::Scope,
+    stage: &'static str,
+    cx: &mut AsyncApp,
+) -> bool {
+    cx.background_spawn(async move { scope.marker("picture-fault").ok().as_deref() == Some(stage) })
+        .await
+}
 
 #[derive(Clone, Copy)]
 struct Identity {
@@ -64,6 +80,7 @@ pub(super) struct Hub {
     manager: Option<(u64, Handle)>,
     locator: Option<(Handle, Task<()>)>,
     saving: Option<save::Pending>,
+    reading: recognition::Reading,
     output: bool,
 }
 impl Hub {
@@ -94,6 +111,12 @@ impl Hub {
             .iter()
             .any(|(_, pin)| pin.state().policy.passthrough)
     }
+    pub(super) fn passthrough_count(&self) -> usize {
+        self.pins
+            .iter()
+            .filter(|(_, pin)| pin.state().policy.passthrough)
+            .count()
+    }
 }
 #[derive(Clone, Copy)]
 pub(super) enum Input {
@@ -102,6 +125,7 @@ pub(super) enum Input {
     Output(u64, u64),
     CancelOutput(u64, u64),
     Saved(u64, u64),
+    Recognized(u64, u64),
     Changed(u64),
     Edit(u64, bool),
     Window(u64, PinAction),
@@ -161,6 +185,7 @@ impl Desktop {
         {
             self.pictures.live = None;
         }
+        self.pictures.reading.cancel(id, None);
         self.cancel_picture_save(id, None, cx);
         if self.pictures.menu.as_ref().is_some_and(|m| m.owner == id) {
             self.dismiss_picture_menu(true, cx);
@@ -204,7 +229,11 @@ impl Desktop {
             Input::Menu(id, anchor) => self.picture_menu(id, anchor, cx).await?,
             Input::Popup(id, event) => self.picture_choice(id, event, cx)?,
             Input::Output(id, request) => self.picture_output(id, request, cx).await?,
-            Input::CancelOutput(id, request) => self.cancel_picture_save(id, Some(request), cx),
+            Input::CancelOutput(id, request) => {
+                self.pictures.reading.cancel(id, Some(request));
+                self.cancel_picture_save(id, Some(request), cx);
+            }
+            Input::Recognized(id, request) => self.recognition_ready(id, request, cx).await?,
             Input::Saved(id, request) => self.picture_saved(id, request, cx).await,
         }
         if !matches!(input, Input::Window(_, PinAction::Move { .. })) {

@@ -64,6 +64,8 @@ pub(super) struct Job {
 }
 pub(super) struct Running {
     cancel: Arc<AtomicBool>,
+    #[cfg(feature = "native-tests")]
+    epoch: u64,
     stream: Stream,
     _task: gpui_kit::Task<()>,
 }
@@ -139,6 +141,20 @@ impl PictureEditor {
         }
     }
     pub(super) fn stop_rendering(&mut self) {
+        #[cfg(feature = "native-tests")]
+        {
+            if let Some(active) = self
+                .running
+                .as_ref()
+                .filter(|task| !task.cancel.load(Ordering::Acquire))
+            {
+                self.probe.mark(active.epoch, "cancel");
+            }
+            if self.queued.is_some() {
+                self.probe.mark(self.render_epoch, "superseded");
+            }
+            self.pending_paint = None;
+        }
         self.render_epoch = self.render_epoch.wrapping_add(1);
         self.queued = None;
         self.running = None;
@@ -293,12 +309,30 @@ impl PictureEditor {
         self.update_viewport(cx);
     }
     fn schedule(&mut self, job: Job, cx: &mut Context<Self>) {
+        #[cfg(feature = "native-tests")]
+        if self.queued.is_some() {
+            self.probe.mark(self.render_epoch, "superseded");
+        }
         self.render_epoch = self.render_epoch.wrapping_add(1);
+        #[cfg(feature = "native-tests")]
+        self.probe.mark(
+            self.render_epoch,
+            match &job.source {
+                Source::Change(..) => "change",
+                Source::Viewport(..) => "viewport",
+                Source::Scene(Backing::Gesture(..)) => "drawing",
+                _ => "scene",
+            },
+        );
         self.error = None;
         if let Some(active) = &self.running {
             // Keep one visible update progressing during sustained panning
             // or pencil motion. A different operation invalidates it at once.
             if active.stream == Stream::Document || active.stream != job.source.stream() {
+                #[cfg(feature = "native-tests")]
+                if !active.cancel.load(Ordering::Acquire) {
+                    self.probe.mark(active.epoch, "cancel");
+                }
                 active.cancel.store(true, Ordering::Release);
             }
             self.queued = Some(job);
@@ -313,11 +347,31 @@ impl PictureEditor {
         let token = cancel.clone();
         let completed = cancel.clone();
         let stream = job.source.stream();
+        #[cfg(feature = "native-tests")]
+        let probe = self.probe.clone();
         let task = cx.spawn(async move |owner, cx| {
             let result = cx
                 .background_spawn(async move {
+                    #[cfg(feature = "native-tests")]
+                    {
+                        probe.mark(epoch, "compute");
+                        if matches!(&job.source, Source::Change(..)) {
+                            probe.pause(epoch, &token);
+                        }
+                    }
                     let result = job.run(&token);
                     lexift_annotation::clear_render_cache();
+                    #[cfg(feature = "native-tests")]
+                    probe.mark(
+                        epoch,
+                        if token.load(Ordering::Acquire) {
+                            "cancelled"
+                        } else if result.is_err() {
+                            "failed"
+                        } else {
+                            "computed"
+                        },
+                    );
                     result
                 })
                 .await;
@@ -336,6 +390,11 @@ impl PictureEditor {
                     {
                         this.drop_pixels(cx);
                         this.installed = Some(batch.frame);
+                        #[cfg(feature = "native-tests")]
+                        {
+                            this.pending_paint = Some(epoch);
+                            this.probe.mark(epoch, "install");
+                        }
                         cx.notify();
                     }
                     this.start(next, cx);
@@ -353,6 +412,8 @@ impl PictureEditor {
         });
         self.running = Some(Running {
             cancel,
+            #[cfg(feature = "native-tests")]
+            epoch,
             stream,
             _task: task,
         });
@@ -374,6 +435,11 @@ impl PictureEditor {
             || self.layout.view.scale != batch.layout.view.scale;
         self.drop_pixels(cx);
         self.installed = Some(batch.frame);
+        #[cfg(feature = "native-tests")]
+        {
+            self.pending_paint = Some(self.render_epoch);
+            self.probe.mark(self.render_epoch, "install");
+        }
         if resized
             && self
                 .installed

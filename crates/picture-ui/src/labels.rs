@@ -35,7 +35,10 @@ labels! {
     Back:"返回","Back";
     Copy:"复制图片","Copy image";
     Pin:"贴到屏幕","Pin to screen";
-    Ocr:"识别文字","Recognize text";
+    Ocr:"识别并复制","Recognize and copy";
+    ViewText:"识别并查看","Recognize and view";
+    StopOcr:"取消识别","Cancel recognition";
+    Reading:"正在识别文字…","Recognizing text…";
     Edit:"编辑图片","Edit image";
     StopEditing:"完成编辑","Finish editing";
     More:"更多操作","More actions";
@@ -85,6 +88,8 @@ labels! {
     Retry:"重试","Retry";
     Limit:"图片超出尺寸或内存限制","Image exceeds the size or memory limit";
     InvalidSize:"请输入有效的像素尺寸","Enter valid pixel dimensions";
+    PixelCount:"请输入正整数像素值","Enter a positive whole number of pixels.";
+    PasteSize:"无法粘贴，请输入一个像素值","Couldn’t paste. Enter one pixel value.";
     Busy:"请等待当前操作完成","Wait for the current operation";
     Conflict:"目标文件已更改，请另存为新文件","File changed. Save a new copy.";
     Read:"无法读取图片","Couldn’t read the image";

@@ -510,6 +510,30 @@ impl Ready {
     }
 }
 
+fn dimension(text: &str) -> Result<u32> {
+    // Decode each digit without stripping punctuation or separators. In
+    // particular, compiling a string of only the digits turns "1.5" into 15.
+    if text.len() > 64 || text.chars().any(char::is_control) {
+        return Err(Error::InvalidSize);
+    }
+    let mut value = 0u32;
+    for c in text.trim().chars() {
+        let digit = match c {
+            '0'..='9' => u32::from(c) - u32::from('0'),
+            '０'..='９' => u32::from(c) - u32::from('０'),
+            _ => return Err(Error::InvalidSize),
+        };
+        value = value
+            .checked_mul(10)
+            .and_then(|n| n.checked_add(digit))
+            .ok_or(Error::TooLarge)?;
+    }
+    if value == 0 {
+        return Err(Error::InvalidSize);
+    }
+    Ok(value)
+}
+
 pub struct ResizeDraft {
     baseline: Arc<()>,
     source: Rect,
@@ -535,15 +559,13 @@ impl ResizeDraft {
             .bounds_size(self.bounds, self.orientation)
             .map_err(|_| Error::InvalidSize)
     }
+    /// A delayed input event must not apply a previous valid ratio.
+    pub fn matches_fields(&self, width: &str, height: &str) -> bool {
+        self.size()
+            .is_ok_and(|[w, h]| dimension(width) == Ok(w) && dimension(height) == Ok(h))
+    }
     pub fn input(&mut self, axis: Axis, text: &str) -> Result<[u32; 2]> {
-        let text = text.trim();
-        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Error::InvalidSize);
-        }
-        let n = text.parse::<u32>().map_err(|_| Error::InvalidSize)?;
-        if n == 0 {
-            return Err(Error::InvalidSize);
-        }
+        let n = dimension(text)?;
         let field = usize::from(axis == Axis::Height);
         // Reconfirming an already rounded field preserves its exact ratio.
         if self.size()?[field] == n {
@@ -552,7 +574,7 @@ impl ResizeDraft {
         let dimensions = ImageScale::default()
             .bounds_size(self.bounds, self.orientation)
             .map_err(|_| Error::InvalidSize)?;
-        let next = ImageScale::new(n, dimensions[field]).map_err(|_| Error::InvalidSize)?;
+        let next = ImageScale::new(n, dimensions[field]).map_err(|_| Error::TooLarge)?;
         let size = next
             .validate(self.source, self.bounds, self.orientation)
             .map_err(|_| Error::OutOfMemory)?;

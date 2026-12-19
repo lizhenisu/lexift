@@ -33,11 +33,12 @@ impl Desktop {
     ) {
         cx.update(|cx| {
             cx.set_global(
-                status(&self.profile, self.ocr.running.is_some())
+                status(&self.profile, self.ocr_busy())
                     .with_busy(busy)
                     .with_error(failure),
             )
         });
+        self.refresh_picture_ocr(cx);
     }
     pub(in crate::desktop) fn ocr_strategy(&self) -> lexift_ocr::Result<Strategy> {
         let settings = self.profile.saved;

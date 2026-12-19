@@ -121,6 +121,14 @@ impl Desktop {
         changes: Vec<Transition>,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        self.apply_transitions(changes, cx, apply)
+    }
+    fn apply_transitions(
+        &mut self,
+        changes: Vec<Transition>,
+        cx: &mut AsyncApp,
+        mut apply_window: impl FnMut(Entry, PinState, bool, &mut AsyncApp) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let mut error = None;
         for transition in changes {
             let id = transition.id();
@@ -129,7 +137,7 @@ impl Desktop {
                 .pictures
                 .owner(id)
                 .ok_or_else(|| Error::Stale.into())
-                .and_then(|entry| apply(entry, transition.after(), editing, cx));
+                .and_then(|entry| apply_window(entry, transition.after(), editing, cx));
             self.pictures.pins.ack(&transition, result.is_ok());
             if let Err(e) = result {
                 error = Some(e)
@@ -234,8 +242,19 @@ impl Desktop {
         &mut self,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        #[cfg(feature = "native-tests")]
+        let mut fail_first =
+            inject_fault(save::destination::Scope::new(&self.profile), "recover", cx).await;
         let changes = self.pictures.pins.recover_input(None);
+        #[cfg(not(feature = "native-tests"))]
         let result = self.transitions(changes, cx);
+        #[cfg(feature = "native-tests")]
+        let result = self.apply_transitions(changes, cx, |entry, state, editing, cx| {
+            if std::mem::take(&mut fail_first) {
+                anyhow::bail!("controlled pin input recovery failure");
+            }
+            apply(entry, state, editing, cx)
+        });
         self.refresh_manager(cx);
         result
     }

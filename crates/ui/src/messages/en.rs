@@ -201,6 +201,8 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::CaptureChanged => "Display layout changed. Select the region again.",
         Msg::OcrWorking => "Recognizing text",
         Msg::OcrNoText => "No text found. Select another region.",
+        Msg::PictureNoText => "No text found in this image.",
+        Msg::PictureOcrResources => "Install or repair OCR resources in Settings.",
         Msg::OcrFailed => "Recognition failed. Check the OCR resources and try again.",
         Msg::OcrBusy => "Text recognition is busy. Try again shortly.",
         Msg::OcrRegionWindow => "Lexift Next · Screen translation",
@@ -237,6 +239,7 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::TextPinLimit => "Close one of the 20 text pins first.",
         Msg::TextPinTooLarge => "Text pins support up to 64 KiB.",
         Msg::PinThroughEnabled => "Click-through is on. Restore input in Manage pins.",
+        Msg::PinRecoveryPartial => "Some pins still pass clicks through. Try again.",
         Msg::PinAutoSaveFailed => {
             "Image pinned and copied. Auto-save failed. Check the save folder."
         }

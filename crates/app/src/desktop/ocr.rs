@@ -78,6 +78,7 @@ struct Workflow {
 pub(super) struct Hub {
     serial: u64,
     pub(super) resources_busy: bool,
+    capture: std::cell::Cell<bool>,
     running: Option<Workflow>,
     idle: Option<Task<()>>,
     deadline: Option<Instant>,
@@ -223,9 +224,23 @@ impl Desktop {
     }
 
     pub(super) fn capture_status(&self, busy: bool, cx: &AsyncApp) {
+        self.ocr.capture.set(busy);
+        self.refresh_capture_status(cx);
+    }
+
+    fn ocr_busy(&self) -> bool {
+        self.ocr.capture.get() || self.pictures.recognizing() || self.scrolling.recognizing()
+    }
+
+    // A retiring source must not re-enable model removal while another
+    // window still owns inference. Keep the settings page's other state.
+    pub(super) fn refresh_capture_status(&self, cx: &AsyncApp) {
+        let busy = self.ocr_busy();
         cx.update(|cx| {
-            let status = cx.global::<OcrStatus>().clone().with_capture_busy(busy);
-            cx.set_global(status);
+            let current = cx.global::<OcrStatus>();
+            if current.capture_busy() != busy {
+                cx.set_global(current.clone().with_capture_busy(busy));
+            }
         });
     }
 
