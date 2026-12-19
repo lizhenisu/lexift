@@ -80,9 +80,7 @@ impl Sound {
         // loop. Callback owns only a bounded sender, never the engine.
         unsafe {
             let callback: IMFMediaEngineNotify = Callback(send).into();
-            let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 2).map_err(failed)?;
-            let attrs = attrs.ok_or(Error::Audio)?;
+            let attrs = crate::codec::foundation::attributes(2).map_err(failed)?;
             attrs
                 .SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &callback)
                 .map_err(failed)?;

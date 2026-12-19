@@ -302,6 +302,9 @@ impl Session {
                     self.close(cx);
                     self.artifact = None;
                     host.restore_studio_after_recording(cx);
+                    if self.missing_media {
+                        host.recording_media_missing(cx);
+                    }
                 }
                 Action::EndScreenshot => {
                     self.close(cx);

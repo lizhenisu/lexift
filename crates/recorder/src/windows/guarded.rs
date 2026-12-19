@@ -139,44 +139,62 @@ pub(super) fn active(fault: Fault) -> bool {
     FAULT.load(Ordering::Acquire) == fault as u8
 }
 
-/// Optional native host measurements. This is compiled only into the
-/// synthetic source build. Refuse arbitrary output paths and any non-fixture
-/// profile. Times are monotonic 100 ns QPC readings, not wall-clock times.
+/// Only recognized synthetic-source profiles can opt in to diagnostics.
+/// The marker is a fixed directory and is never interpreted as a DLL path.
+fn diagnostic_folder(
+    workspace: &std::path::Path,
+    request: &crate::Prepare,
+    leaf: &str,
+) -> Option<std::path::PathBuf> {
+    use std::{os::windows::fs::MetadataExt, path::Path};
+    let profile = workspace.parent()?;
+    let name = profile.file_name()?.to_str()?;
+    if name.len() != 32
+        || !name.as_bytes().iter().all(u8::is_ascii_hexdigit)
+        || workspace != profile.join("Recording")
+        || Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)?
+            .join("target/m3/profiles")
+            .join(name)
+            != profile
+    {
+        return None;
+    }
+    let destination = profile.join(leaf);
+    if !destination.ancestors().take(5).all(|p| {
+        p.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
+    }) || !approved(request.monitor_bounds)
+    {
+        return None;
+    }
+    Some(destination)
+}
+
+pub(super) fn missing_media(workspace: &std::path::Path, request: &crate::Prepare) -> bool {
+    request.identity.session == 1
+        && diagnostic_folder(workspace, request, "record-missing-media").is_some()
+}
+
+/// Times are monotonic 100 ns QPC readings, not wall-clock times.
 pub(super) fn timing(
     workspace: &std::path::Path,
     request: &crate::Prepare,
     first: Option<i64>,
     sealed: Option<i64>,
 ) {
-    use std::{fs, io::Write, os::windows::fs::MetadataExt, path::Path};
-    let (Some(first), Some(sealed), Some(profile)) = (first, sealed, workspace.parent()) else {
-        return;
-    };
-    let Some(name) = profile.file_name().and_then(|n| n.to_str()) else {
+    use std::{fs, io::Write};
+    let (Some(first), Some(sealed)) = (first, sealed) else {
         return;
     };
     let session = request.identity.session;
-    if !(1..=41).contains(&session)
-        || first <= 0
-        || sealed <= first
-        || name.len() != 32
-        || !name.as_bytes().iter().all(u8::is_ascii_hexdigit)
-        || workspace != profile.join("Recording")
-        || !Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .is_some_and(|base| base.join("target/m3/profiles").join(name) == profile)
-    {
+    if !(1..=41).contains(&session) || first <= 0 || sealed <= first {
         return;
     }
-    let destination = profile.join("record-timing");
-    if !destination.ancestors().take(5).all(|p| {
-        p.symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
-    }) || !approved(request.monitor_bounds)
-    {
+    let Some(destination) = diagnostic_folder(workspace, request, "record-timing") else {
         return;
-    }
+    };
     let path = destination.join(format!("session-{session}.txt"));
     if let Ok(mut file) = fs::File::create_new(path) {
         let pid = std::process::id();

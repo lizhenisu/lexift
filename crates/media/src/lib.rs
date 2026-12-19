@@ -113,6 +113,7 @@ pub enum Error {
     Busy,
     Stale,
     Unavailable,
+    MediaUnavailable,
     PermissionDenied,
     SourceLost,
     Decode,

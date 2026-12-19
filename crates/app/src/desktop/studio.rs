@@ -191,6 +191,18 @@ impl Desktop {
         self.restore_studio_after_recording(cx);
     }
 
+    pub(super) fn recording_media_missing(&self, cx: &mut AsyncApp) {
+        if let Some(g) = &self.studio.live {
+            g.board.update(cx, |b, cx| {
+                b.note(
+                    "录屏需要 Windows 媒体组件，请检查媒体功能包",
+                    "Recording requires Windows media support. Check the Media Feature Pack.",
+                    cx,
+                )
+            });
+        }
+    }
+
     pub(super) fn studio_busy(&self, cx: &mut AsyncApp) {
         if let Some(g) = &self.studio.live {
             g.board.update(cx, |b, cx| {

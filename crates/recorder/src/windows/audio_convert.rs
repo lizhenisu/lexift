@@ -1,5 +1,6 @@
 //! Apartment-local Media Foundation format conversion. Native device positions
 //! remain in the device rate; converted output has its own 48 kHz sample count.
+use lexift_media::codec::foundation;
 use std::mem::ManuallyDrop;
 use windows::{
     Win32::{
@@ -49,14 +50,14 @@ impl Converter {
             }
             let transform: IMFTransform =
                 CoCreateInstance(&CLSID_AudioResamplerMediaObject, None, CLSCTX_INPROC_SERVER)?;
-            let input = MFCreateMediaType()?;
-            MFInitMediaTypeFromWaveFormatEx(
+            let input = foundation::media_type()?;
+            foundation::initialize_wave(
                 &input,
                 format,
                 std::mem::size_of::<WAVEFORMATEX>() as u32 + u32::from((*format).cbSize),
             )?;
             transform.SetInputType(0, &input, 0)?;
-            let output = MFCreateMediaType()?;
+            let output = foundation::media_type()?;
             output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
             output.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
             output.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
@@ -108,13 +109,13 @@ impl Converter {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
         unsafe {
-            let buffer = MFCreateMemoryBuffer(size as u32)?;
+            let buffer = foundation::memory_buffer(size as u32)?;
             let mut pointer = std::ptr::null_mut();
             buffer.Lock(&mut pointer, None, None)?;
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
             buffer.Unlock()?;
             buffer.SetCurrentLength(bytes.len() as u32)?;
-            let sample = MFCreateSample()?;
+            let sample = foundation::sample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(start)?;
             sample.SetSampleDuration(duration)?;
@@ -159,8 +160,8 @@ impl Converter {
             let mut packets = Vec::new();
             let mut output_frames = 0usize;
             loop {
-                let buffer = MFCreateMemoryBuffer(48000 * 8 / 2)?;
-                let sample = MFCreateSample()?;
+                let buffer = foundation::memory_buffer(48000 * 8 / 2)?;
+                let sample = foundation::sample()?;
                 sample.AddBuffer(&buffer)?;
                 let mut output = [MFT_OUTPUT_DATA_BUFFER {
                     dwStreamID: 0,

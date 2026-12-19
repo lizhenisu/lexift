@@ -3,7 +3,7 @@
 use crate::{
     Artifact, ArtifactId, ArtifactInfo, AudioMode, Error, Interruption, Result, Video,
     clock::Clock,
-    encoder::{Encoder, Media, Purpose},
+    encoder::{Encoder, Purpose},
 };
 use std::{
     cell::Cell,
@@ -18,13 +18,14 @@ use std::{
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
+pub mod foundation;
 mod lease;
 pub(crate) use lease::SealedFile;
 use lease::WritingFile;
 
 /// Keeps COM and Media Foundation initialized, in that order, on one thread.
 pub struct Runtime {
-    _startup: Media,
+    _startup: foundation::Startup,
     _apartment: Apartment,
 }
 struct Apartment(PhantomData<Rc<()>>);
@@ -36,12 +37,19 @@ impl Drop for Apartment {
 }
 impl Runtime {
     pub fn start() -> Result<Self> {
+        Self::initialize(foundation::Startup::new)
+    }
+    #[cfg(feature = "native-tests")]
+    pub fn missing_for_test() -> Result<Self> {
+        Self::initialize(foundation::Startup::missing_for_test)
+    }
+    fn initialize(start: fn() -> Result<foundation::Startup>) -> Result<Self> {
         // SAFETY: A dedicated MTA worker, never a GPUI event thread.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
             .map_err(|_| Error::Unavailable)?;
         let apartment = Apartment(PhantomData);
-        let startup = Media::new().map_err(|_| Error::Unavailable)?;
+        let startup = start()?;
         Ok(Self {
             _startup: startup,
             _apartment: apartment,

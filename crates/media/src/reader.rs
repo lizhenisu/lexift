@@ -138,7 +138,7 @@ impl Reader {
         // request the encoder's exact limited-range NV12 output type.
         let (reader, coded) = unsafe {
             let reader =
-                MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None).map_err(decode_error)?;
+                crate::codec::foundation::reader(PCWSTR(wide.as_ptr())).map_err(decode_error)?;
             reader
                 .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
                 .map_err(decode_error)?;
@@ -276,7 +276,7 @@ mod tests {
             // pitch only, never dereference the native row pointer. The
             // framework receives the exact size of a packed NV12 surface.
             unsafe {
-                let buffer = MFCreate2DMediaBuffer(
+                let buffer = crate::codec::foundation::image_buffer(
                     width as u32,
                     height as u32,
                     MFVideoFormat_NV12.data1,
@@ -305,7 +305,7 @@ mod tests {
                 surface.Unlock2D().unwrap();
                 assert!(!base.is_null() && pitch.unsigned_abs() >= width as u32);
                 println!("NV12 bottom_up={bottom_up} pitch={pitch} width={width}");
-                let sample = MFCreateSample().unwrap();
+                let sample = crate::codec::foundation::sample().unwrap();
                 sample.AddBuffer(&buffer).unwrap();
                 let mut actual = Vec::new();
                 unpack(&sample, (width, height), &mut actual).unwrap();
@@ -322,7 +322,9 @@ mod tests {
         // SAFETY: A private, initialized RGB32 buffer. Check only the
         // signed pitch, then release the lock before copying any bytes.
         unsafe {
-            let buffer = MFCreate2DMediaBuffer(w, h, MFVideoFormat_RGB32.data1, true).unwrap();
+            let buffer =
+                crate::codec::foundation::image_buffer(w, h, MFVideoFormat_RGB32.data1, true)
+                    .unwrap();
             let surface = buffer.cast::<IMF2DBuffer>().unwrap();
             surface.ContiguousCopyFrom(&image).unwrap();
             let mut base = std::ptr::null_mut();
@@ -334,7 +336,7 @@ mod tests {
             let mut copied = vec![0; image.len()];
             surface.ContiguousCopyTo(&mut copied).unwrap();
             assert_eq!(copied, image);
-            let sample = MFCreateSample().unwrap();
+            let sample = crate::codec::foundation::sample().unwrap();
             sample.AddBuffer(&buffer).unwrap();
             assert_eq!(
                 unpack(&sample, (w as usize, h as usize), &mut Vec::new()),

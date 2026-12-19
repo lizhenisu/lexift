@@ -160,6 +160,13 @@ impl Session {
                 }
                 return Ok(());
             }
+            Notice::Failed {
+                error: Error::MediaUnavailable,
+                ..
+            } => {
+                self.missing_media = true;
+                return self.advance(Event::Fatal, host, cx).await;
+            }
             Notice::Failed { .. } => {
                 self.advance(Event::Fatal, host, cx).await?;
                 return Err(Error::Unavailable.into());

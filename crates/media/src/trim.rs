@@ -44,7 +44,7 @@ pub(super) fn export(
     unsafe {
         use std::os::windows::ffi::OsStrExt;
         let path: Vec<_> = source.as_os_str().encode_wide().chain([0]).collect();
-        let reader = MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), None).map_err(err)?;
+        let reader = crate::codec::foundation::reader(PCWSTR(path.as_ptr())).map_err(err)?;
         reader
             .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
             .map_err(err)?;
@@ -74,7 +74,7 @@ pub(super) fn export(
         }
         let gain = selection.audio.gain();
         if has_audio {
-            let kind = MFCreateMediaType().map_err(err)?;
+            let kind = crate::codec::foundation::media_type().map_err(err)?;
             kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
                 .map_err(err)?;
             kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)

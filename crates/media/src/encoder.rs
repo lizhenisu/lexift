@@ -1,5 +1,5 @@
 //! Software-only Media Foundation encoder. COM references never leave this MTA.
-use crate::Video;
+use crate::{Video, codec::foundation};
 use std::path::Path;
 use windows::{Win32::Media::MediaFoundation::*, core::*};
 
@@ -17,21 +17,6 @@ fn checked_bytes(w: u32, h: u32) -> Result<usize> {
     }
     Ok(count as usize * 3 / 2)
 }
-pub struct Media;
-impl Media {
-    pub fn new() -> Result<Self> {
-        unsafe {
-            MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
-        }
-        Ok(Self)
-    }
-}
-impl Drop for Media {
-    fn drop(&mut self) {
-        let _ = unsafe { MFShutdown() };
-    }
-}
-
 pub struct Encoder {
     writer: IMFSinkWriter,
     stream: u32,
@@ -61,7 +46,7 @@ fn transcode_rate(w: u32, h: u32, fps: u32) -> Result<u32> {
 }
 pub(crate) fn video_type(subtype: &GUID, w: u32, h: u32, video: Video) -> Result<IMFMediaType> {
     unsafe {
-        let t = MFCreateMediaType()?;
+        let t = foundation::media_type()?;
         t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
         t.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(w) << 32) | u64::from(h))?;
@@ -103,25 +88,7 @@ pub fn validate(w: u32, h: u32, video: Video) -> Result<()> {
             guidMajorType: MFMediaType_Video,
             guidSubtype: MFVideoFormat_NV12,
         };
-        let mut list = std::ptr::null_mut();
-        let mut count = 0;
-        MFTEnumEx(
-            MFT_CATEGORY_VIDEO_ENCODER,
-            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-            Some(&input),
-            Some(&output),
-            &mut list,
-            &mut count,
-        )?;
-        let activations: Vec<IMFActivate> = if count == 0 {
-            vec![]
-        } else {
-            std::slice::from_raw_parts_mut(list, count as usize)
-                .iter_mut()
-                .filter_map(Option::take)
-                .collect()
-        };
-        windows::Win32::System::Com::CoTaskMemFree(Some(list.cast()));
+        let activations = foundation::encoders(&input, &output)?;
         let mut result = Err(Error::from_hresult(
             windows::Win32::Foundation::E_INVALIDARG,
         ));
@@ -155,9 +122,7 @@ impl Encoder {
         let coded_bytes = checked_bytes(w, h)?;
         let padded = (visible != (w, h)).then_some(visible);
         unsafe {
-            let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 3)?;
-            let attrs = attrs.unwrap();
+            let attrs = foundation::attributes(3)?;
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 0)?;
             attrs.SetUINT32(&MF_READWRITE_DISABLE_CONVERTERS, 1)?;
             attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
@@ -168,17 +133,14 @@ impl Encoder {
                     windows::Win32::Foundation::E_INVALIDARG,
                 ));
             }
-            let writer = MFCreateSinkWriterFromURL(PCWSTR(path.as_ptr()), None, &attrs)?;
+            let writer = foundation::writer(PCWSTR(path.as_ptr()), &attrs)?;
             let output = output_type(w, h, video)?;
             let options = if purpose == Purpose::Transcode {
                 output.SetUINT32(
                     &MF_MT_AVG_BITRATE,
                     transcode_rate(w, h, video.frame_rate.get())?,
                 )?;
-                let mut encoder = None;
-                MFCreateAttributes(&mut encoder, 1)?;
-                let encoder = encoder
-                    .ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
+                let encoder = foundation::attributes(1)?;
                 // The software H.264 encoder reads this before negotiating
                 // input. Changing it on an already configured MFT is too late.
                 encoder.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, 95)?;
@@ -193,7 +155,7 @@ impl Encoder {
                 options.as_ref(),
             )?;
             let audio = if audio {
-                let output = MFCreateMediaType()?;
+                let output = foundation::media_type()?;
                 output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                 output.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
                 output.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
@@ -202,7 +164,7 @@ impl Encoder {
                 output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
                 output.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
                 let index = writer.AddStream(&output)?;
-                let input = MFCreateMediaType()?;
+                let input = foundation::media_type()?;
                 input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                 input.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
                 input.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
@@ -238,7 +200,7 @@ impl Encoder {
                     windows::Win32::Foundation::E_INVALIDARG,
                 ));
             }
-            let buffer = MFCreateMemoryBuffer(self.coded_bytes as u32)?;
+            let buffer = foundation::memory_buffer(self.coded_bytes as u32)?;
             let mut destination = std::ptr::null_mut();
             buffer.Lock(&mut destination, None, None)?;
             if destination.is_null() {
@@ -257,7 +219,7 @@ impl Encoder {
             }
             buffer.Unlock()?;
             buffer.SetCurrentLength(self.coded_bytes as u32)?;
-            let sample = MFCreateSample()?;
+            let sample = foundation::sample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts)?;
             sample.SetSampleDuration(duration)?;
@@ -301,7 +263,7 @@ impl Encoder {
             .ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG))?;
         unsafe {
             let bytes = (samples.len() * 4) as u32;
-            let buffer = MFCreateMemoryBuffer(bytes)?;
+            let buffer = foundation::memory_buffer(bytes)?;
             let mut data = std::ptr::null_mut();
             buffer.Lock(&mut data, None, None)?;
             for (i, value) in samples.iter().flatten().enumerate() {
@@ -314,7 +276,7 @@ impl Encoder {
             }
             buffer.Unlock()?;
             buffer.SetCurrentLength(bytes)?;
-            let sample = MFCreateSample()?;
+            let sample = foundation::sample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(start)?;
             sample.SetSampleDuration(end - start)?;

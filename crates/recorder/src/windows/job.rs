@@ -116,6 +116,13 @@ impl Job {
     fn initialize(&mut self) -> Result<()> {
         self.request.validate()?;
         exclusions(&self.request)?;
+        #[cfg(feature = "native-tests")]
+        if guarded::missing_media(&self.workspace, &self.request) {
+            // Exercise a real missing-library error only on this pilot
+            // request. A previously loaded binding would invalidate the test.
+            Runtime::missing_for_test()?;
+            return Err(Error::Stale);
+        }
         self.runtime = Some(Runtime::start()?);
         let b = self.request.bounds;
         let (w, h) = ((b.right - b.left) as u32, (b.bottom - b.top) as u32);
