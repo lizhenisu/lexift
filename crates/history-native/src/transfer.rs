@@ -10,8 +10,14 @@ pub enum Action {
     Paste,
 }
 
+#[cfg(all(windows, feature = "native-tests"))]
+mod controlled;
+#[cfg(all(windows, any(not(test), feature = "native-tests")))]
+mod focus;
 #[cfg(any(test, feature = "native-tests"))]
 mod simulated;
+#[cfg(all(windows, feature = "native-tests"))]
+pub use controlled::{EditorProbe, ProbeResult};
 #[cfg(all(windows, not(any(test, feature = "native-tests"))))]
 mod windows;
 

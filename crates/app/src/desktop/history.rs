@@ -23,6 +23,7 @@ pub(super) enum Input {
     Enable(AnyWindowHandle),
     Settings(AnyWindowHandle),
     Delete(AnyWindowHandle, EntryId),
+    DiscardAtExit(AnyWindowHandle, u64),
     Images(AnyWindowHandle, ImageEvent),
     ImageFocus(AnyWindowHandle),
     Finished(Ticket, Result<bool, Failure>),
@@ -33,6 +34,7 @@ pub(super) struct Hub {
     service: Option<Arc<Service>>,
     listener: Option<Task<()>>,
     shutdown: Option<Subscription>,
+    discard_at_exit: Option<u64>,
     clipboard: Option<Handle>,
     images: Option<Handle>,
     images_raised: bool,
@@ -56,6 +58,7 @@ impl Hub {
             service: None,
             listener: None,
             shutdown: None,
+            discard_at_exit: None,
             clipboard: None,
             images: None,
             images_raised: false,
@@ -152,6 +155,17 @@ impl Desktop {
             }
             Input::Delete(owner, key) if owns(self.history.clipboard, owner, cx) => {
                 self.history_delete(key, cx).await;
+            }
+            Input::DiscardAtExit(owner, revision)
+                if owns(self.settings, owner, cx)
+                    && cx.update(|cx| {
+                        cx.global::<ClipboardStatus>().snapshot.revision() == revision
+                    }) =>
+            {
+                self.history.discard_at_exit = Some(revision);
+                let result = self.command(None, QUIT, cx).await;
+                self.history.discard_at_exit = None;
+                result?;
             }
             Input::ImageFocus(owner) if owns(self.history.images, owner, cx) => {
                 self.sync_image_layer(cx)?;

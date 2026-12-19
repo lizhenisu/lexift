@@ -9,6 +9,8 @@ struct Controller {
     transfer: Option<Task<()>>,
     #[cfg(feature = "native-tests")]
     evidence: Option<std::path::PathBuf>,
+    #[cfg(all(windows, feature = "native-tests"))]
+    test_selection: bool,
 }
 
 impl Controller {
@@ -73,6 +75,9 @@ impl Controller {
         let endpoint = native::Transfer::capture(action);
         #[cfg(feature = "native-tests")]
         let proof = self.evidence.clone();
+        #[cfg(all(windows, feature = "native-tests"))]
+        let probe = (self.test_selection && action == native::Action::Paste)
+            .then(native::EditorProbe::capture);
         let cancel = request.cancel();
         let view = view.downgrade();
         self.transfer = Some(cx.spawn(async move |_owner, cx| {
@@ -87,7 +92,14 @@ impl Controller {
                     }
                     #[cfg(feature = "native-tests")]
                     {
-                        fixture::transfer(proof.as_deref(), action, &entry, &cancel)
+                        fixture::transfer(
+                            proof.as_deref(),
+                            action,
+                            &entry,
+                            &cancel,
+                            #[cfg(windows)]
+                            probe,
+                        )
                     }
                 })
                 .await;
@@ -167,6 +179,8 @@ impl Desktop {
         let bounds = monitor.position(ui::CLIPBOARD_WIDTH, ui::CLIPBOARD_HEIGHT, 0.38);
         #[cfg(feature = "native-tests")]
         let evidence = self.profile.evidence.clone();
+        #[cfg(all(windows, feature = "native-tests"))]
+        let test_selection = self.profile.test_selection && !self.profile.live_clipboard;
         let handle = surface::prepare(
             cx,
             WindowRole::ClipboardHistory,
@@ -187,6 +201,8 @@ impl Desktop {
                         transfer: None,
                         #[cfg(feature = "native-tests")]
                         evidence,
+                        #[cfg(all(windows, feature = "native-tests"))]
+                        test_selection,
                     }
                 });
                 view.update(cx, |page, _| page.attach(controller.into_any()));

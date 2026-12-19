@@ -560,6 +560,11 @@ impl Desktop {
                 Ok(())
             }
             QUIT => {
+                let ready = self.finish_history(cx).await;
+                if !matches!(&ready, Ok(true)) {
+                    self.active.finish(request);
+                    return ready.map(|_| ());
+                }
                 self.end_scrolling(cx);
                 self.close_annotation(cx);
                 self.end_studio(cx);

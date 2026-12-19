@@ -32,10 +32,21 @@ fn marker(root: &Path, name: &str, expected: &str) -> bool {
         && fs::read_to_string(path).is_ok_and(|s| s.trim() == expected)
 }
 pub(super) fn seed(service: &Service, root: &Path) -> Result<(), Failure> {
-    if !marker(root, "history-fixture", "text")
-        || root.join("history/clipboard-history.dat").exists()
-    {
+    if !marker(root, "history-fixture", "text") {
         return Ok(());
+    }
+    if root.join("history/clipboard-history.dat").exists() {
+        if marker(root, "history-target", "exit-failure") {
+            service
+                .insert_sample(13, "Fixture pending".into())
+                .map_err(failure)?;
+            return service.flush().map_err(failure);
+        }
+        return Ok(());
+    }
+    let slow = marker(root, "history-target", "slow-write");
+    if slow {
+        service.delay_writer_for_test().map_err(failure)?;
     }
     for i in 1..=11 {
         service
@@ -48,7 +59,11 @@ pub(super) fn seed(service: &Service, root: &Path) -> Result<(), Failure> {
             "  Morning light\r\n早上好，世界。\r\n아침 햇살  ".into(),
         )
         .map_err(failure)?;
-    service.flush().map_err(failure)
+    if slow {
+        record(root, "history-samples-ready", &[12])
+    } else {
+        service.flush().map_err(failure)
+    }
 }
 fn record(root: &Path, name: &str, data: &[u8]) -> Result<(), Failure> {
     if !root.is_absolute() || !plain(root, true) {
@@ -68,10 +83,15 @@ pub(super) fn transfer(
     action: native::Action,
     item: &lexift_history::clipboard::Entry,
     cancel: &AtomicBool,
+    #[cfg(windows)] probe: Option<native::EditorProbe>,
 ) -> Result<(), Failure> {
     let root = root.ok_or(Failure::Unavailable)?;
     if !marker(root, "history-fixture", "text") {
         return Err(Failure::Unavailable);
+    }
+    #[cfg(windows)]
+    if let Some(probe) = probe {
+        return checked_paste(root, probe, item, cancel);
     }
     let target = native::Transfer::simulated(action, marker(root, "history-target", "writable"));
     let digest = target.simulated_digest(item, cancel).map_err(failure)?;
@@ -81,6 +101,58 @@ pub(super) fn transfer(
         "history-paste.sha256"
     };
     record(root, name, &digest)
+}
+#[cfg(windows)]
+fn checked_paste(
+    root: &Path,
+    probe: native::EditorProbe,
+    item: &lexift_history::clipboard::Entry,
+    cancel: &AtomicBool,
+) -> Result<(), Failure> {
+    use std::time::{Duration, Instant};
+    let hold = marker(root, "history-target", "editor-hold");
+    if !hold && !marker(root, "history-target", "editor") {
+        return Err(Failure::Unavailable);
+    }
+    let proof = probe.perform(item, cancel, || {
+        if !hold {
+            return Ok(());
+        }
+        record(root, "history-probed", &[1]).map_err(|_| native::Error::Storage)?;
+        let start = Instant::now();
+        while !marker(root, "history-release", "continue") {
+            if cancel.load(Ordering::Acquire) {
+                return Err(native::Error::Cancelled);
+            }
+            if start.elapsed() >= Duration::from_secs(4) {
+                return Err(native::Error::Unavailable);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    });
+    let outcome = match proof.result {
+        Ok(_) => 1,
+        Err(native::Error::UnsupportedTarget) => 2,
+        Err(native::Error::Cancelled) => 3,
+        Err(_) => 0,
+    };
+    record(
+        root,
+        "history-probe.bin",
+        &[
+            proof.attempts,
+            proof.approved,
+            proof.writes,
+            proof.pastes,
+            outcome,
+        ],
+    )?;
+    record(
+        root,
+        "history-paste.sha256",
+        &proof.result.map_err(failure)?,
+    )
 }
 pub(super) fn copied(root: Option<&Path>, png: &[u8]) -> Result<(), Failure> {
     let root = root.ok_or(Failure::Unavailable)?;

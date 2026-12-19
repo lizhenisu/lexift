@@ -5,6 +5,35 @@ use gpui_kit::component::{
     switch::Switch,
 };
 
+/// The passive history window cannot own keyboard-focused confirmations.
+/// The host opens this dialog on the active settings window.
+pub fn confirm_history_exit(
+    window: &mut Window,
+    cx: &mut App,
+    accepted: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    Confirmation::open(window, cx, exit_labels, accepted);
+}
+
+fn exit_labels(cx: &App) -> Confirmation {
+    let lang = cx.global::<Appearance>().language();
+    let detail = lang.text(
+        "返回设置后可以重试。仍然退出将丢失尚未保存的更改。",
+        "You can retry in Settings. Quitting now will discard unsaved changes.",
+    );
+    Confirmation {
+        title: lang
+            .text("剪贴板历史未保存", "Clipboard history wasn’t saved")
+            .into(),
+        description: Some(detail.into()),
+        cancel: lang.text("返回设置", "Back to settings").into(),
+        accept: lang.text("仍然退出", "Quit anyway").into(),
+        cancel_id: "history-exit-cancel",
+        accept_id: "history-exit-confirm",
+        destructive: true,
+    }
+}
+
 fn parse(raw: &str) -> Option<u16> {
     let n = raw.trim().chars().try_fold(0_u16, |n, ch| {
         let digit = match ch {

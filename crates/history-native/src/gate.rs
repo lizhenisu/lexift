@@ -43,8 +43,19 @@ impl Pending {
         self.bytes = 0;
     }
     fn enqueue(&mut self, sample: Sample) {
-        // Retain the newest admissible batch even while the writer is
-        // sealing an older one. Bound both the item and byte dimensions.
+        // Only coalesce after attribution. Two equal strings can belong to
+        // a temporary acquisition and to an unrelated copy respectively.
+        if let Some(index) = self.ready.iter().rposition(|prior| {
+            prior.epoch == sample.epoch && prior.text.as_str() == sample.text.as_str()
+        }) {
+            // Equal byte length. Move the retained allocation to the newest
+            // position before applying either budget.
+            if let Some(prior) = self.ready.remove(index) {
+                self.ready.push_back(prior);
+            }
+            return;
+        }
+        // Retain the newest distinct values during a slow publication.
         while self.ready.len() >= usize::from(MAX_LIMIT)
             || self.ready_bytes + sample.text.len() > MAX_TOTAL_BYTES
         {
@@ -102,6 +113,19 @@ impl Gate {
     pub fn close(&self) {
         let _guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         self.queue.close();
+    }
+    // Called on the writer after the previous durable update. A later
+    // sample needs its own flush. A timed-out caller can revoke this close.
+    pub fn close_if_idle(&self, decided: &AtomicBool) -> Result<()> {
+        let state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if state.signalled || state.depth != 0 {
+            return Err(Error::Busy);
+        }
+        if decided.swap(true, Ordering::AcqRel) {
+            return Err(Error::Cancelled);
+        }
+        self.queue.close();
+        Ok(())
     }
     pub fn stop(&self) {
         self.active.store(false, Ordering::Release);

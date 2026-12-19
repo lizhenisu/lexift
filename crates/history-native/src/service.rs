@@ -23,12 +23,15 @@ pub(super) enum Request {
     Clear,
     Retry,
     Flush,
+    Finish(Arc<std::sync::atomic::AtomicBool>, Option<u64>),
 }
 pub(super) enum Command {
     Request(Request, mpsc::SyncSender<Result<()>>),
     Capture,
     #[cfg(all(test, windows))]
     Hold(mpsc::SyncSender<()>, mpsc::Receiver<()>),
+    #[cfg(feature = "native-tests")]
+    SlowWrite(mpsc::SyncSender<()>),
     #[cfg(all(windows, any(test, not(feature = "native-tests"))))]
     MonitorError(u64, Error),
 }
@@ -96,6 +99,19 @@ impl Writer {
             Request::Configure(prefs) => self.configure(prefs),
             Request::Retry => self.configure(self.preferences),
             Request::Flush => self.flush(),
+            Request::Finish(decided, discard) => {
+                if self.dirty
+                    && let Err(error) = self.flush()
+                {
+                    if discard != Some(self.history.revision()) {
+                        return Err(error);
+                    }
+                    self.gate.close_if_idle(&decided)?;
+                    self.dirty = false;
+                    return Ok(());
+                }
+                self.gate.close_if_idle(&decided)
+            }
             Request::Clear => {
                 self.gate.barrier();
                 self.store.clear()?;
@@ -126,6 +142,11 @@ impl Writer {
         let _ = ready.send(());
         while let Ok(command) = inbox.recv_blocking() {
             match command {
+                #[cfg(feature = "native-tests")]
+                Command::SlowWrite(started) => {
+                    let _ = started.send(());
+                    thread::sleep(std::time::Duration::from_millis(1800));
+                }
                 #[cfg(all(test, windows))]
                 Command::Hold(started, resume) => {
                     started.send(()).unwrap();
@@ -135,23 +156,26 @@ impl Writer {
                 }
                 Command::Request(request, tx) => {
                     let result = self.request(request);
-                    self.error = result.err();
-                    self.publish();
+                    if result != Err(Error::Cancelled) {
+                        self.error = result.err();
+                        self.publish();
+                    }
                     let _ = tx.send(result);
                 }
                 Command::Capture => {
                     let revision = self.history.revision();
-                    let mut invalid = false;
-                    for mut sample in self.gate.drain() {
-                        if !self.preferences.enabled || self.gate.epoch() != Some(sample.epoch) {
-                            continue;
-                        }
-                        invalid |= self
-                            .history
-                            .record(std::mem::take(&mut sample.text), self.preferences.limit)
-                            .is_err();
-                    }
-                    if invalid {
+                    let epoch = self.gate.epoch();
+                    let samples = self
+                        .gate
+                        .drain()
+                        .into_iter()
+                        .filter(|s| self.preferences.enabled && epoch == Some(s.epoch))
+                        .map(|mut item| std::mem::take(&mut *item.text));
+                    if self
+                        .history
+                        .record_batch(samples, self.preferences.limit)
+                        .is_err()
+                    {
                         self.error = Some(Error::Invalid);
                     } else {
                         self.dirty |= revision != self.history.revision();
@@ -265,6 +289,41 @@ impl Service {
     pub fn flush(&self) -> Result<()> {
         self.request(Request::Flush)
     }
+    /// Explicit app exit. Finish accepted updates before entering the UI
+    /// framework's short shutdown callback. Failed saves must leave the
+    /// writer and the in-memory rows available for retry.
+    pub fn prepare_shutdown(&self, confirmed_discard: Option<u64>) -> Result<()> {
+        self.prepare_within(std::time::Duration::from_secs(3), confirmed_discard)
+    }
+    fn prepare_within(
+        &self,
+        timeout: std::time::Duration,
+        confirmed_discard: Option<u64>,
+    ) -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _serial = self.requests.try_lock().map_err(|_| Error::Busy)?;
+        let decided = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.gate.post(Command::Request(
+            Request::Finish(decided.clone(), confirmed_discard),
+            tx,
+        ))?;
+        match rx.recv_timeout(timeout) {
+            Ok(outcome) => outcome,
+            Err(_) if decided.swap(true, Ordering::AcqRel) => Ok(()),
+            Err(_) => Err(Error::Busy),
+        }
+    }
+    #[cfg(feature = "native-tests")]
+    pub fn delay_writer_for_test(&self) -> Result<()> {
+        if !self.isolated {
+            return Err(Error::Unavailable);
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.gate.post(Command::SlowWrite(tx))?;
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| Error::Busy)
+    }
     #[cfg(any(test, feature = "native-tests"))]
     pub fn insert_sample(&self, sequence: u32, text: String) -> Result<()> {
         if !self.isolated {
@@ -299,7 +358,136 @@ impl Drop for Service {
 #[cfg(all(test, windows))]
 mod backlog {
     use super::*;
+    use lexift_history::clipboard::{MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
     use std::time::Duration;
+
+    #[test]
+    fn late_exit_preflight_cannot_close_the_active_writer_after_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferences {
+            enabled: true,
+            limit: 50,
+        };
+        let service = Service::isolated(dir.path().into(), prefs).unwrap();
+        let (start, ready) = mpsc::sync_channel(1);
+        let (release, held) = mpsc::sync_channel(1);
+        service.gate.post(Command::Hold(start, held)).unwrap();
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        service.insert_sample(1, "first".into()).unwrap();
+        assert_eq!(
+            service.prepare_within(Duration::from_millis(1), None),
+            Err(Error::Busy)
+        );
+        release.send(()).unwrap();
+        service.flush().unwrap();
+        let transfer = service.begin_temporary();
+        assert_eq!(service.prepare_shutdown(None), Err(Error::Busy));
+        transfer.finish(None, None);
+        service.insert_sample(2, "second".into()).unwrap();
+        service.prepare_shutdown(None).unwrap();
+        assert_eq!(
+            service.insert_sample(3, "late".into()),
+            Err(Error::Unavailable)
+        );
+        service.shutdown().unwrap();
+        let reopened = Service::isolated(dir.path().into(), prefs).unwrap();
+        let state = reopened.updates().recv_blocking().unwrap();
+        assert_eq!(state.snapshot.entries().len(), 2);
+        assert!(state.snapshot.entries()[0].text() == "second");
+        reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn repeated_megabyte_values_preserve_the_entire_pending_byte_budget() {
+        let (queue, inbox) = async_channel::bounded(4);
+        let gate = Gate::new(queue);
+        gate.start();
+        let epoch = gate.receiving_epoch().unwrap();
+        let limit = MAX_TOTAL_BYTES / MAX_ENTRY_BYTES;
+        let item = |i: usize| format!("{i:04}{}", "🙂".repeat((MAX_ENTRY_BYTES - 4) / 4));
+        for i in 1..=limit {
+            gate.deliver(epoch, i as u32, item(i)).unwrap();
+        }
+        for sequence in 100..130 {
+            gate.deliver(epoch, sequence, item(1)).unwrap();
+        }
+        assert_eq!(inbox.len(), 1);
+        let rows = gate.drain();
+        assert_eq!(rows.len(), limit);
+        assert_eq!(
+            rows.iter().map(|s| s.text.len()).sum::<usize>(),
+            MAX_TOTAL_BYTES
+        );
+        assert!(rows.front().unwrap().text.starts_with("0002"));
+        assert!(rows.back().unwrap().text.starts_with("0001"));
+    }
+
+    #[test]
+    fn equal_user_and_temporary_text_is_filtered_by_sequence_before_deduplication() {
+        let (queue, inbox) = async_channel::bounded(4);
+        let gate = Gate::new(queue);
+        gate.start();
+        let epoch = gate.receiving_epoch().unwrap();
+        let scope = gate.begin();
+        for (seq, value) in [(1, "same"), (2, "other"), (3, "same"), (4, "private")] {
+            gate.deliver(epoch, seq, value.into()).unwrap();
+        }
+        scope.finish(Some(3), Some(4));
+        let cancelled = gate.begin();
+        gate.deliver(epoch, 5, "other".into()).unwrap();
+        gate.deliver(epoch, 6, "other ".into()).unwrap();
+        cancelled.finish(None, None);
+        let abandoned = gate.begin();
+        gate.deliver(epoch, 7, "unattributed".into()).unwrap();
+        drop(abandoned);
+        assert_eq!(inbox.len(), 1);
+        let rows = gate.drain();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].text.as_str() == "same");
+        assert!(rows[1].text.as_str() == "other");
+        assert!(rows[2].text.as_str() == "other ");
+    }
+
+    #[test]
+    fn duplicate_bursts_while_writing_preserve_distinct_samples_and_record_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferences {
+            enabled: true,
+            limit: 200,
+        };
+        let service = Service::isolated(dir.path().into(), prefs).unwrap();
+        service.insert_sample(1, "repeated".into()).unwrap();
+        service.flush().unwrap();
+        let id = service
+            .updates()
+            .recv_blocking()
+            .unwrap()
+            .snapshot
+            .entries()[0]
+            .id();
+        let (start, ready) = mpsc::sync_channel(1);
+        let (release, held) = mpsc::sync_channel(1);
+        service.gate.post(Command::Hold(start, held)).unwrap();
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        for i in 2..=200 {
+            service.insert_sample(i, format!("sample-{i}")).unwrap();
+        }
+        for i in 201..=650 {
+            service.insert_sample(i, "repeated".into()).unwrap();
+        }
+        service.stop_accepting();
+        release.send(()).unwrap();
+        service.shutdown().unwrap();
+        let reader = Service::isolated(dir.path().into(), prefs).unwrap();
+        let state = reader.updates().recv_blocking().unwrap();
+        let rows = state.snapshot.entries();
+        assert_eq!(rows.len(), 200);
+        assert_eq!(rows[0].id(), id);
+        assert!(rows[0].text() == "repeated");
+        assert!(rows[1].text() == "sample-200");
+        assert!(rows[199].text() == "sample-2");
+        reader.shutdown().unwrap();
+    }
 
     #[test]
     fn a_slow_writer_drains_the_final_accepted_samples_on_shutdown() {

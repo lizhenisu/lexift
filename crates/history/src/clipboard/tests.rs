@@ -45,6 +45,58 @@ fn exact_duplicates_move_to_front_without_aliasing_recycled_rows() {
 }
 
 #[test]
+fn a_coalesced_batch_keeps_the_prior_id_even_at_the_item_boundary() {
+    let mut history = History::default();
+    let original = history.record("first".into(), 10).unwrap();
+    for i in 2..=10 {
+        history.record(i.to_string(), 10).unwrap();
+    }
+    let before = history.snapshot();
+    history
+        .record_batch(["additional".into(), "first".into()], 10)
+        .unwrap();
+    assert_eq!(history.entries().len(), 10);
+    assert_eq!(history.entries()[0].id(), original);
+    assert_eq!(history.entries()[1].id().value(), 11);
+    assert!(history.entries()[9].text() == "3");
+    assert_eq!(
+        history.bytes(),
+        history
+            .entries()
+            .iter()
+            .map(|e| e.text().len())
+            .sum::<usize>()
+    );
+    assert_eq!(before.entries()[9].id(), original);
+    assert!(history.delete(original));
+    history.record_batch(["first".into()], 10).unwrap();
+    assert_ne!(history.entries()[0].id(), original);
+    assert_eq!(history.entries()[0].id().value(), 12);
+    history.clear();
+    history.record_batch(["first".into()], 10).unwrap();
+    assert_eq!(history.entries()[0].id().value(), 13);
+}
+
+#[test]
+fn invalid_or_stale_batches_cannot_publish_partial_rows() {
+    let mut history = History::default();
+    let id = history.record("already present".into(), 10).unwrap();
+    let revision = history.revision();
+    assert_eq!(
+        history.record_batch(["next".into(), String::new()], 10),
+        Err(Rejection::Invalid)
+    );
+    assert_eq!(
+        history.record_batch(["other".into()], 201),
+        Err(Rejection::Invalid)
+    );
+    assert_eq!(history.entries().len(), 1);
+    assert_eq!(history.entries()[0].id(), id);
+    assert_eq!(history.revision(), revision);
+    assert_eq!(history.record("last".into(), 10).unwrap().value(), 2);
+}
+
+#[test]
 fn count_and_byte_limits_apply_independently_oldest_first() {
     let mut history = History::default();
     for i in 0..250 {

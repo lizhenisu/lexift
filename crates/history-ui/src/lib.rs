@@ -30,7 +30,7 @@ mod tests;
 mod text;
 pub use image_view::ImageHistory;
 use labels::Label;
-pub use preferences::HistoryPreferences;
+pub use preferences::{HistoryPreferences, confirm_history_exit};
 pub use text::ClipboardHistory;
 
 pub const CLIPBOARD_WIDTH: i32 = 420;

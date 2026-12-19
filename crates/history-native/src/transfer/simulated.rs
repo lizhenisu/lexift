@@ -16,6 +16,13 @@ pub(super) struct Target {
 }
 
 impl Target {
+    #[cfg(all(windows, feature = "native-tests"))]
+    pub(super) fn side_effects(&self) -> (u8, u8) {
+        (
+            u8::from(!self.copied.borrow().is_empty()),
+            self.pastes.get(),
+        )
+    }
     pub(super) fn digest(&self, action: Action) -> Result<[u8; 32]> {
         use sha2::{Digest, Sha256};
         if self.copied.borrow().is_empty() || self.pastes.get() != u8::from(action == Action::Paste)

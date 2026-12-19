@@ -166,6 +166,33 @@ impl History {
     /// Consume one authorized sample. Content equality is byte-exact. Leading
     /// and trailing spaces, CRLF and composed Unicode are never normalized.
     pub fn record(&mut self, sample: String, limit: u16) -> Result<EntryId, Rejection> {
+        self.insert(sample, limit, None)
+    }
+    /// Apply one oldest-to-newest batch as an atomic update. The writer
+    /// coalesces pending duplicates into their last position. Match against
+    /// the previous committed snapshot even if an earlier insertion in this
+    /// batch would temporarily have evicted the corresponding row.
+    pub fn record_batch(
+        &mut self,
+        samples: impl IntoIterator<Item = String>,
+        limit: u16,
+    ) -> Result<(), Rejection> {
+        if !(MIN_LIMIT..=MAX_LIMIT).contains(&limit) {
+            return Err(Rejection::Invalid);
+        }
+        let mut batch = self.clone();
+        for sample in samples {
+            batch.insert(sample, limit, Some(self))?;
+        }
+        *self = batch;
+        Ok(())
+    }
+    fn insert(
+        &mut self,
+        sample: String,
+        limit: u16,
+        before: Option<&Self>,
+    ) -> Result<EntryId, Rejection> {
         let sample = Zeroizing::new(sample);
         valid(&sample)?;
         if !(MIN_LIMIT..=MAX_LIMIT).contains(&limit) {
@@ -182,6 +209,14 @@ impl History {
                 return Ok(id);
             }
             self.entries.remove(pos)
+        } else if let Some(prior) = before.and_then(|history| {
+            history
+                .entries
+                .iter()
+                .find(|entry| entry.text() == sample.as_str())
+        }) {
+            self.bytes += sample.len();
+            prior.clone()
         } else {
             self.next = self
                 .next

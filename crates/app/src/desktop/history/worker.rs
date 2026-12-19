@@ -22,6 +22,35 @@ fn busy(enabled: bool, error: Option<Failure>, cx: &mut AsyncApp) {
 }
 
 impl Desktop {
+    pub(in crate::desktop) async fn finish_history(
+        &mut self,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<bool> {
+        let Some(service) = self.history.service.clone() else {
+            return Ok(true);
+        };
+        let approved = self.history.discard_at_exit.take();
+        let result = cx
+            .background_spawn(async move { service.prepare_shutdown(approved) })
+            .await;
+        let Err(error) = result else { return Ok(true) };
+        busy(false, Some(failure(error)), cx);
+        self.open_settings(Some(Page::History), cx).await?;
+        if let Some(handle) = self.settings
+            && matches!(error, native::Error::Storage | native::Error::Changed)
+        {
+            let dispatch = self.dispatch.clone();
+            let owner = AnyWindowHandle::from(handle);
+            owner.update(cx, move |_, window, cx| {
+                let revision = cx.global::<ClipboardStatus>().snapshot.revision();
+                ui::confirm_history_exit(window, cx, move |window, cx| {
+                    queue(&dispatch, Input::DiscardAtExit(owner, revision), window, cx)
+                });
+            })?;
+        }
+        Ok(false)
+    }
+
     pub(in crate::desktop) async fn history_start(&mut self, cx: &mut AsyncApp) {
         #[cfg(feature = "native-tests")]
         if self.profile.evidence.is_none() || self.profile.live_clipboard {

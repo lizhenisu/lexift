@@ -10,6 +10,8 @@ pub use gate::TempScope;
 pub use service::{Service, Update};
 pub use store::archive_layout;
 pub use transfer::{Action, Transfer};
+#[cfg(all(windows, feature = "native-tests"))]
+pub use transfer::{EditorProbe, ProbeResult};
 /// Stable failures. Never include user paths, clipboard text or native details.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {

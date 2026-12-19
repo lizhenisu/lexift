@@ -217,6 +217,61 @@ fn blocked_delete_and_clear_preserve_original_and_can_be_retried() {
 }
 
 #[test]
+fn failed_exit_preserves_pending_changes_until_retry_or_explicit_matching_discard() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for discard in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = open(&dir, ENABLED);
+        service.insert_sample(1, "persisted".into()).unwrap();
+        let key = front(&service);
+        let prior = fs::read(path(&dir)).unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(path(&dir))
+            .unwrap();
+        service.insert_sample(2, "pending".into()).unwrap();
+        assert_eq!(service.prepare_shutdown(None), Err(Error::Storage));
+        let revision = service
+            .updates()
+            .recv_blocking()
+            .unwrap()
+            .snapshot
+            .revision();
+        service.insert_sample(3, "newest".into()).unwrap();
+        assert_eq!(
+            service.prepare_shutdown(Some(revision)),
+            Err(Error::Storage)
+        );
+        let state = service.updates().recv_blocking().unwrap();
+        assert_eq!(state.snapshot.entries().len(), 3);
+        assert!(state.recording);
+        assert!(fs::read(path(&dir)).unwrap() == prior);
+        if discard {
+            service
+                .prepare_shutdown(Some(state.snapshot.revision()))
+                .unwrap();
+            drop(lock);
+        } else {
+            drop(lock);
+            service.retry().unwrap();
+            service.prepare_shutdown(None).unwrap();
+        }
+        service.shutdown().unwrap();
+        let reopened = open(&dir, ENABLED);
+        let state = reopened.updates().recv_blocking().unwrap();
+        assert_eq!(state.snapshot.entries().len(), if discard { 1 } else { 3 });
+        assert!(state.snapshot.get(key).unwrap().text() == "persisted");
+        if discard {
+            assert!(fs::read(path(&dir)).unwrap() == prior);
+        } else {
+            assert!(state.snapshot.entries()[0].text() == "newest");
+        }
+        reopened.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn backlog_shutdown_and_duplicate_shutdown_cannot_revive_a_removed_record() {
     let dir = tempfile::tempdir().unwrap();
     let service = Arc::new(open(&dir, ENABLED));
