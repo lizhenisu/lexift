@@ -91,6 +91,11 @@ impl Focusable for Manager {
     }
 }
 impl Manager {
+    #[cfg(test)]
+    pub(super) fn list_range(&self) -> Pixels {
+        self.list.max_offset().y
+    }
+
     pub fn new(
         adding: Option<CustomPreferences>,
         current: CustomPresets,

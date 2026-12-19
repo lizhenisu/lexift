@@ -82,6 +82,25 @@ impl Fixture {
 }
 
 #[gpui_kit::test]
+fn short_list_does_not_scroll_a_single_row_under_the_title(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.type_in("preset-name", "Small", cx);
+    f.click("preset-save", cx);
+    f.save(true, cx);
+    f.frame(cx, |w, cx| {
+        assert_eq!(f.view.read(cx).list_range(), px(0.));
+        assert!(
+            w.find("preset-row-1").bounds().top() >= w.find("preset-list").bounds().top() + px(4.)
+        );
+        assert_eq!(w.find("preset-ratio").checked(), Some(true));
+    });
+    f.click("preset-ratio", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("preset-ratio").checked(), Some(false))
+    });
+}
+
+#[gpui_kit::test]
 fn selecting_a_partly_visible_preset_reveals_the_whole_row(cx: &mut TestAppContext) {
     let mut all = CustomPresets::default();
     for i in 1..=12 {

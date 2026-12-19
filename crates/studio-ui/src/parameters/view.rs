@@ -201,6 +201,7 @@ impl Render for Parameters {
                     lock,
                 )
                 .selected(locked)
+                .toggled(locked)
                 .disabled(self.busy || (!locked && self.draft.size().is_none()))
                 .on_click(cx.listener(|v, _, _, cx| {
                     v.draft.lock();

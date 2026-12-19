@@ -199,7 +199,11 @@ impl Desktop {
             },
             move |w, cx| {
                 windows::sync_appearance(w, cx);
-                let owner = cx.new(|cx| Parameters::new(data, ratio, fresh, choices, last, w, cx));
+                let owner = cx.new(|cx| {
+                    let mut form = Parameters::new(data, ratio, fresh, choices, last, w, cx);
+                    Current::bind(&mut form, w, cx, Parameters::refresh_presets);
+                    form
+                });
                 let weak = owner.downgrade();
                 w.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |v, cx| v.cancel(cx)).is_err()

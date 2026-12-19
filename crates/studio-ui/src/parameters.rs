@@ -286,4 +286,117 @@ impl Parameters {
         self.focus_first(w, cx);
         cx.notify();
     }
+
+    /// Keep active numeric edits and composition intact when another window
+    /// publishes changes. A renamed choice still denotes the same draft.
+    pub fn refresh_presets(&mut self, next: CustomPresets, w: &mut Window, cx: &mut Context<Self>) {
+        if self.presets == next || !next.valid() {
+            return;
+        }
+        let selected = self.choices.read(cx).selected_value().copied();
+        let selection = match selected {
+            Some(FieldChoice::Saved(id)) => {
+                let data = |list: &CustomPresets| {
+                    list.entries
+                        .iter()
+                        .find(|row| row.id == id)
+                        .map(|row| row.parameters)
+                };
+                if data(&next).is_some_and(|params| Some(params) == data(&self.presets)) {
+                    FieldChoice::Saved(id)
+                } else {
+                    FieldChoice::Current
+                }
+            }
+            other => other.unwrap_or(FieldChoice::Current),
+        };
+        let lang = cx.global::<Appearance>().language();
+        self.presets = next;
+        self.choices.update(cx, |s, cx| {
+            s.set_items(options(&self.presets, self.last, lang), w, cx);
+            s.set_selected_value(&selection, w, cx);
+        });
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::{Appearance, CustomPreferences, CustomPresets, FieldChoice, Parameters};
+    use gpui_kit::{
+        AppContext, Focusable, TestAppContext, base::Root, px, size, test::TestWindowExt,
+    };
+    use lexift_capture::presets::CustomEdit;
+
+    #[gpui_kit::test]
+    fn sibling_changes_keep_focus_fields_and_capture_specific_delay(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::default().install(cx);
+        });
+        for fresh in [false, true] {
+            let mut initial = CustomPresets::default();
+            initial
+                .apply(&CustomEdit::Save {
+                    id: None,
+                    title: "Example".into(),
+                    description: String::new(),
+                    parameters: CustomPreferences {
+                        size: (320, 240),
+                        fixed_size: true,
+                        delay_ms: 3000,
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+            let mut view = None;
+            let handle = cx.open_window(size(px(600.), px(510.)), |w, cx| {
+                let page = cx.new(|cx| {
+                    Parameters::new(
+                        CustomPreferences::default(),
+                        None,
+                        fresh,
+                        initial.clone(),
+                        None,
+                        w,
+                        cx,
+                    )
+                });
+                view = Some(page.clone());
+                w.activate_window();
+                Root::new(page, w, cx)
+            });
+            cx.run_until_parked();
+            let view = view.unwrap();
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                view.update(cx, |v, cx| {
+                    let chosen = FieldChoice::Saved(1);
+                    v.choices
+                        .update(cx, |picker, cx| picker.set_selected_value(&chosen, w, cx));
+                    v.choose(chosen, w, cx);
+                    v.fields[1].update(cx, |f, cx| f.focus(w, cx));
+                    let draft = v.draft.submit().unwrap();
+                    assert_eq!(draft.data.size, (320, 240));
+                    assert_eq!(draft.data.delay_ms, if fresh { 3000 } else { 0 });
+                    initial.entries[0].title = "Renamed".into();
+                    v.refresh_presets(initial.clone(), w, cx);
+                    assert!(v.choices.read(cx).selected_value() == Some(&chosen));
+                    initial.entries[0].parameters.size = (400, 300);
+                    v.refresh_presets(initial.clone(), w, cx);
+                    assert!(v.choices.read(cx).selected_value() == Some(&FieldChoice::Current));
+                    assert_eq!(v.draft.submit(), Some(draft));
+                    initial.apply(&CustomEdit::Delete(1)).unwrap();
+                    v.refresh_presets(initial, w, cx);
+                    v.choose(chosen, w, cx);
+                    assert!(v.error);
+                    assert_eq!(v.draft.submit(), Some(draft));
+                    assert!(v.fields[1].focus_handle(cx).is_focused(w));
+                });
+                w.remove_window();
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
 }

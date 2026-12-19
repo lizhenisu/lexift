@@ -114,5 +114,5 @@ pub(in crate::desktop) async fn manage(
         }
     }
     remove(handle, cx);
-    current
+    cx.update(|cx| Current::read(cx)).unwrap_or(current)
 }

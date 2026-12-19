@@ -141,6 +141,7 @@ fn format_and_units_expose_selection_while_writing_and_after_failure(cx: &mut Te
                 ("picture-save-jpeg", jpeg),
                 ("picture-save-pixels", !percent),
                 ("picture-save-percent", percent),
+                ("picture-save-ratio", true),
             ] {
                 let item = w.find(id);
                 assert_eq!(item.checked(), Some(chosen), "{id}");
@@ -288,6 +289,56 @@ fn tag_failure_retry_rename_and_remove_only_mutate_the_preset_store(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn external_preset_edits_refresh_choices_without_overwriting_the_save_draft(
+    cx: &mut TestAppContext,
+) {
+    use super::Pick;
+    use lexift_capture::{CustomPreferences, presets::CustomEdit};
+    let f = Fixture::new(false, cx);
+    f.type_in("picture-save-name", "existing.png", cx);
+    let mut list = CustomPresets::default();
+    list.apply(&CustomEdit::Save {
+        id: None,
+        title: "Landscape".into(),
+        description: String::new(),
+        parameters: CustomPreferences {
+            size: (320, 240),
+            fixed_size: true,
+            locked: true,
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    f.frame(cx, |w, cx| {
+        f.view.update(cx, |v, cx| {
+            v.refresh_presets(list.clone(), w, cx);
+            v.choose_size(Pick::Named(1), w, cx);
+            assert_eq!(v.dimensions.size(), Some([320, 240]));
+            list.entries[0].title = "Renamed".into();
+            v.refresh_presets(list.clone(), w, cx);
+            assert!(matches!(v.selected, Some(Pick::Named(1))));
+            list.entries[0].parameters.size = (400, 200);
+            v.refresh_presets(list.clone(), w, cx);
+            assert!(v.selected.is_none());
+            assert_eq!(v.dimensions.size(), Some([320, 240]));
+            assert!(v.dimensions.locked());
+            v.choose_size(Pick::Named(1), w, cx);
+            assert_eq!(v.dimensions.size(), Some([400, 200]));
+            list.apply(&CustomEdit::Delete(1)).unwrap();
+            v.refresh_presets(list, w, cx);
+            v.choose_size(Pick::Named(1), w, cx);
+            assert!(v.selected.is_none());
+            assert_eq!(v.dimensions.size(), Some([400, 200]));
+            assert!(v.name.focus_handle(cx).is_focused(w));
+        });
+    });
+    f.click("picture-save-submit", cx);
+    assert!(
+        matches!(f.next(), SaveEvent::Select { name, size: [400, 200], .. } if name == "existing.png")
+    );
+}
+
+#[gpui_kit::test]
 fn management_round_trip_preserves_original_draft_and_applies_only_fixed_dimensions(
     cx: &mut TestAppContext,
 ) {
@@ -333,6 +384,29 @@ fn management_round_trip_preserves_original_draft_and_applies_only_fixed_dimensi
             ..
         }
     ));
+}
+
+#[gpui_kit::test]
+fn invalid_output_labels_the_original_preview_until_the_limit_is_met(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    f.click("picture-save-ratio", cx);
+    f.type_in("picture-save-width", "8000", cx);
+    f.type_in("picture-save-height", "5001", cx);
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("picture-save-submit").disabled(), Some(true));
+        assert_eq!(
+            w.find("picture-save-dimensions").label(),
+            Some("Original size · 200 × 120 px")
+        );
+    });
+    f.type_in("picture-save-height", "5000", cx);
+    f.frame(cx, |w, _| {
+        assert_ne!(w.find("picture-save-submit").disabled(), Some(true));
+        assert_eq!(
+            w.find("picture-save-dimensions").label(),
+            Some("8000 × 5000 px")
+        );
+    });
 }
 
 #[gpui_kit::test]

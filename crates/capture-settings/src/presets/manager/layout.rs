@@ -65,11 +65,11 @@ impl Manager {
         let busy = self.pending.is_some();
         let mut list = v_flex()
             .id("preset-list")
+            .test_support()
             .accessibility_id("preset-list")
             .aria_label(L::Title.get(cx))
             .role(Role::Group)
-            .w_full()
-            .flex_1()
+            .size_full()
             .min_h_0()
             .p_2()
             .gap_1()
@@ -140,8 +140,17 @@ impl Manager {
             .flex_none()
             .border_r_1()
             .border_color(cx.theme().border)
-            // scroll_to_item indexes direct children, including overlays.
-            .child(list.vertical_scrollbar(&self.list))
+            // The overlay fills the viewport. As a tracked child it would
+            // add the list's padding to the scroll range even for one row.
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .vertical_scrollbar(&self.list),
+            )
             .child(
                 h_flex().p_3().w_full().child(
                     button("preset-reset", L::Reset.get(cx))
@@ -246,6 +255,7 @@ impl Manager {
                                 .child(self.field(2, size, cx))
                                 .child(
                                     glyph("preset-ratio", label, mark, cx)
+                                        .toggled(self.draft.link.is_some())
                                         .disabled(
                                             busy || !size
                                                 || (self.draft.link.is_none()

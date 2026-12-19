@@ -64,6 +64,26 @@ pub(super) fn sizes(options: &SaveOptions, original: [u32; 2], cx: &App) -> Opti
     rows
 }
 impl SavePreview {
+    /// A successful save in a sibling window only changes available choices.
+    /// Keep the active dimensions, unit, lock and focus under the user's control.
+    pub fn refresh_presets(&mut self, next: CustomPresets, w: &mut Window, cx: &mut Context<Self>) {
+        if self.ended || self.options.presets.as_ref() == Some(&next) || !next.valid() {
+            return;
+        }
+        if let Some(Pick::Named(id)) = self.selected
+            && !named_sizes(&next).any(|(key, _, size, locked)| {
+                key == id
+                    && self.dimensions.size() == Some(size)
+                    && self.dimensions.locked() == locked
+            })
+        {
+            self.selected = None;
+        }
+        self.options.presets = Some(next);
+        self.refresh_sizes(w, cx);
+        cx.notify();
+    }
+
     pub(super) fn refresh_sizes(&self, w: &mut Window, cx: &mut Context<Self>) {
         self.sizes.update(cx, |state, cx| {
             state.set_items(sizes(&self.options, self.dimensions.original(), cx), w, cx);
@@ -85,15 +105,8 @@ impl SavePreview {
                 .options
                 .presets
                 .as_ref()
-                .and_then(|p| {
-                    p.entries
-                        .iter()
-                        .find(|it| it.id == id && it.parameters.fixed_size)
-                })
-                .map(|it| {
-                    let params = it.parameters;
-                    ([params.size.0, params.size.1], params.locked)
-                }),
+                .and_then(|p| named_sizes(p).find(|(key, ..)| *key == id))
+                .map(|(_, _, size, locked)| (size, locked)),
             Pick::Standard(s) => Some((s, true)),
             _ => None,
         };

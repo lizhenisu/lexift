@@ -32,11 +32,14 @@ fn quiet(title: impl Into<SharedString>, cx: &App) -> Div {
 impl SavePreview {
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let title = L::SaveImage.get(cx);
-        let [w, h] = self
-            .dimensions
-            .size()
-            .unwrap_or_else(|| self.dimensions.original());
-        let dims: SharedString = format!("{w} × {h} px").into();
+        let dims: SharedString = match self.dimensions.size() {
+            Some([w, h]) => format!("{w} × {h} px"),
+            None => {
+                let [w, h] = self.dimensions.original();
+                format!("{} · {w} × {h} px", Text::Original.get(cx))
+            }
+        }
+        .into();
         h_flex()
             .w_full()
             .flex_none()
@@ -429,6 +432,7 @@ impl SavePreview {
             if linked { Text::Unlock } else { Text::Lock }.get(cx),
             if linked { I::Link2 } else { I::Link2Off },
         )
+        .toggled(linked)
         .disabled(disabled || !linked && invalid)
         .on_click(cx.listener(|this, _, _, cx| {
             this.dimensions.toggle_lock();

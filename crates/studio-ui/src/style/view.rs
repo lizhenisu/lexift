@@ -1,13 +1,21 @@
 use super::*;
 
-fn side(id: &'static str, symbol: IconName, name: &'static str, active: bool) -> Button {
-    Button::new(id)
+fn selected(button: Button, active: bool, cx: &App) -> Button {
+    button.selected(active).when(active, |button| {
+        button
+            .bg(cx.theme().accent)
+            .text_color(cx.theme().accent_foreground)
+    })
+}
+
+fn side(id: &'static str, symbol: IconName, name: &'static str, active: bool, cx: &App) -> Button {
+    let button = Button::new(id)
         .ghost()
         .accessibility_id(id)
         .accessibility_label(name)
         .tooltip(name)
-        .icon(Icon::default().path(symbol.path()).size_4())
-        .selected(active)
+        .icon(Icon::default().path(symbol.path()).size_4());
+    selected(button, active, cx)
 }
 fn card(cx: &App) -> Div {
     v_flex()
@@ -42,15 +50,18 @@ impl Controls {
                     IconName::Radius,
                     l.text("圆角", "Round corners"),
                     b.style.radius > 0 || b.style.page == Page::Radius,
+                    cx,
                 )
                 .aria_expanded(b.style.page == Page::Radius)
                 .on_click(cx.listener(|v, _, w, cx| v.show(Page::Radius, true, w, cx))),
             )
             .child(
-                side("style-lock", lock, name, locked).on_click(cx.listener(|v, _, w, cx| {
-                    v.close(w, cx);
-                    v.board.update(cx, |b, cx| b.change_lock(cx));
-                })),
+                side("style-lock", lock, name, locked, cx)
+                    .toggled(locked)
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.close(w, cx);
+                        v.board.update(cx, |b, cx| b.change_lock(cx));
+                    })),
             )
             .child(
                 div()
@@ -66,6 +77,7 @@ impl Controls {
                             IconName::Palette,
                             l.text("阴影与描边", "Shadow and border"),
                             b.style.enabled,
+                            cx,
                         )
                         .toggled(b.style.enabled)
                         .aria_expanded(matches!(b.style.page, Page::Decoration | Page::Colour(_)))
@@ -81,6 +93,7 @@ impl Controls {
                         "Refresh screen · Hold for live updates",
                     ),
                     b.held_refresh().is_some(),
+                    cx,
                 )
                 .disabled(b.historical)
                 .on_mouse_down(
@@ -158,22 +171,25 @@ impl Controls {
                                     ),
                             )
                             .child(
-                                Button::new(id)
-                                    .ghost()
-                                    .small()
-                                    .selected(kind == state.selected.kind)
-                                    .toggled(kind == state.selected.kind)
-                                    .label(title)
-                                    .accessibility_id(id)
-                                    .accessibility_label(title)
-                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                selected(
+                                    Button::new(id).ghost().small(),
+                                    kind == state.selected.kind,
+                                    cx,
+                                )
+                                .toggled(kind == state.selected.kind)
+                                .label(title)
+                                .accessibility_id(id)
+                                .accessibility_label(title)
+                                .on_click(cx.listener(
+                                    move |v, _, w, cx| {
                                         v.focus.focus(w, cx);
                                         v.board.update(cx, |b, cx| {
                                             b.style.selected.kind = kind;
                                             b.remember_style(false, cx);
                                             cx.notify();
                                         });
-                                    })),
+                                    },
+                                )),
                             )
                     }),
                 ))

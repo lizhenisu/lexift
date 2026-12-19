@@ -308,7 +308,11 @@ impl Picker {
             },
             move |w, cx| {
                 windows::sync_appearance(w, cx);
-                let form = cx.new(|cx| ui::SavePreview::new(thumb, suggestion, options, w, cx));
+                let form = cx.new(|cx| {
+                    let mut form = ui::SavePreview::new(thumb, suggestion, options, w, cx);
+                    Current::bind(&mut form, w, cx, ui::SavePreview::refresh_presets);
+                    form
+                });
                 let weak = form.downgrade();
                 w.on_window_should_close(cx, move |w, cx| {
                     weak.update(cx, |v, cx| v.request_close(w, cx)).is_err()
