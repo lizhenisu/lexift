@@ -132,7 +132,7 @@ pub(super) enum Input {
     Close(u64),
     Freeze(u64),
     LiveSize(u64, [u32; 2]),
-    Text(u64, ui::TextCommand),
+    Text(u64, text::Request),
     Manage(u64, ui::Manage),
 }
 impl Desktop {

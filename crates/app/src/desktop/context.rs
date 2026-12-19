@@ -495,11 +495,7 @@ impl Desktop {
 
     pub(super) async fn pin_clipboard_text(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         #[cfg(feature = "native-tests")]
-        let payload = self
-            .profile
-            .evidence
-            .as_ref()
-            .map(|_| String::from("  Lexift\r\n中英 🚀\r\nLine 3  "));
+        let payload = self.fixture_text_pin(cx).await;
         #[cfg(not(feature = "native-tests"))]
         let payload = {
             use lexift_platform::clipboard::{self, Snapshot};

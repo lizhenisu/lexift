@@ -83,4 +83,24 @@ mod tests {
         assert!(PinnedText::new("🚀".repeat(16384)).is_ok());
         assert!(PinnedText::new("🚀".repeat(16385)).is_err());
     }
+
+    #[test]
+    fn large_selection_preserves_logical_lines_and_utf8_boundaries_after_earlier_crlf() {
+        let body = format!(
+            "  https://lexift.invalid/{}/🧭?view=α\r\n\r\n终点  ",
+            "wrap-required/".repeat(4200)
+        );
+        let prefix = "前\r\n序\r\n";
+        let pin = PinnedText::new(format!("{prefix}{body}\r\n尾")).unwrap();
+        let start = "前\n序\n".len();
+        let end = pin.display().len() - "\n尾".len();
+        assert_eq!(pin.selection(start..end).as_deref(), Some(body.as_str()));
+        let symbol = pin.display().find('🧭').unwrap();
+        assert_eq!(pin.selection(symbol..symbol + 4).as_deref(), Some("🧭"));
+        for interior in 1..4 {
+            assert!(pin.selection(start..symbol + interior).is_none());
+            assert!(pin.selection(symbol + interior..end).is_none());
+        }
+        assert!(pin.selection(end..start).is_none());
+    }
 }

@@ -2,6 +2,42 @@ use super::*;
 use lexift_picture::{MAX_TEXT_PINS, PinnedText};
 use ui::{TextCommand, TextPin};
 
+#[cfg(feature = "native-tests")]
+mod fixture;
+
+#[derive(Clone, Copy)]
+pub(in crate::desktop) struct Request {
+    command: TextCommand,
+    copy: Option<Destination>,
+}
+
+/// Capture the destination on the input turn, before the desktop dispatcher
+/// can wait behind another operation. Never queue the selection itself.
+#[derive(Clone, Copy)]
+struct Destination {
+    owner: Foreground,
+    #[cfg(not(feature = "native-tests"))]
+    version: u32,
+}
+
+impl Destination {
+    fn capture(window: &Window) -> Option<Self> {
+        #[cfg(not(feature = "native-tests"))]
+        let version = lexift_platform::clipboard::version()?;
+        let owner = Foreground::capture()?;
+        let native = NativeWindow::from_window(window).ok()?;
+        (native.is_foreground() && Foreground::capture() == Some(owner)).then_some(Self {
+            owner,
+            #[cfg(not(feature = "native-tests"))]
+            version,
+        })
+    }
+
+    fn current(self, stop: &AtomicBool) -> bool {
+        !stop.load(Ordering::Acquire) && Foreground::capture() == Some(self.owner)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Entry {
     pub handle: Handle,
@@ -86,8 +122,15 @@ impl Desktop {
                         }
                         TextCommand::Close => w.remove_window(),
                         command => {
+                            let message = Request {
+                                command,
+                                copy: match command {
+                                    TextCommand::Copy(_) => Destination::capture(w),
+                                    _ => None,
+                                },
+                            };
                             if sender
-                                .try_send(ActionRequest::Pictures(Input::Text(id, command)))
+                                .try_send(ActionRequest::Pictures(Input::Text(id, message)))
                                 .is_err()
                                 && let TextCommand::Copy(request) = command
                             {
@@ -139,7 +182,7 @@ impl Desktop {
     pub(super) async fn text_action(
         &mut self,
         id: u64,
-        command: TextCommand,
+        message: Request,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let Some(entry) = self.pictures.text.get_mut(&id) else {
@@ -152,7 +195,7 @@ impl Desktop {
         else {
             return Ok(());
         };
-        match command {
+        match message.command {
             TextCommand::Top(value) => {
                 handle.update(cx, |_, w, _| {
                     NativeWindow::from_window(w)?.set_topmost(value)
@@ -164,28 +207,42 @@ impl Desktop {
                 let Some(text) = cx.update(|cx| view.read(cx).pending(request)) else {
                     return Ok(());
                 };
-                let focused = handle.update(cx, |_, w, _| {
-                    NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground())
-                })?;
-                let success = focused && self.publish_text_pin(text, cx).await;
-                view.update(cx, |v, cx| v.finish(request, success, cx));
+                let cancel = Arc::new(AtomicBool::new(false));
+                let flag = cancel.clone();
+                let _closed = view.update(cx, |_, cx| {
+                    cx.on_release(move |_, _| flag.store(true, Ordering::Release))
+                });
+                let recipient = view.downgrade();
+                drop(view);
+                let success = match message.copy {
+                    Some(destination) if destination.current(&cancel) => {
+                        self.publish_text_pin(text, destination, cancel, cx).await
+                    }
+                    _ => false,
+                };
+                let _ = handle.update(cx, |_, _, cx| {
+                    let _ = recipient.update(cx, |v, cx| v.finish(request, success, cx));
+                });
             }
             TextCommand::Close | TextCommand::Drag => {}
         }
         Ok(())
     }
-    async fn publish_text_pin(&self, text: Arc<str>, cx: &mut AsyncApp) -> bool {
+    async fn publish_text_pin(
+        &self,
+        text: Arc<str>,
+        destination: Destination,
+        stop: Arc<AtomicBool>,
+        cx: &mut AsyncApp,
+    ) -> bool {
         #[cfg(not(feature = "native-tests"))]
         {
             use lexift_platform::clipboard;
-            let (Some(stamp), Some(front)) = (clipboard::version(), Foreground::capture()) else {
-                return false;
-            };
             let history = cx.update(|cx| history::temporary_provider(cx));
             cx.background_spawn(async move {
                 let scope = history.upgrade().map(|service| service.begin_temporary());
-                let sequence = clipboard::write_text_if_checked(stamp, &text, || {
-                    Foreground::capture() == Some(front)
+                let sequence = clipboard::write_text_if_checked(destination.version, &text, || {
+                    destination.current(&stop)
                 });
                 if let Some(scope) = scope {
                     scope.finish(sequence.as_ref().ok().copied(), None);
@@ -196,27 +253,9 @@ impl Desktop {
         }
         #[cfg(feature = "native-tests")]
         {
-            use sha2::{Digest, Sha256};
-            let Some(path) = self.profile.evidence.clone() else {
-                return false;
-            };
-            cx.background_spawn(async move {
-                let phase = match text.as_ref() {
-                    "  Lexift\r\n中英 🚀\r\nLine 3  " => "text-full",
-                    "Lexift" | "中英" | "Line" => "text-part",
-                    // Match the independently computed hash of the fixed 2,048
-                    // line UTF-8 fixture. No text or digest is written to disk.
-                    s if s.len() == 65_536
-                        && format!("{:X}", Sha256::digest(s.as_bytes()))
-                            == "381B6AD16D314F60C5AD061C30F8EF6A7CC7AA23F66E49EEF76ABBBDA0D809FF" =>
-                    {
-                        "text-boundary"
-                    }
-                    _ => return false,
-                };
-                std::fs::File::create_new(path.join(phase)).is_ok()
-            })
-            .await
+            let scope = save::destination::Scope::new(&self.profile);
+            cx.background_spawn(async move { fixture::copy(scope, &text, destination, &stop) })
+                .await
         }
     }
 }
