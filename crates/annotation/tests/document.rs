@@ -237,6 +237,34 @@ fn toggling_tools_invalidates_callbacks_and_cancelled_number_placement_restores_
 }
 
 #[test]
+fn arrow_wheel_groups_only_consecutive_ticks_inside_the_undo_gap() {
+    let source = desktop();
+    let mut editor = setup(&source, Tool::Arrow);
+    assert!(input(&mut editor, (-92., 20.), (-20., 20.), 1.));
+    let id = editor.selected().unwrap().id;
+    let original = editor.selected().unwrap().style.width;
+    let at = Instant::now() + Duration::from_secs(2);
+    for delay in [0, 950, 1900, 2900, 3000] {
+        assert!(editor.arrow_wheel(1, at + Duration::from_millis(delay)));
+    }
+    assert_eq!(editor.selected().unwrap().style.width, original + 5.);
+    for width in [original + 3., original] {
+        assert!(editor.undo());
+        let item = editor
+            .selected()
+            .expect("undoing width must preserve the existing arrow");
+        assert_eq!(item.id, id);
+        assert_eq!(item.style.width, width);
+    }
+    assert!(editor.undo());
+    assert!(editor.session().objects.is_empty());
+    for width in [original, original + 3., original + 5.] {
+        assert!(editor.redo());
+        assert_eq!(editor.selected().unwrap().style.width, width);
+    }
+}
+
+#[test]
 fn arrow_click_preview_wheel_coalescing_and_drag_rollback_use_stable_ids() {
     let source = desktop();
     let mut editor = setup(&source, Tool::Arrow);

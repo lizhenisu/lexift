@@ -324,6 +324,53 @@ fn annotate_point(point: (f32, f32), monitor: Rect) -> (f32, f32) {
     (point.0 - monitor.left as f32, point.1 - monitor.top as f32)
 }
 
+fn tip_size(width: f32) -> f32 {
+    (width * 3.).clamp(9., 38.)
+}
+
+fn tip_outline(width: f32) -> f32 {
+    (width * 0.6).clamp(1., tip_size(width) * 0.16)
+}
+
+// Stop the rounded shaft at the outline instead of painting through a
+// hollow symbol. This preserves existing pixels without erasing other marks.
+fn tip_inset(endpoint: Endpoint, width: f32) -> f32 {
+    let size = tip_size(width);
+    let reach = match endpoint {
+        Endpoint::FilledArrow => return (width * 1.3).min(size * 0.75),
+        Endpoint::OpenArrow => return (width * 0.7).min(size * 0.45),
+        Endpoint::Arrow => size,
+        Endpoint::OpenCircle => size * 0.42,
+        Endpoint::OpenDiamond => size * 0.5,
+        _ => return 0.,
+    };
+    reach + (width - tip_outline(width)) * 0.5
+}
+
+/// Walk the interpolated segments at one end only. Short segments near
+/// Bézier endpoints may be smaller than the symbol at the current zoom.
+fn shaft_limit(
+    mut points: impl Iterator<Item = (f32, f32)>,
+    mut inset: f32,
+) -> Option<(usize, f32, (f32, f32))> {
+    let mut from = points.next()?;
+    if inset == 0. {
+        return Some((0, 0., from));
+    }
+    for (index, to) in points.enumerate() {
+        let dx = to.0 - from.0;
+        let dy = to.1 - from.1;
+        let distance = dx.hypot(dy);
+        if distance > 0. && distance >= inset {
+            let t = inset / distance;
+            return Some((index, t, (from.0 + t * dx, from.1 + t * dy)));
+        }
+        inset -= distance;
+        from = to;
+    }
+    None
+}
+
 fn draw_endpoint(
     pixmap: &mut Pixmap,
     point: (f32, f32),
@@ -340,11 +387,11 @@ fn draw_endpoint(
     let length = direction.0.hypot(direction.1).max(0.001);
     let (ux, uy) = (direction.0 / length, direction.1 / length);
     let (vx, vy) = (-uy, ux);
-    let size = (width * 3.).clamp(9., 38.);
+    let size = tip_size(width);
     let mut builder = PathBuilder::new();
     let (fill, close) = match endpoint {
         Endpoint::Circle | Endpoint::OpenCircle => {
-            if let Some(circle) = PathBuilder::from_circle(x, y, size * 0.35) {
+            if let Some(circle) = PathBuilder::from_circle(x, y, size * 0.42) {
                 let paint = color_paint(color);
                 if endpoint == Endpoint::Circle {
                     pixmap.fill_path(
@@ -359,7 +406,7 @@ fn draw_endpoint(
                         &circle,
                         &paint,
                         &Stroke {
-                            width: width.max(1.),
+                            width: tip_outline(width),
                             ..Stroke::default()
                         },
                         Transform::identity(),
@@ -381,13 +428,17 @@ fn draw_endpoint(
             builder.line_to(x - vx * size * 0.3, y - vy * size * 0.3);
             (endpoint == Endpoint::Diamond, true)
         }
-        _ => {
+        Endpoint::OpenArrow | Endpoint::Arrow | Endpoint::FilledArrow => {
             let back = (x - ux * size, y - uy * size);
             builder.move_to(back.0 + vx * size * 0.45, back.1 + vy * size * 0.45);
             builder.line_to(x, y);
             builder.line_to(back.0 - vx * size * 0.45, back.1 - vy * size * 0.45);
-            (endpoint == Endpoint::FilledArrow, true)
+            (
+                endpoint == Endpoint::FilledArrow,
+                endpoint != Endpoint::OpenArrow,
+            )
         }
+        Endpoint::None => return,
     };
     if close {
         builder.close();
@@ -407,7 +458,11 @@ fn draw_endpoint(
                 &path,
                 &paint,
                 &Stroke {
-                    width: width.max(1.),
+                    width: match endpoint {
+                        Endpoint::OpenDiamond | Endpoint::Arrow => tip_outline(width),
+                        _ => width.max(1.),
+                    },
+                    line_join: tiny_skia::LineJoin::Round,
                     ..Stroke::default()
                 },
                 Transform::identity(),
@@ -434,42 +489,6 @@ pub(crate) fn draw_line_annotation_prepared(
     if points.len() < 2 {
         return;
     }
-    let mut builder = PathBuilder::new();
-    let (x, y) = annotate_point(points[0], monitor);
-    builder.move_to(x, y);
-    for &point in &points[1..] {
-        let (x, y) = annotate_point(point, monitor);
-        builder.line_to(x, y);
-    }
-    if object.style.fill && object.kind == Kind::Polyline && points.len() >= 3 {
-        builder.close();
-    }
-    let Some(path) = builder.finish() else { return };
-    let paint = color_paint(object.style.color);
-    if object.style.fill && object.kind == Kind::Polyline {
-        pixmap.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    } else {
-        let width = (object.style.width * scale).max(1.);
-        pixmap.stroke_path(
-            &path,
-            &paint,
-            &Stroke {
-                width,
-                line_cap: tiny_skia::LineCap::Round,
-                line_join: tiny_skia::LineJoin::Round,
-                dash: line_pattern(object.style.dash, width, true),
-                ..Stroke::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    }
     let (start, end, head) = match object.extra {
         Extra::Arrow {
             start, end, head, ..
@@ -480,6 +499,58 @@ pub(crate) fn draw_line_annotation_prepared(
         _ => (Endpoint::None, Endpoint::None, false),
     };
     let size = (object.style.width * scale).max(1.);
+    let filled = object.style.fill && object.kind == Kind::Polyline;
+    let cut = |tip| {
+        if head && !filled {
+            tip_inset(tip, size)
+        } else {
+            0.
+        }
+    };
+    let first = shaft_limit(points.iter().copied(), cut(start));
+    let last = shaft_limit(points.iter().rev().copied(), cut(end));
+    if let (Some((i, t, a)), Some((j, u, b))) = (first, last)
+        && (i + j < points.len() - 2 || (i + j == points.len() - 2 && t + u < 1.))
+    {
+        let mut builder = PathBuilder::new();
+        let (x, y) = annotate_point(a, monitor);
+        builder.move_to(x, y);
+        for &point in &points[i + 1..points.len() - 1 - j] {
+            let (x, y) = annotate_point(point, monitor);
+            builder.line_to(x, y);
+        }
+        let (x, y) = annotate_point(b, monitor);
+        builder.line_to(x, y);
+        if filled && points.len() >= 3 {
+            builder.close();
+        }
+        if let Some(path) = builder.finish() {
+            let paint = color_paint(object.style.color);
+            if filled {
+                pixmap.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                pixmap.stroke_path(
+                    &path,
+                    &paint,
+                    &Stroke {
+                        width: size,
+                        line_cap: tiny_skia::LineCap::Round,
+                        line_join: tiny_skia::LineJoin::Round,
+                        dash: line_pattern(object.style.dash, size, true),
+                        ..Stroke::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+    }
     let a = points[0];
     let b = points[1];
     if head {
@@ -501,11 +572,7 @@ pub(crate) fn draw_line_annotation_prepared(
             pixmap,
             a,
             (a.0 - b.0, a.1 - b.1),
-            if end == Endpoint::None {
-                Endpoint::FilledArrow
-            } else {
-                end
-            },
+            end,
             size,
             object.style.color,
             monitor,
@@ -2308,6 +2375,89 @@ mod tests {
             "second spotlight reveals the live desktop"
         );
         assert!(pixel(100, 100) > 20, "outside both regions is dimmed");
+    }
+
+    #[test]
+    fn endpoint_choices_distinguish_open_closed_and_absent_heads() {
+        let monitor = Rect {
+            left: -32,
+            top: 24,
+            right: 128,
+            bottom: 104,
+        };
+        let pixels = |head, start, end| {
+            let mut image = Pixmap::new(160, 80).unwrap();
+            let line = Object {
+                image_basis: Default::default(),
+                erased: Vec::new(),
+                id: Default::default(),
+                bounds: Bounds::from_corners((0., 64.), (96., 64.)),
+                kind: Kind::Arrow,
+                points: vec![(0., 64.), (96., 64.)],
+                style: crate::annotation::Style {
+                    width: 5.,
+                    ..Default::default()
+                },
+                extra: Extra::Arrow {
+                    curved: false,
+                    head,
+                    start,
+                    end,
+                },
+            };
+            draw_line_annotation(&mut image, &line, monitor, 1.);
+            image.take()
+        };
+        use Endpoint::*;
+        let tips = [
+            None,
+            OpenArrow,
+            Arrow,
+            FilledArrow,
+            Circle,
+            OpenCircle,
+            Diamond,
+            OpenDiamond,
+            Bar,
+        ];
+        let plain = pixels(false, OpenArrow, FilledArrow);
+        let mut failures = Vec::new();
+        let filled = pixels(true, FilledArrow, FilledArrow);
+        // The cap belongs behind the tip, not in front of the triangle.
+        for x in [30, 129] {
+            if filled[4 * (40 * 160 + x) + 3] != 0 {
+                failures.push("round cap extends past the arrow point");
+            }
+        }
+        for (tip, inset) in [(OpenCircle, 0), (OpenDiamond, 0), (Arrow, 10)] {
+            let image = pixels(true, tip, tip);
+            for x in [32 + inset, 127 - inset] {
+                if image[4 * (40 * 160 + x) + 3] != 0 {
+                    failures.push("shaft obscures the hollow center");
+                }
+            }
+        }
+        if pixels(true, None, None) != plain {
+            failures.push("None inserts an arrow");
+        }
+        for which in [true, false] {
+            let mut seen = std::collections::HashSet::new();
+            for tip in tips {
+                let result = if which {
+                    pixels(true, tip, None)
+                } else {
+                    pixels(true, None, tip)
+                };
+                if !seen.insert(result) {
+                    failures.push(if which {
+                        "duplicate start"
+                    } else {
+                        "duplicate end"
+                    });
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     #[test]

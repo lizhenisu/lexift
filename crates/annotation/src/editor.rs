@@ -52,6 +52,14 @@ struct Pointer {
     capture: Capture,
 }
 
+const WIDTH_UNDO_GAP: Duration = Duration::from_secs(1);
+
+struct ArrowWidth {
+    id: ObjectId,
+    last: Instant,
+    merge_creation: bool,
+}
+
 pub struct Editor {
     session: Session,
     tool: Tool,
@@ -60,7 +68,8 @@ pub struct Editor {
     pointer: Option<Pointer>,
     pending: PendingState,
     text: Option<TextRequest>,
-    arrow_width: Option<(ObjectId, Instant)>,
+    arrow_created: Option<(ObjectId, Instant)>,
+    arrow_width: Option<ArrowWidth>,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -82,6 +91,7 @@ impl Editor {
             pointer: None,
             pending: PendingState::default(),
             text: None,
+            arrow_created: None,
             arrow_width: None,
         }
     }
@@ -212,6 +222,7 @@ impl Editor {
             return false;
         }
         self.flush_width();
+        self.arrow_created = None;
         let capture = if !self.pending.is_none() {
             Capture::Pending
         } else if matches!(self.tool, Tool::EraserRectangle | Tool::EraserBrush) {
@@ -443,7 +454,15 @@ impl Editor {
     }
     fn place(&mut self, item: Object) -> bool {
         // Another hole must not reinstall a stale per-tool opacity after undo.
-        self.session.add(item)
+        let arrow = item.kind == Kind::Arrow;
+        if !self.session.add(item) {
+            return false;
+        }
+        self.arrow_created = self
+            .selected()
+            .filter(|_| arrow)
+            .map(|item| (item.id, Instant::now()));
+        true
     }
     fn progress(&mut self, event: Option<Progress>) -> bool {
         match event {
@@ -461,6 +480,7 @@ impl Editor {
     }
     pub fn cancel(&mut self) -> bool {
         self.flush_width();
+        self.arrow_created = None;
         let consumed = self.has_draft();
         if self.pointer.take().is_some() {
             self.session.cancel_drag();
@@ -544,20 +564,36 @@ impl Editor {
             || (item.style.width + ticks as f32).clamp(1., 100.),
             |u| u.width_after_ticks(item.style.width, ticks),
         );
-        if self.arrow_width.is_none_or(|(prev, last)| {
-            prev != id || at.saturating_duration_since(last) >= Duration::from_secs(1)
+        if self.arrow_width.as_ref().is_none_or(|active| {
+            active.id != id || at.saturating_duration_since(active.last) >= WIDTH_UNDO_GAP
         }) {
             self.flush_width();
+            let merge_creation = self
+                .arrow_created
+                .take()
+                .is_some_and(|(created_id, created)| {
+                    id == created_id && at.saturating_duration_since(created) < WIDTH_UNDO_GAP
+                });
             self.session.begin_drag();
+            self.arrow_width = Some(ArrowWidth {
+                id,
+                last: at,
+                merge_creation,
+            });
+        } else if let Some(active) = &mut self.arrow_width {
+            active.last = at;
         }
         self.session
             .update_selected(|item| item.style.width = width);
-        self.arrow_width = Some((id, at));
         true
     }
     pub fn flush_width(&mut self) {
-        if let Some((id, _)) = self.arrow_width.take() {
-            self.session.finish_arrow_width_drag(id);
+        if let Some(active) = self.arrow_width.take() {
+            if active.merge_creation {
+                self.session.finish_arrow_width_drag(active.id);
+            } else {
+                self.session.finish_drag();
+            }
         }
     }
     fn action(&mut self, index: usize, scale: f32) -> bool {
