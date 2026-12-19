@@ -206,16 +206,16 @@ impl Desktop {
                 windows::sync_appearance(w, cx);
                 let view = cx.new(|cx| Library::new(initial, displays, region, replacing, w, cx));
                 let close = dispatch.clone();
-                w.on_window_should_close(cx, move |_, cx| {
-                    super::custom::enqueue(&close, Input::Region(serial, Choice::Cancel), cx);
+                w.on_window_should_close(cx, move |_, _| {
+                    super::custom::enqueue(&close, Input::Region(serial, Choice::Cancel));
                     false
                 });
-                w.subscribe(&view, cx, move |_, event: &Choice, w, cx| {
+                w.subscribe(&view, cx, move |_, event: &Choice, w, _| {
                     if *event == Choice::Drag {
                         let _ = NativeWindow::from_window(w).and_then(|n| n.begin_recording_drag());
                         return;
                     }
-                    super::custom::enqueue(&dispatch, Input::Region(serial, *event), cx);
+                    super::custom::enqueue(&dispatch, Input::Region(serial, *event));
                 })
                 .detach();
                 view

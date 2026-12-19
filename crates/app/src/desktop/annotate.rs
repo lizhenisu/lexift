@@ -36,7 +36,21 @@ enum Signal {
     CheckDisplays,
 }
 fn send(tx: &Dispatch, id: u64, event: Signal) {
-    let _ = tx.try_send(ActionRequest::Annotation(Input(id, event)));
+    let request = ActionRequest::Annotation(Input(id, event));
+    let kind = match event {
+        Signal::Tool(ToolAction::Close) | Signal::Lost => Transition::InkClose,
+        Signal::InputMode | Signal::Pointer => Transition::InkMode,
+        Signal::Raised => Transition::InkRaise,
+        Signal::CheckDisplays => Transition::InkLayout,
+        Signal::Failed(_) => Transition::InkFault,
+        Signal::Frame(_) => Transition::InkFrame,
+        Signal::ReleaseFrame => Transition::InkRelease,
+        _ => {
+            let _ = tx.try_send(request);
+            return;
+        }
+    };
+    tx.post(kind, request);
 }
 
 #[derive(Default)]

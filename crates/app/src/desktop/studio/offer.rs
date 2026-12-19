@@ -24,8 +24,8 @@ fn make(
     cx: &mut App,
 ) -> Entity<Question> {
     let view = cx.new(|cx| Question::new(proposal, matches!(owner, Owner::Preview(..)), w, cx));
-    w.subscribe(&view, cx, move |_, answer: &Answer, _, cx| {
-        super::custom::enqueue(&dispatch, Input::Offer(owner, proposal, *answer), cx)
+    w.subscribe(&view, cx, move |_, answer: &Answer, _, _| {
+        super::custom::enqueue(&dispatch, Input::Offer(owner, proposal, *answer))
     })
     .detach();
     view
@@ -97,12 +97,11 @@ impl Desktop {
                 let focus = tx.clone();
                 let view = make(owner, proposal, tx, w, cx);
                 view.update(cx, |_, cx| {
-                    cx.observe_window_activation(w, move |_, w, cx| {
+                    cx.observe_window_activation(w, move |_, w, _| {
                         if !w.is_window_active() {
                             super::custom::enqueue(
                                 &focus,
                                 Input::Offer(owner, proposal, Answer::Dismiss),
-                                cx,
                             )
                         }
                     })

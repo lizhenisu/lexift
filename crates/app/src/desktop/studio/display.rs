@@ -75,16 +75,16 @@ impl Group {
         }
         let send = desktop.dispatch.clone();
         let events = cx.update(|cx| {
-            cx.subscribe(&board, move |_, e: &Event, cx| {
+            cx.subscribe(&board, move |_, e: &Event, _| {
                 let request = ActionRequest::Studio(Input::View(id, *e));
-                if let Err(async_channel::TrySendError::Full(_)) = send.try_send(request)
-                    && matches!(e, Event::Cancel | Event::ChangedDisplay)
-                {
-                    let send = send.clone();
-                    cx.spawn(async move |_| {
-                        let _ = send.send(request).await;
-                    })
-                    .detach();
+                match e {
+                    Event::Cancel | Event::ChangedDisplay => {
+                        send.post(Transition::StudioEnd, request)
+                    }
+                    Event::Focus => send.post(Transition::StudioFocus, request),
+                    _ => {
+                        let _ = send.try_send(request);
+                    }
                 }
             })
         });

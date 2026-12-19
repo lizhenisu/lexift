@@ -5,6 +5,7 @@ pub(super) mod actions;
 mod annotate;
 mod capture_settings;
 mod context;
+mod dispatch;
 mod features;
 mod history;
 mod idle;
@@ -76,7 +77,7 @@ enum ActionRequest {
     Suspend,
     ReleasePages,
 }
-type Dispatch = async_channel::Sender<ActionRequest>;
+use dispatch::{Dispatch, Transition};
 
 struct Desktop {
     settings: Option<WindowHandle<Root>>,
@@ -154,10 +155,10 @@ pub(super) fn run(
         profile.saved.show_recent(),
         profile.saved.recent_limit(),
     ));
-    let (dispatch, receive) = async_channel::bounded(32);
+    let (dispatch, receive) = Dispatch::channel();
     let closed = dispatch.clone();
     cx.on_window_closed(move |_, _| {
-        let _ = closed.try_send(ActionRequest::Closed);
+        closed.post(Transition::Closed, ActionRequest::Closed);
     })
     .detach();
     let shell = shell.map(|native| Connection::attach(native, dispatch.clone(), cx));
@@ -212,21 +213,23 @@ pub(super) fn run(
         desktop.track_idle(cx);
         #[cfg(feature = "heap-stats")]
         let mut closed = 0;
-        while let Ok(action) = receive.recv().await {
-            #[cfg(feature = "heap-stats")]
-            if matches!(action, ActionRequest::Closed) {
-                closed += 1;
-                crate::memory::sample(&desktop.profile, closed, cx).await;
+        while let Ok(first) = receive.recv().await {
+            for action in desktop.dispatch.on_wake(first) {
+                #[cfg(feature = "heap-stats")]
+                if matches!(action, ActionRequest::Closed) {
+                    closed += 1;
+                    crate::memory::sample(&desktop.profile, closed, cx).await;
+                }
+                let before = desktop.available_windows();
+                if desktop.perform(action, cx).await.is_err() {
+                    desktop.report_failure(cx);
+                }
+                desktop.resume_annotation(cx);
+                if desktop.available_windows() != before {
+                    desktop.refresh_menu(cx).await;
+                }
+                desktop.track_idle(cx);
             }
-            let before = desktop.available_windows();
-            if desktop.perform(action, cx).await.is_err() {
-                desktop.report_failure(cx);
-            }
-            desktop.resume_annotation(cx);
-            if desktop.available_windows() != before {
-                desktop.refresh_menu(cx).await;
-            }
-            desktop.track_idle(cx);
         }
     })
     .detach();

@@ -273,15 +273,10 @@ impl Desktop {
         let send = self.dispatch.clone();
         let picker = Picker::new(&self.profile)
             .last_size(last_size)
-            .on_opened(move |_, cx| {
+            .on_opened(move |_, _| {
                 handoff.set(true);
                 let event = ActionRequest::Scroll(Input::Preview(id, request));
-                if let Err(async_channel::TrySendError::Full(_)) = send.try_send(event) {
-                    cx.spawn(async move |_| {
-                        let _ = send.send(event).await;
-                    })
-                    .detach();
-                }
+                send.post(Transition::ScrollPreview, event);
             });
         let popup = picker.dialog();
         let directory = Scope::new(&self.profile);

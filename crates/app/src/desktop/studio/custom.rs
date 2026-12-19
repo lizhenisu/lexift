@@ -33,15 +33,16 @@ pub(super) fn retire(handle: Handle, previous: Option<Foreground>, cx: &mut Asyn
         w.remove_window();
     });
 }
-pub(super) fn enqueue(tx: &Dispatch, input: Input, cx: &mut App) {
-    if let Err(async_channel::TrySendError::Full(event)) = tx.try_send(ActionRequest::Studio(input))
-    {
-        let tx = tx.clone();
-        cx.spawn(async move |_| {
-            let _ = tx.send(event).await;
-        })
-        .detach();
-    }
+pub(super) fn enqueue(tx: &Dispatch, input: Input) {
+    let slot = match input {
+        Input::Parameters(..) => Transition::Parameters,
+        Input::SheetFocus(_) => Transition::SheetFocus,
+        Input::Delay(..) => Transition::Delay,
+        Input::Offer(..) => Transition::Offer,
+        Input::Region(..) => Transition::Regions,
+        _ => return,
+    };
+    tx.post(slot, ActionRequest::Studio(input));
 }
 impl Sheet {
     fn resume(&mut self, failed: bool, cx: &mut AsyncApp) {
@@ -204,19 +205,19 @@ impl Desktop {
                     weak.update(cx, |v, cx| v.cancel(cx)).is_err()
                 });
                 let tx = sender.clone();
-                w.subscribe(&owner, cx, move |_, event: &FormEvent, w, cx| {
+                w.subscribe(&owner, cx, move |_, event: &FormEvent, w, _| {
                     if *event == FormEvent::Drag {
                         let _ = NativeWindow::from_window(w).and_then(|n| n.begin_recording_drag());
                         return;
                     }
-                    enqueue(&tx, Input::Parameters(serial, *event), cx);
+                    enqueue(&tx, Input::Parameters(serial, *event));
                 })
                 .detach();
                 if !fresh {
                     owner.update(cx, |_, cx| {
-                        cx.observe_window_activation(w, move |_, w, cx| {
+                        cx.observe_window_activation(w, move |_, w, _| {
                             if !w.is_window_active() {
-                                enqueue(&sender, Input::SheetFocus(serial), cx);
+                                enqueue(&sender, Input::SheetFocus(serial));
                             }
                         })
                         .detach();
@@ -385,8 +386,8 @@ impl Desktop {
             move |w, cx| {
                 windows::sync_appearance(w, cx);
                 let clock = cx.new(|_| Countdown::new(data.delay_ms));
-                w.subscribe(&clock, cx, move |_, _: &Stop, _, cx| {
-                    enqueue(&tx, Input::Delay(serial, false), cx)
+                w.subscribe(&clock, cx, move |_, _: &Stop, _, _| {
+                    enqueue(&tx, Input::Delay(serial, false))
                 })
                 .detach();
                 clock

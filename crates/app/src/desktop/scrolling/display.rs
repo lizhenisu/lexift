@@ -200,7 +200,10 @@ impl Windows {
                 let view = cx.new(|cx| ui::Controls::new(state, w, cx));
                 let close = dispatch.clone();
                 w.on_window_should_close(cx, move |_, _| {
-                    let _ = close.try_send(ActionRequest::Scroll(Input::View(id, Action::Exit)));
+                    close.post(
+                        Transition::ScrollExit,
+                        ActionRequest::Scroll(Input::View(id, Action::Exit)),
+                    );
                     false
                 });
                 let anchor = std::rc::Rc::new(std::cell::Cell::new(bounds));
@@ -253,7 +256,12 @@ impl Windows {
                         }
                         _ => {}
                     }
-                    let _ = dispatch.try_send(ActionRequest::Scroll(Input::View(id, *action)));
+                    let event = ActionRequest::Scroll(Input::View(id, *action));
+                    if matches!(*action, Action::Exit) {
+                        dispatch.post(Transition::ScrollExit, event);
+                    } else {
+                        let _ = dispatch.try_send(event);
+                    }
                 })
                 .detach();
                 view

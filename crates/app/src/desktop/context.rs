@@ -485,6 +485,14 @@ enum Outcome {
 }
 
 impl Desktop {
+    fn text_pin_error(error: &anyhow::Error) -> Msg {
+        match error.downcast_ref::<lexift_picture::Error>() {
+            Some(lexift_picture::Error::Limit) => Msg::TextPinLimit,
+            Some(lexift_picture::Error::TooLarge) => Msg::TextPinTooLarge,
+            _ => Msg::ActionFailed,
+        }
+    }
+
     pub(super) async fn pin_clipboard_text(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         #[cfg(feature = "native-tests")]
         let payload = self
@@ -514,7 +522,14 @@ impl Desktop {
             }
         };
         if let Some(text) = payload.filter(|s| !s.trim().is_empty()) {
-            self.pin_text(text, cx).await
+            if let Err(error) = self.pin_text(text, cx).await {
+                return self.receipt(Self::text_pin_error(&error), cx).await;
+            }
+            if self.profile.record(actions::PIN_TEXT, cx).await.is_err() {
+                notify(cx, Msg::HistorySaveFailed);
+            }
+            self.sync_system(None, cx);
+            Ok(())
         } else {
             self.receipt(Msg::ClipboardUnavailable, cx).await
         }
@@ -555,11 +570,7 @@ impl Desktop {
             return Ok(());
         };
         if let Err(error) = self.pin_text(text.to_string(), cx).await {
-            let feedback = match error.downcast_ref::<lexift_picture::Error>() {
-                Some(lexift_picture::Error::Limit) => Msg::TextPinLimit,
-                Some(lexift_picture::Error::TooLarge) => Msg::TextPinTooLarge,
-                _ => Msg::ActionFailed,
-            };
+            let feedback = Self::text_pin_error(&error);
             panel.update(cx, |v, cx| v.fail(request, feedback, cx));
             return Ok(());
         }

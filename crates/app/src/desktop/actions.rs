@@ -22,8 +22,8 @@ const CAPTURE: [CommandId; 5] = [
     lexift_studio_ui::REGIONS,
     lexift_studio_ui::MULTIPLE,
 ];
-const WINDOWS: [CommandId; 8] = [
-    OPEN, IMAGES, TEXT, PIN, MANAGE, VISIBILITY, RESTORE, RECOVER,
+const WINDOWS: [CommandId; 9] = [
+    OPEN, IMAGES, TEXT, PIN, PIN_TEXT, MANAGE, VISIBILITY, RESTORE, RECOVER,
 ];
 
 pub(crate) fn register(catalog: &mut Catalog) -> Result<(), RegistrationError> {
@@ -186,6 +186,11 @@ impl Desktop {
             if self.panel.is_some() {
                 return Ok(());
             }
+        }
+        if id == PIN_TEXT {
+            // The unfiltered panel must not inspect clipboard contents.
+            // This explicit tray command uses the same versioned read as CLI.
+            return self.pin_clipboard_text(cx).await;
         }
         let Some(request) = self.active.begin(id, Source::App) else {
             return Ok(());

@@ -195,18 +195,12 @@ pub(super) async fn open(
     let id = workflow.id;
     let session = cx.new(|_| screen::Session::default());
     let listener = cx.update(|cx| {
-        cx.subscribe(&session, move |_, event: &screen::Event, cx| {
+        cx.subscribe(&session, move |_, event: &screen::Event, _| {
             let message = ActionRequest::Ocr(Input::Surface(id, *event));
-            if let Err(async_channel::TrySendError::Full(_)) = dispatch.try_send(message)
-                && !matches!(event, screen::Event::CheckFocus)
-            {
-                // A terminal event is one-shot. A busy dispatcher must not strand
-                // a full-screen capture after Esc.
-                let dispatch = dispatch.clone();
-                cx.spawn(async move |_| {
-                    let _ = dispatch.send(message).await;
-                })
-                .detach();
+            if matches!(event, screen::Event::CheckFocus) {
+                let _ = dispatch.try_send(message);
+            } else {
+                dispatch.post(Transition::OcrEnd, message);
             }
         })
     });
