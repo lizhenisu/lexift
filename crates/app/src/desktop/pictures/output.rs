@@ -1,6 +1,9 @@
 use super::super::publication::Target;
 use super::*;
 
+#[cfg(feature = "native-tests")]
+mod fixture;
+
 struct Delivery(Outcome, Option<Arc<Image>>, Option<Msg>);
 
 fn history_notice(result: Result<images::Admission, images::Error>) -> Option<Msg> {
@@ -258,15 +261,11 @@ impl Desktop {
                 let cancel = job.cancel.clone();
                 let frame = image.clone();
                 #[cfg(feature = "native-tests")]
-                let path = self
-                    .profile
-                    .evidence
-                    .as_ref()
-                    .ok_or(Error::InvalidSource)?
-                    .join("copied.png");
+                let scope = save::destination::Scope::new(&self.profile);
                 cx.background_spawn(async move {
                     #[cfg(feature = "native-tests")]
                     {
+                        let path = fixture::copy_path(&scope, &cancel)?;
                         SaveTarget::new_file(path, lexift_picture::ImageFormat::Png)?
                             .save(&frame, &cancel)
                             .map(|_| ())
