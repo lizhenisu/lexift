@@ -484,6 +484,49 @@ fn closing_while_fonts_load_releases_the_canvas_and_reopening_starts_idle(cx: &m
 }
 
 #[gpui_kit::test]
+fn an_outside_click_only_confirms_the_current_caption(cx: &mut TestAppContext) {
+    init(cx);
+    let f = ViewFixture::open(cx);
+    f.canvas.update(cx, |canvas, cx| {
+        canvas.set_tool(Tool::Sequence, cx);
+    });
+    cx.run_until_parked();
+    let id = f.canvas.update(cx, |canvas, cx| {
+        assert!(canvas.begin((-120., 80.), 1., cx));
+        assert!(canvas.finish((-120., 80.), false, cx));
+        let id = canvas.editor.selected().unwrap().id;
+        assert!(canvas.edit_text(id, 1., cx));
+        id
+    });
+    cx.run_until_parked();
+    f.frame(cx, |w, cx| {
+        w.press("a", cx);
+        w.press("enter", cx);
+        w.press("b", cx);
+    });
+    let revision = f.canvas.update(cx, |canvas, cx| {
+        canvas.accept_inline(cx);
+        canvas.revision()
+    });
+    cx.run_until_parked();
+    f.canvas.update(cx, |canvas, cx| {
+        assert!(!canvas.text_editing());
+        let item = canvas.editor.selected().unwrap();
+        assert!(matches!(&item.extra, Extra::Sequence(s) if s.caption.content == "a\nb"));
+        assert!(canvas.edit_text(id, 1., cx));
+    });
+    cx.run_until_parked();
+    f.canvas
+        .update(cx, |_, cx| cx.emit(crate::canvas::CommitInline(revision)));
+    cx.run_until_parked();
+    f.canvas.update(cx, |canvas, cx| {
+        assert!(canvas.text_editing());
+        assert!(canvas.cancel(cx));
+        assert_eq!(canvas.snapshot().next_sequence, 2);
+    });
+}
+
+#[gpui_kit::test]
 fn inline_text_commits_with_ctrl_enter_and_escape_drops_the_next_draft(cx: &mut TestAppContext) {
     init(cx);
     let f = ViewFixture::open(cx);

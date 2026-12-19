@@ -116,6 +116,11 @@ fn chinese(n: u32) -> String {
     s
 }
 impl Object {
+    pub(crate) fn on_sequence_caption(&self, at: (f32, f32)) -> bool {
+        matches!(&self.extra, Extra::Sequence(s) if !s.caption.content.is_empty()
+            && inside(s.caption_bounds, self.local_point(at), 0.))
+    }
+
     pub fn sequence_caption(&self) -> Option<Object> {
         let Extra::Sequence(s) = &self.extra else {
             return None;

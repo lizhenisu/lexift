@@ -38,6 +38,7 @@ enum Capture {
     Geometry {
         baseline: Box<Object>,
         handle: Option<usize>,
+        caption_click: bool,
     },
     Erase(eraser::Press),
     PlaceSequence,
@@ -258,6 +259,7 @@ impl Editor {
             } else {
                 self.session.begin_drag();
                 Capture::Geometry {
+                    caption_click: handle.is_none() && object.on_sequence_caption(at),
                     baseline: Box::new(object),
                     handle,
                 }
@@ -334,7 +336,20 @@ impl Editor {
         };
         match &mut pointer.capture {
             Capture::Drawing(press) => press.update(point, scale),
-            Capture::Geometry { baseline, handle } => {
+            Capture::Geometry {
+                baseline,
+                handle,
+                caption_click,
+            } => {
+                if *caption_click {
+                    // Do not move the object on incidental motion during a
+                    // click. Crossing the threshold permanently selects drag
+                    // semantics, even if the pointer returns to the origin.
+                    if drawing::arrow_distance(start, at) <= 3. * scale {
+                        return true;
+                    }
+                    *caption_click = false;
+                }
                 let mut next = baseline.as_ref().clone();
                 if let Some(handle) = *handle {
                     next.edit_handle(handle, point, scale);
@@ -418,6 +433,14 @@ impl Editor {
                 }
                 None => false,
             },
+            Capture::Geometry {
+                baseline,
+                caption_click: true,
+                ..
+            } => {
+                self.session.cancel_drag();
+                self.edit_text(baseline.id, scale)
+            }
             Capture::Geometry { .. } | Capture::PlaceSequence | Capture::Erase(_) => {
                 self.session.finish_drag();
                 true

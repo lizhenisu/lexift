@@ -155,6 +155,7 @@ pub(crate) fn properties(tool: Tool, v: &Settings, selected: bool) -> Vec<Proper
             Italic,
             CaptionSize,
             CaptionColor,
+            Outline,
             Guide,
             End,
         ],
@@ -162,13 +163,11 @@ pub(crate) fn properties(tool: Tool, v: &Settings, selected: bool) -> Vec<Proper
         Tool::EraserBrush => vec![Diameter],
         Tool::EraserRectangle => vec![],
     };
-    if tool == Tool::Text {
-        if v.text.outline.is_some() {
-            fields.extend([OutlineColor, OutlineWidth]);
-        }
-        if v.text.background.is_some() {
-            fields.extend([BackgroundColor, BackgroundOpacity, BackgroundCorners, Inset]);
-        }
+    if matches!(tool, Tool::Text | Tool::Sequence) && v.text.outline.is_some() {
+        fields.extend([OutlineColor, OutlineWidth]);
+    }
+    if tool == Tool::Text && v.text.background.is_some() {
+        fields.extend([BackgroundColor, BackgroundOpacity, BackgroundCorners, Inset]);
     }
     if selected && matches!(tool, Tool::Text | Tool::Sequence) {
         fields.insert(0, Caption);
@@ -466,5 +465,23 @@ impl Property {
             Position => v.position = POSITIONS[index],
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::*;
+
+    #[test]
+    fn caption_outline_is_independent_of_the_badge_shape_and_field_fill() {
+        let mut values = Settings::for_tool(Tool::Sequence);
+        let initial = values.sequence_shape;
+        assert!(properties(Tool::Sequence, &values, false).contains(&Property::Outline));
+        Property::Outline.invert(&mut values);
+        let fields = properties(Tool::Sequence, &values, true);
+        assert!(fields.contains(&Property::OutlineColor));
+        assert!(fields.contains(&Property::OutlineWidth));
+        assert!(!fields.contains(&Property::Background));
+        assert_eq!(values.sequence_shape, initial);
     }
 }

@@ -61,7 +61,6 @@ impl PictureEditor {
     ) {
         if self.navigation_blocked()
             || self.confirm_close
-            || self.edit_input.is_some()
             || self.gesture.is_some()
             || !self.ready()
         {
@@ -69,6 +68,14 @@ impl PictureEditor {
         }
         let point = self.layout.local(event.position);
         if !self.layout.stage_point(point) {
+            return;
+        }
+        if self.edit_input.is_some() {
+            self.close_text(true, cx);
+            if self.edit_input.is_none() {
+                self.focus.focus(window, cx);
+            }
+            cx.stop_propagation();
             return;
         }
         if let Some(pin) = self.passive_state() {
@@ -316,6 +323,13 @@ impl PictureEditor {
         cx.notify();
     }
     pub(super) fn close_text(&mut self, apply: bool, cx: &mut Context<Self>) {
+        if self
+            .edit_input
+            .as_ref()
+            .is_some_and(|e| e.field.read(cx).is_composing())
+        {
+            return;
+        }
         let Some(form) = self.edit_input.take() else {
             return;
         };

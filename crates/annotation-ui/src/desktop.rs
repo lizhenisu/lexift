@@ -99,7 +99,13 @@ impl DesktopPlane {
     }
     fn down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let canvas = self.canvas.read(cx);
-        if canvas.tool() == Tool::Select || canvas.text_editing() || canvas.dragging() {
+        if canvas.text_editing() {
+            self.canvas
+                .update(cx, |canvas, cx| canvas.accept_inline(cx));
+            cx.stop_propagation();
+            return;
+        }
+        if canvas.tool() == Tool::Select || canvas.dragging() {
             return;
         }
         let at = self.point(event.position);

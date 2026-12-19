@@ -356,6 +356,9 @@ impl Render for Viewport {
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     if this.board.read(cx).canvas.read(cx).text_editing() {
+                        let canvas = this.board.read(cx).canvas.clone();
+                        canvas.update(cx, |canvas, cx| canvas.accept_inline(cx));
+                        cx.stop_propagation();
                         return;
                     }
                     this.focus.focus(w, cx);

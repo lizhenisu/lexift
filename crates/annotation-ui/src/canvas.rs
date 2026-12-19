@@ -47,6 +47,8 @@ pub struct Canvas {
     pub(crate) parameter_drag: Option<lexift_annotation::ObjectId>,
 }
 impl EventEmitter<CanvasEvent> for Canvas {}
+pub(crate) struct CommitInline(pub(crate) u64);
+impl EventEmitter<CommitInline> for Canvas {}
 impl Canvas {
     pub fn new(monitors: Vec<(Rect, f32)>, host: Host, cx: &mut Context<Self>) -> Self {
         let mut editor = Editor::new();
@@ -101,6 +103,13 @@ impl Canvas {
     }
     pub fn text_request(&self) -> Option<TextRequest> {
         self.text.clone()
+    }
+    /// A click can land on a different monitor. The view that owns the
+    /// input handles the request and checks for an ongoing IME composition.
+    pub fn accept_inline(&self, cx: &mut Context<Self>) {
+        if self.text.is_some() {
+            cx.emit(CommitInline(self.revision));
+        }
     }
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.revision = self.revision.wrapping_add(1);

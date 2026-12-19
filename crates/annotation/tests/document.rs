@@ -194,6 +194,48 @@ fn transparent_source_and_partial_coverage_never_leak_hidden_desktop_or_cursor()
 }
 
 #[test]
+fn clicking_a_sequence_caption_edits_it_but_a_drag_never_reopens_the_editor() {
+    for scale in [1., 1.25] {
+        let mut editor = setup(&desktop(), Tool::Sequence);
+        let origin = (-92., 5.);
+        assert!(input(&mut editor, origin, origin, scale));
+        let id = editor.selected().unwrap().id;
+        assert!(editor.edit_text(id, scale));
+        let request = editor.text_request().unwrap();
+        let mut caption = request.text.clone();
+        caption.content = "Caption 1\n备注".to_owned();
+        assert!(editor.commit_text(&request, caption));
+        let item = editor.selected().unwrap().clone();
+        let at = item.sequence_caption().unwrap().bounds.center();
+        let jitter = (at.0 + 1., at.1);
+        assert!(input(&mut editor, at, jitter, scale));
+        let current = editor.text_request().expect("caption click should edit");
+        assert_eq!(current.target, Some(id));
+        assert_eq!(current.text.content, "Caption 1\n备注");
+        assert_eq!(editor.session().next_sequence, 2);
+        assert_eq!(editor.selected(), Some(&item));
+        assert!(editor.cancel());
+        let drag = (at.0 - 23., at.1 + 24.);
+        assert!(editor.begin(at, scale));
+        assert!(editor.update(drag, false));
+        assert!(editor.finish(at, false));
+        assert!(editor.text_request().is_none());
+        assert!(input(&mut editor, at, drag, scale));
+        assert!(editor.text_request().is_none());
+        assert_ne!(editor.selected().unwrap().bounds, item.bounds);
+        assert!(editor.undo());
+        assert_eq!(editor.session().objects, [item]);
+        assert!(editor.undo());
+        assert!(
+            editor.session().objects[0]
+                .sequence_caption()
+                .is_some_and(|label| matches!(label.extra, Extra::Text(t) if t.content.is_empty()))
+        );
+        assert_eq!(editor.session().next_sequence, 2);
+    }
+}
+
+#[test]
 fn toggling_tools_invalidates_callbacks_and_cancelled_number_placement_restores_counter() {
     let source = desktop();
     let mut editor = setup(&source, Tool::Sequence);

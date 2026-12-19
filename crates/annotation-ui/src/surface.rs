@@ -193,6 +193,15 @@ impl AnnotationView {
                 }
             },
         );
+        let accept = cx.subscribe_in(
+            &canvas,
+            window,
+            |this, canvas, request: &crate::canvas::CommitInline, _, cx| {
+                if this.inline.is_some() && canvas.read(cx).revision() == request.0 {
+                    this.commit_input(cx);
+                }
+            },
+        );
         let released = cx.on_release(|this, cx| {
             this.current = None;
             this.clear_tiles(cx);
@@ -211,7 +220,7 @@ impl AnnotationView {
             current: None,
             inline: None,
             paused: false,
-            _subscriptions: vec![changed, released],
+            _subscriptions: vec![changed, released, accept],
         };
         this.request(cx);
         this
