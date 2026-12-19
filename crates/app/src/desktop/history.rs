@@ -24,7 +24,7 @@ pub(super) enum Input {
     Settings(AnyWindowHandle),
     Delete(AnyWindowHandle, EntryId, EventOrder),
     DiscardAtExit(AnyWindowHandle, u64),
-    Images(AnyWindowHandle, ImageEvent),
+    Images(AnyWindowHandle, image::Request),
     ImageFocus(AnyWindowHandle),
     Finished(Ticket, Result<bool, Failure>),
 }

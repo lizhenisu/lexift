@@ -17,6 +17,44 @@ enum Access {
     Full,
 }
 
+// The dispatcher can be waiting on a different window when the click arrives.
+// Never use a version observed after that wait as permission to replace data.
+#[derive(Clone, Copy)]
+pub(in crate::desktop) struct Request {
+    event: ImageEvent,
+    stamp: Option<u32>,
+}
+
+#[cfg(not(feature = "native-tests"))]
+use lexift_platform::clipboard::version;
+// The isolated receiver accepts a single write into a new fixture file. It
+// has no system clipboard and never observes a user's sequence number.
+#[cfg(feature = "native-tests")]
+const fn version() -> Option<u32> {
+    Some(1)
+}
+
+impl Request {
+    fn capture(event: ImageEvent, read: impl FnOnce() -> Option<u32>) -> Self {
+        let stamp = if matches!(event, ImageEvent::Copy(_)) {
+            read().filter(|&v| v != 0)
+        } else {
+            None
+        };
+        Self { event, stamp }
+    }
+
+    fn verify(self, read: impl FnOnce() -> Option<u32>) -> Result<(), Failure> {
+        if matches!(self.event, ImageEvent::Copy(_)) {
+            let expected = self.stamp.ok_or(Failure::Clipboard)?;
+            if !lexift_platform::clipboard::version_matches(expected, read()) {
+                return Err(Failure::Changed);
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Output {
     old: Ticket,
     request: Ticket,
@@ -329,7 +367,10 @@ impl Desktop {
                                 }
                                 _ => queue(
                                     &dispatch,
-                                    Input::Images(window.window_handle(), *event),
+                                    Input::Images(
+                                        window.window_handle(),
+                                        Request::capture(*event, version),
+                                    ),
                                     window,
                                     cx,
                                 ),
@@ -366,9 +407,10 @@ impl Desktop {
 
     pub(super) async fn history_photo_action(
         &mut self,
-        event: ImageEvent,
+        request: Request,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        let event = request.event;
         if event == ImageEvent::Close {
             // GPUI retires the HWND after this callback. Waiting for Windows
             // to pick the next foreground can put a topmost source over the
@@ -406,9 +448,7 @@ impl Desktop {
             ImageEvent::Edit(ticket) => self.edit_history(ticket, cx).await?,
             ImageEvent::Pin(ticket) => self.pin_history(ticket, cx).await?,
             ImageEvent::Copy(ticket) | ImageEvent::Save(ticket) => {
-                if let Err(error) =
-                    self.start_history_output(ticket, matches!(event, ImageEvent::Save(_)), cx)
-                {
+                if let Err(error) = self.start_history_output(ticket, request, cx) {
                     cx.update(|cx| cx.global_mut::<ImageStatus>().error = Some(error));
                     return Ok(());
                 }
@@ -422,7 +462,7 @@ impl Desktop {
     fn start_history_output(
         &mut self,
         old: Ticket,
-        save: bool,
+        input: Request,
         cx: &mut AsyncApp,
     ) -> Result<(), Failure> {
         let asset = self
@@ -443,7 +483,8 @@ impl Desktop {
         {
             return Err(Failure::Changed);
         }
-        let picker = save.then(|| {
+        input.verify(version)?;
+        let picker = matches!(input.event, ImageEvent::Save(_)).then(|| {
             Picker::new(&self.profile)
                 .require_owner(front)
                 .last_size(self.last_capture_size())
@@ -461,7 +502,7 @@ impl Desktop {
             front,
             cancel: cancel.clone(),
             #[cfg(not(feature = "native-tests"))]
-            stamp: (!save).then(lexift_platform::clipboard::version).flatten(),
+            stamp: input.stamp,
             #[cfg(feature = "native-tests")]
             proof: self.profile.evidence.clone(),
         };
@@ -537,14 +578,64 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, Prepared, resized_entry};
+    use super::{Failure, ImageEvent, Prepared, Request, Ticket, resized_entry};
     use lexift_capture::{Image, Rect};
-    use lexift_history::images::Kind;
+    use lexift_history::images::{History, Kind};
     use lexift_picture::{Document, Origin, Snapshot};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+
+    fn ticket() -> Ticket {
+        let mut history = History::new();
+        let source = history.origin().unwrap();
+        history.begin(source).unwrap()
+    }
+
+    #[test]
+    fn queued_copy_preserves_the_click_version_across_a_competing_write() {
+        let event = ImageEvent::Copy(ticket());
+        let live = std::cell::Cell::new(Some(17));
+        let queued = Request::capture(event, || live.get());
+        assert_eq!(queued.verify(|| live.get()), Ok(()));
+        for replacement in [Some(18), None, Some(0)] {
+            live.set(replacement);
+            assert_eq!(queued.verify(|| live.get()), Err(Failure::Changed));
+            assert_eq!(queued.stamp, Some(17));
+        }
+        live.set(Some(19));
+        let retried = Request::capture(event, || live.get());
+        assert_eq!(retried.verify(|| live.get()), Ok(()));
+        assert_eq!(retried.stamp, Some(19));
+    }
+
+    #[test]
+    fn missing_click_version_cannot_be_recovered_from_a_later_clipboard() {
+        for invalid in [None, Some(0)] {
+            let queued = Request::capture(ImageEvent::Copy(ticket()), || invalid);
+            assert_eq!(queued.stamp, None);
+            assert_eq!(
+                queued.verify(|| panic!("must not acquire a new version")),
+                Err(Failure::Clipboard)
+            );
+        }
+    }
+
+    #[test]
+    fn non_copy_actions_never_read_the_clipboard() {
+        let key = ticket();
+        let no_version = || panic!("unrelated clipboard read");
+        for event in [
+            ImageEvent::Save(key),
+            ImageEvent::Edit(key),
+            ImageEvent::Close,
+        ] {
+            let queued = Request::capture(event, no_version);
+            assert_eq!(queued.stamp, None);
+            assert_eq!(queued.verify(no_version), Ok(()));
+        }
+    }
 
     #[test]
     fn scaled_export_keeps_the_original_editable_pixels_and_does_not_duplicate_the_document() {
