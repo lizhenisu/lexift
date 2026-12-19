@@ -107,9 +107,35 @@ function Measure-QuietInterval {
     return $usage
 }
 
+function Measure-RecoverySeries {
+    param([object[]]$Samples, [int]$Expected)
+    if ($Samples.Count -ne $Expected -or $Expected -lt 1) { throw 'wrong recovery sample count' }
+    for ($i = 0; $i -lt $Samples.Count; $i++) {
+        $screen = if ($i % 2) { 'secondary' } else { 'primary' }
+        $s = $Samples[$i]
+        if ($s.round -ne ($i + 1) -or $s.kind -cne 'recovery' -or $s.display -cne $screen) {
+            throw 'invalid recovery sequence'
+        }
+    }
+    return [ordered]@{
+        count = $Samples.Count
+        latency = Measure-ResidentLatency $Samples
+        primary = Measure-ResidentLatency @($Samples | Where-Object display -eq 'primary')
+        secondary = Measure-ResidentLatency @($Samples | Where-Object display -eq 'secondary')
+    }
+}
+
 function Measure-ResidentIdle {
-    param([switch]$Quick, [switch]$LongIdle)
+    param([switch]$Quick, [switch]$LongIdle, [ValidateRange(1,100)][int]$Round = 1)
     $result = [ordered]@{ headless_after_ms = $null; headless = $null; recovery = $null }
+    # The application replaces each PID marker atomically. Real idle intervals
+    # are over a minute apart. Never remove evidence or reuse the last signal.
+    $lastHeadless = $lastPages = 0L
+    if ($Round -gt 1) {
+        $lastHeadless = Get-ResidentStamp 'headless'
+        $lastPages = Get-ResidentStamp 'pages'
+        if ($lastHeadless -eq 0 -or $lastPages -eq 0) { throw 'previous interval lost a marker' }
+    }
     # Let pending writes and UIA disconnects finish before observing idle CPU.
     [Threading.Thread]::Sleep(1000)
     $result.warm = Measure-QuietInterval 'warm' $(if ($Quick) { 1 } elseif ($LongIdle) { 30 } else { 15 })
@@ -117,8 +143,8 @@ function Measure-ResidentIdle {
     $script:step = 'wait for automatic headless transition'
     # Any earlier transition than 60 s, allowing 1 s for the last dismissal,
     # is unexpected. Do not treat a stale marker as a successful suspension.
-    if (Test-ResidentMarker 'headless') { throw 'unexpected early suspension' }
-    while (-not (Test-ResidentMarker 'headless')) {
+    if (Test-ResidentMarker 'headless' $lastHeadless) { throw 'unexpected early suspension' }
+    while (-not (Test-ResidentMarker 'headless' $lastHeadless)) {
         if ($app.HasExited -or $lastClose.Elapsed.TotalSeconds -gt 75) { throw 'missing suspension marker' }
         [Threading.Thread]::Sleep(100)
     }
@@ -137,10 +163,13 @@ function Measure-ResidentIdle {
         handles = $before.handles
         threads = $before.threads
     }
-    Write-Evidence 'untrimmed.json' $result.untrimmed
-    if (Test-ResidentMarker 'pages') { throw 'unexpected working set operation before graphics retirement sample' }
+    if ($Round -eq 1) { Write-Evidence 'untrimmed.json' $result.untrimmed }
+    else { Write-Evidence "untrimmed-$Round.json" $result.untrimmed }
+    if (Test-ResidentMarker 'pages' $lastPages) { throw 'unexpected working set operation before graphics retirement sample' }
     [Threading.Thread]::Sleep(4800)
-    $result.idle_pages_offered = Test-ResidentMarker 'pages'
+    $result.idle_pages_offered = Test-ResidentMarker 'pages' $lastPages
+    $result.headless_stamp = Get-ResidentStamp 'headless'
+    $result.pages_stamp = Get-ResidentStamp 'pages'
     $result.headless = Measure-QuietInterval 'headless' 15
     if ($LongIdle) {
         $script:step = 'measure settled idle after two minutes'
@@ -154,6 +183,6 @@ function Measure-ResidentIdle {
             top_level_windows=$end.top_level_windows; visible_windows=$end.visible_windows
         }
     }
-    $result.recovery = Invoke-ResidentTrial 1 0 'recovery'
+    $result.recovery = Invoke-ResidentTrial $Round (($Round - 1) % 2) 'recovery'
     return $result
 }

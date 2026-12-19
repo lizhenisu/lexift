@@ -62,3 +62,14 @@ python -I -B scripts/resident-allocations.py <本次输出的时间戳目录名>
 ## 休眠后首次恢复
 
 `native-tests` 版本仅对本套件的隔离配置记录一次 `panel-recovery.json`，通过 `profiles.jsonl` 最后一项定位。三个字段均从面板开始打开时计算，单位微秒。`device_us` 截至恢复窗口能力，`prepared_us` 截至确定命令、显示器和初始布局，`shown_us` 截至宿主显示窗口。脚本从发出热键计时，覆盖热键派发、UIA 和真实输入回读，两类间隔分开解读。首次显示不依赖参数或历史事件触发尺寸更新，原生对照要求 15 个默认命令的客户区上限为 800 DIP。退出命令精确匹配排在两个拼音子序列之前，三行共 280 DIP。
+
+## 多次启动和连续自动恢复
+
+需要增加进程首次唤出样本或复查驱动重建延迟时，可在完整测量中指定 `-Launches 20 -RecoveryRounds 6`。前者取 5–100 个独立进程，后者取 1–100 次实际休眠。末个进程执行全部重开和休眠，每次都等待应用正常的 60 秒定时器和两个新标记。首个标记对应设备卸载，第二个对应一次工作集回收请求。必须是原进程发布的文件且时间比前次新。既有证据不清空。每次恢复交替使用主副屏，执行搜命令、核对控件与 DWM、切换外观、检查持久化和退回前台的完整路径。不能与 `-Quick` 或 `-NoSuspend` 同用。
+
+```powershell
+pwsh -NoProfile -File scripts/resident/run.ps1 -Launches 20 -RecoveryRounds 6
+node scripts/resident/analysis.mjs --series <这次的时间戳> --self-test
+```
+
+`-LongIdle` 会让每轮都实际等待超过 121 秒，并测量长空闲 CPU 与对象。未指定时不评判两分钟工作集。每次关闭后的观测保存在 `recoveries.jsonl`，原始行与冷恢复、正常重开、退出分开，`report.json` 的 `idle` 保留第一次，`recovery_series` 汇总全部。内部设备计时文件仍只统计本进程的第一次。离线复核要求至少两次恢复，按原始数据重算各屏分位、资源变化和计时顺序。样本数不足 20 时冷恢复 P95 只作描述，不作达标判定。缺失记录、沿用旧标记、错屏、覆盖退出、改动统计及其他错误要拒绝。常规两份长空闲与四窗口探针对照仍沿用[复核步骤](analysis.md)。

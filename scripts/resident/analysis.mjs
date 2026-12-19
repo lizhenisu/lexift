@@ -56,6 +56,12 @@ function readSuite(type, argument) {
   if (resident) {
     valid(read('lexift-next-native.exe',true)===meta.executable_sha256, 'Resident build differs from session');
     rows.untrimmed = read('untrimmed.json');
+    if (meta.recoveries>1) {
+      valid(Number.isSafeInteger(meta.recoveries) && meta.recoveries<=100,'Unexpected cycle count');
+      rows.recoveries=read('recoveries.jsonl');
+      rows.pretrim=Array.from({length:meta.recoveries},(_,i)=>i===0?
+        rows.untrimmed:read('untrimmed-'+(i+1)+'.json'));
+    }
   }
   return { id, meta, hashes, report, ...rows };
 }
@@ -201,21 +207,104 @@ function idleUsage(start,end,usage) {
   return {...usage, cpu_delta_ms:end.cpu_ms-start.cpu_ms};
 }
 
-function startup(rows,id,reported) {
-  valid(rows.length===5 && rows.every((r,i)=>r[id]===i+1),'Incomplete startup observations');
+function startup(rows,id,reported,expected=5) {
+  valid(rows.length===expected && rows.every((r,i)=>r[id]===i+1),'Incomplete startup observations');
   for (const t of rows) duration(t.ready_ms,'startup');
   const values=stats(rows.map(x=>x.ready_ms));
   sameStats(values, reported,'startup');
   return {first_ms:rows[0].ready_ms, ...values};
 }
 
-function analyzeResident(s) {
+function verifyResumes(s, take, dpi, pairs, cold) {
+  const {meta, report:r}=s;
+  const count=meta.recoveries;
+  const phases=meta.long_idle?['warm','headless','settled']:['warm','headless'];
+  valid(s.idle.length===phases.length*count && s.recoveries.length===count &&
+        r.recovery_series.count===count && isDeepStrictEqual(s.recoveries[0],r.idle),
+        'Incomplete recovery intervals');
+  const sets=[];
+  let closed=pairs.at(-1).closed;
+  for (const [i,item] of s.recoveries.entries()) {
+    const n=i+1;
+    const trial=cold[i];
+    const prior=s.recoveries[i-1];
+    valid(trial.kind==='recovery' && trial.round===n && isDeepStrictEqual(trial,item.recovery),
+          'Recovery mismatch at '+n);
+    checkTimings(trial,residentTimes,monitors[i%2],dpi);
+    valid(item.headless_after_ms>=59000 && item.headless_after_ms<=75000 &&
+          item.idle_pages_offered===true && Number.isFinite(item.headless_stamp) &&
+          Number.isFinite(item.pages_stamp) && item.pages_stamp>item.headless_stamp &&
+          item.headless_stamp>(prior?.pages_stamp??0),'Missing or stale PID transition at '+n);
+    const idle={headless_after_ms:item.headless_after_ms};
+    for (const [p,phase] of phases.entries()) {
+      if (phase==='headless') {
+        const raw=take.take(0,'untrimmed',0);
+        valid(isDeepStrictEqual(s.pretrim[i],item.untrimmed) &&
+              near(raw.working_set_bytes/2**20,item.untrimmed.working_set_mib,.00051) &&
+              near(raw.private_bytes/2**20,item.untrimmed.private_mib,.00051) &&
+              raw.elapsed_ms-closed.elapsed_ms>=59000 &&
+              ['handles','threads','gpu_dedicated_bytes','gpu_shared_bytes','gpu_committed_bytes']
+                .every(k=>raw[k]===item.untrimmed[k]),'Untrimmed readings changed');
+        idle.untrimmed=raw;
+      }
+      const a=take.take(0,phase+'-start',0), b=take.take(0,phase+'-end',0);
+      const row=s.idle[i*phases.length+p];
+      valid(row.phase===phase && isDeepStrictEqual(row.usage,item[phase]),'Idle phase changed');
+      idle[phase]=idleUsage(a,b,row.usage);
+      valid(idle[phase].interval_ms>=(meta.long_idle && !p?30000:15000),'Idle duration too short');
+      if (phase==='settled') {
+        valid(item.settled_after_ms>=120000 && a.elapsed_ms-closed.elapsed_ms>=120000,
+              'No two minute settled reading');
+        idle.final=take.take(0,'post-settle',0);
+        valid(['handles','threads','gdi','user','top_level_windows','visible_windows']
+                .every(k=>item.settled_objects[k]===idle.final[k]),'Settled counts changed');
+      }
+    }
+    const active=take.take(n,'recovery-open',1);
+    closed=take.take(n,'recovery-retired',0);
+    sets.push({round:n, trial, idle, active, closed});
+  }
+  const summary=(trials, published)=>{
+    const latencyStats=latency(trials,residentTimes);
+    for (const k of residentTimes) sameStats(latencyStats[k],published[k],'recovery '+k);
+    return latencyStats;
+  };
+  const overall=summary(cold,r.recovery_series.latency);
+  const screens=mapKeys(monitors,m=>summary(cold.filter(t=>t.display===m),r.recovery_series[m]));
+  const startupInfo=startup(s.startup,'launch',r.startup_ms,meta.launches);
+  const checks={
+    startups_p95_at_most_1000ms:startupInfo.p95<=1000,
+    first_editable_p95_at_most_200ms:r.first.editable_ms.p95<=200,
+    first_result_p95_at_most_50ms:r.first.input_to_result_ms.p95<=50,
+    first_flush_p95_at_most_50ms:r.first.input_to_flush_ms.p95<=50,
+    warm_editable_result_flush:mapKeys(monitors,m=>{
+      const v=r.reopen.by_display[m];
+      return [v.editable_ms.p95<=100,v.input_to_result_ms.p95<=50,v.input_to_flush_ms.p95<=50];
+    }),
+    every_idle_cpu_at_most_0_1pct:sets.every(({idle})=>phases.every(p=>idle[p].machine_pct<=.1)),
+    every_settled_working_set_at_most_50mib:meta.long_idle?
+        sets.every(({idle})=>idle.settled.working_set_mib<=50):null,
+    every_suspended_gpu_released:sets.every(({idle})=>
+      ['untrimmed','headless',...(meta.long_idle?['settled','final']:[])]
+        .every(k=>idle[k].gpu_dedicated_bytes===0 && idle[k].gpu_shared_bytes===0)),
+    every_recovery_editable_at_most_200ms:cold.every(t=>t.editable_ms<=200),
+    recovery_editable_p95_at_most_200ms:count>=20?overall.editable_ms.p95<=200:null,
+    recovery_flush_p95_at_most_50ms:count>=20?overall.input_to_flush_ms.p95<=50:null,
+  };
+  return {intervals:sets,overall,screens,startup:startupInfo,checks};
+}
+
+function analyzeResident(s,series=false) {
   const {meta,report:r}=s;
   const n=meta.rounds;
-  valid(meta.launches===5 && r.clean_exits===5 && meta.long_idle===true &&
+  const launches=series?meta.launches:5, recoveries=series?meta.recoveries:1;
+  count(launches,'launches',5);
+  count(recoveries,'recoveries',series?2:1);
+  valid(launches<=100 && recoveries<=100 && meta.launches===launches && r.clean_exits===launches &&
+        (meta.long_idle===true || (series && meta.long_idle===false)) && meta.long_idle===r.long_idle &&
         ['quick','no_suspend','no_uia','no_toggle','collect_observer'].every(k=>meta[k]===false && r[k]===false),
         'Resident evidence must be a full UIA run with long idle');
-  valid(r.reopen.rounds===n && r.reopen.focus_restored===n && s.trials.length===n+6 && s.quit.length===5,
+  valid(r.reopen.rounds===n && r.reopen.focus_restored===n && s.trials.length===n+launches+recoveries && s.quit.length===launches,
         'Resident launches, closes or trials missing');
   count(r.startup_focus_changes,'focus changes');
   count(r.uia_field_reads,'UIA field reads',n);
@@ -225,8 +314,8 @@ function analyzeResident(s) {
   const dpi={primary:meta.displays[0].Dpi,secondary:meta.displays[1].Dpi};
   valid(isDeepStrictEqual(Object.values(dpi).sort((a,b)=>a-b),[96,120]),'Expected both DPIs');
   const take=sampleReader(s.samples);
-  const first=s.trials.slice(0,5), reopened=s.trials.slice(5,-1), cold=s.trials.at(-1);
-  valid(rowsAt(first,5) && rowsAt(reopened,n),'Resident trial indices out of order');
+  const first=s.trials.slice(0,launches), reopened=s.trials.slice(launches,-recoveries), cold=s.trials.at(-1);
+  valid(rowsAt(first,launches) && rowsAt(reopened,n),'Resident trial indices out of order');
   for (const [i,t] of first.entries()) {
     valid(t.kind==='first','First-open record missing');
     checkTimings(t,residentTimes,monitors[i%2],dpi);
@@ -234,8 +323,8 @@ function analyzeResident(s) {
     take.take(i+1,'first-open',1);
     take.take(i+1,'first-retired',0);
     const q=s.quit[i];
-    valid(q.kind==='quit' && q.round===(i<4 ? i+1 : 0),'Invalid quit record');
-    checkTimings(q,residentTimes.slice(0,-2),monitors[i===4?1:0],dpi);
+    valid(q.kind==='quit' && q.round===(i<launches-1 ? i+1 : 0),'Invalid quit record');
+    checkTimings(q,residentTimes.slice(0,-2),monitors[i===launches-1?1:0],dpi);
   }
   const firstStats=latency(first,residentTimes);
   for (const k of residentTimes) sameStats(firstStats[k],r.first[k],'first '+k);
@@ -261,6 +350,13 @@ function analyzeResident(s) {
     duration(x.elapsed_ms,'observer');
     if (i) valid(observer[i-1].elapsed_ms<x.elapsed_ms,'Observer clock moved backwards');
     for (const key of ['private_bytes','working_set_bytes','managed_bytes','handles','threads','major_collections']) count(x[key],key);
+  }
+  if(series) {
+    const coldSeries=verifyResumes(s,take,dpi,pairs,s.trials.slice(-recoveries));
+    take.finish();
+    return {session:s.id, sha256:meta.executable_sha256, source_digests:s.hashes, review:r.review, dpi,
+            first:firstStats, first_trials:first, startup_focus_changes:r.startup_focus_changes,
+            reopen:view, observer, ...coldSeries};
   }
   const idle = {};
   duration(r.idle.headless_after_ms,'headless_after_ms');
@@ -416,23 +512,62 @@ function selfTest(a,b) {
   return cases.map(([label])=>label);
 }
 
+function seriesControls(data) {
+  const cases=[
+    ['stale marker',s=>{s.recoveries[1].headless_stamp=s.recoveries[0].headless_stamp;}],
+    ['absent release',s=>{s.recoveries.at(-1).idle_pages_offered=false;}],
+    ['missing launch',s=>s.startup.pop()],
+    ['wrong monitor',s=>{s.trials.at(-1).dpi=105;}],
+    ['missing transition',s=>s.idle.pop()],
+    ['truncated recovery',s=>s.trials.pop()],
+    ['incorrect sequence',s=>{s.samples.at(-2).phase='reopen-open';}],
+    ['lost resources',s=>{delete s.samples.at(-1).handles;}],
+    ['unverified pretrim',s=>{s.pretrim.at(-1).threads++;}],
+    ['altered P95',s=>{s.report.recovery_series.latency.editable_ms.p95++;}],
+    ['incorrect exit',s=>{s.report.clean_exits--;}],
+    ['unchecked UIA',s=>{s.meta.no_uia=true;}],
+  ];
+  for (const [label,change] of cases) {
+    const s=structuredClone(data);
+    change(s);
+    let rejected=false;
+    try { analyzeResident(s,true); } catch { rejected=true; }
+    valid(rejected,'Bad recovery evidence accepted: '+label);
+  }
+  return cases.map(([name])=>name);
+}
+
 try {
   const args=process.argv.slice(2);
   const test=args.includes('--self-test');
-  const dirs=args.filter(s=>s!=='--self-test');
-  valid(dirs.length===0 || dirs.length===2,'Pass both run directories, or neither.');
-  const [resident,probe]=dirs.length ? dirs : presets;
-  const a=readSuite('resident',resident), b=readSuite('lifecycle',probe);
-  const result=verify(a,b);
-  if (test) result.invalid_inputs_rejected=selfTest(a,b);
+  const series=args.includes('--series');
+  const dirs=args.filter(s=>s!=='--self-test' && s!=='--series');
   const out=join(root,'target/m7/analysis');
+  let result,name;
+  if (series) {
+    valid(dirs.length===1,'Pass one resident run with multiple recoveries.');
+    const s=readSuite('resident',dirs[0]);
+    const r=analyzeResident(s,true);
+    result={status:'review',os_build:s.meta.os_build,resident:r,
+            limitations:['Each cycle waits for the application timer. This measures the same process.',
+                         'Only long-idle runs check settled memory after two minutes.',
+                         'A pass/fail check for the cold P95 requires at least twenty samples.']};
+    if(test) result.invalid_inputs_rejected=seriesControls(s);
+    name=s.id+'_series.json';
+  } else {
+    valid(dirs.length===0 || dirs.length===2,'Pass both run directories, or neither.');
+    const [resident,probe]=dirs.length ? dirs : presets;
+    const a=readSuite('resident',resident), b=readSuite('lifecycle',probe);
+    result=verify(a,b);
+    if (test) result.invalid_inputs_rejected=selfTest(a,b);
+    name=a.id+'_'+b.id+'.json';
+  }
   mkdirSync(out,{recursive:true});
-  const name=a.id+'_'+b.id+'.json';
   writeFileSync(join(out,name),JSON.stringify(result,null,2)+'\n');
   console.log('Verified raw measurements. Review remains open.');
   console.log('Output target/m7/analysis/'+name);
   console.log('Resident: '+result.resident.review.join(', '));
-  console.log('Lifecycle: '+result.lifecycle.review.join(', '));
+  if (result.lifecycle) console.log('Lifecycle: '+result.lifecycle.review.join(', '));
   if(test) console.log('Negative controls rejected: '+result.invalid_inputs_rejected.length);
 } catch (error) {
   console.error('Rejected analysis. '+(error.code || error.message));

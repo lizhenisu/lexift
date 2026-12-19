@@ -12,6 +12,8 @@ using namespace System.Windows.Automation
 param(
     [string]$Binary = 'target/m3/lexift-next-native.exe',
     [ValidateRange(100, 1000)][int]$Rounds = 100,
+    [ValidateRange(5, 100)][int]$Launches = 5,
+    [ValidateRange(1, 100)][int]$RecoveryRounds = 1,
     [switch]$Quick,
     [switch]$NoSuspend,
     [switch]$LongIdle,
@@ -27,6 +29,10 @@ if ($Quick -and ($NoSuspend -or $PSBoundParameters.ContainsKey('Rounds'))) {
     throw 'Quick mode always uses four cycles without suspension'
 }
 if ($LongIdle -and ($Quick -or $NoSuspend)) { throw 'LongIdle requires suspension' }
+if (($Quick -or $NoSuspend) -and
+    ($PSBoundParameters.ContainsKey('Launches') -or $PSBoundParameters.ContainsKey('RecoveryRounds'))) {
+    throw 'Repeated startup and recovery measurements require the full run'
+}
 $preloadedUia = [AppDomain]::CurrentDomain.GetAssemblies().GetName().Name -contains 'UIAutomationClient'
 . (Join-Path $PSScriptRoot 'load.ps1') -SkipUia:$NoUia
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -46,7 +52,8 @@ $executable = Join-Path $output 'lexift-next-native.exe'
 $sessionClock = [Diagnostics.Stopwatch]::StartNew()
 $short = $Quick -or $NoSuspend
 $diagnostic = $short -or $NoUia -or $NoToggle -or $CollectObserver
-$processCount = if ($short) { 1 } else { 5 }
+$processCount = if ($short) { 1 } else { $Launches }
+$recoveries = if ($short) { 0 } else { $RecoveryRounds }
 $cycleCount = if ($Quick) { 4 } else { $Rounds }
 $launch = [Collections.Generic.List[double]]::new()
 $first = [Collections.Generic.List[object]]::new()
@@ -63,7 +70,7 @@ $cursor = [Desktop]::Cursor()
 try {
     if (-not $NoUia) {
         $uiaCache = New-Cache
-        $searchId = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'panel-search')
+        $searchId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'panel-search')
     }
     $displays = @([Desktop]::Displays() | Sort-Object Primary -Descending)
     $poll = [Lexift.Resident.Poll]::new()
@@ -79,6 +86,7 @@ try {
         runtime = $PSVersionTable.PSVersion.ToString()
         displays = $displays
         launches = $processCount
+        recoveries = $recoveries
         rounds = $cycleCount
         quick = $Quick.IsPresent
         no_suspend = $NoSuspend.IsPresent
@@ -98,7 +106,7 @@ try {
     $source = [Lexift.Background.Source]::new()
     # Initialize the runner's UIA client against its own fixture before timing
     # any app. The app's first UIA provider request remains part of the trial.
-    if (-not $NoUia) { [void][AutomationElement]::FromHandle($source.Window) }
+    if (-not $NoUia) { [void][System.Windows.Automation.AutomationElement]::FromHandle($source.Window) }
     for ($iteration = 1; $iteration -le $processCount; $iteration++) {
         $launch.Add((Start-Resident $iteration))
         $first.Add((Invoke-ResidentTrial $iteration (($iteration - 1) % 2) 'first'))
@@ -121,6 +129,17 @@ try {
         if ($iteration % 20 -eq 0) { Write-Host "Verified $iteration reopen cycles" }
     }
     $idle = Measure-ResidentIdle -Quick:$short -LongIdle:$LongIdle
+    $resumes = [Collections.Generic.List[object]]::new()
+    if (-not $short) {
+        $resumes.Add($idle.recovery)
+        Write-Evidence 'recoveries.jsonl' $idle
+        for ($iteration = 2; $iteration -le $recoveries; $iteration++) {
+            $another = Measure-ResidentIdle -LongIdle:$LongIdle -Round $iteration
+            $resumes.Add($another.recovery)
+            Write-Evidence 'recoveries.jsonl' $another
+            Write-Host "Verified $iteration real idle transitions and recoveries"
+        }
+    }
     Invoke-ResidentTrial 0 1 'quit'
     Write-ObserverSample $cycleCount 'exit'
     $step = 'summarize'
@@ -148,6 +167,7 @@ try {
         first = Measure-ResidentLatency $first.ToArray()
         reopen = $reopen
         idle = $idle
+        recovery_series = if ($recoveries -gt 0) { Measure-RecoverySeries $resumes.ToArray() $recoveries } else { $null }
         clean_exits = $processCount
         startup_focus_changes = $startupFocusChanges
         uia_field_reads = $fieldReads

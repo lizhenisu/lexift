@@ -10,6 +10,9 @@ foreach ($path in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1') {
 }
 . (Join-Path $PSScriptRoot 'load.ps1')
 if ($null -eq [Lexift.Background.Source].GetMethod('Free')) { throw 'missing hotkey probe' }
+$searchId = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'panel-search')
+if ($searchId.Value -cne 'panel-search') { throw 'missing UIA property selector' }
 $timer = [Lexift.Resident.Poll]::new()
 try { $timer.Once() } finally { $timer.Dispose() }
 if (-not [Lexift.Resident.Gesture]::Matches(80, $true) -or
@@ -23,6 +26,10 @@ if (Test-ResidentMarker 'ready') { throw 'missing marker matched' }
 $marker = Join-Path $directory 'ready'
 [IO.File]::WriteAllText($marker, [string]$PID)
 if (-not (Test-ResidentMarker 'ready')) { throw 'own marker rejected' }
+$stamp = [IO.File]::GetLastWriteTimeUtc($marker).Ticks
+if ((Test-ResidentMarker 'ready' $stamp) -or
+    (Test-ResidentMarker 'ready' ($stamp + 1)) -or
+    -not (Test-ResidentMarker 'ready' ($stamp - 1))) { throw 'stale marker matched' }
 [IO.File]::WriteAllText($marker, '0')
 $rejected = $false
 try { [void](Test-ResidentMarker 'ready') } catch { $rejected = $true }
@@ -57,5 +64,23 @@ $nativeOnly = Measure-ResidentLatency @(@{ foreground_ms = 20; native_frame_ms =
 if ($nativeOnly.native_frame_ms.median -ne 35 -or $nativeOnly.editable_ms.n -ne 0 -or
     $nativeOnly.click_to_theme_ms.n -ne 0 -or $null -ne $nativeOnly.input_to_value_ms.p95) {
     throw 'native-only diagnostics must not invent unobserved UIA or query samples'
+}
+$resumes = foreach ($index in 1..20) {
+    [ordered]@{ round=$index; kind='recovery'; display=if($index%2){'primary'}else{'secondary'}; editable_ms=$index }
+}
+$series = Measure-RecoverySeries $resumes 20
+if ($series.latency.editable_ms.p95 -ne 19 -or $series.primary.editable_ms.n -ne 10 -or
+    $series.secondary.editable_ms.median -ne 11 -or
+    (Measure-RecoverySeries @($resumes[0]) 1).secondary.editable_ms.n -ne 0) {
+    throw 'cold recovery statistics mismatch'
+}
+foreach ($failure in 'count','round','kind','display') {
+    $bad = @($resumes)
+    $bad[7] = [ordered]@{} + $resumes[7]
+    if ($failure -eq 'count') { $bad = $bad[0..18] }
+    else { $bad[7][$failure] = if ($failure -eq 'round') { 7 } else { 'primary' } }
+    $rejected = $false
+    try { [void](Measure-RecoverySeries $bad 20) } catch { $rejected = $true }
+    if (-not $rejected) { throw "invalid recovery $failure accepted" }
 }
 Write-Host 'Resident script compilation, PID guard and synthetic aggregates verified'

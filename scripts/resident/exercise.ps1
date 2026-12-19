@@ -4,14 +4,21 @@ using namespace Lexift.Appearance
 . (Join-Path $PSScriptRoot '../panel-catalog.ps1')
 
 function Test-ResidentMarker {
-    param([string]$Name)
+    param([string]$Name, [long]$After = 0)
     $file = Join-Path $directory $Name
     if (-not [IO.File]::Exists($file)) { return $false }
+    if ($After -gt 0 -and [IO.File]::GetLastWriteTimeUtc($file).Ticks -le $After) { return $false }
     try { $value = [IO.File]::ReadAllText($file) }
     catch [IO.IOException] { return $false }
     if ($value.Length -eq 0) { return $false }
     if ($value -cne [string]$app.Id) { throw 'marker belongs to a different process' }
     return $true
+}
+
+function Get-ResidentStamp {
+    param([ValidateSet('headless','pages')][string]$Name)
+    if (-not (Test-ResidentMarker $Name)) { return 0L }
+    return [IO.File]::GetLastWriteTimeUtc((Join-Path $directory $Name)).Ticks
 }
 
 function Start-Resident {
@@ -87,10 +94,11 @@ function Wait-EditableField {
         }
         try {
             $script:fieldReads++
-            $field = [AutomationElement]::FromHandle($Window).FindFirst([TreeScope]::Descendants, $searchId)
+            $field = [System.Windows.Automation.AutomationElement]::FromHandle($Window).FindFirst(
+                [System.Windows.Automation.TreeScope]::Descendants, $searchId)
             if ($null -ne $field -and $field.Current.HasKeyboardFocus -and $field.Current.IsEnabled -and
                 -not $field.Current.IsOffscreen -and $field.Current.BoundingRectangle.Width -gt 0 -and
-                $field.GetCurrentPropertyValue([ValuePattern]::ValueProperty) -ceq $Expected) { return }
+                $field.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty) -ceq $Expected) { return }
         } catch [ElementNotAvailableException] { }
         $poll.Once()
     } while ($timeout.ElapsedMilliseconds -lt 4000)
