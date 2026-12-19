@@ -2,7 +2,10 @@
 //! waits for the message pump, storage or a worker to join.
 use crate::{Error, Result, TempScope, gate::Gate, store::Store, watch::Watch};
 use async_channel::{Receiver, Sender};
-use lexift_history::clipboard::{EntryId, History, Preferences, Snapshot};
+use lexift_history::{
+    EventOrder,
+    clipboard::{ConfirmedClear, EntryId, History, Preferences, Snapshot},
+};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
@@ -19,9 +22,10 @@ pub struct Update {
 
 pub(super) enum Request {
     Configure(Preferences),
-    Delete(EntryId),
-    Clear,
+    Delete(EntryId, EventOrder),
+    Clear(ConfirmedClear),
     Retry,
+    RetryRead(EventOrder),
     Flush,
     Finish(Arc<std::sync::atomic::AtomicBool>, Option<u64>),
 }
@@ -98,6 +102,12 @@ impl Writer {
         match request {
             Request::Configure(prefs) => self.configure(prefs),
             Request::Retry => self.configure(self.preferences),
+            Request::RetryRead(id) => {
+                if self.error != Some(Error::ReadFailed(id)) || !self.preferences.enabled {
+                    return Err(Error::Cancelled);
+                }
+                self.watch.as_ref().ok_or(Error::Cancelled)?.retry(id)
+            }
             Request::Flush => self.flush(),
             Request::Finish(decided, discard) => {
                 if self.dirty
@@ -112,24 +122,42 @@ impl Writer {
                 }
                 self.gate.close_if_idle(&decided)
             }
-            Request::Clear => {
-                self.gate.barrier();
-                self.store.clear()?;
+            Request::Clear(review) => {
+                if review.revision != self.history.revision() {
+                    return Err(Error::Changed);
+                }
+                self.gate
+                    .remove_on_success(None, review.at, || self.store.clear())
+                    .map_err(|e| {
+                        if e == Error::Storage {
+                            Error::ClearFailed
+                        } else {
+                            e
+                        }
+                    })?;
                 self.history.clear();
                 self.dirty = false;
                 self.configure(self.preferences)
             }
-            Request::Delete(id) => {
+            Request::Delete(id, confirmed) => {
                 // A failed deletion keeps the row and the last good file.
                 // A retry uses the original entry ID even after a reordering.
                 let mut candidate = self.history.clone();
                 if !candidate.delete(id) {
                     return Err(Error::Changed);
                 }
-                if let Some(original) = self.history.get(id) {
-                    self.gate.discard_matching(original.text());
-                }
-                self.store.save(&candidate)?;
+                let original = self.history.get(id).ok_or(Error::Changed)?;
+                self.gate
+                    .remove_on_success(Some(original.text()), confirmed, || {
+                        self.store.save(&candidate)
+                    })
+                    .map_err(|e| {
+                        if e == Error::Storage {
+                            Error::DeleteFailed
+                        } else {
+                            e
+                        }
+                    })?;
                 self.history = candidate;
                 self.dirty = false;
                 Ok(())
@@ -276,15 +304,18 @@ impl Service {
     pub fn configure(&self, prefs: Preferences) -> Result<()> {
         self.request(Request::Configure(prefs))
     }
-    pub fn delete(&self, id: EntryId) -> Result<()> {
-        self.request(Request::Delete(id))
+    pub fn delete(&self, id: EntryId, confirmed: EventOrder) -> Result<()> {
+        self.request(Request::Delete(id, confirmed))
     }
     /// Only after an explicit confirmation. Does not disable recording.
-    pub fn clear(&self) -> Result<()> {
-        self.request(Request::Clear)
+    pub fn clear(&self, review: ConfirmedClear) -> Result<()> {
+        self.request(Request::Clear(review))
     }
     pub fn retry(&self) -> Result<()> {
         self.request(Request::Retry)
+    }
+    pub fn retry_read(&self, id: EventOrder) -> Result<()> {
+        self.request(Request::RetryRead(id))
     }
     pub fn flush(&self) -> Result<()> {
         self.request(Request::Flush)
@@ -446,6 +477,87 @@ mod backlog {
         assert!(rows[0].text.as_str() == "same");
         assert!(rows[1].text.as_str() == "other");
         assert!(rows[2].text.as_str() == "other ");
+    }
+
+    #[test]
+    fn publications_keep_new_copies_and_filter_temporary_sequences_across_the_cut() {
+        for clear in [false, true] {
+            for succeed in [false, true] {
+                for finish_inside in [false, true] {
+                    let (queue, inbox) = async_channel::bounded(4);
+                    let gate = Gate::new(queue);
+                    gate.start();
+                    let epoch = gate.receiving_epoch().unwrap();
+                    gate.deliver(epoch, 1, "older".into()).unwrap();
+                    gate.deliver(epoch, 2, "same".into()).unwrap();
+                    let mut temporary = Some(gate.begin());
+                    gate.deliver(epoch, 3, "temporary".into()).unwrap();
+                    gate.deliver(epoch, 4, "before".into()).unwrap();
+                    let result = gate.remove_on_success(
+                        (!clear).then_some("same"),
+                        EventOrder::mark(),
+                        || {
+                            let live = gate.receiving_epoch().unwrap();
+                            assert_eq!(live != epoch, clear);
+                            if clear {
+                                gate.deliver(epoch, 55, "stale".into())?;
+                            }
+                            gate.deliver(live, 5, "restored".into())?;
+                            gate.deliver(live, 6, "same".into())?;
+                            if finish_inside {
+                                temporary.take().unwrap().finish(Some(3), Some(5));
+                            }
+                            gate.deliver(live, 7, "after".into())?;
+                            if succeed { Ok(()) } else { Err(Error::Storage) }
+                        },
+                    );
+                    assert_eq!(result.is_ok(), succeed);
+                    if let Some(temporary) = temporary {
+                        temporary.finish(Some(3), Some(5));
+                    }
+                    assert_eq!(inbox.len(), 1);
+                    let rows = gate.drain();
+                    let expected = if clear && succeed {
+                        &["same", "after"][..]
+                    } else {
+                        &["older", "before", "same", "after"][..]
+                    };
+                    assert_eq!(rows.len(), expected.len());
+                    assert!(rows.iter().all(|s| Some(s.epoch) == gate.epoch()));
+                    assert!(
+                        rows.iter()
+                            .map(|s| s.text.as_str())
+                            .eq(expected.iter().copied())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn failed_clear_then_successful_delete_only_removes_the_authorized_value() {
+        let (queue, inbox) = async_channel::bounded(4);
+        let gate = Gate::new(queue);
+        gate.start();
+        let epoch = gate.receiving_epoch().unwrap();
+        for n in 1..=200 {
+            gate.deliver(epoch, n, n.to_string()).unwrap();
+        }
+        let denied = gate.remove_on_success(None, EventOrder::mark(), || Err(Error::Storage));
+        assert_eq!(denied, Err(Error::Storage));
+        gate.remove_on_success(Some("7"), EventOrder::mark(), || Ok(()))
+            .unwrap();
+        gate.deliver(gate.receiving_epoch().unwrap(), 201, "201".into())
+            .unwrap();
+        assert_eq!(inbox.len(), 1);
+        let rows = gate.drain();
+        assert_eq!(rows.len(), 200);
+        assert!(rows.iter().all(|s| Some(s.epoch) == gate.epoch()));
+        assert!(
+            rows.iter()
+                .zip((1..=201).filter(|n| *n != 7))
+                .all(|(s, n)| { s.text.as_str() == n.to_string() })
+        );
     }
 
     #[test]

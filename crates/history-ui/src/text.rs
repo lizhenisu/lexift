@@ -419,7 +419,10 @@ impl ClipboardHistory {
             .collect()
     }
     fn empty(&self, status: &ClipboardStatus, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let enable = !status.preferences.enabled && status.error != Some(Failure::Corrupt);
+        // A failed attempt to clear an unreadable archive does not make its
+        // contents empty or authorize recording over them.
+        let unreadable = matches!(status.error, Some(Failure::Corrupt | Failure::ClearFailed));
+        let enable = !status.preferences.enabled && !unreadable;
         let mut contents = if compact && enable {
             v_flex()
                 .w_full()
@@ -441,7 +444,7 @@ impl ClipboardHistory {
                 Label::Consent,
                 cx,
             )
-        } else if status.error == Some(Failure::Corrupt) {
+        } else if unreadable {
             empty(IconName::Shield, Label::Clipboard, Label::Corrupt, cx)
         } else {
             empty(IconName::ClipboardList, Label::Empty, Label::CopyText, cx)
@@ -574,16 +577,25 @@ impl Render for ClipboardHistory {
                     .vertical_scrollbar(&self.scroll),
             );
         }
-        let mut shell = root.child(self.footer(narrow, count > 0, cx));
         let temporary = if let Some(Feedback::Failure(error)) = self.feedback {
             Some(error)
         } else {
             None
         };
-        if let Some(error) =
-            temporary.or(status.error.filter(|e| *e != Failure::Corrupt || count > 0))
+        // Persistent errors must reserve their own space. An undismissable
+        // overlay could hide the exact row or switch needed to retry.
+        if temporary.is_none()
+            && let Some(error) = status.error.filter(|e| *e != Failure::Corrupt || count > 0)
         {
-            let mut banner = h_flex()
+            root = root.child(h_flex().w_full().px_3().py_2().flex_shrink_0().child(alert(
+                "clipboard-error",
+                error.label(),
+                cx,
+            )));
+        }
+        let mut shell = root.child(self.footer(narrow, count > 0, cx));
+        if let Some(error) = temporary {
+            let banner = h_flex()
                 .id("clipboard-banner")
                 .absolute()
                 .bottom(px(56.))
@@ -597,18 +609,15 @@ impl Render for ClipboardHistory {
                 .border_color(cx.theme().border)
                 .occlude()
                 .child(alert("clipboard-error", error.label(), cx));
-            if temporary.is_some() {
-                banner = banner.child(
-                    glyph("clipboard-dismiss", Label::Dismiss, IconName::X, cx).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.feedback = None;
-                            this.until = None;
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            shell = shell.child(banner);
+            shell = shell.child(banner.child(
+                glyph("clipboard-dismiss", Label::Dismiss, IconName::X, cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.feedback = None;
+                        this.until = None;
+                        cx.notify();
+                    },
+                )),
+            ));
         }
         shell
     }

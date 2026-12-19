@@ -1,6 +1,9 @@
 //! All text is synthetic. These tests cannot construct a USER32 listener.
 use super::*;
-use lexift_history::clipboard::{EntryId, Preferences};
+use lexift_history::{
+    EventOrder,
+    clipboard::{EntryId, Preferences, Snapshot},
+};
 use std::{fs, sync::Arc};
 use tempfile::TempDir;
 
@@ -16,15 +19,12 @@ fn open(folder: &TempDir, prefs: Preferences) -> Service {
 fn path(folder: &TempDir) -> std::path::PathBuf {
     folder.path().join(archive_layout().0)
 }
-fn front(service: &Service) -> EntryId {
+fn current_snapshot(service: &Service) -> Snapshot {
     service.flush().unwrap();
-    service
-        .updates()
-        .recv_blocking()
-        .unwrap()
-        .snapshot
-        .entries()[0]
-        .id()
+    service.updates().recv_blocking().unwrap().snapshot
+}
+fn front(service: &Service) -> EntryId {
+    current_snapshot(service).entries()[0].id()
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn only_owned_sequences_are_filtered_even_when_notifications_arrive_later() {
     assert!(state.snapshot.entries()[1].text() == "user intervened");
     let pending = service.begin_temporary();
     service.insert_sample(105, "before clear".into()).unwrap();
-    service.clear().unwrap();
+    service.clear(state.snapshot.confirm_clear()).unwrap();
     pending.finish(None, None);
     service.flush().unwrap();
     let latest = service.updates().recv_blocking().unwrap();
@@ -130,7 +130,7 @@ fn tampering_truncation_and_extra_bytes_require_an_explicit_clear() {
             Err(Error::Unavailable)
         );
         assert!(fs::read(path(&dir)).unwrap() == bad);
-        service.clear().unwrap();
+        service.clear(state.snapshot.confirm_clear()).unwrap();
         service.insert_sample(46, SENTINEL.into()).unwrap();
         service.shutdown().unwrap();
         let reader = open(&dir, Preferences::default());
@@ -144,17 +144,23 @@ fn byte_identical_replacement_requires_a_new_clear_decision() {
     let dir = tempfile::tempdir().unwrap();
     let service = open(&dir, ENABLED);
     service.insert_sample(2, SENTINEL.into()).unwrap();
-    let current = front(&service);
+    let previous = current_snapshot(&service);
+    let current = previous.entries()[0].id();
     let file = path(&dir);
     let prior = fs::read(&file).unwrap();
     fs::rename(&file, dir.path().join("old")).unwrap();
     fs::write(&file, &prior).unwrap();
-    assert_eq!(service.delete(current), Err(Error::Changed));
-    assert_eq!(service.clear(), Err(Error::Changed));
+    assert_eq!(
+        service.delete(current, EventOrder::mark()),
+        Err(Error::Changed)
+    );
+    assert_eq!(service.clear(previous.confirm_clear()), Err(Error::Changed));
     assert!(fs::read(&file).unwrap() == prior);
     service.shutdown().unwrap();
     let reopened = open(&dir, ENABLED);
-    reopened.clear().unwrap();
+    reopened
+        .clear(current_snapshot(&reopened).confirm_clear())
+        .unwrap();
     reopened.shutdown().unwrap();
     assert_eq!(dir.path().read_dir().unwrap().count(), 2);
 }
@@ -167,7 +173,10 @@ fn stale_external_snapshot_is_not_overwritten_after_confirmation() {
     first.insert_sample(2, SENTINEL.into()).unwrap();
     first.shutdown().unwrap();
     let file = fs::read(path(&dir)).unwrap();
-    assert_eq!(second.clear(), Err(Error::Changed));
+    assert_eq!(
+        second.clear(current_snapshot(&second).confirm_clear()),
+        Err(Error::Changed)
+    );
     second.shutdown().unwrap();
     assert!(file == fs::read(path(&dir)).unwrap());
 }
@@ -179,15 +188,22 @@ fn blocked_delete_and_clear_preserve_original_and_can_be_retried() {
     let service = open(&dir, ENABLED);
     service.insert_sample(1, "older".into()).unwrap();
     service.insert_sample(2, SENTINEL.into()).unwrap();
-    let id = front(&service);
+    let previous = current_snapshot(&service);
+    let id = previous.entries()[0].id();
     let prior = fs::read(path(&dir)).unwrap();
     let lock = fs::File::options()
         .read(true)
         .share_mode(1)
         .open(path(&dir))
         .unwrap();
-    assert_eq!(service.delete(id), Err(Error::Storage));
-    assert_eq!(service.clear(), Err(Error::Storage));
+    assert_eq!(
+        service.delete(id, EventOrder::mark()),
+        Err(Error::DeleteFailed)
+    );
+    assert_eq!(
+        service.clear(previous.confirm_clear()),
+        Err(Error::ClearFailed)
+    );
     assert!(fs::read(path(&dir)).unwrap() == prior);
     assert_eq!(
         service
@@ -200,20 +216,128 @@ fn blocked_delete_and_clear_preserve_original_and_can_be_retried() {
         2
     );
     drop(lock);
-    service.delete(id).unwrap();
-    assert_eq!(
-        service
-            .updates()
-            .recv_blocking()
-            .unwrap()
-            .snapshot
-            .entries()
-            .len(),
-        1
-    );
-    service.clear().unwrap();
+    service.delete(id, EventOrder::mark()).unwrap();
+    let remaining = service.updates().recv_blocking().unwrap().snapshot;
+    assert_eq!(remaining.entries().len(), 1);
+    service.clear(remaining.confirm_clear()).unwrap();
     service.shutdown().unwrap();
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn a_locked_clear_must_keep_an_unrelated_copy_waiting_for_attribution() {
+    failed_removal_with_temporary_copy(true);
+}
+
+#[test]
+fn a_locked_delete_must_keep_a_new_copy_of_the_oldest_row() {
+    failed_removal_with_temporary_copy(false);
+}
+
+fn failed_removal_with_temporary_copy(clear: bool) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let service = open(&dir, ENABLED);
+    service.insert_sample(1, "oldest".into()).unwrap();
+    let oldest = front(&service);
+    service.insert_sample(2, "newest".into()).unwrap();
+    let previous = current_snapshot(&service);
+    let newest = previous.entries()[0].id();
+    let file = path(&dir);
+    let prior = fs::read(&file).unwrap();
+    let lock = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&file)
+        .unwrap();
+    let operation = service.begin_temporary();
+    service.insert_sample(3, "temporary".into()).unwrap();
+    let copied = if clear { "pending" } else { "oldest" };
+    service.insert_sample(4, copied.into()).unwrap();
+    service.insert_sample(5, "restored".into()).unwrap();
+    let outcome = if clear {
+        service.clear(previous.confirm_clear())
+    } else {
+        service.delete(oldest, EventOrder::mark())
+    };
+    assert_eq!(
+        outcome,
+        Err(if clear {
+            Error::ClearFailed
+        } else {
+            Error::DeleteFailed
+        })
+    );
+    assert!(fs::read(&file).unwrap() == prior);
+    drop(lock);
+    operation.finish(Some(3), Some(5));
+    service.shutdown().unwrap();
+    let reopened = open(&dir, Preferences::default());
+    let snapshot = reopened.updates().recv_blocking().unwrap().snapshot;
+    let rows = snapshot.entries();
+    assert_eq!(rows.len(), if clear { 3 } else { 2 });
+    assert_eq!(rows[1].id(), newest);
+    assert!(rows[0].text() == copied);
+    assert_eq!(rows[if clear { 2 } else { 0 }].id(), oldest);
+    reopened.shutdown().unwrap();
+}
+
+#[test]
+fn delayed_clear_refuses_a_newer_snapshot_and_accepts_a_fresh_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = open(&dir, ENABLED);
+    service.insert_sample(1, "first".into()).unwrap();
+    let approved = current_snapshot(&service).confirm_clear();
+    service.insert_sample(2, "second".into()).unwrap();
+    let latest = current_snapshot(&service);
+    let saved = fs::read(path(&dir)).unwrap();
+    assert_eq!(service.clear(approved), Err(Error::Changed));
+    assert!(fs::read(path(&dir)).unwrap() == saved);
+    let after = service.updates().recv_blocking().unwrap();
+    assert!(after.recording);
+    assert_eq!(after.snapshot.entries().len(), 2);
+    assert_eq!(after.snapshot.revision(), latest.revision());
+    let retry = after.snapshot.confirm_clear();
+    service.clear(retry).unwrap();
+    assert_eq!(service.clear(retry), Err(Error::Changed));
+    service.shutdown().unwrap();
+    let reopened = open(&dir, ENABLED);
+    assert!(current_snapshot(&reopened).entries().is_empty());
+    reopened.shutdown().unwrap();
+}
+
+#[test]
+fn copies_admitted_during_dispatch_survive_a_delayed_removal_of_the_same_text() {
+    for clear in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = open(&dir, ENABLED);
+        service.insert_sample(1, "same".into()).unwrap();
+        let before = current_snapshot(&service);
+        let id = before.entries()[0].id();
+        let temporary = service.begin_temporary();
+        service.insert_sample(2, "temporary".into()).unwrap();
+        service.insert_sample(3, "older".into()).unwrap();
+        let click = before.confirm_clear();
+        service.insert_sample(4, "same".into()).unwrap();
+        service.insert_sample(5, "newer".into()).unwrap();
+        if clear {
+            service.clear(click).unwrap();
+        } else {
+            service.delete(id, click.at).unwrap();
+        }
+        temporary.finish(Some(2), None);
+        service.shutdown().unwrap();
+        let reopened = open(&dir, Preferences::default());
+        let snapshot = current_snapshot(&reopened);
+        assert!(snapshot.get(id).is_none());
+        let rows = snapshot.entries();
+        assert_eq!(rows.len(), if clear { 2 } else { 3 });
+        assert!(rows[0].text() == "newer" && rows[1].text() == "same");
+        if !clear {
+            assert!(rows[2].text() == "older");
+        }
+        reopened.shutdown().unwrap();
+    }
 }
 
 #[test]
@@ -285,7 +409,7 @@ fn backlog_shutdown_and_duplicate_shutdown_cannot_revive_a_removed_record() {
             ..ENABLED
         })
         .unwrap();
-    service.delete(id).unwrap();
+    service.delete(id, EventOrder::mark()).unwrap();
     service.insert_sample(16, "last".into()).unwrap();
     service.stop_accepting();
     assert_eq!(
@@ -322,7 +446,7 @@ fn a_full_temporary_batch_preserves_all_unrelated_copies_and_excludes_removed_en
     }
     service.insert_sample(900, "temporary".into()).unwrap();
     service.insert_sample(901, "deleted".into()).unwrap();
-    service.delete(id).unwrap();
+    service.delete(id, EventOrder::mark()).unwrap();
     scope.finish(Some(900), None);
     service.flush().unwrap();
     let state = service.updates().recv_blocking().unwrap();

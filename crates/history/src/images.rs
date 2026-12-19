@@ -35,6 +35,7 @@ impl Origin {
 pub struct Ticket {
     origin: Origin,
     version: u64,
+    started: crate::EventOrder,
 }
 impl Ticket {
     pub fn origin(self) -> Origin {
@@ -183,7 +184,23 @@ pub struct Snapshot {
     rows: Arc<[Row]>,
     revision: u64,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConfirmedClear {
+    owner: u64,
+    revision: u64,
+    at: crate::EventOrder,
+}
 impl Snapshot {
+    /// A confirmation belongs to the list the user saw and to that instant.
+    pub fn confirm_clear(&self) -> Option<ConfirmedClear> {
+        Some(ConfirmedClear {
+            owner: self.rows.first()?.ticket.origin.store,
+            revision: self.revision,
+            at: crate::EventOrder::mark(),
+        })
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
@@ -253,6 +270,7 @@ impl History {
         let ticket = Ticket {
             origin,
             version: self.last_ticket,
+            started: crate::EventOrder::mark(),
         };
         self.pending.insert(ticket);
         Some(ticket)
@@ -334,6 +352,20 @@ impl History {
     }
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.clear_entries();
+    }
+    /// An accepted command can wait while other windows publish. A newer
+    /// completed row requires a fresh decision. Jobs started after the click
+    /// remain eligible even while the old approved list is being removed.
+    pub fn clear_confirmed(&mut self, request: ConfirmedClear) -> bool {
+        if self.owner != request.owner || self.revision != request.revision {
+            return false;
+        }
+        self.pending.retain(|ticket| ticket.started >= request.at);
+        self.clear_entries();
+        true
+    }
+    fn clear_entries(&mut self) {
         self.entries.clear();
         self.bytes = 0;
         self.revision = self.revision.wrapping_add(1);

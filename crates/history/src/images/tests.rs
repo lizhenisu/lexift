@@ -20,6 +20,36 @@ fn asset() -> Prepared {
 }
 
 #[test]
+fn a_delayed_clear_cannot_erase_new_successes_or_invalidate_newer_jobs() {
+    let mut h = History::new();
+    assert!(h.snapshot().confirm_clear().is_none());
+    let source = h.origin().unwrap();
+    let original = h.begin(source).unwrap();
+    assert_eq!(h.complete(original, asset()), Admission::Accepted);
+    let first = h.snapshot().confirm_clear().unwrap();
+    let mut unrelated = History::new();
+    let origin = unrelated.origin().unwrap();
+    let other = unrelated.begin(origin).unwrap();
+    assert_eq!(unrelated.complete(other, asset()), Admission::Accepted);
+    assert!(!unrelated.clear_confirmed(first));
+    assert!(unrelated.get(other).is_some());
+    let updated = h.begin(source).unwrap();
+    assert_eq!(h.complete(updated, asset()), Admission::Accepted);
+    assert!(!h.clear_confirmed(first));
+    assert!(h.get(updated).is_some());
+    let old_job = h.begin(source).unwrap();
+    let latest = h.snapshot().confirm_clear().unwrap();
+    let new_job = h.begin(source).unwrap();
+    assert!(h.clear_confirmed(latest));
+    assert!(!h.clear_confirmed(latest));
+    assert!(h.entries().is_empty());
+    assert_eq!(h.retained_bytes(), 0);
+    assert_eq!(h.complete(old_job, asset()), Admission::Stale);
+    assert_eq!(h.complete(new_job, asset()), Admission::Accepted);
+    assert!(h.get(new_job).is_some());
+}
+
+#[test]
 fn pending_output_versions_are_bounded_and_deletion_rejects_late_results() {
     let mut h = History::new();
     let id = h.origin().unwrap();

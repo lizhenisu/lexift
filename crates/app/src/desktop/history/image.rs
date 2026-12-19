@@ -392,7 +392,13 @@ impl Desktop {
             return Ok(());
         }
         match event {
-            ImageEvent::Clear => self.studio.images.clear(),
+            ImageEvent::Clear(review) => {
+                if !self.studio.images.clear_confirmed(review) {
+                    self.history_images_changed(cx);
+                    cx.update(|cx| cx.global_mut::<ImageStatus>().error = Some(Failure::Changed));
+                    return Ok(());
+                }
+            }
             ImageEvent::Delete(ticket) => {
                 self.studio.images.delete(ticket);
             }

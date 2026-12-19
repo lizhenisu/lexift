@@ -146,6 +146,56 @@ fn leaving_shortcuts_cancels_capture_and_restores_the_window_binding(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn changing_settings_pages_retires_a_queued_history_confirmation(cx: &mut TestAppContext) {
+    use lexift_history_ui::{ClipboardStatus, Failure, PreferenceEvent};
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
+        cx.set_global(ClipboardStatus {
+            error: Some(Failure::Corrupt),
+            ..Default::default()
+        });
+    });
+    let token = Rc::new(Cell::new(None));
+    let received = token.clone();
+    let mut settings = None;
+    let handle = cx.open_window(size(px(856.), px(620.)), |window, cx| {
+        let view = cx.new(|cx| Settings::new(Page::History, window, cx));
+        gpui_kit::App::subscribe(cx, &view, move |_, e: &SettingsEvent, _| {
+            if let SettingsEvent::History(PreferenceEvent::Clear { page, .. }) = e {
+                received.set(Some(*page));
+            }
+        })
+        .detach();
+        settings = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = settings.unwrap();
+    for id in ["history-clear", "clipboard-clear-confirm"] {
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    let token = token.get().unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        assert!(view.read(cx).owns_history_confirmation(token, cx));
+        for page in [Page::General, Page::History] {
+            view.update(cx, |v, cx| v.show(page, w, cx));
+            assert!(!view.read(cx).owns_history_confirmation(token, cx));
+        }
+        w.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
 fn reset_requires_explicit_focus_on_the_destructive_action(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);

@@ -2,7 +2,10 @@
 //! The sequence number, not the text or its owner application, is the key.
 use crate::{Error, Result, service::Command};
 use async_channel::Sender;
-use lexift_history::clipboard::{MAX_ENTRY_BYTES, MAX_LIMIT, MAX_TOTAL_BYTES};
+use lexift_history::{
+    EventOrder,
+    clipboard::{MAX_ENTRY_BYTES, MAX_LIMIT, MAX_TOTAL_BYTES},
+};
 use std::{
     collections::VecDeque,
     sync::{
@@ -15,6 +18,7 @@ use zeroize::Zeroizing;
 pub(super) struct Sample {
     pub epoch: u64,
     pub text: Zeroizing<String>,
+    admitted: EventOrder,
 }
 
 #[derive(Default)]
@@ -50,7 +54,9 @@ impl Pending {
         }) {
             // Equal byte length. Move the retained allocation to the newest
             // position before applying either budget.
-            if let Some(prior) = self.ready.remove(index) {
+            if let Some(mut prior) = self.ready.remove(index) {
+                // A repeated copy during publication is a new admission.
+                prior.admitted = sample.admitted;
                 self.ready.push_back(prior);
             }
             return;
@@ -129,9 +135,6 @@ impl Gate {
     }
     pub fn stop(&self) {
         self.active.store(false, Ordering::Release);
-        self.barrier();
-    }
-    pub fn barrier(&self) {
         let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         self.epoch.fetch_add(1, Ordering::AcqRel);
         state.discard_buffered();
@@ -144,12 +147,36 @@ impl Gate {
         state.signalled = false;
         std::mem::take(&mut state.ready)
     }
-    pub fn discard_matching(&self, value: &str) {
+    /// The writer removes only copies admitted before the user's decision,
+    /// and only if the corresponding encrypted publication succeeds.
+    pub fn remove_on_success(
+        &self,
+        value: Option<&str>,
+        confirmed: EventOrder,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if value.is_none() {
+            let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            // Invalidate outstanding reads on clear, while keeping every
+            // already admitted sample available if the file is locked.
+            let next = self.epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            let Pending {
+                buffered, ready, ..
+            } = &mut *state;
+            for sample in ready.iter_mut().chain(buffered.iter_mut().map(|(_, s)| s)) {
+                sample.epoch = next;
+            }
+        }
+        // Never hold the notification mutex during filesystem I/O.
+        publish()?;
         let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        state.buffered.retain(|(_, s)| s.text.as_str() != value);
+        let keep =
+            |s: &Sample| s.admitted >= confirmed || value.is_some_and(|v| v != s.text.as_str());
+        state.buffered.retain(|(_, s)| keep(s));
         state.bytes = state.buffered.iter().map(|(_, s)| s.text.len()).sum();
-        state.ready.retain(|s| s.text.as_str() != value);
+        state.ready.retain(keep);
         state.ready_bytes = state.ready.iter().map(|s| s.text.len()).sum();
+        Ok(())
     }
     pub fn epoch(&self) -> Option<u64> {
         let epoch = self.epoch.load(Ordering::Acquire);
@@ -159,6 +186,11 @@ impl Gate {
     /// drain the last accepted epoch until its command queue becomes empty.
     pub fn receiving_epoch(&self) -> Option<u64> {
         self.epoch().filter(|_| !self.queue.is_closed())
+    }
+    #[cfg(all(windows, any(test, not(feature = "native-tests"))))]
+    pub fn allows_read(&self, epoch: u64, sequence: u32) -> bool {
+        let state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        self.receiving_epoch() == Some(epoch) && !state.excluded.contains(&sequence)
     }
     pub fn deliver(&self, epoch: u64, sequence: u32, text: String) -> Result<()> {
         let text = Zeroizing::new(text);
@@ -172,7 +204,11 @@ impl Gate {
         if self.receiving_epoch() != Some(epoch) || state.excluded.contains(&sequence) {
             return Ok(());
         }
-        let sample = Sample { epoch, text };
+        let sample = Sample {
+            epoch,
+            text,
+            admitted: EventOrder::mark(),
+        };
         if state.depth > 0 {
             if state.bytes + sample.text.len() > MAX_TOTAL_BYTES
                 || state.buffered.len() >= usize::from(MAX_LIMIT)

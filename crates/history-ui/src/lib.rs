@@ -45,12 +45,15 @@ pub const IMAGE_MIN_HEIGHT: u32 = 332;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     Storage,
+    ClearFailed,
+    DeleteFailed,
     EnableRecording,
     PauseRecording,
     RetentionLimit,
     Corrupt,
     Changed,
     Monitoring,
+    ReadFailed(lexift_history::EventOrder),
     UnsupportedTarget,
     Clipboard,
     Paste,
@@ -84,8 +87,12 @@ impl Global for ImageStatus {}
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub enum PreferenceEvent {
     Save(Preferences),
-    Clear,
+    Clear {
+        page: u64,
+        review: clipboard::ConfirmedClear,
+    },
     Retry,
+    RetryRead(lexift_history::EventOrder),
 }
 
 #[derive(Clone)]
@@ -123,7 +130,7 @@ pub enum ImageEvent {
     Save(Ticket),
     Pin(Ticket),
     Delete(Ticket),
-    Clear,
+    Clear(images::ConfirmedClear),
     Drag,
     Close,
 }

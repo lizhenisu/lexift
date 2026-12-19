@@ -153,8 +153,62 @@ impl Desktop {
         event: HistoryPreference,
         cx: &mut AsyncApp,
     ) {
-        if owns(self.settings, owner, cx) {
+        if !owns(self.settings, owner, cx) {
+            return;
+        }
+        #[cfg(feature = "native-tests")]
+        let suspended = if matches!(event, HistoryPreference::Clear { .. })
+            && !self.profile.live_clipboard
+            && let Some(root) = self.profile.evidence.clone()
+        {
+            let test_root = root.clone();
+            let service = self.history.service.clone();
+            match cx
+                .background_spawn(
+                    async move { fixture::hold_clear(&test_root, service.as_deref()) },
+                )
+                .await
+            {
+                Ok(active) => active.then_some(root),
+                Err(error) => {
+                    busy(false, Some(error), cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let current = match event {
+            HistoryPreference::Clear { page, .. } => {
+                owns(self.settings, owner, cx)
+                    && cx.update(|cx| {
+                        self.settings
+                            .and_then(|handle| handle.read(cx).ok())
+                            .and_then(|root| {
+                                root.view()
+                                    .clone()
+                                    .downcast::<lexift_settings::Settings>()
+                                    .ok()
+                            })
+                            .is_some_and(|view| view.read(cx).owns_history_confirmation(page, cx))
+                    })
+            }
+            HistoryPreference::RetryRead(id) => cx.update(|cx| {
+                let state = cx.global::<ClipboardStatus>();
+                state.recording && state.error == Some(Failure::ReadFailed(id))
+            }),
+            _ => true,
+        };
+        if current {
             self.update_clipboard(event, cx).await;
+        }
+        #[cfg(feature = "native-tests")]
+        if let Some(root) = suspended
+            && let Err(error) = cx
+                .background_spawn(async move { fixture::clear_finished(&root, current) })
+                .await
+        {
+            busy(false, Some(error), cx);
         }
     }
 
@@ -199,11 +253,23 @@ impl Desktop {
                 })
                 .await
             }
-            HistoryPreference::Clear | HistoryPreference::Retry => {
+            HistoryPreference::RetryRead(id) => {
+                let Some(service) = self.history.service.clone() else {
+                    return Ok(());
+                };
+                match cx
+                    .background_spawn(async move { service.retry_read(id) })
+                    .await
+                {
+                    Err(native::Error::Cancelled) => Ok(()),
+                    result => result.map_err(failure),
+                }
+            }
+            HistoryPreference::Clear { .. } | HistoryPreference::Retry => {
                 let service = self.ensure_history(cx).await?;
                 cx.background_spawn(async move {
-                    if event == HistoryPreference::Clear {
-                        service.clear()
+                    if let HistoryPreference::Clear { review, .. } = event {
+                        service.clear(review)
                     } else {
                         service.retry()
                     }
@@ -213,7 +279,12 @@ impl Desktop {
             }
         }
     }
-    pub(super) async fn history_delete(&mut self, id: EntryId, cx: &mut AsyncApp) {
+    pub(super) async fn history_delete(
+        &mut self,
+        id: EntryId,
+        confirmed: EventOrder,
+        cx: &mut AsyncApp,
+    ) {
         if !cx.update(|cx| cx.global::<ClipboardStatus>().snapshot.get(id).is_some()) {
             return;
         }
@@ -221,7 +292,9 @@ impl Desktop {
             return;
         };
         busy(true, None, cx);
-        let result = cx.background_spawn(async move { service.delete(id) }).await;
+        let result = cx
+            .background_spawn(async move { service.delete(id, confirmed) })
+            .await;
         busy(false, result.err().map(failure), cx);
     }
 }

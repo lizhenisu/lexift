@@ -251,6 +251,15 @@ impl Settings {
         }
     }
 
+    pub fn owns_history_confirmation(&self, token: u64, cx: &App) -> bool {
+        self.page == Page::History
+            && !self.resetting
+            && self
+                .history
+                .as_ref()
+                .is_some_and(|page| page.read(cx).owns_confirmation(token))
+    }
+
     pub fn is_recording(&self, cx: &App) -> bool {
         self.shortcuts.read(cx).is_recording()
             || self

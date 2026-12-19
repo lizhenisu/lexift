@@ -1,7 +1,7 @@
 //! The desktop owns one clipboard service, one passive text window, and a
 //! separate process-only image browser. Never route text or pixels as commands.
 use super::*;
-use lexift_history::{clipboard::EntryId, images::Ticket};
+use lexift_history::{EventOrder, clipboard::EntryId, images::Ticket};
 use lexift_history_native::{self as native, Service};
 use lexift_history_ui::{
     self as ui, ClipboardEvent, ClipboardHistory, ClipboardStatus, Failure, ImageEvent,
@@ -22,7 +22,7 @@ type Handle = WindowHandle<Root>;
 pub(super) enum Input {
     Enable(AnyWindowHandle),
     Settings(AnyWindowHandle),
-    Delete(AnyWindowHandle, EntryId),
+    Delete(AnyWindowHandle, EntryId, EventOrder),
     DiscardAtExit(AnyWindowHandle, u64),
     Images(AnyWindowHandle, ImageEvent),
     ImageFocus(AnyWindowHandle),
@@ -97,7 +97,10 @@ fn failure(error: native::Error) -> Failure {
         Corrupt => Failure::Corrupt,
         Changed => Failure::Changed,
         Monitoring => Failure::Monitoring,
+        ReadFailed(id) => Failure::ReadFailed(id),
         Storage => Failure::Storage,
+        ClearFailed => Failure::ClearFailed,
+        DeleteFailed => Failure::DeleteFailed,
         TooLarge => Failure::TooLarge,
         UnsupportedTarget => Failure::UnsupportedTarget,
         Clipboard => Failure::Clipboard,
@@ -153,8 +156,8 @@ impl Desktop {
             Input::Settings(owner) if owns(self.history.clipboard, owner, cx) => {
                 self.open_settings(Some(Page::History), cx).await?;
             }
-            Input::Delete(owner, key) if owns(self.history.clipboard, owner, cx) => {
-                self.history_delete(key, cx).await;
+            Input::Delete(owner, key, confirmed) if owns(self.history.clipboard, owner, cx) => {
+                self.history_delete(key, confirmed, cx).await;
             }
             Input::DiscardAtExit(owner, revision)
                 if owns(self.settings, owner, cx)

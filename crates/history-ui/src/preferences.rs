@@ -52,6 +52,7 @@ pub struct HistoryPreferences {
     field: Entity<InputState>,
     limit: u16,
     page: u64,
+    pressed_retry: Option<Failure>,
     _subscriptions: [Subscription; 3],
 }
 impl EventEmitter<PreferenceEvent> for HistoryPreferences {}
@@ -91,6 +92,7 @@ impl HistoryPreferences {
             field,
             limit,
             page: 0,
+            pressed_retry: None,
             _subscriptions: [changes, appearance, status],
         }
     }
@@ -109,7 +111,13 @@ impl HistoryPreferences {
     }
     pub fn left_page(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.page = self.page.wrapping_add(1);
+        self.pressed_retry = None;
         cx.notify();
+    }
+
+    /// A queued confirmation must not survive leaving and reentering this page.
+    pub fn owns_confirmation(&self, page: u64) -> bool {
+        page != 0 && self.page == page
     }
 
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -146,15 +154,18 @@ impl HistoryPreferences {
             move |_, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     if epoch == this.page
-                        && cx.try_global::<ClipboardStatus>().is_some_and(|s| {
-                            !s.busy
-                                && can_clear(s)
-                                && s.snapshot.revision() == revision
-                                && s.error == error
-                        })
+                        && let Some(status) = cx.try_global::<ClipboardStatus>()
+                        && !status.busy
+                        && can_clear(status)
+                        && status.snapshot.revision() == revision
+                        && status.error == error
                     {
                         this.page = this.page.wrapping_add(1);
-                        cx.emit(PreferenceEvent::Clear);
+                        let review = status.snapshot.confirm_clear();
+                        cx.emit(PreferenceEvent::Clear {
+                            page: this.page,
+                            review,
+                        });
                     }
                 });
             },
@@ -163,7 +174,8 @@ impl HistoryPreferences {
 }
 
 fn can_clear(status: &ClipboardStatus) -> bool {
-    !status.snapshot.entries().is_empty() || status.error == Some(Failure::Corrupt)
+    !status.snapshot.entries().is_empty()
+        || matches!(status.error, Some(Failure::Corrupt | Failure::ClearFailed))
 }
 
 impl Render for HistoryPreferences {
@@ -274,19 +286,34 @@ impl Render for HistoryPreferences {
             ));
             // A failed TOML commit leaves the switch or Apply available.
             // Retrying the archive writer cannot save those settings.
-            if matches!(error, Failure::Monitoring | Failure::Storage) {
-                row = row.child(
-                    button("history-retry", Label::Retry, cx)
-                        .disabled(status.busy)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            if cx
-                                .try_global::<ClipboardStatus>()
-                                .is_some_and(|s| !s.busy && s.error == Some(error))
-                            {
-                                cx.emit(PreferenceEvent::Retry)
-                            }
-                        })),
-                );
+            if matches!(
+                error,
+                Failure::Monitoring | Failure::Storage | Failure::ReadFailed(_)
+            ) {
+                row = row
+                    .capture_any_mouse_down(cx.listener(move |this, _, _, _| {
+                        this.pressed_retry = Some(error);
+                    }))
+                    .child(
+                        button("history-retry", Label::Retry, cx)
+                            .disabled(status.busy)
+                            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                                if matches!(click, ClickEvent::Mouse(_))
+                                    && this.pressed_retry.take() != Some(error)
+                                {
+                                    return;
+                                }
+                                if cx
+                                    .try_global::<ClipboardStatus>()
+                                    .is_some_and(|s| !s.busy && s.error == Some(error))
+                                {
+                                    cx.emit(match error {
+                                        Failure::ReadFailed(id) => PreferenceEvent::RetryRead(id),
+                                        _ => PreferenceEvent::Retry,
+                                    })
+                                }
+                            })),
+                    );
             }
             page = page.child(row);
         }

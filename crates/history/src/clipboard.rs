@@ -65,7 +65,21 @@ pub struct Snapshot {
     entries: Arc<[Entry]>,
     revision: u64,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConfirmedClear {
+    pub revision: u64,
+    pub at: crate::EventOrder,
+}
 impl Snapshot {
+    /// Capture the decision on the interaction turn, before dispatch.
+    pub fn confirm_clear(&self) -> ConfirmedClear {
+        ConfirmedClear {
+            revision: self.revision,
+            at: crate::EventOrder::mark(),
+        }
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }

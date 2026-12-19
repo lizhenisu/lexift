@@ -242,11 +242,12 @@ impl ImageHistory {
             cx,
             |cx| prompt(false, cx),
             move |_, cx| {
-                if cx
-                    .try_global::<ImageStatus>()
-                    .is_some_and(|s| !s.busy && s.snapshot.revision() == revision)
+                if let Some(status) = cx.try_global::<ImageStatus>()
+                    && !status.busy
+                    && status.snapshot.revision() == revision
+                    && let Some(review) = status.snapshot.confirm_clear()
                 {
-                    let _ = view.update(cx, |_, cx| cx.emit(ImageEvent::Clear));
+                    let _ = view.update(cx, |_, cx| cx.emit(ImageEvent::Clear(review)));
                 }
             },
         );

@@ -118,9 +118,12 @@ impl Controller {
         match event {
             ClipboardEvent::Settings => queue(&self.dispatch, Input::Settings(owner), window, cx),
             ClipboardEvent::Enable => queue(&self.dispatch, Input::Enable(owner), window, cx),
-            ClipboardEvent::Delete(id) => {
-                queue(&self.dispatch, Input::Delete(owner, *id), window, cx)
-            }
+            ClipboardEvent::Delete(id) => queue(
+                &self.dispatch,
+                Input::Delete(owner, *id, EventOrder::mark()),
+                window,
+                cx,
+            ),
             ClipboardEvent::Close => window.remove_window(),
             ClipboardEvent::Drag => {
                 let _ = NativeWindow::from_window(window).and_then(|n| n.start_drag());

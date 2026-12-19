@@ -1,10 +1,12 @@
+use super::read::Observer;
 use crate::{Error, Result, gate::Gate};
-use lexift_history::clipboard::MAX_ENTRY_BYTES;
+use lexift_history::EventOrder;
 use lexift_platform::clipboard;
 use std::{
     ptr::{null, null_mut},
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
@@ -20,33 +22,30 @@ use windows_sys::{
 pub(crate) struct Watch {
     owner: u32,
     task: Option<thread::JoinHandle<()>>,
+    retry: Arc<Mutex<Option<Retry>>>,
 }
 
-fn sample(gate: &Gate, last: &mut Option<u32>) {
-    let Some(epoch) = gate.receiving_epoch() else {
-        return;
-    };
-    let Some(seq) = clipboard::version() else {
-        return;
-    };
-    if clipboard::version_matches(seq, *last) || gate.receiving_epoch() != Some(epoch) {
-        return;
-    }
-    let status = match clipboard::history_text(seq, MAX_ENTRY_BYTES) {
-        Ok(Some(text)) => gate.deliver(epoch, seq, text),
-        Ok(None) | Err(clipboard::Error::Sensitive | clipboard::Error::Changed) => Ok(()),
-        Err(clipboard::Error::TooLarge) => Err(Error::TooLarge),
-        Err(_) => Err(Error::Monitoring),
-    };
-    match status {
-        Ok(()) => *last = Some(seq),
-        Err(error) => gate.report(epoch, error),
+const RETRY: u32 = WM_APP + 0x32;
+struct Retry {
+    id: EventOrder,
+    deadline: Instant,
+    reply: mpsc::SyncSender<Result<()>>,
+}
+
+fn sample(gate: &Gate, observer: &mut Observer) {
+    if let Some(epoch) = gate.receiving_epoch()
+        && let Err(error) = observer.read(gate, None, clipboard::version, clipboard::history_text)
+        && error != Error::Cancelled
+    {
+        gate.report(epoch, error);
     }
 }
 
 impl Watch {
     pub fn start(gate: Arc<Gate>) -> Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
+        let retry = Arc::new(Mutex::new(None::<Retry>));
+        let pending = retry.clone();
         let task = thread::Builder::new()
             .name("Lexift history notifications".into())
             .spawn(move || {
@@ -75,14 +74,28 @@ impl Watch {
                         return;
                     }
                     if tx.send(GetCurrentThreadId()).is_ok() {
-                        let mut last = None;
-                        sample(&gate, &mut last);
+                        let mut observer = Observer::default();
+                        sample(&gate, &mut observer);
                         let mut message = MSG::default();
                         while gate.receiving_epoch().is_some()
                             && GetMessageW(&mut message, null_mut(), 0, 0) > 0
                         {
                             if message.hwnd == hwnd && message.message == WM_CLIPBOARDUPDATE {
-                                sample(&gate, &mut last);
+                                sample(&gate, &mut observer);
+                            } else if message.hwnd.is_null() && message.message == RETRY {
+                                // A wakeup carries no authority or pointer. Take only a
+                                // verified in-process request, once, outside the lock.
+                                let request =
+                                    pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+                                if let Some(request) = request {
+                                    let result = observer.read(
+                                        &gate,
+                                        Some((request.id, request.deadline)),
+                                        clipboard::version,
+                                        clipboard::history_text,
+                                    );
+                                    let _ = request.reply.send(result);
+                                }
                             } else {
                                 DispatchMessageW(&message);
                             }
@@ -97,12 +110,44 @@ impl Watch {
             Ok(owner) => Ok(Self {
                 owner,
                 task: Some(task),
+                retry,
             }),
             Err(_) => {
                 let _ = task.join();
                 Err(Error::Monitoring)
             }
         }
+    }
+
+    /// Run the single retry on the observer rather than blocking the writer
+    /// indefinitely on a third-party delayed renderer.
+    pub fn retry(&self, id: EventOrder) -> Result<()> {
+        if self.task.as_ref().is_none_or(|task| task.is_finished()) {
+            return Err(Error::Monitoring);
+        }
+        let (reply, answer) = mpsc::sync_channel(1);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        {
+            let mut slot = self.retry.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_some() {
+                return Err(Error::Busy);
+            }
+            *slot = Some(Retry {
+                id,
+                deadline,
+                reply,
+            });
+        }
+        // SAFETY: Signal the dedicated observer's queue with a payload-free
+        // private message. The request itself stays in the bounded slot.
+        let posted = unsafe { PostThreadMessageW(self.owner, RETRY, 0, 0) };
+        if posted != 0
+            && let Ok(result) = answer.recv_timeout(Duration::from_millis(1200))
+        {
+            return result;
+        }
+        self.retry.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Err(Error::ReadFailed(id))
     }
 }
 impl Drop for Watch {

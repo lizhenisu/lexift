@@ -237,6 +237,39 @@ fn repeated_receipts_extend_without_clearing_a_newer_prompt(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn persistent_errors_leave_the_retry_target_visible_in_the_minimum_window(cx: &mut TestAppContext) {
+    let history = records(cx);
+    let f = Text::open(cx, (340., 300.), ClipboardHistory::new);
+    for lang in [Language::English, Language::SimplifiedChinese] {
+        cx.update(|cx| Appearance::default().with_language(lang).install(cx));
+        for (failure, control) in [
+            (Failure::DeleteFailed, "clipboard-delete-2"),
+            (Failure::EnableRecording, "clipboard-enable"),
+        ] {
+            cx.set_global(ClipboardStatus {
+                snapshot: if failure == Failure::DeleteFailed {
+                    history.snapshot()
+                } else {
+                    Default::default()
+                },
+                error: Some(failure),
+                ..Default::default()
+            });
+            f.frame(cx, |window, _| {
+                let action = window.find(control);
+                let warning = window.find("clipboard-error");
+                assert!(action.visible() && warning.visible());
+                assert!(action.bounds().bottom() <= warning.bounds().top());
+                assert!(
+                    warning.bounds().bottom() <= window.find("clipboard-settings").bounds().top()
+                );
+            });
+        }
+    }
+    f.close(cx);
+}
+
+#[gpui_kit::test]
 fn failure_banner_consumes_a_row_press_and_retry_ignores_the_old_receipt(cx: &mut TestAppContext) {
     records(cx);
     let f = Text::open(cx, (340., 300.), ClipboardHistory::new);
@@ -437,6 +470,60 @@ fn preference_failures_retry_the_original_control_not_the_archive_writer(cx: &mu
     problem(cx, true, Failure::Storage);
     f.click("history-retry", cx);
     assert_eq!(*f.events.borrow(), [PreferenceEvent::Retry]);
+    let token = lexift_history::EventOrder::mark();
+    problem(cx, true, Failure::ReadFailed(token));
+    f.click("history-retry", cx);
+    assert_eq!(
+        f.events.borrow().last(),
+        Some(&PreferenceEvent::RetryRead(token))
+    );
+    f.close(cx);
+}
+
+#[gpui_kit::test]
+fn a_retry_press_cannot_switch_to_a_newer_clipboard_or_a_failed_removal(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = Settings::open(cx, (500., 480.), HistoryPreferences::new);
+    let failure = |cx: &mut TestAppContext, error| {
+        cx.set_global(ClipboardStatus {
+            error: Some(error),
+            recording: true,
+            ..Default::default()
+        });
+    };
+    failure(cx, Failure::ReadFailed(lexift_history::EventOrder::mark()));
+    let mut held = None;
+    f.frame(cx, |window, cx| {
+        let point = window.find("history-retry").bounds().center();
+        window.pointer_down(point, MouseButton::Left, cx);
+        held = Some(point);
+    });
+    let later = lexift_history::EventOrder::mark();
+    failure(cx, Failure::ReadFailed(later));
+    f.frame(cx, |window, cx| {
+        window.pointer_up(held.unwrap(), MouseButton::Left, cx)
+    });
+    assert!(f.events.borrow().is_empty());
+    f.click("history-retry", cx);
+    assert_eq!(
+        f.events.borrow_mut().pop(),
+        Some(PreferenceEvent::RetryRead(later))
+    );
+    for error in [Failure::DeleteFailed, Failure::ClearFailed] {
+        failure(cx, error);
+        f.frame(cx, |window, _| {
+            assert!(window.try_find("history-retry").is_none());
+        });
+    }
+    f.click("history-clear", cx);
+    f.press("escape", cx);
+    assert!(f.events.borrow().is_empty());
+    f.click("history-clear", cx);
+    f.click("clipboard-clear-confirm", cx);
+    assert!(matches!(
+        f.events.borrow().as_slice(),
+        [PreferenceEvent::Clear { .. }]
+    ));
     f.close(cx);
 }
 
@@ -460,7 +547,16 @@ fn clear_needs_explicit_confirmation_and_the_same_snapshot_and_page(cx: &mut Tes
     assert!(f.events.borrow().is_empty());
     f.click("history-clear", cx);
     f.click("clipboard-clear-confirm", cx);
-    assert_eq!(*f.events.borrow(), [PreferenceEvent::Clear]);
+    let Some(PreferenceEvent::Clear { page, review }) = f.events.borrow_mut().pop() else {
+        panic!("missing reviewed history clear")
+    };
+    assert!(f.events.borrow().is_empty());
+    assert_eq!(review.revision, history.revision());
+    f.frame(cx, |w, cx| {
+        assert!(f.view.read(cx).owns_confirmation(page));
+        f.view.update(cx, |v, cx| v.left_page(w, cx));
+        assert!(!f.view.read(cx).owns_confirmation(page));
+    });
     f.close(cx);
 }
 
@@ -780,7 +876,7 @@ fn same_origin_replacement_while_button_is_held_never_acts_on_the_new_row(cx: &m
 
 #[gpui_kit::test]
 fn editing_allows_browsing_and_removal_in_a_narrow_dark_window(cx: &mut TestAppContext) {
-    let h = pictures(cx);
+    let mut h = pictures(cx);
     cx.update(|cx| {
         Appearance::default()
             .with_mode(Mode::Dark)
@@ -812,6 +908,9 @@ fn editing_allows_browsing_and_removal_in_a_narrow_dark_window(cx: &mut TestAppC
     assert_eq!(f.events.borrow().len(), 1);
     f.click("images-clear", cx);
     f.click("images-clear-confirm", cx);
-    assert_eq!(f.events.borrow().last(), Some(&ImageEvent::Clear));
+    let Some(ImageEvent::Clear(review)) = f.events.borrow_mut().pop() else {
+        panic!("missing reviewed image clear")
+    };
+    assert!(h.clear_confirmed(review));
     f.close(cx);
 }

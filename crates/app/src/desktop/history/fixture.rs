@@ -78,6 +78,44 @@ fn record(root: &Path, name: &str, data: &[u8]) -> Result<(), Failure> {
         .and_then(|_| file.sync_all())
         .map_err(|_| Failure::Storage)
 }
+/// Pause a single confirmed request in the isolated dispatch queue. The
+/// editor may navigate while the background task waits. No Windows data
+/// source, input hook or clipboard handle is used.
+pub(super) fn hold_clear(root: &Path, service: Option<&Service>) -> Result<bool, Failure> {
+    use std::time::{Duration, Instant};
+    let newer = marker(root, "history-target", "review-new");
+    if !marker(root, "history-fixture", "text")
+        || !(newer || marker(root, "history-target", "review-hold"))
+        || marker(root, "history-release", "continue")
+    {
+        return Ok(false);
+    }
+    record(root, "history-review-ready", &[1])?;
+    let start = Instant::now();
+    while !marker(root, "history-release", "continue") {
+        if start.elapsed() >= Duration::from_secs(6) {
+            return Err(Failure::Unavailable);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if newer {
+        let service = service.ok_or(Failure::Unavailable)?;
+        service
+            .insert_sample(13, "Fixture pending".into())
+            .map_err(failure)?;
+        service.flush().map_err(failure)?;
+    }
+    Ok(true)
+}
+
+pub(super) fn clear_finished(root: &Path, dispatched: bool) -> Result<(), Failure> {
+    record(
+        root,
+        "history-review-done",
+        &[if dispatched { 1 } else { 2 }],
+    )
+}
+
 pub(super) fn transfer(
     root: Option<&Path>,
     action: native::Action,
