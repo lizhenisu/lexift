@@ -10,7 +10,8 @@ fn main() -> std::process::ExitCode {
         std::panic::set_hook(Box::new(|_| eprintln!("failed panic")));
         let result = match std::env::args().nth(1).as_deref() {
             Some("--opaque-test-windows") => fixture::run(),
-            Some("--ocr-source") => fixture::source::serve(),
+            Some("--ocr-source") => fixture::source::serve(false),
+            Some("--ocr-window-source") => fixture::source::serve(true),
             Some("--verify-ocr-source") => fixture::source::verify(),
             _ => Err("arguments"),
         };

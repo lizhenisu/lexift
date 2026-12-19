@@ -195,7 +195,7 @@ fn answer(text: String) -> Check<()> {
     writeln!(io::stdout().lock(), "{text}").map_err(|_| "response")
 }
 
-pub(crate) fn serve() -> Check<()> {
+pub(crate) fn serve(selectable: bool) -> Check<()> {
     enable_per_monitor_dpi().map_err(|_| "dpi")?;
     let screens = Monitor::all().map_err(|_| "displays")?;
     ensure(
@@ -208,7 +208,7 @@ pub(crate) fn serve() -> Check<()> {
     let screens = screens
         .into_iter()
         .map(|monitor| {
-            let card = Card::create(monitor.bounds(), SOURCE, monitor.dpi() as usize)?;
+            let card = Card::create(monitor.bounds(), SOURCE, monitor.dpi() as usize, selectable)?;
             Ok(Screen { monitor, card })
         })
         .collect::<Check<Vec<_>>>()?;
@@ -226,7 +226,7 @@ pub(crate) fn serve() -> Check<()> {
         .join(",");
     let pid = std::process::id();
     answer(format!(
-        r#"{{"Ready":true,"Pid":{pid},"Text":"{TEXT}","Displays":[{items}]}}"#
+        r#"{{"Ready":true,"Selectable":{selectable},"Pid":{pid},"Text":"{TEXT}","Displays":[{items}]}}"#
     ))?;
     let mut msg = MSG::default();
     let (mut presses, mut releases, mut drags, mut wheels) = (0u64, 0u64, 0u64, 0u64);

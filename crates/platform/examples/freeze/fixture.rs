@@ -92,15 +92,15 @@ unsafe extern "system" fn paint(
 struct Card(HWND);
 impl Card {
     fn show(r: Rect, index: usize) -> Check<Self> {
-        Self::create(r, CARD, index)
+        Self::create(r, CARD, index, false)
     }
-    fn create(r: Rect, role: usize, index: usize) -> Check<Self> {
+    fn create(r: Rect, role: usize, index: usize, selectable: bool) -> Check<Self> {
         // SAFETY: All windows and visible rectangles are synthetic, owned by
         // this temporary process. No input or foreground changes are sent.
         unsafe {
             let window = CreateWindowExW(
                 (if role == SOURCE { 0 } else { WS_EX_NOACTIVATE })
-                    | WS_EX_TOOLWINDOW
+                    | (if selectable { 0 } else { WS_EX_TOOLWINDOW })
                     | WS_EX_TOPMOST,
                 w!("STATIC"),
                 w!("Lexift Next"),

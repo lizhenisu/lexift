@@ -8,7 +8,10 @@ param(
     [Parameter(Mandatory)][string]$Binary,
     [Parameter(Mandatory)][string]$Archives,
     [ValidateSet('zh','en')][string]$Language='zh',
-    [ValidateSet('All','Basic','Ink','Seam','Shapes','Text')][string]$Suite='All',
+    [ValidateSet('All','Basic','Ink','Seam','Shapes','Text','Frames','Masks','Cursor','Pin','Quick','Keys','Adjust','Custom','Library','Hold','Batch','Offer','Delay','AllDelays','Folder','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot','Loop')][string]$Suite='All',
+    [ValidateRange(1,500)][int]$Cycles=20,
+    [switch]$MeasureIdle,
+    [switch]$SceneProof,
     [switch]$Check
 )
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
@@ -17,6 +20,21 @@ param(
 . (Join-Path $PSScriptRoot '../recognition/session.ps1')
 . (Join-Path $PSScriptRoot 'client.ps1')
 . (Join-Path $PSScriptRoot 'cases.ps1')
+. (Join-Path $PSScriptRoot 'workflow.ps1')
+. (Join-Path $PSScriptRoot 'custom.ps1')
+. (Join-Path $PSScriptRoot 'regions.ps1')
+. (Join-Path $PSScriptRoot 'mode.ps1')
+. (Join-Path $PSScriptRoot 'batch.ps1')
+. (Join-Path $PSScriptRoot 'masks.ps1')
+. (Join-Path $PSScriptRoot 'desktop.ps1')
+. (Join-Path $PSScriptRoot 'targets.ps1')
+. (Join-Path $PSScriptRoot 'keys.ps1')
+. (Join-Path $PSScriptRoot 'tools.ps1')
+. (Join-Path $PSScriptRoot 'privacy.ps1')
+. (Join-Path $PSScriptRoot 'paths.ps1')
+. (Join-Path $PSScriptRoot 'ocr.ps1')
+. (Join-Path $PSScriptRoot 'effects.ps1')
+. (Join-Path $PSScriptRoot '../desktop-capture/source.ps1')
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $executable=[IO.Path]::GetFullPath($Binary,$root)
 Assert-OcrPath $executable (Join-Path $root 'target')
@@ -33,6 +51,9 @@ $lastTree=@{}
 $settingsTitle=if ($Language -eq 'zh') {'Lexift Next · 设置'}else{'Lexift Next · Settings'}
 $overlayTitle=if ($Language -eq 'zh') {'Lexift Next · 截图'}else{'Lexift Next · Screenshot'}
 $resultsTitle=if ($Language -eq 'zh') {'Lexift Next · 识别结果'}else{'Lexift Next · Recognized text'}
+$customTitle=if($Language -eq 'zh'){'Lexift Next · 自定义截图'}else{'Lexift Next · Custom screenshot'}
+$adjustTitle=if($Language -eq 'zh'){'Lexift Next · 调整选区'}else{'Lexift Next · Adjust selection'}
+$regionTitle=if($Language -eq 'zh'){'Lexift Next · 区域预设'}else{'Lexift Next · Saved regions'}
 $checks=0
 try {
     Open-OcrArchives
@@ -41,7 +62,7 @@ try {
     $cursor=[Desktop]::Cursor()
     $displays=@([Desktop]::Displays())
     if ($displays.Count -ne 2 -or 96 -notin $displays.Dpi -or 120 -notin $displays.Dpi){throw 'dual display expected'}
-    foreach ($key in 32,83,84,88) {if (-not [Lexift.Background.Source]::Free(1,$key)) {throw 'required shortcut already occupied'}}
+    foreach ($key in 32,49,65,83,84,88) {if (-not [Lexift.Background.Source]::Free(1,$key)) {throw 'required shortcut already occupied'}}
     $source=[Lexift.Background.Source]::new()
     $uiaCache=New-Cache
     Set-TestProfile "o${Language}96"
@@ -65,15 +86,24 @@ first_tip_shown = true
 show_recent = true
 recent_limit = 5
 "@)
+    $askMode=if($Suite -eq 'Offer'){'true'}else{'false'}
+    $folderSetting=if($Suite -eq 'Folder'){''}else{"directory = '$exports'"}
     [IO.File]::WriteAllText((Join-Path $directory 'capture.toml'),@"
 version = 1
-ask_mode = false
-directory = '$exports'
+ask_mode = $askMode
+mode = "rectangle"
+pin_copy = true
+$folderSetting
 prefix = 'Frame'
 "@)
     [IO.File]::WriteAllText((Join-Path $directory 'context'),'empty')
+    if($SceneProof){
+        if($Suite -notin 'InkDesktop','InkSave','InkDelay'){throw 'unsupported proof suite'}
+        [IO.File]::Open((Join-Path $directory 'ink-tools'),'CreateNew','Write','None').Dispose()
+    }
+    if($Suite -eq 'InkKeys'){Test-InkKeys;return}
     $stage='source'
-    $desktopSource=Start-OcrSource -Dpi 120
+    $desktopSource=if($Suite -in 'Targets','WindowMode'){Open-TargetSource}else{Start-OcrSource -Dpi 120 -Selectable:($Suite -eq 'OcrMask')}
     $stage='launch'
     $app=New-Launch @("--$Language",'--background','--test-ocr-source',$desktopSource.Argument)
     $ready=Join-Path $directory 'ready'
@@ -82,10 +112,11 @@ prefix = 'Frame'
         if ($app.HasExited -or $timer.ElapsedMilliseconds -gt 7200) {throw 'isolated launch failed'}
         [Threading.Thread]::Sleep(20)
     } until ([IO.File]::Exists($ready) -and [IO.File]::ReadAllText($ready) -ceq [string]$app.Id)
-    Wait-KeyState 83 $false
+    foreach($key in 32,49,65,83,84,88){Wait-KeyState $key $false}
     Write-Record 'setup.json' @{sha=$sha; locale=$Language; clipboard='isolated'; source='generated HWND'; suite=$Suite}
     foreach($dpi in 120,96){
-        foreach ($case in 'Basic','Seam','Ink','Shapes','Text'){
+        foreach ($case in 'Basic','Seam','Ink','Shapes','Text','Frames','Masks','Cursor','Pin','Quick','Keys','Adjust','Custom','Library','Hold','Batch','Offer','Delay','AllDelays','Folder','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot','Loop'){
+            if ($case -in 'Loop','Folder','Batch','Offer','AllDelays','Delay','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot' -and $Suite -ne $case){ continue }
             if ($Suite -ne 'All' -and $Suite -ne $case){ continue }
             switch ($case){
                 Basic {Test-Rectangle $dpi}
@@ -93,15 +124,78 @@ prefix = 'Frame'
                 Seam {Test-Seam $dpi}
                 Shapes {Test-Shape $dpi}
                 Text {Test-Text $dpi}
+                Masks {Test-Masks $dpi}
+                Cursor {Test-Cursor $dpi}
+                Frames {Test-Frames $dpi}
+                Pin {Test-Pin $dpi}
+                Quick {Test-Quick $dpi}
+                Keys {Test-Keys $dpi}
+                Adjust {Test-Adjust $dpi}
+                Custom {Test-Custom $dpi}
+                Library {Test-Library $dpi}
+                Offer {Test-ModeOffer $dpi}
+                Batch {Test-Batch $dpi}
+                Hold {Test-HoldRefresh $dpi}
+                Delay {
+                    Test-Delay $dpi 3 -Stop
+                    Test-Delay $dpi 3
+                    Test-Delay $dpi 1
+                }
+                AllDelays {
+                    Test-Delay $dpi 3 -Stop
+                    foreach ($index in 0..7){Test-Delay $dpi $index}
+                }
+                InkDesktop {Test-InkDesktop $dpi}
+                InkDelay {Test-InkDelays $dpi}
+                InkSave {Test-InkSave $dpi}
+                InkText {Test-InkText $dpi}
+                InkSeam {Test-InkSeam $dpi}
+                Targets {Test-Targets $dpi}
+                InkGrip {Test-InkGrip $dpi}
+                InkBindings {Test-InkBindings $dpi}
+                InkFields {Test-InkFields $dpi}
+                InkFocus {Test-InkFocus $dpi}
+                InkHistory {Test-InkHistory $dpi}
+                InkTexture {Test-InkTexture $dpi}
+                InkMosaic {Test-InkMosaic $dpi}
+                InkLens {Test-InkLens $dpi}
+                InkPolyline {Test-InkPolyline $dpi}
+                InkArrow {Test-InkArrow $dpi}
+                InkTips {Test-InkTips $dpi}
+                OcrMask {Test-OcrMask $dpi}
+                InkErase {Test-InkErase $dpi}
+                InkPaint {Test-InkPaint $dpi}
+                InkSpot {Test-InkSpot $dpi}
+                WindowMode {Test-WindowMode $dpi}
+                Folder {Test-FirstFolder $dpi}
+                Loop {Test-Cycles $dpi $Cycles}
             }
             Write-Host "Passed $Language $dpi DPI $case"
         }
+    }
+    if ($MeasureIdle) {
+        $stage='idle'
+        if ($Suite -ne 'Loop'){throw 'idle measurement requires the lifecycle suite'}
+        Save-RecognitionUsage 'immediate'
+        $t=[Diagnostics.Stopwatch]::StartNew()
+        foreach ($seconds in 3,20,67,82){
+            while ($t.Elapsed.TotalSeconds -lt $seconds) {
+                if ($app.HasExited -or $desktopSource.Process.HasExited){throw 'unexpected shutdown during idle test'}
+                [Threading.Thread]::Sleep(300)
+            }
+            Save-RecognitionUsage "idle-$seconds"
+        }
+        $stage='cold-reopen'
+        $pair=Open-Screen 120
+        Send-Key $pair.main 27
+        Wait-RegionClosed $pair
+        Save-RecognitionUsage 'cold-reopen'
     }
     $stage='exit'
     Stop-OcrSource $desktopSource
     $desktopSource=$null
     Quit-FromPanel
-    Wait-KeyState 83 $true
+    foreach($key in 32,49,65,83,84,88){Wait-KeyState $key $true}
     Write-Record 'result.json' @{status='passed'; outputs=$checks; dpi=@(120,96); suite=$Suite}
 } catch {
     $row=@{stage=$stage; status='failed'; code=$_.Exception.GetBaseException().GetType().Name;

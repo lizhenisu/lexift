@@ -15,6 +15,7 @@ function Open-Screen([int]$Scale) {
     [Desktop]::Key($desktopSource.Pid,$desktopSource.Foreground,83,18)
     $pair=Wait-Region $Scale $clock
     [void](Wait-Controls $pair.main @('capture-rectangle','capture-polygon','capture-freehand'))
+    Write-Record 'interactive.jsonl' @{stage=$stage; dpi=$Scale; uia_ms=$clock.Elapsed.TotalMilliseconds}
     return $pair
 }
 function Read-Frame([string]$Name,[int]$Width,[int]$Height) {

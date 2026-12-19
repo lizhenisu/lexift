@@ -22,8 +22,24 @@ function Test-Rectangle([int]$Scale){
     $result=Wait-Controls $pair.main @('capture-size','anno-save')
     if ($result['capture-size'].name -cne '360 × 184') {throw 'selection history mismatch'}
     Send-Key $pair.main 83 17
+    $title=if ($Language -eq 'zh') {'Lexift Next · 保存图片'} else {'Lexift Next · Save image'}
+    $preview=Wait-Window $title
+    Wait-Controls $preview @('picture-save-dimensions','picture-save-submit','picture-save-png') | Out-Null
+    Save-Client $preview "$stage-save"|Out-Null
+    $previousOutput=Test-Path -LiteralPath (Join-Path $directory 'output.png')
+    Invoke-Control $preview picture-save-submit
+    if ($previousOutput) {
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            $state=Read-Controls $preview
+            if ($timer.ElapsedMilliseconds -gt 4500){throw 'missing overwrite prompt'}
+            [Threading.Thread]::Sleep(35)
+        } until ($state['picture-save-submit'].enabled -and $state['picture-save-submit'].name -in '替换文件','Replace file')
+        Invoke-Control $preview picture-save-submit
+    }
+    Wait-Window $title -Closed
     Wait-RegionClosed $pair
-    $image=Read-Frame 'capture-save.png' 360 184
+    $image=Read-Frame 'output.png' 360 184
     try {Assert-Frame $image $desktopSource.Current.Color}finally{$image.Dispose()}
 }
 
@@ -140,16 +156,6 @@ function Test-Text([int]$Scale) {
     Select-Block $pair ($line.X-$c.X) ($line.Y-$c.Y) $line.Width $line.Height
     Invoke-Control $pair.main 'anno-ocr'
     Wait-RegionClosed $pair
-    $clock=[Diagnostics.Stopwatch]::StartNew()
-    do{
-        $result=[Desktop]::Find($app.Id,$resultsTitle)
-        if ($result -ne [IntPtr]::Zero){break}
-        if ($app.HasExited -or $clock.ElapsedMilliseconds -gt 4800){throw 'missing passive result'}
-        [Threading.Thread]::Sleep(20)
-    }while ($true)
-    if ([Desktop]::GetForegroundWindow() -ne $desktopSource.Foreground){throw 'unexpected OCR activation'}
-    Save-Client $result "$stage-text"|Out-Null
-    [Desktop]::Close($app.Id,$result)
-    Wait-Window $resultsTitle -Closed
+    Test-ScreenResult $desktopSource.Foreground $Scale
     Write-Record 'outputs.jsonl' @{stage=$stage; ocr=$true; passive=$true}
 }

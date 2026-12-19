@@ -66,7 +66,7 @@ function Set-OcrSourceForeground {
 }
 
 function Start-OcrSource {
-    param([ValidateSet(96,120)][int]$Dpi=120)
+    param([ValidateSet(96,120)][int]$Dpi=120,[switch]$Selectable)
     $binary=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../target/platform-check/release/examples/freeze.exe'))
     if (-not [IO.File]::Exists($binary)) {throw 'build scripts/ocr/freeze.ps1 first'}
     if (-not ('Lexift.Appearance.Desktop' -as [type])) {
@@ -81,7 +81,7 @@ function Start-OcrSource {
     $start.RedirectStandardInput=$true
     $start.RedirectStandardOutput=$true
     $start.RedirectStandardError=$true
-    $start.ArgumentList.Add('--ocr-source')
+    $start.ArgumentList.Add($(if($Selectable){'--ocr-window-source'}else{'--ocr-source'}))
     if (-not $child.Start()) { $child.Dispose(); throw 'could not start OCR fixture' }
     $source=[pscustomobject]@{
         Process=$child
@@ -98,6 +98,7 @@ function Start-OcrSource {
         if (-not $ready.Ready -or $ready.Pid -ne $child.Id -or $ready.Text -cne 'Morning light' -or $ready.Displays.Count -ne 2) {
             throw 'invalid OCR source handshake'
         }
+        if ($Selectable -and $ready.Selectable -ne $true) {throw 'ordinary test windows required'}
         $source.Displays=@($ready.Displays)
         $source.Text=$ready.Text
         $parts=@([string]$child.Id)
