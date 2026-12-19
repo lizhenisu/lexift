@@ -1,5 +1,5 @@
 //! Orchestrates image windows, pins and publication on the desktop thread.
-//! Queued messages carry only IDs. Pixel buffers stay in their owning views.
+//! Queued messages carry IDs and input guards. Pixel buffers stay with their owners.
 mod dimensions;
 mod display;
 mod live;
@@ -130,7 +130,7 @@ pub(super) struct CopyGuard {
 #[derive(Clone, Copy)]
 pub(super) enum Input {
     Menu(u64, lexift_capture::Point),
-    Popup(u64, PinMenuEvent),
+    Popup(u64, PinMenuEvent, CopyGuard),
     Output(u64, u64, CopyGuard),
     Copied(u64, u64),
     CancelOutput(u64, u64),
@@ -238,7 +238,11 @@ impl Desktop {
                 }
             }
             Input::Menu(id, anchor) => self.picture_menu(id, anchor, cx).await?,
-            Input::Popup(id, event) => self.picture_choice(id, event, cx)?,
+            Input::Popup(id, event, guard) => {
+                if let Some((owner, request)) = self.picture_choice(id, event, cx)? {
+                    self.picture_output(owner, request, guard, cx).await?;
+                }
+            }
             Input::Output(id, request, guard) => {
                 self.picture_output(id, request, guard, cx).await?
             }

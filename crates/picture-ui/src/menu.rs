@@ -54,6 +54,7 @@ pub enum PinCommand {
     Freeze,
     CancelRecognition,
     CancelCopy(u64),
+    CloseCopy(u64),
     BeginEdit,
     EndEdit,
     ToggleTools,
@@ -144,6 +145,12 @@ impl PictureEditor {
         use PinCommand as C;
         if command == C::Close {
             self.request_close(window, cx);
+            return;
+        }
+        if let C::CloseCopy(request) = command {
+            if self.passive_state().is_some() && self.next_output == request {
+                self.request_close(window, cx);
+            }
             return;
         }
         if let C::CancelCopy(request) = command {
@@ -248,7 +255,7 @@ impl PictureEditor {
                 I::Square,
                 Do(C::CancelCopy(request)),
             ));
-            rows.push(item("close", L::Close, I::X, C::Close));
+            rows.push(item("close", L::Close, I::X, C::CloseCopy(request)));
             return rows;
         }
         if self.recognizing() && page == Page::Root {
@@ -561,6 +568,7 @@ pub(super) fn popup(
 /// Dedicated menu for non-activating pins. A single pane navigates deeper for
 /// each submenu so it still fits adjacent to a small pin at a monitor edge.
 pub struct PinMenu {
+    copy_request: Option<u64>,
     owner: WeakEntity<PictureEditor>,
     focus: FocusHandle,
     page: Page,
@@ -614,6 +622,7 @@ impl PinMenu {
         }));
         let mut result = Self {
             owner: owner.downgrade(),
+            copy_request: copying,
             focus: cx.focus_handle(),
             page: Page::Root,
             stack: Vec::with_capacity(3),
@@ -639,10 +648,33 @@ impl PinMenu {
         if !self.ended {
             self.ended = true;
             cx.emit(action);
+            // An overloaded desktop inbox can delay or reject the command.
+            // Revoke publication on this input turn. The regular menu event
+            // still restores focus and closes the pin when requested.
+            if let PinMenuEvent::Choose(PinCommand::CancelCopy(id) | PinCommand::CloseCopy(id)) =
+                action
+                && self.copy_request == Some(id)
+                && let Some(owner) = self.owner.upgrade()
+            {
+                owner.update(cx, |editor, cx| {
+                    if editor.passive_copy() == Some(id) {
+                        editor.stop_output(cx);
+                        cx.notify();
+                    }
+                });
+            }
         }
     }
     fn choose(&mut self, index: usize, enter_only: bool, cx: &mut Context<Self>) {
         if self.ended {
+            return;
+        }
+        if self
+            .owner
+            .upgrade()
+            .is_none_or(|owner| owner.read(cx).passive_copy() != self.copy_request)
+        {
+            self.end(PinMenuEvent::Dismiss, cx);
             return;
         }
         let rows = self.rows(cx);

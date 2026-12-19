@@ -127,6 +127,20 @@ impl PictureEditor {
         cx.notify();
     }
     pub fn output(&mut self, kind: OutputKind, cx: &mut Context<Self>) -> bool {
+        let Some(request) = self.prepare_output(kind, cx) else {
+            return false;
+        };
+        cx.emit(PictureEvent::Output(request));
+        true
+    }
+    /// The separately hosted menu has already dispatched the user's copy
+    /// intent. Return the request ID to that handler without posting a second
+    /// event that would resample the desktop after the menu closes.
+    pub fn begin_menu_copy(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        self.pin?;
+        self.prepare_output(OutputKind::Copy, cx).map(|job| job.id)
+    }
+    fn prepare_output(&mut self, kind: OutputKind, cx: &mut Context<Self>) -> Option<Output> {
         if self.live.is_some()
             || !self.output_enabled(kind)
             || self.blocked()
@@ -135,10 +149,10 @@ impl PictureEditor {
             || self.edit_input.is_some()
             || self.gesture.is_some()
         {
-            return false;
+            return None;
         }
         if self.canvas.read(cx).editor().has_draft() {
-            return false;
+            return None;
         }
         self.sync_document(cx);
         self.next_output = self.next_output.wrapping_add(1);
@@ -177,9 +191,8 @@ impl PictureEditor {
         });
         self.retry = None;
         self.error = None;
-        cx.emit(PictureEvent::Output(request));
         cx.notify();
-        true
+        Some(request)
     }
     pub fn finish_output(
         &mut self,

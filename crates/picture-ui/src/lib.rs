@@ -257,6 +257,11 @@ impl PictureEditor {
     pub fn busy(&self) -> bool {
         self.pending.is_some() || self.proposed || self.reading_pan()
     }
+    /// A passive pin owns drag gestures and output jobs in this view.
+    /// Hidden and click-through pins must remain eligible for group restore.
+    pub fn can_change_pin_visibility(&self) -> bool {
+        self.pin.is_some() && !self.editing && !self.busy() && self.gesture.is_none()
+    }
     pub fn recognizing(&self) -> bool {
         self.pending
             .as_ref()

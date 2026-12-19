@@ -79,3 +79,38 @@ fn dropped_copy_receiver_suppresses_a_late_completion() {
     ));
     assert!(inbox.is_empty());
 }
+
+#[cfg(not(feature = "native-tests"))]
+#[test]
+fn queued_menu_copy_keeps_the_version_from_the_click() {
+    use super::{CopyGuard, OutputKind, PinMenuEvent, ui::PinCommand};
+    use std::cell::Cell;
+    let version = Cell::new(470_u32);
+    let read = || Some(version.get());
+    let (dispatch, inbox) = Dispatch::channel();
+    let choice = PinMenuEvent::Choose(PinCommand::Output(OutputKind::Copy));
+    assert!(dispatch.try_send(ActionRequest::Suspend).is_ok());
+    let guard = CopyGuard::menu(choice, None, true, read);
+    assert!(
+        dispatch
+            .try_send(ActionRequest::Pictures(Input::Popup(3, choice, guard)))
+            .is_ok()
+    );
+    version.set(471);
+    assert!(matches!(inbox.try_recv(), Ok(ActionRequest::Suspend)));
+    let Ok(ActionRequest::Pictures(Input::Popup(3, event, queued))) = inbox.try_recv() else {
+        panic!("expected the original copy request");
+    };
+    assert_eq!(event, choice);
+    assert_eq!(queued.version, Some(470));
+    assert!(!lexift_platform::clipboard::version_matches(
+        queued.version.unwrap(),
+        read()
+    ));
+    let retry = CopyGuard::menu(choice, None, true, read);
+    assert_eq!(retry.version, Some(471));
+    let inactive = CopyGuard::menu(choice, None, false, || panic!("lost focus"));
+    assert!(inactive.version.is_none());
+    let other = CopyGuard::menu(PinMenuEvent::Dismiss, None, true, || panic!("no copy"));
+    assert!(other.version.is_none());
+}

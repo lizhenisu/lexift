@@ -221,10 +221,28 @@ impl Desktop {
         self.history_images_changed(cx);
         applied
     }
+    // Pin transitions are tracked by the model, but pointer capture, rendering,
+    // OCR and publication are owned by the window. Check the entire group
+    // before starting the first native transition or touching text windows.
+    fn ensure_pin_visibility_change(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        for entry in self
+            .pictures
+            .entries
+            .values()
+            .filter(|entry| entry.pin.is_some())
+        {
+            let owner = view(entry.handle, cx).ok_or(Error::Stale)?;
+            if !cx.update(|cx| owner.read(cx).can_change_pin_visibility()) {
+                return Err(Error::Busy.into());
+            }
+        }
+        Ok(())
+    }
     pub(in crate::desktop) async fn toggle_pins(
         &mut self,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        self.ensure_pin_visibility_change(cx)?;
         self.dismiss_picture_menu(true, cx);
         let hidden = self
             .pictures
@@ -263,6 +281,9 @@ impl Desktop {
         hidden: bool,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        if hidden {
+            self.ensure_pin_visibility_change(cx)?;
+        }
         self.dismiss_picture_menu(true, cx);
         if hidden {
             self.hide_manager(cx);
@@ -365,10 +386,33 @@ impl Desktop {
                             }
                             return;
                         }
-                        if dispatch
-                            .try_send(ActionRequest::Pictures(Input::Popup(serial, *event)))
-                            .is_err()
-                        {
+                        #[cfg(feature = "native-tests")]
+                        let guard = CopyGuard::default();
+                        #[cfg(not(feature = "native-tests"))]
+                        let guard = CopyGuard::menu(
+                            *event,
+                            foreground,
+                            NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground()),
+                            lexift_platform::clipboard::version,
+                        );
+                        let action = ActionRequest::Pictures(Input::Popup(serial, *event, guard));
+                        if matches!(
+                            event,
+                            PinMenuEvent::Dismiss
+                                | PinMenuEvent::Choose(
+                                    ui::PinCommand::Close
+                                        | ui::PinCommand::CloseCopy(_)
+                                        | ui::PinCommand::CancelCopy(_)
+                                        | ui::PinCommand::CancelRecognition
+                                )
+                        ) {
+                            dispatch.post(crate::desktop::Transition::PinMenuEnd(serial), action);
+                        } else if dispatch.try_send(action).is_err() {
+                            if let Some(before) = foreground
+                                && let Ok(native) = NativeWindow::from_window(w)
+                            {
+                                let _ = before.restore_if_owned(&native);
+                            }
                             w.remove_window();
                         }
                     })
@@ -403,20 +447,27 @@ impl Desktop {
         id: u64,
         event: PinMenuEvent,
         cx: &mut AsyncApp,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<(u64, u64)>> {
         let Some(menu) = self.pictures.menu.as_ref().filter(|m| m.id == id) else {
-            return Ok(());
+            return Ok(None);
         };
-        let entry = self.pictures.entries.get(&menu.owner).copied();
+        let owner_id = menu.owner;
+        let entry = self.pictures.entries.get(&owner_id).copied();
         self.dismiss_picture_menu(true, cx);
         if let Some(entry) = entry
             && let PinMenuEvent::Choose(command) = event
             && let Some(owner) = view(entry.handle, cx)
         {
+            if command == ui::PinCommand::Output(OutputKind::Copy) {
+                let request = entry.handle.update(cx, |_, _, cx| {
+                    owner.update(cx, |view, cx| view.begin_menu_copy(cx))
+                })?;
+                return Ok(request.map(|request| (owner_id, request)));
+            }
             entry.handle.update(cx, |_, w, cx| {
                 owner.update(cx, |view, cx| view.menu_action(command, w, cx))
             })?;
         }
-        Ok(())
+        Ok(None)
     }
 }

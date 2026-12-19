@@ -40,6 +40,25 @@ struct Work {
 }
 
 impl CopyGuard {
+    // The menu owns the foreground while the user chooses Copy. The owner
+    // to recheck at publication is the target from just before it opened.
+    #[cfg(not(feature = "native-tests"))]
+    pub(in crate::desktop::pictures) fn menu(
+        event: PinMenuEvent,
+        target: Option<Foreground>,
+        focused: bool,
+        version: impl FnOnce() -> Option<u32>,
+    ) -> Self {
+        if focused && event == PinMenuEvent::Choose(ui::PinCommand::Output(OutputKind::Copy)) {
+            Self {
+                foreground: target,
+                version: version(),
+            }
+        } else {
+            Self::default()
+        }
+    }
+
     // Snapshot the clipboard version and foreground in the input callback.
     // A delayed dispatcher must not adopt a more recent clipboard version.
     pub(in crate::desktop::pictures) fn capture(_kind: OutputKind) -> Self {

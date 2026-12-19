@@ -24,6 +24,7 @@ pub(super) enum Transition {
     Delay,
     ScrollPreview,
     ScrollExit,
+    PinMenuEnd(u64),
     InkMode,
     InkRaise,
     InkFrame,
@@ -67,6 +68,20 @@ impl Dispatch {
         if !matches!(self.channel.try_send(event), Err(TrySendError::Full(_))) {
             return;
         }
+        // One pin menu is mounted at a time. Its serial increases across
+        // all pin owners. Keep one terminal slot, and never let a late blur
+        // or cancellation from a previous menu replace the current choice.
+        if let Transition::PinMenuEnd(serial) = kind
+            && let Some((Transition::PinMenuEnd(current), saved)) = pending
+                .iter_mut()
+                .find(|(key, _)| matches!(key, Transition::PinMenuEnd(_)))
+        {
+            if serial > *current {
+                *current = serial;
+                *saved = event;
+            }
+            return;
+        }
         if let Some((_, old)) = pending.iter_mut().find(|(key, _)| *key == kind) {
             *old = event;
         } else {
@@ -88,6 +103,42 @@ impl Dispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saturating_pin_menus_keeps_one_slot_and_never_replaces_a_newer_owner() {
+        use super::super::pictures::{CopyGuard, Input};
+        use lexift_picture_ui::{PinCommand, PinMenuEvent};
+        let (tx, rx) = Dispatch::channel();
+        for _ in 0..rx.capacity().unwrap() {
+            assert!(tx.try_send(ActionRequest::Suspend).is_ok());
+        }
+        let post = |serial, event| {
+            tx.post(
+                Transition::PinMenuEnd(serial),
+                ActionRequest::Pictures(Input::Popup(serial, event, CopyGuard::default())),
+            );
+        };
+        for serial in 1..5000 {
+            post(serial, PinMenuEvent::Choose(PinCommand::CancelCopy(1)));
+        }
+        post(5000, PinMenuEvent::Choose(PinCommand::CloseCopy(2)));
+        post(4999, PinMenuEvent::Choose(PinCommand::CancelCopy(2)));
+        post(5000, PinMenuEvent::Dismiss);
+        tx.post(Transition::Closed, ActionRequest::Closed);
+        assert_eq!(tx.pending.lock().unwrap().len(), 2);
+        let mut events = tx.on_wake(rx.try_recv().unwrap());
+        assert!(matches!(events.next(), Some(ActionRequest::Suspend)));
+        assert!(matches!(
+            events.next(),
+            Some(ActionRequest::Pictures(Input::Popup(
+                5000,
+                PinMenuEvent::Choose(PinCommand::CloseCopy(2)),
+                _
+            )))
+        ));
+        assert!(matches!(events.next(), Some(ActionRequest::Closed)));
+        assert!(events.next().is_none());
+    }
+
     #[test]
     fn saturated_inbox_coalesces_floods_and_accepts_new_work_during_dispatch() {
         let (tx, rx) = Dispatch::channel();
