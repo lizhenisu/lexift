@@ -168,8 +168,23 @@ impl Settings {
 impl Editor {
     pub fn active_settings(&self) -> Settings {
         self.selected().map_or_else(
-            || self.settings().clone(),
-            |item| Settings::for_object(item, self.session()),
+            || {
+                let mut values = self.settings().clone();
+                if matches!(
+                    self.tool(),
+                    Tool::SpotlightRectangle | Tool::SpotlightEllipse
+                ) {
+                    values.strength = (self.session().spotlight_opacity * 100.).round() as u8;
+                }
+                values
+            },
+            |item| {
+                let mut values = Settings::for_object(item, self.session());
+                if let Some(units) = self.image_units(item.bounds.center()) {
+                    units.panel_values(item, &mut values);
+                }
+                values
+            },
         )
     }
     pub fn set_parameters(&mut self, values: Settings) -> bool {
@@ -182,13 +197,17 @@ impl Editor {
         if let Some(item) = self.selected() {
             let id = item.id;
             let spotlight = item.kind.is_spotlight();
+            let mut source = values.clone();
+            if let Some(units) = self.image_units(item.bounds.center()) {
+                units.source_values(item, &mut source);
+            }
             let session = self.session_mut();
             if spotlight {
-                session.set_spotlight_opacity(f32::from(values.strength) / 100.);
+                session.edit_spotlight(id, source.style, f32::from(values.strength) / 100.);
             } else {
                 session.update_selected(|object| {
                     if object.id == id {
-                        values.update_object(object)
+                        source.update_object(object)
                     }
                 });
             }
@@ -196,8 +215,14 @@ impl Editor {
             self.tool(),
             Tool::SpotlightRectangle | Tool::SpotlightEllipse
         ) {
-            self.session_mut()
-                .set_spotlight_opacity(f32::from(values.strength) / 100.);
+            let session = self.session_mut();
+            let opacity = f32::from(values.strength) / 100.;
+            if session.objects.iter().any(|item| item.kind.is_spotlight()) {
+                session.set_spotlight_opacity(opacity);
+            } else {
+                // Before the first hole this is a tool preference, not an edit.
+                session.spotlight_opacity = opacity;
+            }
         }
         // A style remains available for the next drawing, never its text or link geometry.
         let mut next = values;
@@ -245,6 +270,53 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::{MosaicEffect, SequenceFormat, TextAnnotation, TextOutline};
+    #[test]
+    fn spotlight_shape_and_shared_shadow_use_one_undo_and_survive_tool_changes() {
+        let mut e = Editor::new();
+        e.set_tool(Tool::SpotlightRectangle);
+        let mut style = e.active_settings();
+        style.strength = 62;
+        assert!(e.set_parameters(style.clone()));
+        assert!(!e.undo(), "unpainted defaults are not a document edit");
+        assert!(e.begin((5., 10.), 1.));
+        assert!(e.finish((110., 98.), false));
+        let before = e.selected().unwrap().clone();
+        style.style.outline = false;
+        style.style.rounding = 38.;
+        style.strength = 100;
+        assert!(e.set_parameters(style));
+        let after = e.selected().unwrap().clone();
+        assert_eq!(before.id, after.id);
+        assert_eq!(after.style.rounding, 38.);
+        assert!(!after.style.outline);
+        assert!(e.undo());
+        assert_eq!(e.selected(), Some(&before));
+        assert_eq!(e.active_settings().strength, 62);
+        assert!(e.redo());
+        assert_eq!(e.selected(), Some(&after));
+        assert!(e.undo());
+        e.set_tool(Tool::SpotlightEllipse);
+        assert_eq!(e.active_settings().strength, 62);
+        assert!(e.begin((171., 10.), 1.));
+        assert!(e.finish((242., 70.), false));
+        assert_eq!(e.active_settings().strength, 62);
+        e.session_mut().begin_drag();
+        for n in (0..=60).rev() {
+            let mut v = e.active_settings();
+            v.strength = n;
+            v.style.width = 12.;
+            assert!(e.set_parameters(v));
+        }
+        e.session_mut().finish_drag();
+        assert_eq!(e.active_settings().strength, 0);
+        assert!(e.undo());
+        assert_eq!(e.active_settings().strength, 62);
+        assert_eq!(e.session().objects.len(), 2);
+        assert_eq!(e.session().objects[0], before);
+        assert!(e.undo());
+        assert_eq!(e.session().objects.len(), 1);
+    }
+
     #[test]
     fn property_round_trips_preserve_anchor_identity_and_do_not_duplicate_text() {
         let mut e = Editor::new();

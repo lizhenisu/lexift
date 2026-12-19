@@ -139,6 +139,35 @@ fn every_toolbar_command_is_localized_and_stays_inside_narrow_displays(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn spotlight_border_controls_follow_the_actual_object(cx: &mut TestAppContext) {
+    init(cx);
+    let f = Fixture::open(cx, Host::Screenshot, 956.);
+    f.click(cx, "anno-spot-ellipse");
+    f.click(cx, "anno-variant-spot-rect");
+    f.canvas.update(cx, |doc, cx| {
+        assert!(doc.begin((-370., 30.), 1., cx));
+        assert!(doc.finish((40., 115.), false, cx));
+    });
+    cx.run_until_parked();
+    f.click(cx, "anno-prop-border");
+    f.frame(cx, |w, cx| {
+        assert!(w.try_find("anno-prop-color").is_none());
+        assert!(w.try_find("anno-prop-width").is_none());
+        assert!(w.try_find("anno-prop-radius").is_some());
+        assert!(!f.canvas.read(cx).editor().selected().unwrap().style.outline);
+    });
+    f.click(cx, "anno-undo");
+    f.frame(cx, |w, cx| {
+        assert!(w.try_find("anno-prop-width").is_some());
+        assert!(f.canvas.read(cx).editor().selected().unwrap().style.outline);
+    });
+    f.click(cx, "anno-variant-spot-ellipse");
+    f.frame(cx, |w, _| {
+        assert!(w.try_find("anno-prop-radius").is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn palette_and_style_controls_change_selected_object_then_undo(cx: &mut TestAppContext) {
     init(cx);
     let f = Fixture::open(cx, Host::Screenshot, 800.);
@@ -623,4 +652,27 @@ fn desktop_capture_row_fits_and_has_an_independent_action_for_each_delay(cx: &mu
             assert!(w.try_find("anno-delay-3").is_none());
         });
     }
+}
+
+#[gpui_kit::test]
+fn closing_a_temporary_parameter_keeps_the_canvas_keyboard_path(cx: &mut TestAppContext) {
+    init(cx);
+    let f = Fixture::open(cx, Host::Screenshot, 824.);
+    for tool in [Tool::Watermark, Tool::Pencil] {
+        f.tool(cx, tool);
+        if tool == Tool::Pencil {
+            f.click(cx, "anno-prop-width");
+        }
+        f.frame(cx, |w, cx| {
+            assert_eq!(w.find("input-state").focused(), Some(true));
+            w.press("escape", cx);
+        });
+        f.frame(cx, |w, cx| {
+            assert!(w.try_find("input-state").is_none());
+            assert!(f.bar.focus_handle(cx).is_focused(w));
+        });
+    }
+    f.click(cx, "anno-prop-width");
+    f.click(cx, "anno-cancel");
+    f.frame(cx, |w, cx| assert!(f.bar.focus_handle(cx).is_focused(w)));
 }

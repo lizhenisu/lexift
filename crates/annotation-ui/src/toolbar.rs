@@ -189,7 +189,7 @@ impl Toolbar {
             && let Some(w) = &canvas.editor.session().watermark
         {
             settings.text.font_family.clone_from(&w.font_family);
-            settings.text.font_size = w.font_size;
+            settings.text.font_size = canvas.editor.watermark_font_size(w.font_size);
             settings.style.color = w.color;
             settings.strength = w.opacity;
             position = w.position;
@@ -469,6 +469,17 @@ impl Toolbar {
         if Target::current(self.canvas.read(cx)) != target || !values.settings.valid() {
             return false;
         }
+        // Image lengths are projected from the full-resolution document. A
+        // 12 px border can read as 8 px after resizing to 68.5% while still
+        // measuring 8.22 px. Confirming that integer on blur must preserve
+        // the underlying stroke and the redo stack.
+        if matches!(self.host, Host::Image | Host::Pin)
+            && let Some(shown) = property.number(&self.values)
+            && property.number(&values) == Some(shown)
+            && self.canvas.read(cx).parameter_drag.is_none()
+        {
+            return true;
+        }
         if target.tool == Tool::Watermark {
             self.values = values;
             if let Some(template) = self.watermark.clone().filter(|s| !s.is_empty()) {
@@ -585,5 +596,64 @@ impl Toolbar {
             return;
         }
         self.open_field(property, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use gpui_kit::{AppContext, TestAppContext, base::Root, test::TestWindowExt};
+    use lexift_annotation::{Session, image_resize::ImageScale};
+    use lexift_capture::Rect;
+
+    #[gpui_kit::test]
+    fn projected_numeric_confirmation_preserves_the_exact_stroke_and_next_undo(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::default().install(cx);
+        });
+        for host in [Host::Image, Host::Pin] {
+            let mut document = None;
+            let bounds = Rect::new(-100, -60, 300, 180);
+            let window = cx.open_window(size(px(960.), px(520.)), |window, cx| {
+                let canvas = cx.new(|cx| Canvas::new(vec![(bounds, 1.)], host, cx));
+                canvas.update(cx, |canvas, cx| {
+                    let mut source = Session::new();
+                    source.image_source = Some(bounds);
+                    source.image_pixel_parameters = true;
+                    canvas.restore(source, cx);
+                    canvas.set_tool(Tool::Rectangle, cx);
+                    canvas.editor.settings_mut().style.width = 12.;
+                    assert!(canvas.begin((30., 40.), 1., cx));
+                    assert!(canvas.finish((174., 99.), false, cx));
+                    let scale = ImageScale::new(137, 200).unwrap();
+                    assert!(canvas.editor.session_mut().resize_image(scale).unwrap());
+                });
+                let bar = cx.new(|cx| Toolbar::new(canvas.clone(), window, cx));
+                document = Some(canvas);
+                window.activate_window();
+                Root::new(bar, window, cx)
+            });
+            cx.run_until_parked();
+            let canvas = document.unwrap();
+            for id in ["anno-prop-width", "anno-apply"] {
+                cx.update_window(window.into(), |_, w, cx| {
+                    w.render_frame(cx);
+                    w.click(id.to_owned(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            canvas.update(cx, |canvas, cx| {
+                let editor = canvas.editor();
+                assert!((editor.active_settings().style.width - 8.22).abs() < 0.001);
+                assert_eq!(editor.selected().unwrap().style.width, 12.);
+                assert!(canvas.key(Key::Undo, cx));
+                assert_eq!(canvas.editor().session().image_scale.factor(), 1.);
+                assert!(canvas.editor().session().can_redo());
+            });
+        }
     }
 }

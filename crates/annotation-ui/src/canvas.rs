@@ -112,8 +112,20 @@ impl Canvas {
         self.changed(cx);
     }
     pub fn restore(&mut self, session: Session, cx: &mut Context<Self>) {
+        self.restore_session(session, false, cx);
+    }
+    /// A committed edit within the current image may keep the user's tool
+    /// presets. Loading a different file or history entry always uses restore.
+    pub fn replay_picture(&mut self, session: Session, cx: &mut Context<Self>) {
+        self.restore_session(session, matches!(self.host, Host::Image | Host::Pin), cx);
+    }
+    fn restore_session(&mut self, session: Session, keep_presets: bool, cx: &mut Context<Self>) {
         self.finish_parameter_drag(false);
-        self.editor = Editor::from_session(session);
+        if keep_presets {
+            self.editor.replay_picture(session);
+        } else {
+            self.editor = Editor::from_session(session);
+        }
         self.editor.set_monitors(&self.monitors);
         self.hovered = None;
         self.sync_text(cx);
@@ -309,6 +321,49 @@ impl Canvas {
             } else {
                 session.cancel_drag()
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn projected_presets_survive_only_picture_revisions(cx: &mut TestAppContext) {
+        let bounds = Rect::new(-400, 10, 0, 250);
+        for host in [
+            Host::Image,
+            Host::Pin,
+            Host::Desktop,
+            Host::Screenshot,
+            Host::Recording,
+        ] {
+            let canvas = cx.new(|cx| Canvas::new(vec![(bounds, 1.25)], host, cx));
+            canvas.update(cx, |canvas, cx| {
+                let mut session = Session::new();
+                session.image_source = Some(bounds);
+                session.image_pixel_parameters = true;
+                canvas.restore(session.clone(), cx);
+                canvas.set_tool(Tool::Pencil, cx);
+                canvas.editor.settings_mut().style.width = 17.;
+                assert!(canvas.begin((-350., 55.), 1., cx));
+                assert!(canvas.dragging());
+                canvas.replay_picture(session.clone(), cx);
+                assert!(!canvas.dragging());
+                canvas.set_tool(Tool::Pencil, cx);
+                let expected = if matches!(host, Host::Image | Host::Pin) {
+                    17.
+                } else {
+                    12.
+                };
+                assert_eq!(canvas.editor.settings().style.width, expected);
+                assert!(!canvas.editor.session().can_undo());
+                canvas.restore(session, cx);
+                canvas.set_tool(Tool::Pencil, cx);
+                assert_eq!(canvas.editor.settings().style.width, 12.);
+            });
         }
     }
 }

@@ -1225,6 +1225,24 @@ impl Session {
                 .is_some_and(|object| self.can_edit(object))
         })
     }
+    /// One shared shadow and one selected shape, even during an outer slider drag.
+    pub(crate) fn edit_spotlight(&mut self, id: ObjectId, style: Style, opacity: f32) {
+        if !self.editable_selected().is_some_and(|index| {
+            let selected = &self.objects[index];
+            selected.id == id && selected.kind.is_spotlight()
+        }) {
+            return;
+        }
+        let standalone = self.drag_before.is_none();
+        if standalone {
+            self.begin_drag();
+        }
+        self.set_spotlight_opacity(opacity);
+        self.update_selected(|item| item.style = style);
+        if standalone {
+            self.finish_drag();
+        }
+    }
     pub fn set_spotlight_opacity(&mut self, opacity: f32) {
         let opacity = opacity.clamp(0., 1.);
         if (self.spotlight_opacity - opacity).abs() > 0.0001 {

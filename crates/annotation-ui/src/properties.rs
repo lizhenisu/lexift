@@ -11,6 +11,7 @@ use lexift_annotation::{
 pub(crate) enum Property {
     Color,
     Fill,
+    Border,
     Width,
     Radius,
     Dash,
@@ -115,8 +116,16 @@ pub(crate) fn properties(tool: Tool, v: &Settings, selected: bool) -> Vec<Proper
             }
             items
         }
-        Tool::SpotlightRectangle => vec![Strength, Radius],
-        Tool::SpotlightEllipse => vec![Strength],
+        Tool::SpotlightRectangle | Tool::SpotlightEllipse => {
+            let mut items = vec![Strength, Border];
+            if tool == Tool::SpotlightRectangle {
+                items.push(Radius);
+            }
+            if v.style.outline {
+                items.extend([Color, Width, Dash]);
+            }
+            items
+        }
         Tool::Pencil => vec![Color, Width, Dash],
         Tool::HighlightLine => vec![Color, Width],
         Tool::HighlightRectangle => vec![Color, Radius],
@@ -174,6 +183,7 @@ impl Property {
         match self {
             Color => L::Color,
             Fill => L::Fill,
+            Border => L::Border,
             Width => L::Width,
             Radius | BackgroundCorners => L::Radius,
             Dash => L::Dash,
@@ -246,6 +256,7 @@ impl Property {
         use Property::*;
         Some(match self {
             Fill => v.style.fill,
+            Border => v.style.outline,
             Curve => v.curved,
             Head => v.head,
             Include => v.include_annotations,
@@ -263,6 +274,7 @@ impl Property {
         use Property::*;
         match self {
             Fill => v.style.fill = !v.style.fill,
+            Border => v.style.outline = !v.style.outline,
             Curve => v.curved = !v.curved,
             Head => {
                 v.head = !v.head;

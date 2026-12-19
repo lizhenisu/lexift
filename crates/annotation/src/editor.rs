@@ -1,4 +1,5 @@
 //! UI-independent pointer capture, pending multi-click tools and keyboard editing.
+mod pixels;
 use crate::{
     Bounds, Extra, Hit, Kind, Object, ObjectId, Rect, Session, Settings, Style, TextAnnotation,
     Tool, Watermark, annotation_sequence, annotation_text,
@@ -107,6 +108,20 @@ impl Editor {
     pub fn settings_mut(&mut self) -> &mut Settings {
         &mut self.tools[self.tool as usize]
     }
+    /// Restore just the drawing presets for a new revision of the same
+    /// picture. Selection, pending gestures, text IDs and undo stay local.
+    pub fn replay_picture(&mut self, session: Session) {
+        let keep = self.session.image_pixel_parameters
+            && session.image_pixel_parameters
+            && session.image_source.is_some()
+            && self.session.image_source == session.image_source;
+        let mut next = Self::from_session(session);
+        if keep {
+            std::mem::swap(&mut next.tools, &mut self.tools);
+            next.set_monitors(&self.views);
+        }
+        *self = next;
+    }
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -206,7 +221,8 @@ impl Editor {
                 };
                 self.views.push((bounds, scale));
             }
-            let diameter = self.settings().diameter * scale;
+            let diameter = self.settings().diameter
+                * self.image_units(at).map_or(scale, |u| u.creation_scale());
             Capture::Erase(eraser::Press::begin(
                 &mut self.session,
                 at,
@@ -240,7 +256,9 @@ impl Editor {
                 return false;
             };
             self.session.selected = None;
-            let settings = self.settings().clone();
+            let mut settings = self.settings().clone();
+            settings.style = self.source_style(at);
+            let creation_scale = self.image_units(at).map_or(scale, |u| u.creation_scale());
             match kind {
                 Kind::Text => Capture::Text,
                 Kind::Sequence => {
@@ -248,7 +266,7 @@ impl Editor {
                         at,
                         kind,
                         settings.style,
-                        settings.sequence(self.session.next_sequence, scale),
+                        settings.sequence(self.session.next_sequence, creation_scale),
                     );
                     annotation_sequence::layout(&mut item);
                     self.session.begin_drag();
@@ -266,7 +284,17 @@ impl Editor {
                     at,
                     kind,
                     settings.style,
-                    scale,
+                    if matches!(
+                        kind,
+                        Kind::MosaicArea
+                            | Kind::MosaicBrush
+                            | Kind::StickerArea
+                            | Kind::StickerBrush
+                    ) {
+                        creation_scale
+                    } else {
+                        scale
+                    },
                     &settings,
                 ))),
             }
@@ -400,7 +428,8 @@ impl Editor {
                         .release_arrow(point)
                         .is_some_and(|o| self.place(o));
                 }
-                let values = self.settings().clone();
+                let mut values = self.settings().clone();
+                values.style = self.source_style(start);
                 let progress = self.pending.place_polyline(
                     point,
                     scale,
@@ -413,19 +442,8 @@ impl Editor {
         }
     }
     fn place(&mut self, item: Object) -> bool {
-        if item.kind.is_spotlight() {
-            self.session.begin_drag();
-            self.session
-                .set_spotlight_opacity(f32::from(self.settings().strength) / 100.);
-            if !self.session.add(item) {
-                self.session.cancel_drag();
-                return false;
-            }
-            self.session.finish_drag();
-            true
-        } else {
-            self.session.add(item)
-        }
+        // Another hole must not reinstall a stale per-tool opacity after undo.
+        self.session.add(item)
     }
     fn progress(&mut self, event: Option<Progress>) -> bool {
         match event {
@@ -498,8 +516,8 @@ impl Editor {
                 if self.has_draft() || (dx == 0 && dy == 0) || self.selected().is_none() {
                     return false;
                 }
-                self.session
-                    .update_selected(|item| item.move_by(dx as f32, dy as f32));
+                let (x, y) = self.source_motion(dx, dy);
+                self.session.update_selected(|item| item.move_by(x, y));
                 true
             }
             Key::Tool(ch) if static_capture && !self.has_draft() => {
@@ -522,7 +540,10 @@ impl Editor {
             return false;
         }
         let id = item.id;
-        let width = (item.style.width + ticks as f32).clamp(1., 100.);
+        let width = self.image_units(item.bounds.center()).map_or_else(
+            || (item.style.width + ticks as f32).clamp(1., 100.),
+            |u| u.width_after_ticks(item.style.width, ticks),
+        );
         if self.arrow_width.is_none_or(|(prev, last)| {
             prev != id || at.saturating_duration_since(last) >= Duration::from_secs(1)
         }) {
@@ -592,13 +613,24 @@ impl Editor {
         if !self.session.can_edit(item) {
             return false;
         }
-        let (b, text) = match &item.extra {
-            Extra::Text(text) => (item.bounds, text.clone()),
-            Extra::Sequence(s) => (s.caption_bounds, s.caption.clone()),
+        let (b, mut text, intrinsic) = match &item.extra {
+            Extra::Text(text) => (
+                item.bounds,
+                text.clone(),
+                annotation_text::object_scale(item),
+            ),
+            Extra::Sequence(s) => (s.caption_bounds, s.caption.clone(), s.scale),
             _ => return false,
         };
+        let origin = (b.left, b.top);
+        let (at, scale) = if let Some(units) = self.image_units(item.bounds.center()) {
+            units.text_to_panel(&mut text, intrinsic);
+            (item.image_point(origin), intrinsic)
+        } else {
+            (origin, scale)
+        };
         self.session.selected = Some(index);
-        self.request_text((b.left, b.top), scale, Some((id, text)));
+        self.request_text(at, scale, Some((id, text)));
         true
     }
     /// Freeze the in-place text field into an isolated copy. Never commit,
@@ -626,7 +658,7 @@ impl Editor {
             .commit_text(request, text)
             .then(|| scratch.snapshot())
     }
-    pub fn commit_text(&mut self, request: &TextRequest, text: TextAnnotation) -> bool {
+    pub fn commit_text(&mut self, request: &TextRequest, mut text: TextAnnotation) -> bool {
         let Some(current) = self
             .text
             .as_ref()
@@ -648,6 +680,14 @@ impl Editor {
             if item.kind == Kind::Text && text.content.is_empty() {
                 return self.delete();
             }
+            if let Some(units) = self.image_units(item.bounds.center()) {
+                let previous = match &item.extra {
+                    Extra::Text(value) => value,
+                    Extra::Sequence(seq) => &seq.caption,
+                    _ => return false,
+                };
+                units.text_to_source(&mut text, Some(previous), scale);
+            }
             self.session.update_selected(|item| match &mut item.extra {
                 Extra::Text(_) => {
                     let bounds = annotation_text::text_bounds(at, &text, scale);
@@ -662,10 +702,13 @@ impl Editor {
             });
             true
         } else if !text.content.is_empty() {
+            if let Some(units) = self.image_units(at) {
+                units.text_to_source(&mut text, None, scale);
+            }
             let mut item = object(
                 at,
                 Kind::Text,
-                self.settings().style,
+                self.source_style(at),
                 Extra::Text(text.clone()),
             );
             item.bounds = annotation_text::text_bounds(at, &text, scale);
@@ -682,6 +725,7 @@ impl Editor {
         {
             return Err(crate::Error::new("Invalid watermark"));
         }
+        mark.font_size = self.source_watermark_size(mark.font_size);
         let now = time::OffsetDateTime::now_local()
             .map_err(|_| crate::Error::new("Local time unavailable"))?;
         mark.content = annotation_text::resolve_watermark_template(&mark.template, now);

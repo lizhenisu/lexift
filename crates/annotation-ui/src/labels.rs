@@ -75,6 +75,7 @@ labels! {
     Radius:"圆角","Corners";
     Color:"颜色","Color";
     Fill:"填充","Fill";
+    Border:"边框","Border";
     Width:"线宽","Width";
     Diameter:"直径","Diameter";
     Dash:"线型","Line";
