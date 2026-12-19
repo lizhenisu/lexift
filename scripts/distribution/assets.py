@@ -142,6 +142,9 @@ def inspect_assets(book, data: bytes):
         "AccessKit Windows   |   Local modifications to UI Automation provider retirement.",
         "    See the accesskit_windows entry, including Chromium notices.",
     ]
+    for key, unit in graph.external.items():
+        if not unit.checksum and unit.meta["name"].startswith("gpui-pre-"):
+            summary.append(f"{key}   |   {notices.exceptions[key]['change']}")
     result = {
         "svg_documents": [{"sha256": h, "sources": names} for h, names in sorted(found.items())],
         "lucide": {**provenance, "licenses": ["ISC","MIT"], "notice": label},

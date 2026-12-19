@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from graph import AuditError, OUT, ROOT, load, require_production, sha
+from graph import AuditError, OUT, OVERRIDES, ROOT, load, require_production, sha, verify_override
 from notices import verify_spdx
 from pe import MEDIA_FILES, OCR_FILES, analyze
 from assets import reviewed_inputs
@@ -68,6 +68,24 @@ class DistributionTests(unittest.TestCase):
                               ("gpui-kit", "test-support")]:
             with self.assertRaises(AuditError):
                 require_production(name, [feature], name.startswith("lexift"))
+
+    def test_locally_modified_components_have_the_reviewed_source_and_licenses(self):
+        entries = {e["name"] + "-" + e["version"]: e for e in self.deps if e["source"].startswith("third_party/")}
+        self.assertEqual(set(entries), set(OVERRIDES))
+        book = (OUT / "THIRD-PARTY-NOTICES.txt").read_text("utf-8-sig")
+        for key, entry in entries.items():
+            with self.subTest(key=key):
+                name, version = entry["name"], entry["version"]
+                root = ROOT / entry["source"]
+                review = verify_override(name, version, root)
+                self.assertEqual(entry["review"]["tree_sha256"], review["tree_sha256"])
+                self.assertEqual(entry["review"]["archive_sha256"], review["archive_sha256"])
+                self.assertEqual(entry["git_revision"], review["revision"])
+                self.assertIn(review["change"], book)
+                with self.assertRaises(AuditError):
+                    verify_override(name, version, root.parent)
+                with self.assertRaises(AuditError):
+                    verify_override(name, "0.0.0", root)
 
     def test_reject_unknown_licenses_and_missing_bodies(self):
         with self.assertRaises(AuditError):

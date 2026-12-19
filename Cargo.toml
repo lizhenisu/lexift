@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["third_party/accesskit_windows"]
+exclude = ["third_party/accesskit_windows", "third_party/gpui-pre-windows"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -52,6 +52,7 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [patch.crates-io]
 accesskit_windows = { path = "third_party/accesskit_windows" }
+gpui-pre-windows = { path = "third_party/gpui-pre-windows" }
 
 [profile.dev]
 debug = 0

@@ -48,3 +48,9 @@ python -I -B -X utf8 scripts/distribution/test_audit.py
 - 主程序使用 Windows 音频调度、系统证书与身份服务、套接字和媒体组件。检查 [Avrt](https://learn.microsoft.com/en-us/windows/win32/api/avrt/nf-avrt-avsetmmthreadcharacteristicsw)、[Winsock](https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-wsastartup)、[Media Foundation 平台](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mfstartup)和[读写器](https://learn.microsoft.com/en-us/windows/win32/api/mfreadwrite/nf-mfreadwrite-mfcreatesinkwriterfromurl)。主程序通过系统目录按需加载 `mfplat.dll` 和 `mfreadwrite.dll`。这两个名称只能作为主程序内的字面量出现，均禁止在主程序或助手的普通、延迟导入表中出现。部署到缺少媒体组件的系统需要额外验证。不得把本机系统 DLL 复制进包。
 - [导入检查](pe.py)区分实际导入与可识别的 ASCII、UTF-16LE 字面量。OCR 引擎及提供程序两个名称须对应[可选资源目录](../../crates/ocr/src/assets.json)，作为普通导入或延迟导入时会报错。分开核对引擎及模型下载物。临时助手会用两个 OCR 文件名和相应摘要识别可清理的模型包，禁止实际导入。核对 `optional_ocr_names`、`optional_media_names` 及 `diagnostic_markers`，每次改动原生测试夹具同步复核标识。
 - [资源核对](assets.py)在 Cargo 锁文件与注册表压缩包逐项核对后，进一步限定 ICU 的编译数据、ort 张量复制使用的恒等模型和 rustls-pki-types 标识符文件的来源、相对路径和摘要。未知项停止打包。二者各自的 `reviewed_package_inputs` 保存清单。
+
+## 原生局部修改
+
+[Windows 输入补丁](../../third_party/gpui-pre-windows/PATCH.md)与 [AccessKit 退役补丁](../../third_party/accesskit_windows/PATCH.md)各自在包内写明来源、上游版本、修改范围和撤回条件。正式构建从锁文件解析到项目内的明确路径。审核脚本比对所选版本、上游归档标识、源提交和完整目录摘要。按 UTF-8 相对路径的升序拼接文件名、NUL、文件 SHA256 小写十六进制和换行，文件内容的 CRLF 预先归一为 LF。拒绝重解析点。变更文件、来源标识或版本须重新比对原始发行包并核定差异。
+
+报告中 `source` 指向实际编译目录，`review` 区分原始发行包摘要和修改后目录摘要。随包声明还需列出本地变动、相应组件和完整许可原文。发行测试核对实际依赖图，防止落回注册表原包、收录未审核的本地依赖或错误标记许可来源。

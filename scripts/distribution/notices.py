@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 import re
 
-from graph import ROOT, command, require, sha
+from graph import OVERRIDES, ROOT, command, require, sha
 
 EXTRA = Path(__file__).resolve().parent / "licenses"
 AK_MIT = ROOT / "third_party/accesskit_windows/LICENSE-MIT"
@@ -199,6 +199,11 @@ class Notices:
     def packages(self):
         for key, unit in self.graph.external.items():
             docs = self.source_docs(unit)
+            if not unit.checksum:
+                require(key in OVERRIDES and unit.root == ROOT / "third_party" / unit.meta["name"],
+                        f"Missing patch record for {key}")
+                self.exceptions.setdefault(key, {}).update(OVERRIDES[key])
+                self.exceptions[key]["upstream"] = f"https://crates.io/crates/{unit.meta['name']}/{unit.meta['version']}"
             expression = normalize(unit.meta["license"])
             choice = verify_spdx(key, expression, docs.values())
             if extra := compiled_headers(unit):
@@ -208,7 +213,7 @@ class Notices:
                 "name": unit.meta["name"], "version": unit.meta["version"],
                 "declared": unit.meta["license"], "spdx": expression, "covered_option": choice,
                 "source": f"https://crates.io/crates/{unit.meta['name']}/{unit.meta['version']}"
-                          if unit.checksum else "third_party/accesskit_windows",
+                          if unit.checksum else unit.root.relative_to(ROOT).as_posix(),
                 "crate_sha256": unit.checksum, "git_revision": unit.source_sha or AK.get(key),
                 "features": unit.features, "fingerprint": f"{unit.fingerprint:016x}",
                 "runtime_dependencies": self.graph.edges[key], "documents": references,

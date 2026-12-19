@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tarfile
 import tomllib
@@ -15,6 +16,24 @@ from collections import defaultdict
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "target/m7/legal"
 TRIPLE = "x86_64-pc-windows-msvc"
+
+# Keys include the exact upstream version. The archive digest identifies the
+# source before our changes. The tree digest covers the complete local copy
+# (including the patch note and legal material) after review.
+OVERRIDES = {
+    "accesskit_windows-0.35.3": {
+        "archive_sha256": "2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c",
+        "tree_sha256": "f60ce6f4a66c6c9e4cca74adfc27917c37ec889c0030bbf16d324360e3d6c7c9",
+        "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8",
+        "change": "Local modifications to UI Automation provider retirement.",
+    },
+    "gpui-pre-windows-0.3.16": {
+        "archive_sha256": "04e1ede9f667cf0963cd268c308f547e66a23b66f756ef55bf638c097b516504",
+        "tree_sha256": "ea43c36d1ce5caf645df59d270ef68a51c1d2974f407ac501bbfa27d08d37eae",
+        "revision": "344bcda06a42124147911e689684d48a8853ef6b",
+        "change": "Lexift Next preserves the order of text and subsequent keys in the Windows message loop.",
+    },
+}
 
 
 class AuditError(Exception):
@@ -28,6 +47,40 @@ def require(ok, message):
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def reviewed_tree(root: Path) -> str:
+    def plain(path):
+        item = path.lstat()
+        return not (stat.S_ISLNK(item.st_mode) or
+                    getattr(item, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+    manifest = bytearray()
+    require(plain(root.parent) and plain(root) and root.is_dir(), "Invalid patch root")
+    queue = [root]
+    inputs = {}
+    while queue:
+        for path in queue.pop().iterdir():
+            require(plain(path), "Unexpected link in patch directory")
+            if path.is_dir():
+                queue.append(path)
+            else:
+                require(path.is_file() and path.stat().st_size <= 4 * 1024 * 1024, "Invalid patch input")
+                inputs[path.relative_to(root).as_posix()] = path
+    for name, path in sorted(inputs.items()):
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        manifest.extend(name.encode("utf8") + b"\0" + sha(data).encode("ascii") + b"\n")
+    return sha(manifest)
+
+
+def verify_override(name: str, version: str, root: Path) -> dict:
+    key = name + "-" + version
+    item = OVERRIDES.get(key)
+    require(item and root == ROOT / "third_party" / name, f"Unreviewed local path dependency {name}")
+    require(reviewed_tree(root) == item["tree_sha256"], f"Local changes require review for {key}")
+    note = (root / "PATCH.md").read_text(encoding="utf8")
+    require(item["revision"] in note and item["archive_sha256"] in note, f"Missing provenance for {key}")
+    return item
 
 
 def command(*args: str) -> str:
@@ -177,8 +230,11 @@ class Graph:
             manifest = manifests[root]
             name = manifest["name"]
             is_local = manifest["id"] in workspace
-            require(is_local or manifest.get("source") or root == ROOT/"third_party/accesskit_windows",
-                    f"Unreviewed local path dependency {name}")
+            override = None
+            if is_local:
+                require(root.is_relative_to(ROOT / "crates"), "Unexpected workspace member location")
+            elif not manifest.get("source"):
+                override = verify_override(name, manifest["version"], root)
             features = json.loads(info["features"])
             require_production(name, features, is_local)
             checksum = checksums.get((name, manifest["version"], manifest.get("source")))
@@ -186,7 +242,7 @@ class Graph:
                 require(checksum and manifest["source"].startswith("registry+"), f"Unverified package {name}")
                 registry_copy(root, checksum, files, name)
             vcs = root / ".cargo_vcs_info.json"
-            commit = load(vcs)["git"]["sha1"] if vcs.is_file() else None
+            commit = override["revision"] if override else (load(vcs)["git"]["sha1"] if vcs.is_file() else None)
             unit = Package(manifest, root, fingerprint_number(node), features, files, is_local, checksum, commit)
             require(unit.key not in self.units, f"Ambiguous units for {unit.key}")
             self.units[unit.key] = unit
