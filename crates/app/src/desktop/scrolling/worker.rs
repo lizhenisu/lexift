@@ -366,6 +366,11 @@ impl Engine {
     fn stop_auto(&mut self) {
         self.auto = None;
         self.snapshot.automatic = Mode::Manual;
+        // Moving back inside can only restart an armed target. Once the
+        // user stops it, the manual guidance must match the actual input.
+        if self.snapshot.notice == Notice::Outside {
+            self.snapshot.notice = Notice::Normal;
+        }
     }
     fn begin_auto(&mut self, request: Request) {
         if self.stitch.as_ref().is_none_or(|s| !s.at_tail()) {
@@ -605,6 +610,20 @@ mod tests {
         assert_eq!(cleared.state.dimensions, [96, 170]);
         assert_eq!(cleared.state.phase, Phase::Waiting);
         assert!(engine.cached.is_none() && engine.stitch.is_none() && cleared.preview.is_none());
+    }
+    #[test]
+    fn stopping_outside_the_area_drops_only_the_automatic_hint() {
+        let mut engine = frozen();
+        engine.snapshot.phase = Phase::Running;
+        engine.begin_auto(command(Action::Start { automatic: true }).unwrap());
+        engine.snapshot.notice = Notice::Outside;
+        let stopped = engine.drive(command(Action::StopAutomatic)).unwrap();
+        assert_eq!(stopped.state.automatic, Mode::Manual);
+        assert_eq!(stopped.state.notice, Notice::Normal);
+        assert!(engine.auto.is_none());
+        engine.snapshot.notice = Notice::Uncertain;
+        engine.stop_auto();
+        assert_eq!(engine.snapshot.notice, Notice::Uncertain);
     }
     #[test]
     fn stale_automatic_epoch_exits_before_resolving_a_target() {

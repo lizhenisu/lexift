@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod live_pin_tests;
+
 // GPUI normalizes Shift + a digit to its printable character on Windows.
 // Consult the active keyboard layout so the number row keeps the same order
 // across locales. The live modifier check keeps unshifted keypad keys out.
@@ -83,6 +86,19 @@ impl Board {
                 cx,
             );
             return;
+        }
+        if action == Action::LivePin {
+            // Only rectangle and window modes can use a hover target. An
+            // unfinished outline must never turn into an entire live window.
+            if self.selection.confirmed().is_none()
+                && matches!(self.selection.mode(), Mode::Freehand | Mode::Polygon)
+            {
+                self.cancel(cx);
+                return;
+            }
+            if self.selection.dragging() {
+                return;
+            }
         }
         if matches!(action, Action::Frame { .. } | Action::Refresh) && !self.can_change_frame(cx) {
             return;
@@ -519,9 +535,7 @@ impl Board {
                 }
             }
             (true, false, false, "w") => self.cancel(cx),
-            (false, false, true, "w") if !self.selection.dragging() => {
-                self.request(Action::LivePin, cx)
-            }
+            (false, false, true, "w") => self.request(Action::LivePin, cx),
             (true, false, false, "i") if confirmed && self.selection.mode() == Mode::Rectangle => {
                 self.request(Action::Size, cx)
             }
