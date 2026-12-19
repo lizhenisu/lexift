@@ -128,3 +128,18 @@ fn unknown_files_survive_and_mismatched_hashes_stop_removal() -> Result<()> {
     assert_eq!(fs::read_dir(folder.path())?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn directory_lease_keeps_the_exact_installation_and_its_parent_in_place() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().join("programs");
+    let live = parent.join("Lexift Next");
+    let moved = temp.path().join("moved");
+    fs::create_dir_all(&live)?;
+    let guard = pin(&live)?;
+    assert!(fs::rename(&live, &moved).is_err(), "installation moved");
+    assert!(fs::rename(&parent, &moved).is_err(), "parent moved");
+    drop(guard);
+    fs::rename(&live, &moved)?;
+    Ok(())
+}

@@ -10,7 +10,8 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 pub(super) fn valid_root(path: &Path) -> bool {
@@ -35,7 +36,8 @@ pub(super) fn pin(dir: &Path) -> Result<Vec<File>> {
             continue;
         }
         let handle = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
+            // Attributes alone do not participate in delete sharing checks.
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(folder)?;

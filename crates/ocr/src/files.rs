@@ -82,11 +82,12 @@ pub(crate) fn protect(path: &Path) -> Result<Option<File>> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
         let dir = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
+            // A metadata-only handle would not prevent a directory rename.
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
@@ -391,4 +392,17 @@ pub(crate) fn inspect(
     }
     *cache = Some(Inspection { stamps, report });
     Ok((report, true))
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn directory_lease_prevents_resource_rename_until_release() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("resources");
+    let moved = temp.path().join("retired");
+    fs::create_dir(&root).unwrap();
+    let guard = protect(&root).unwrap();
+    assert!(fs::rename(&root, &moved).is_err(), "resource folder moved");
+    drop(guard);
+    fs::rename(&root, &moved).unwrap();
 }
