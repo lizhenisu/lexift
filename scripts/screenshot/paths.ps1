@@ -217,7 +217,7 @@ function Test-InkArrow([int]$Scale) {
 }
 
 function Test-InkPolyline([int]$Scale) {
-    foreach($kind in 'escape','enter','preview'){
+    foreach($kind in 'escape','edit','enter','preview'){
         $script:stage="$Scale-poly-$kind"
         $p=New-InkSheet $Scale
         $w=$p.main
@@ -238,21 +238,21 @@ function Test-InkPolyline([int]$Scale) {
         Click-InkPoint $w 75 260
         Move-InkPoint $w 295 285
         Save-Client $w "$stage-preview"|Out-Null
-        if($kind -eq 'preview'){
+        if($kind -in 'preview','enter'){
             # The tentative segment follows the pointer but must be absent
             # from the decoded output, even without explicit confirmation.
-            Send-Key $w 67 17
+            if($kind -eq 'enter'){Send-Key $w 13}else{Send-Key $w 67 17}
             Wait-RegionClosed $p
             $image=Read-Frame 'capture-copy.png' 605 335
         }else{
-            Send-Key $w $(if($kind -eq 'escape'){27}else{13})
+            Send-Key $w 27
             $tree=Wait-Controls $w @('anno-copy','anno-undo')
             if(!$tree['anno-undo'].enabled){throw 'polyline was not committed'}
             Invoke-InkHistoryStep $w 'undo'
             $tree=Wait-Controls $w @('anno-undo','anno-redo')
             if($tree['anno-undo'].enabled -or !$tree['anno-redo'].enabled){throw 'polyline split across checkpoints'}
             Invoke-InkHistoryStep $w 'redo'
-            if($kind -eq 'enter'){
+            if($kind -eq 'edit'){
                 Draw-Ink $p 515 60 -95 0
                 Find-InkProperty $w 'curve'
                 Invoke-Control $w 'anno-prop-curve'
@@ -269,7 +269,7 @@ function Test-InkPolyline([int]$Scale) {
         try{
             $base=[ColorTranslator]::FromHtml($desktopSource.Current.Color).ToArgb()
             $blue=[ColorTranslator]::FromHtml('#256FE3').ToArgb()
-            $edited=$kind -eq 'enter'
+            $edited=$kind -eq 'edit'
             $node=if($edited){420}else{515}
             $probes=@()
             foreach($xy in @(@(75,60),@(515,260),@($node,60),@(75,260),@(295,160),@(515,162),@(515,60),@(250,280),@(300,48))){

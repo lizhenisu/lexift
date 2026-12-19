@@ -237,6 +237,33 @@ namespace Lexift.Appearance
             Send(new[] { new Input { Type = 1, Key = 27 }, new Input { Type = 1, Key = 27, Flags = 2 } });
         }
 
+        // Called only from DragWithCheck on the synthetic screen fixture.
+        // Do not relax CheckInput for any ordinary keyboard or mouse action.
+        public static void OutputDuringStroke(int pid, IntPtr window, string action)
+        {
+            if (GetAsyncKeyState(1) >= 0 || !Owned(pid, window) ||
+                GetForegroundWindow() != window || WindowFromPoint(Cursor()) != window)
+                throw new InvalidOperationException("lost drawing before command");
+            foreach (int key in new[] { 2, 4, 13, 67, 83, 84, 0x10, 0x11, 0x12, 0x5b, 0x5c })
+                if (GetAsyncKeyState(key) < 0) throw new InvalidOperationException("operator input active");
+            if (action == "finish") {
+                Send(new[] { new Input { MouseFlags = 8 }, new Input { MouseFlags = 16 } });
+                return;
+            }
+            ushort keyCode = action switch {
+                "enter" => 13, "copy" => 67, "save" or "quick" => 83, "pin" => 84,
+                _ => throw new InvalidOperationException("unexpected drawing command")
+            };
+            var keys = new List<Input>();
+            if (keyCode != 13) keys.Add(new Input { Type = 1, Key = 17 });
+            if (action == "quick") keys.Add(new Input { Type = 1, Key = 16 });
+            keys.Add(new Input { Type = 1, Key = keyCode });
+            keys.Add(new Input { Type = 1, Key = keyCode, Flags = 2 });
+            if (action == "quick") keys.Add(new Input { Type = 1, Key = 16, Flags = 2 });
+            if (keyCode != 13) keys.Add(new Input { Type = 1, Key = 17, Flags = 2 });
+            Send(keys.ToArray());
+        }
+
         public static void Wheel(int pid, IntPtr window, int x, int y, int steps)
         {
             if (!Owned(pid,window) || steps < -8 || steps > 8 || steps == 0)
