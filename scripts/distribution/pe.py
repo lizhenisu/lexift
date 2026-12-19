@@ -12,13 +12,14 @@ SYSTEM = set("""
 advapi32 bcrypt bcryptprimitives combase comctl32 d3d11 dcomp dbghelp dwmapi
 dwrite dxgi gdi32 gdiplus icuuc imm32 kernel32 ktmw32 ntdll ole32 oleaut32
 propsys shell32 uiautomationcore user32 userenv winmm
-avrt crypt32 mfplat mfreadwrite secur32 ws2_32
+avrt crypt32 secur32 ws2_32
 """.split())
 
 # These are names referenced at run time, not link-time dependencies.
 # In particular, OCR must remain usable as an optional, verified download.
 RUNTIME_NAMES = {"graphicscapture.dll", "mscoree.dll", "uxtheme.dll"}
 OCR_FILES = {"onnxruntime.dll", "onnxruntime_providers_shared.dll"}
+MEDIA_FILES = {"mfplat.dll", "mfreadwrite.dll"}
 
 TEST_STRINGS = (
     "--test-profile", "--test-live-clipboard", "--test-fail-link", "--test-fail-startup",
@@ -28,6 +29,9 @@ TEST_STRINGS = (
     "SEL-7K3-ABCD", "CLIP-NEW-123456", "lexift-next-probe.exe",
     "text-copy-delay", "text-copy-released", "text-copy-retired", "text-wrapped",
     "lexift.invalid/part-", "recording-images", "--ocr-window-source",
+    "LexiftFixtureAbsentMedia.dll", "record-missing-media", "picture-copy-ready",
+    "picture-copy-delay", "picture-copy-cancelled", "picture-copy-timeout",
+    "LEXIFT_DIAGNOSTIC_PROBE", "LEXIFT_DIAGNOSTIC_MODE", "DO-NOT-LOG",
 )
 
 
@@ -137,7 +141,12 @@ def analyze(data: bytes, version: dict, app_version: str, *, helper=False):
     dll_strings.update(m.group().decode("utf-16le").lower() for m in re.finditer(
         rb"(?:[\w.-]\x00){2,64}\.\x00d\x00l\x00l\x00", data, re.I))
     literals = sorted(dll_strings - all_imports)
+    # Removal verifies the exact file names and digests of installed OCR
+    # packs. Only the main application may refer to Media Foundation.
+    # None of these names belong in the normal or delay import tables.
     reviewed_names = RUNTIME_NAMES | OCR_FILES
+    if not helper:
+        reviewed_names = reviewed_names | MEDIA_FILES
     unknown = sorted(n for n in (all_imports | (set(literals) - reviewed_names)) if kind(n) == "unknown")
     crt = sorted(n for n in all_imports if kind(n) == "vc-redist")
     markers = [m for m in TEST_STRINGS if m.encode() in data or m.encode("utf-16le") in data]
@@ -161,6 +170,7 @@ def analyze(data: bytes, version: dict, app_version: str, *, helper=False):
         "imports": sorted(imports, key=lambda x: (x["dll"], x["delayed"])),
         "additional_dll_strings": literals, "unclassified": unknown,
         "optional_ocr_names": sorted(set(literals) & OCR_FILES),
+        "optional_media_names": sorted(set(literals) & MEDIA_FILES),
         "visual_cpp_redistributable": crt, "diagnostic_markers": markers,
         "build_machine_path_matches": hits, "issues": issues,
     }

@@ -18,3 +18,34 @@
 cargo test --offline --release --locked -p lexift-translation --lib -- --ignored --exact store::tests::removal::temporary_wincred_purge_uses_only_the_new_profile_and_restores_on_failure
 cargo test --offline --release --locked -p lexift-deploy -- --ignored --exact profile::tests::both_ocr_packages_survive_rollback_and_retire_on_explicit_success
 ~~~
+
+## W-08 程序清单与长路径
+
+2026-12-19。检查 GPUI Kit 链接所得的实际清单。原先已包含 asInvoker、uiAccess=false、PerMonitorV2、旧版 DPI 声明、SegmentHeap、Common Controls v6 和 Windows 10 兼容声明，缺少长路径声明。最小程序用第二个链接器清单时资源 ID 发生冲突，见 `target/integration/manifest-minimal01/build02.log` 的 CVT1100 / LNK1123。
+
+[打包脚本](../../scripts/package-windows.ps1)调用 [Windows SDK 清单工具](../../packaging/windows/manifest.ps1)，只在独立副本添加长路径声明。原 Cargo 产物与编译指纹必须继续通过独立静态审计。先比较 PE 头字段、区段、图标、版本、清单结构与权限，再把最终载荷的 SHA256 交给 NSIS。保留原产物和合并后的两个摘要。现有 M7 安装程序和已归档主程序均未改动。
+
+| 验证对象 | 结果 |
+| --- | --- |
+| 第 42 轮测试主程序的打包副本 | `target/integration/manifest-proof01/`，5 个非资源区段和 11 项其他资源一致 |
+| M7 普通 Release 归档的打包副本 | `target/integration/manifest-proof02/`，6 个非资源区段和 11 项其他资源一致。已有文件的目标目录被拒绝 |
+| 两份副本 | [离线检查](../../scripts/distribution/test_manifest.py)各 4 组通过，覆盖代码与图标变化、尾部附加数据、权限、清单必填项等。Windows 用只映射资源的方式读取两份应用清单，均与独立解析的 SHA256 `5589982F5AB89D1A2133EFCCD0D94B68DA22DCE69CB89A8A5857D7A17098A2C9` 相符。把预期清单摘要换为全零时均被拒绝 |
+| 旧包兼容 | `target/m7/installation/20261219T174503.9798136Z` 核对 M7 现版及前序、空闲安装身份。仅预检，未启动安装程序 |
+| 长路径实际读写 | `target/integration/longpath01.log` 的常规绝对路径发布失败，`longpath02.log` 定位 Win32 206。为长路径先做词法规范化再转扩展格式，保留既有扩展路径和未改动的短路径。`longpath03.log`、`longpath04.log` 复验通过，文件测试 12 项。独立临时目录长度大于 320 个 UTF-16 单元，中文及非 BMP 文件名原样。两种格式均完成新建、取消、工作线程替换、更换后旧批准拒绝、重新批准和覆盖，检查图像字节及目录内仅有预期成品 |
+
+未更改 Windows 长路径策略。259 / 260 边界、点段、斜线、扩展 UNC 和非法输入有自动化转换测试，没有访问网络共享。安装程序目录长度限制独立于文档路径。本轮不计入新版安装、升级、交互式文件对话框或所有应用窗口 DPI 验收。需对新的实际发行版本重跑联合依赖审计、安装前及安装后资源检查、成品和共存流程。
+
+## 12 月 19 日联合发行审计
+
+- 首次静态构建输出 `target/m7/packaging/20261219T185321.3030423Z/current/`。主程序的依赖树与产物相符，助手多出 26 个运行时依赖。首次失败和带差异的复核分别在该目录的 `audit.log` 和 `target/integration/preaudit02.log`。原因是一次 Cargo 调用为两个包合并了图片编解码等依赖。改为分开调用、分别核对，未降低依赖图要求。
+- 第二次 `20261219T190456.3668458Z/current/`，助手多出依赖的问题解决。审计停在新增的 ICU 数据。逐项核对助手实际编译输入，有 7 个规范化数据文件、141 个属性数据文件、一个 ort 张量恒等模型及 19 个标准算法标识符。收紧包名与路径，逐个记录摘要。新增 Windows 系统模块和按需加载的 DLL 名称分别检查。OCR 文件不能作为直接或延迟导入。另发现媒体库为直接依赖，尚需验证缺少 Windows 媒体功能的处理。
+- `target/m7/legal/20261219T191030.925771Z-0d3dd194d655` 两个静态程序审核通过。主程序 SHA256 `0D3DD194D6559B634C5F89616496D0F81B64B9B378E36498CBEC804382CFBF4A`，助手 `3C6F41C3005C33493B7740BA6477D58529D3195DEDB8CB96374A41565EADFC57`。主程序 356 包、助手 170 包，307 份去重声明，197 项 SVG，35 个直接导入库。首轮负例在夹具中把 ASCII 尾字母及终止符紧贴 UTF-16LE 模块名，形成额外的宽字符。保留 `preaudit03-tests.log`，加入完整 NUL 边界后 `preaudit03-tests-b.log` 十项通过。实际脚本仍继续拒绝两个未知模块。此为中间静态审计，不是最终候选。安装包及安装后核对须单独复测。
+
+- 第三次预检 `target/m7/packaging/20261219T192039.8433330Z` 在 Cargo 读取清单时拒绝重复的试验依赖。隔离适配器准备脚本先前使用相对的 .NET 文件名而 PowerShell 当前位置已切换，造成工作树的清单和锁文件也被改动。确认除该试验的两行配置和来源标识外无其他差异，已恢复并核对两个文件与 HEAD 的 Git blob 完全一致。试验脚本改用绝对路径，三份独立清单的锁定离线解析通过。已核对主工作树没有图形适配器试验补丁。
+- `20261219T192201.2001287Z/current/` 静态构建和三个本地 NSIS 包通过。仍为中间 alpha.1，不覆盖早期 M7。自动语言包 SHA256 `785499917E0349B826BDD13641E80BC669737197B4A7FA3760C75DD5D2DC1ECD`，实际主程序 `7308ED56ACE435B7F22923F59956AB2FBB0FFB96C8719CF239FC22F29BD72FE6`，助手 `447D1A940D498C0C6A014404CD111D0C3F5EDDDA9F1A8ADA3F65B75634363E41`。证据 `target/m7/legal/20261219T192331.125827Z-f3ee1a59b5fc`、`target/integration/prepack04-tests.log`、`target/m7/installation/20261219T192409.4325571Z`。实际包 10 项依赖与声明负控、4 项清单对照及空闲身份预检通过。本轮尚未实际安装，源文件仍在开发，正式包必须在固定提交重新构建和验收。
+
+## 可选媒体组件与中间包复验
+
+- 第五次 `target/m7/packaging/20261219T205326.0494024Z/current/audit.log` 在助手检查处停止。引擎与提供程序的文件名会用于卸载时核对可移除的包清单。查看[清理代码](../../crates/deploy/src/profile.rs)和普通、延迟导入表后，允许助手对这两个固定名称做数据匹配。助手禁止引用媒体 DLL。两个程序均拒绝直接或延迟导入这些 OCR 和媒体模块。
+- 第六次 `20261219T205948.5535817Z/current/` 的自动语言和中英向导预览包均生成成功。证据 `target/m7/legal/20261219T210012.462607Z-871d48a0bf92`。主程序 356 个第三方包、助手 170 个、去重许可正文 307 份、SVG 197 项。原 38 项导入涉及 35 个库，现 36 项涉及 33 个库，差异为 mfplat 与 mfreadwrite，主程序只保留两项可选名称。助手没有媒体库引用。未发现诊断标识、构建机路径或未分类导入。中间 alpha.1 安装包 SHA256 `F2777E4348E0035890D3FF6E461F635763DEC10D9923A0C2B99EBF558D8D652C`，合并清单后的主程序 `8529B668E133ECF2932313233BB2D49FFBBF936DF4E5CF5AA27D5B8837D85883`，助手 `A7E4F409A0FC6E6C8C241C28F7E6790D814F1890825769BABFF0197739BC4280`。
+- `target/integration/prepack06-tests.log` 内 13 项二进制与清单依赖检查通过，接续调用清单对照脚本时遗漏两个路径参数。补齐原始和封装后文件，`prepack06-manifest-retest.log` 四项通过。本轮只做静态构建、打包与审计，未安装。系统组件实机缺失、干净安装、升级、卸载和最终候选包仍需分别验证。

@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from graph import AuditError, OUT, ROOT, load, require_production, sha
 from notices import verify_spdx
-from pe import OCR_FILES, analyze
+from pe import MEDIA_FILES, OCR_FILES, analyze
 from assets import reviewed_inputs
 from audit import load_ocr_dependencies
 
@@ -108,6 +108,42 @@ class DistributionTests(unittest.TestCase):
         package.files = [ROOT/"src/value/impl_tensor/other.ort"]
         with self.assertRaises(AuditError):
             reviewed_inputs(graph, helper=False)
+
+    def test_media_is_optional_and_excluded_from_both_import_tables(self):
+        pe = self.report["pe"]
+        self.assertEqual(set(pe["optional_media_names"]), MEDIA_FILES)
+        self.assertTrue({entry["dll"] for entry in pe["imports"]}.isdisjoint(MEDIA_FILES))
+        source = next(row["dll"] for row in pe["imports"]
+                      if row["dll"].startswith("api-ms-") and len(row["dll"]) >= 24)
+        for name in sorted(MEDIA_FILES):
+            with self.subTest(name=name):
+                fake = self.image.replace(source.encode(), name.encode().ljust(len(source), b"\x00"))
+                self.assertNotEqual(sha(self.image), sha(fake))
+                bad = analyze(fake, self.version, self.app_version)
+                self.assertIn(name, bad["unclassified"])
+                self.assertNotIn(name, bad["optional_media_names"])
+
+    def test_missing_media_probe_must_not_ship(self):
+        marker = "LexiftFixtureAbsentMedia.dll"
+        data = self.image + ("\x00"+marker+"\x00").encode("utf-16le")
+        result = analyze(data, self.version, self.app_version)
+        self.assertIn(marker, result["diagnostic_markers"])
+        self.assertIn(marker.lower(), result["unclassified"])
+
+    def test_removal_helper_can_name_only_ocr_payloads(self):
+        helper = self.report.get("installer_helper")
+        if helper:
+            pe = helper["pe"]
+            self.assertEqual(set(pe["optional_ocr_names"]), OCR_FILES)
+            self.assertEqual(pe["optional_media_names"], [])
+            names = {entry["dll"] for entry in pe["imports"]}
+            self.assertTrue(names.isdisjoint(MEDIA_FILES | OCR_FILES))
+            self.assertFalse(pe["unclassified"])
+        # Use the main PE as a negative control for a helper referring to
+        # optional media modules, without altering a file on disk.
+        classified = analyze(self.image, self.version, self.app_version, helper=True)
+        self.assertTrue(MEDIA_FILES <= set(classified["unclassified"]))
+        self.assertTrue(OCR_FILES.isdisjoint(classified["unclassified"]))
 
     def test_reject_invalid_version_and_subsystem(self):
         with self.assertRaises(AuditError):
