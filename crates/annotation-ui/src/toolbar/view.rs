@@ -14,6 +14,7 @@ use gpui_kit::{
         h_flex,
         menu::DropdownMenu as _,
         slider::Slider,
+        spinner::Spinner,
         toolbar::Toolbar as KitBar,
         v_flex,
     },
@@ -308,21 +309,91 @@ impl Toolbar {
             this.resize(cx);
         }))
     }
+    fn font_picker(
+        &self,
+        state: FontState,
+        width: f32,
+        editing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let compact = width <= 32.;
+        let label = Label::Font.get(cx);
+        let slot = h_flex()
+            .flex_none()
+            .justify_center()
+            .w(px(width))
+            .h(px(TEXT_HEIGHT));
+        let action = match state {
+            FontState::Ready => {
+                let selected = self
+                    .field
+                    .as_ref()
+                    .is_some_and(|f| f.property == Property::Font);
+                let button = if compact {
+                    control("anno-prop-font", IconId::Type, label)
+                } else {
+                    item("anno-prop-font", label).icon(icon(IconId::Type))
+                };
+                button
+                    .disabled(editing)
+                    .aria_expanded(selected)
+                    .selected(selected)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.edit(Property::Font, window, cx)),
+                    )
+            }
+            FontState::Failed => {
+                let retry = Label::Retry.get(cx);
+                let button = if compact {
+                    control("anno-font-retry", IconId::RotateCcw, retry)
+                } else {
+                    item("anno-font-retry", retry).icon(icon(IconId::RotateCcw))
+                };
+                button
+                    .tooltip(Label::FontError.get(cx))
+                    .accessibility_label(format!("{} · {}", Label::FontError.get(cx), retry))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.canvas
+                            .update(cx, |canvas, cx| canvas.prepare_fonts(cx));
+                    }))
+            }
+            FontState::Loading | FontState::Idle => {
+                return slot
+                    .id("anno-font-loading")
+                    .accessibility_id("anno-font-loading")
+                    .role(Role::Status)
+                    .aria_label(Label::LoadingFonts.get(cx))
+                    .text_sm()
+                    .gap_1()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Spinner::new().small())
+                    .when(!compact, |slot| slot.child(label))
+                    .into_any_element();
+            }
+        };
+        slot.child(action).into_any_element()
+    }
     fn property_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.canvas.read(cx);
-        let waiting = matches!(
-            self.target.tool,
-            Tool::Text | Tool::Watermark | Tool::Sequence
-        ) && state.font_state() != FontState::Ready;
-        let failed = state.font_state() == FontState::Failed;
+        let font = state.font_state();
+        let waiting = font != FontState::Ready;
         let editing = state.editor.has_draft();
-        let fields = crate::properties::properties(
+        let mut fields = crate::properties::properties(
             self.target.tool,
             &self.values.settings,
             self.target.selected.is_some(),
         );
         let variants = self.variants();
-        let status_width = if waiting { 108. } else { 0. };
+        // Reserve one fixed slot on every page. The async font scan must
+        // never move a control between pointer-down and pointer-up.
+        let picker = fields.contains(&Property::Font);
+        fields.retain(|field| *field != Property::Font);
+        let font_width = if self.content_width() < 472. {
+            32.
+        } else {
+            84.
+        };
+        let status_width = if picker { font_width + 4. } else { 0. };
         let remaining = self.content_width() - PAD - variants.len() as f32 * ROW - status_width;
         let mut count = (remaining / 128.) as usize;
         let paged = fields.len() > count;
@@ -337,32 +408,8 @@ impl Toolbar {
             .p_0()
             .gap(px(4.))
             .h(px(TEXT_HEIGHT));
-        if waiting {
-            row = if failed {
-                row.content(
-                    item("anno-font-retry", Label::Retry.get(cx))
-                        .icon(icon(IconId::RotateCcw))
-                        .tooltip(Label::FontError.get(cx))
-                        .accessibility_label(format!(
-                            "{} · {}",
-                            Label::FontError.get(cx),
-                            Label::Retry.get(cx)
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.canvas
-                                .update(cx, |canvas, cx| canvas.prepare_fonts(cx));
-                        })),
-                )
-            } else {
-                row.content(
-                    div()
-                        .text_sm()
-                        .w(px(100.))
-                        .overflow_hidden()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(Label::LoadingFonts.get(cx)),
-                )
-            };
+        if picker {
+            row = row.content(self.font_picker(font, font_width, editing, cx));
         }
         for &mode in variants {
             let (id, label, _) = tool_meta(mode);
@@ -398,11 +445,7 @@ impl Toolbar {
                 .when_some(toggled, |b, on| b.toggled(on))
                 .when(toggled.is_none(), |b| b.aria_expanded(selected))
                 .tooltip(label)
-                .disabled(
-                    editing
-                        || waiting
-                            && matches!(p, Property::Font | Property::Template | Property::Caption),
-                )
+                .disabled(editing || waiting && matches!(p, Property::Template | Property::Caption))
                 .max_w(px((remaining - if paged { 78. } else { 0. }).min(126.)));
             let glyph = match p {
                 Property::Bold => Some(IconId::Bold),

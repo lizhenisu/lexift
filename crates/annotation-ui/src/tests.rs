@@ -440,9 +440,11 @@ fn fonts_are_lazy_and_failed_requests_can_be_retried_from_the_toolbar(cx: &mut T
         assert!(!doc.begin((20., 30.), 1., cx));
     });
     cx.run_until_parked();
+    let mut color_before = None;
     f.frame(cx, |window, cx| {
         assert_eq!(f.canvas.read(cx).font_state(), FontState::Failed);
         assert!(window.try_find("anno-font-retry").is_some());
+        color_before = Some(window.find("anno-prop-color").bounds());
     });
     f.tool(cx, Tool::Sequence);
     f.frame(cx, |_, cx| {
@@ -455,6 +457,10 @@ fn fonts_are_lazy_and_failed_requests_can_be_retried_from_the_toolbar(cx: &mut T
         f.frame(cx, |window, cx| {
             assert_eq!(f.canvas.read(cx).font_state(), FontState::Ready);
             assert!(window.try_find("anno-font-retry").is_none());
+            assert!(window.try_find("anno-prop-font").is_some());
+            if tool == Tool::Text {
+                assert_eq!(Some(window.find("anno-prop-color").bounds()), color_before);
+            }
         });
     }
 }
@@ -547,6 +553,8 @@ fn inline_text_commits_with_ctrl_enter_and_escape_drops_the_next_draft(cx: &mut 
             assert!(bounds.right() <= px(1200.) && bounds.bottom() <= px(600.));
             assert_eq!(w.find("input-state").focused(), Some(true));
             w.press("x", cx);
+            w.press("enter", cx);
+            w.press("y", cx);
             w.press(if x < 0. { "ctrl-enter" } else { "escape" }, cx);
         });
         f.frame(cx, |w, cx| {
@@ -557,7 +565,7 @@ fn inline_text_commits_with_ctrl_enter_and_escape_drops_the_next_draft(cx: &mut 
             assert_eq!(session.objects.len(), 1);
             let item = &session.objects[0];
             assert_eq!(item.kind, Kind::Text);
-            assert!(matches!(&item.extra,Extra::Text(text)if text.content=="x"));
+            assert!(matches!(&item.extra,Extra::Text(text)if text.content=="x\ny"));
         });
     }
 }
