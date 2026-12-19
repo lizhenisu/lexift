@@ -150,6 +150,63 @@ fn save(path: &Path, approved: Option<Stamp>) -> Result<(), Error> {
 }
 
 #[test]
+fn long_names_are_normalized_before_verbatim_conversion() {
+    let path = |value: &str| String::from_utf16(&rename_name(Path::new(value)).unwrap()).unwrap();
+    let name = "文".repeat(128);
+    let plain = format!(r"C:\{name}\{name}\out.png");
+    let explicit = format!(r"\\?\{plain}");
+    assert_eq!(path(&plain), explicit);
+    assert_eq!(path(&explicit), explicit);
+    assert_eq!(path(&format!("C:/{name}/skip/../{name}/out.png")), explicit);
+    // Name conversion only. Never open or query a network directory.
+    let unc = format!(r"\\example.invalid\share\{name}\{name}\out.png");
+    let explicit_unc = format!(r"\\?\UNC\{}", &unc[2..]);
+    assert_eq!(path(&unc), explicit_unc);
+    assert_eq!(path(&explicit_unc), explicit_unc);
+    let short = format!(r"C:\{name}\{}", "a".repeat(127));
+    assert_eq!(short.encode_utf16().count(), 259);
+    assert_eq!(path(&short), short);
+    assert_eq!(path(&format!("{short}a")), format!(r"\\?\{short}a"));
+    for invalid in [
+        "x.png",
+        "C:\\forbidden\0.png",
+        &format!(r"C:\{}", "x".repeat(32766)),
+    ] {
+        assert_eq!(rename_name(Path::new(invalid)), Err(Error::Permission));
+    }
+}
+
+#[test]
+fn long_unicode_paths_support_dialog_and_worker_publication_without_losing_the_original() {
+    let root = directory();
+    let mut nested = root.path().to_path_buf();
+    for _ in 0..5 {
+        nested.push("测试-报表-2026-12-19-导出文件-".repeat(3));
+    }
+    fs::create_dir_all(&nested).unwrap();
+    let extended = nested.canonicalize().unwrap();
+    let plain = std::path::absolute(&nested).unwrap();
+    for (index, path) in [plain, extended].into_iter().enumerate() {
+        assert!(path.as_os_str().encode_wide().count() > 320);
+        let name = path.join(format!("第 {index} 份 📄.png"));
+        save(&name, None).unwrap();
+        assert_eq!(fs::read(&name).unwrap(), image());
+        let stale = observe(&name).unwrap();
+        let first = stage(&path, b"cancel").lock(&name, true).unwrap();
+        assert_eq!(first.publish(&true.into()), Err(Error::Cancelled));
+        assert_eq!(fs::read(&name).unwrap(), image());
+        let second = stage(&path, b"replaced").lock(&name, true).unwrap();
+        second.publish(&false.into()).unwrap();
+        assert_eq!(save(&name, Some(stale)), Err(Error::Conflict));
+        assert_eq!(fs::read(&name).unwrap(), b"replaced");
+        save(&name, Some(observe(&name).unwrap())).unwrap();
+        assert_eq!(fs::read(&name).unwrap(), image());
+        assert_eq!(path.read_dir().unwrap().count(), index + 1);
+    }
+    root.close().unwrap();
+}
+
+#[test]
 fn publish_unicode_name_and_replace_only_confirmed_file() {
     let root = directory();
     let name = root.path().join("影像 01.PNG");

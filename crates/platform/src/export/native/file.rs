@@ -123,6 +123,35 @@ fn lock_destination(path: &Path) -> Result<File, Error> {
         })
 }
 
+/// SetFileInformationByHandle takes a UTF-16 name directly. Unlike Rust's
+/// file APIs, it can enforce MAX_PATH without the machine-wide opt-in.
+/// Normalize before prefixing: a verbatim path treats dot segments and
+/// forward slashes literally. Do not resolve links or open the target.
+fn rename_name(target: &Path) -> Result<Vec<u16>, Error> {
+    use std::path::{Component, Prefix};
+    let mut units: Vec<u16> = target.as_os_str().encode_wide().collect();
+    if units.len() > 32767 || units.contains(&0) || !target.is_absolute() {
+        return Err(Error::Permission);
+    }
+    if units.len() >= 260 {
+        let absolute = std::path::absolute(target).map_err(classify)?;
+        let Some(Component::Prefix(prefix)) = absolute.components().next() else {
+            return Err(Error::Permission);
+        };
+        let wide = absolute.as_os_str().encode_wide();
+        units = match prefix.kind() {
+            Prefix::Disk(_) => r"\\?\".encode_utf16().chain(wide).collect(),
+            Prefix::UNC(_, _) => r"\\?\UNC\".encode_utf16().chain(wide.skip(2)).collect(),
+            Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _) => wide.collect(),
+            _ => return Err(Error::Permission),
+        };
+    }
+    if units.len() > 32767 {
+        return Err(Error::Permission);
+    }
+    Ok(units)
+}
+
 /// Rename the exact open file. Both the dialog and worker paths supply
 /// their final owner/cancellation check immediately before publication.
 fn rename(
@@ -131,10 +160,7 @@ fn rename(
     approved: Option<Stamp>,
     commit: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let units: Vec<u16> = target.as_os_str().encode_wide().collect();
-    if units.len() > 32767 || units.contains(&0) {
-        return Err(Error::Permission);
-    }
+    let units = rename_name(target)?;
     let size = size_of::<FILE_RENAME_INFO>() + units.len() * 2;
     let mut storage = vec![0_usize; size.div_ceil(size_of::<usize>())];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
