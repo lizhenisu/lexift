@@ -143,6 +143,15 @@ impl NativeShell {
     pub async fn retry(&self) -> Result<ShellStatus> {
         match self.0 {}
     }
+    pub fn menu_is_current(&self, _: crate::TrayMenuRequest) -> bool {
+        match self.0 {}
+    }
+    pub async fn return_menu_focus(&self, _: crate::TrayMenuRequest, _: Foreground) -> Result<()> {
+        match self.0 {}
+    }
+    pub async fn fallback_menu(&self, _: crate::TrayMenuRequest) -> Result<()> {
+        match self.0 {}
+    }
     pub async fn set_labels(&self, _: TrayLabels) -> Result<ShellStatus> {
         match self.0 {}
     }
@@ -211,6 +220,9 @@ impl<'a> NativeWindow<'a> {
     }
     pub fn prepare(_: &'a (impl HasWindowHandle + ?Sized), _: WindowRole) -> Result<Self> {
         unsupported()
+    }
+    pub fn drag_cancelled(&self) -> bool {
+        match self.0 {}
     }
     pub fn begin_recording_drag(&self) -> Result<()> {
         match self.0 {}

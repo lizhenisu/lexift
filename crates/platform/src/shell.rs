@@ -39,11 +39,39 @@ impl Invocation {
     }
 }
 
+/// One Explorer request. Stale identities may neither run an action nor
+/// restore focus after a later notification supersedes this request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TrayMenuRequest {
+    pub(crate) ticket: u64,
+    pub(crate) anchor: (i32, i32),
+    pub(crate) keyboard: bool,
+    pub(crate) invocation: Invocation,
+}
+
+impl TrayMenuRequest {
+    pub fn anchor(self) -> (i32, i32) {
+        self.anchor
+    }
+    pub fn keyboard(self) -> bool {
+        self.keyboard
+    }
+    pub fn invocation(self) -> Invocation {
+        let (x, y) = self.anchor;
+        Invocation {
+            cursor: Some((x, y)),
+            monitor: Monitor::at_point(x, y).ok().or(self.invocation.monitor),
+            ..self.invocation
+        }
+    }
+}
+
 /// The shell sends intent, leaving command execution and history to the app.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellEvent {
     TogglePanel(Invocation),
     OpenPanel(Invocation),
+    TrayMenu(TrayMenuRequest),
     OpenSettings,
     OpenGuide,
     Command(&'static str),
@@ -74,6 +102,7 @@ impl ShellStatus {
 /// Omit the guide until it has a destination.
 #[derive(Clone)]
 pub struct TrayLabels {
+    pub(crate) app_menu: bool,
     pub(crate) panel: String,
     pub(crate) settings: String,
     pub(crate) guide: Option<String>,
@@ -84,6 +113,7 @@ pub struct TrayLabels {
 impl TrayLabels {
     pub fn new(panel: &str, settings: &str, quit: &str) -> Self {
         Self {
+            app_menu: false,
             panel: panel.to_owned(),
             settings: settings.to_owned(),
             guide: None,
@@ -101,6 +131,13 @@ impl TrayLabels {
         {
             self.actions.push((key, label.replace('&', "&&")));
         }
+        self
+    }
+
+    /// Route context menus through the application after it is ready.
+    /// The standalone shell retains its native recovery path.
+    pub fn with_app_menu(mut self) -> Self {
+        self.app_menu = true;
         self
     }
 

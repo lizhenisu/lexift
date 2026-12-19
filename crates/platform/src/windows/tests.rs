@@ -62,6 +62,7 @@ fn roles_are_assigned_before_showing_and_do_not_own_the_window() -> Result<()> {
         WindowRole::ImageEditor,
         WindowRole::ImagePin,
         WindowRole::PinMenu,
+        WindowRole::TrayMenu,
         WindowRole::TextPin,
         WindowRole::PinManager,
         WindowRole::ClipboardHistory,
@@ -216,4 +217,33 @@ fn provider_cleanup_runs_once_at_destruction_not_at_borrow_end() {
         accessibility::RETIRED.with(|count| count.get()),
         initial + 1
     );
+}
+
+#[test]
+fn document_capture_loss_survives_late_up_and_never_crosses_windows() -> Result<()> {
+    let a = Hidden::new();
+    let b = Hidden::new();
+    let window = NativeWindow::prepare(&a, WindowRole::RecordingPreview)?;
+    let sibling = NativeWindow::prepare(&b, WindowRole::ImageEditor)?;
+    let send = |msg| {
+        // SAFETY: Only send client messages to this thread's own hidden fixture.
+        unsafe {
+            SendMessageW(a.0, msg, 0, 0);
+        }
+    };
+    assert!(!window.drag_cancelled());
+    for msg in [WM_CAPTURECHANGED, WM_CANCELMODE, WM_KILLFOCUS] {
+        send(WM_LBUTTONDOWN);
+        assert!(!window.drag_cancelled());
+        send(msg);
+        assert!(window.drag_cancelled());
+        assert!(!sibling.drag_cancelled());
+        send(WM_LBUTTONUP);
+        assert!(window.drag_cancelled());
+        send(WM_LBUTTONDBLCLK);
+        send(WM_LBUTTONUP);
+        send(WM_CAPTURECHANGED);
+        assert!(!window.drag_cancelled());
+    }
+    Ok(())
 }

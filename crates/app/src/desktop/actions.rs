@@ -144,13 +144,15 @@ impl Desktop {
     pub(super) fn menu_eligible(&self, id: CommandId) -> bool {
         CAPTURE.contains(&id) || (is_window_command(id) && self.window_eligible(id))
     }
-    pub(super) fn menu_labels(&self, lang: Language, key: Option<Hotkey>) -> TrayLabels {
-        let mut labels = entry::labels(lang, key);
-        for id in CAPTURE
+    pub(super) fn tray_commands(&self) -> impl Iterator<Item = CommandId> + '_ {
+        CAPTURE
             .into_iter()
             .chain(WINDOWS)
             .filter(|id| self.menu_eligible(*id))
-        {
+    }
+    pub(super) fn menu_labels(&self, lang: Language, key: Option<Hotkey>) -> TrayLabels {
+        let mut labels = entry::labels(lang, key).with_app_menu();
+        for id in self.tray_commands() {
             if let Some(command) = self.catalog.get(id) {
                 labels = labels.with_action(id.as_str(), lang.text(command.zh(), command.en()));
             }

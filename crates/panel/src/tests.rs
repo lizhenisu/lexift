@@ -360,3 +360,17 @@ async fn clicking_the_hints_does_not_disable_search_or_escape(cx: &mut TestAppCo
     });
     assert_eq!(*session.events.borrow(), [PanelEvent::Dismiss]);
 }
+
+#[gpui_kit::test]
+async fn two_releases_in_one_gesture_submit_once_but_a_new_click_still_runs(
+    cx: &mut TestAppContext,
+) {
+    let session = Fixture::open(cx).await;
+    session.frame(cx, |w, cx| w.double_click(TOGGLE_THEME.as_str(), cx));
+    assert_eq!(*session.events.borrow(), [PanelEvent::Run(TOGGLE_THEME)]);
+    session.frame(cx, |w, cx| {
+        assert_eq!(w.find("panel-search").focused(), Some(true));
+        w.click(TOGGLE_THEME.as_str(), cx);
+    });
+    assert_eq!(*session.events.borrow(), [PanelEvent::Run(TOGGLE_THEME); 2]);
+}

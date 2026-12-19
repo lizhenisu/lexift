@@ -11,7 +11,7 @@ use std::{
     io::{Error, ErrorKind, Result},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -24,7 +24,9 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-use crate::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels};
+use crate::{
+    Foreground, Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels, TrayMenuRequest,
+};
 use host::Host;
 use hotkey::Hotkeys;
 pub use hotkey::Shortcut;
@@ -43,6 +45,8 @@ type Reply = Sender<Result<ShellStatus>>;
 enum Command {
     Retry,
     Labels(TrayLabels),
+    MenuFocus(TrayMenuRequest, Foreground),
+    Fallback(TrayMenuRequest),
     Begin {
         shortcut: Shortcut,
         decision: Arc<AtomicU8>,
@@ -67,6 +71,7 @@ struct Shared {
     host: Mutex<Option<isize>>,
     status: Mutex<ShellStatus>,
     stopping: AtomicBool,
+    menu: AtomicU64,
 }
 
 impl Shared {
@@ -118,6 +123,7 @@ impl NativeShell {
                 hotkey: Some(ERROR_NOT_READY),
             }),
             stopping: AtomicBool::new(false),
+            menu: AtomicU64::new(0),
         });
         let state = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -176,6 +182,23 @@ impl NativeShell {
         self.request(Command::Retry).await
     }
 
+    pub fn menu_is_current(&self, request: TrayMenuRequest) -> bool {
+        request.ticket != 0
+            && request.ticket == self.0.shared.menu.load(Ordering::Acquire)
+            && !self.0.shared.stopping.load(Ordering::Acquire)
+    }
+    pub async fn return_menu_focus(
+        &self,
+        request: TrayMenuRequest,
+        owner: Foreground,
+    ) -> Result<()> {
+        self.request(Command::MenuFocus(request, owner))
+            .await
+            .map(|_| ())
+    }
+    pub async fn fallback_menu(&self, request: TrayMenuRequest) -> Result<()> {
+        self.request(Command::Fallback(request)).await.map(|_| ())
+    }
     pub async fn set_labels(&self, labels: TrayLabels) -> Result<ShellStatus> {
         self.request(Command::Labels(labels)).await
     }
@@ -347,6 +370,12 @@ impl Pump<'_> {
                 break;
             }
             if let Some(event) = event {
+                let ticket = if let ShellEvent::TrayMenu(request) = event {
+                    request.ticket
+                } else {
+                    0
+                };
+                self.shared.menu.store(ticket, Ordering::Release);
                 if !matches!(event, ShellEvent::StatusChanged(_)) {
                     // SAFETY: Only the process that received the shell or
                     // hotkey action is allowed to activate its UI thread.
@@ -400,6 +429,31 @@ impl Pump<'_> {
                     self.tray.replace_labels(labels);
                 } else {
                     status.tray = error_code(self.tray.set_labels(labels));
+                }
+            }
+            Command::MenuFocus(request, owner) => {
+                if self
+                    .shared
+                    .menu
+                    .compare_exchange(request.ticket, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                    && Foreground::capture() == Some(owner)
+                {
+                    self.tray.return_focus();
+                }
+            }
+            Command::Fallback(request) => {
+                if self
+                    .shared
+                    .menu
+                    .compare_exchange(request.ticket, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                    && Foreground::capture() == request.invocation.source()
+                    && let Some(action) = self.tray.native_menu(request)
+                {
+                    // SAFETY: Only the process selected through this menu may activate a window.
+                    unsafe { AllowSetForegroundWindow(GetCurrentProcessId()) };
+                    let _ = self.events.force_send(action);
                 }
             }
             Command::Begin {

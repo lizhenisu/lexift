@@ -100,8 +100,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
     unsafe {
         match message {
             TRAY_MESSAGE => {
-                if super::tray::is_activation(l) {
-                    PostMessageW(hwnd, TRAY_ACTION, w, l);
+                if let Some(position) = super::tray::notification(w, l) {
+                    PostMessageW(hwnd, TRAY_ACTION, position, l);
                 }
             }
             STOP => {

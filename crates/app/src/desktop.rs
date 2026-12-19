@@ -17,6 +17,7 @@ mod recording;
 mod scrolling;
 mod studio;
 mod translate;
+mod tray;
 mod windows;
 use crate::{
     entry::{self, Target},
@@ -50,6 +51,7 @@ use std::{sync::Arc, time::Duration};
 #[derive(Clone, Copy)]
 enum ActionRequest {
     Native(ShellEvent),
+    Tray(tray::Input),
     Disconnected,
     Panel(Invocation),
     Command(Option<AnyWindowHandle>, CommandId),
@@ -81,6 +83,7 @@ use dispatch::{Dispatch, Transition};
 
 struct Desktop {
     settings: Option<WindowHandle<Root>>,
+    tray: Option<tray::Active>,
     panel: Option<WindowHandle<Root>>,
     tip: Option<(WindowHandle<Root>, Task<()>)>,
     previous: Option<Foreground>,
@@ -164,6 +167,7 @@ pub(super) fn run(
     let shell = shell.map(|native| Connection::attach(native, dispatch.clone(), cx));
     let mut desktop = Desktop {
         settings: None,
+        tray: None,
         panel: None,
         tip: None,
         previous: None,
@@ -331,12 +335,15 @@ impl Desktop {
             ActionRequest::CaptureSettings(owner) => self.capture_setting(owner, cx).await,
             ActionRequest::CaptureDirectory(id) => self.capture_directory(id, cx).await,
             ActionRequest::Translation(input) => self.translation_input(input, cx).await?,
+            ActionRequest::Tray(event) => self.tray_action(event, cx).await?,
             ActionRequest::Disconnected => {
+                self.dismiss_tray(cx);
                 self.shell = None;
                 self.publish(None, cx).await;
                 self.open_settings(Some(Page::Shortcuts), cx).await?;
             }
             ActionRequest::Native(event) => match event {
+                ShellEvent::TrayMenu(request) => self.tray_open(request, cx).await?,
                 ShellEvent::TogglePanel(invocation) => {
                     if !self.is_recording(cx) && !self.dismiss_panel(cx) {
                         self.open_panel(invocation, cx).await?;
@@ -354,6 +361,7 @@ impl Desktop {
                 ShellEvent::OpenGuide => self.command(None, OPEN_GUIDE, cx).await?,
                 ShellEvent::Quit => self.command(None, QUIT, cx).await?,
                 ShellEvent::StatusChanged(_) => {
+                    self.dismiss_tray(cx);
                     // Sample the current state. A late Explorer notification must
                     // not overwrite a newer successful binding.
                     if self.publish(None, cx).await.needs_recovery() {
@@ -405,6 +413,7 @@ impl Desktop {
                 self.save(change, cx).await;
             }
             ActionRequest::Closed => {
+                self.prune_tray(cx);
                 self.ocr_closed(cx);
                 self.scroll_closed(cx);
                 self.studio_closed(cx);

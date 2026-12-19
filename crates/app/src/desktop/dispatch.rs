@@ -11,6 +11,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Transition {
+    Tray,
     Closed,
     OcrEnd,
     StudioEnd,

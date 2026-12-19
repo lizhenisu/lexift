@@ -154,7 +154,15 @@ impl Panel {
             )
             // A pointer activation must leave the input ready for more typing.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(move |this, _, _, cx| this.run(Some(target), cx)))
+            .on_click(
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                    // The first release already runs the command. In particular,
+                    // a second release must not immediately undo a theme change.
+                    if event.click_count() == 1 {
+                        this.run(Some(target), cx)
+                    }
+                }),
+            )
     }
 
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {

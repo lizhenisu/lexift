@@ -5,6 +5,7 @@ mod dismissal;
 #[cfg(feature = "native-tests")]
 pub(crate) mod fixture;
 mod focus;
+mod gesture;
 mod identity;
 mod monitor;
 pub mod pictures;
@@ -102,6 +103,12 @@ impl<'a> NativeWindow<'a> {
 
         accessibility::install(window.hwnd)?;
         popup::install(window.hwnd, role)?;
+        if matches!(
+            role,
+            WindowRole::RecordingPreview | WindowRole::VideoEditor | WindowRole::ImageEditor
+        ) {
+            gesture::install(window.hwnd)?;
+        }
         let extended = window.style(GWL_EXSTYLE)?;
         let (style, extended) = role_styles(role, style, extended);
         window.set_style(GWL_STYLE, style)?;

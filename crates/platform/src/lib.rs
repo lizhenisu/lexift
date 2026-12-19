@@ -34,7 +34,7 @@ pub use native::{
 #[cfg(windows)]
 pub use native::{ProviderBatch, provider_retirements};
 pub use native::{flush_compositor, pictures};
-pub use shell::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels};
+pub use shell::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels, TrayMenuRequest};
 pub use speech::{Speech, SpeechError, SpeechEvent, SpeechSide, SpeechState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,6 +62,7 @@ pub enum WindowRole {
     ImageEditor,
     ImagePin,
     PinMenu,
+    TrayMenu,
     TextPin,
     PinManager,
     ClipboardHistory,

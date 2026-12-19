@@ -7,6 +7,7 @@ use context::ContextState;
 pub use context::{ACQUIRE, PREVIEW, PanelRequest, Preview, SourceInfo, register};
 #[cfg(test)]
 mod tests;
+pub mod tray;
 mod view;
 
 use gpui_kit::{
