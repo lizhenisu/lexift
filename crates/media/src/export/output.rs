@@ -1,7 +1,7 @@
 //! Sequential writers, the Media Foundation pathname encoder and the final
 //! native rename must refer to one file. No temporary filename is accepted
 //! from an external caller.
-use super::{Destination, Error, ExportStage, Result, check, stamp_file};
+use super::{Destination, Error, ExportStage, Result, approval_file, check, stamp_file};
 use lexift_platform::export::{Error as NativeError, Staging};
 use std::{
     fs::{File, Permissions},
@@ -148,7 +148,11 @@ impl Output {
             .map_err(native)?;
         check(cancel)?;
         if stamp_file(commit.source())? != expected
-            || commit.existing().map(|file| stamp_file(file)).transpose()? != destination.prior
+            || commit
+                .existing()
+                .map(|file| approval_file(file))
+                .transpose()?
+                != destination.prior
         {
             return Err(Error::Stale);
         }

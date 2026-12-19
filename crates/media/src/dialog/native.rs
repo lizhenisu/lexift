@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Format, export::Stamp};
+use crate::{Format, export::Approval};
 use std::{
     env,
     ffi::OsString,
@@ -31,8 +31,8 @@ mod shell;
 const PROPERTY: PCWSTR = w!("LexiftNext.Media.SaveOwner");
 const MAGIC: [u8; 4] = *b"LXD2";
 const MAX_UNITS: usize = 32767;
-const MAX_REPLY: usize = 2 + size_of::<Stamp>() + MAX_UNITS * 2;
-type Selection = (PathBuf, Format, Option<Stamp>);
+const MAX_REPLY: usize = 2 + size_of::<Approval>() + MAX_UNITS * 2;
+type Selection = (PathBuf, Format, Option<Approval>);
 struct Kernel(HANDLE);
 impl Drop for Kernel {
     fn drop(&mut self) {
@@ -314,7 +314,7 @@ fn decode(data: &[u8], gif: bool) -> Result<Option<Selection>> {
     };
     let (approved, encoded) = if data[1] != 0 {
         let (id, name) = data[2..]
-            .split_first_chunk::<{ size_of::<Stamp>() }>()
+            .split_first_chunk::<{ size_of::<Approval>() }>()
             .ok_or(Error::Unavailable)?;
         (Some(*id), name)
     } else {
@@ -449,7 +449,7 @@ mod tests {
     fn dialog_only_accepts_complete_approved_targets() {
         assert_eq!(decode(&reply(None).unwrap(), false).unwrap(), None);
         for format in [Format::Mp4, Format::Gif] {
-            for token in [None, Some([42; 28])] {
+            for token in [None, Some([42; size_of::<Approval>()])] {
                 let path = PathBuf::from(format!(r"C:\LexiftTest\片段.{}", format.extension()));
                 let choice = Some((path, format, token));
                 let bytes = reply(choice.clone()).unwrap();
@@ -473,7 +473,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("recording.mp4");
         fs::write(&path, b"AAAA").unwrap();
-        let approved = crate::export::stamp(&path).unwrap();
+        let approved = crate::export::approval(&path).unwrap();
         let accept = |id| Destination::from_dialog(path.clone(), Format::Mp4, id);
         assert!(accept(approved).is_ok());
         assert!(matches!(accept(None), Err(Error::Exists)));
@@ -487,6 +487,36 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
         assert!(matches!(accept(approved), Err(Error::Stale)));
         assert_eq!(fs::read(&path).unwrap(), b"BBBB");
-        assert!(accept(crate::export::stamp(&path).unwrap()).is_ok());
+        assert!(accept(crate::export::approval(&path).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn restoring_mtime_after_an_in_place_edit_requires_new_consent() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("unchanged-size.mp4");
+        fs::write(&path, b"AAAA").unwrap();
+        let approved = crate::export::approval(&path).unwrap();
+        let prior = crate::export::stamp(&path).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all(b"BBBB").unwrap();
+        file.sync_all().unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        assert_eq!(crate::export::stamp(&path).unwrap(), prior);
+        assert!(matches!(
+            Destination::from_dialog(path.clone(), Format::Mp4, approved),
+            Err(Error::Stale)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"BBBB");
+        assert!(
+            Destination::from_dialog(
+                path.clone(),
+                Format::Mp4,
+                crate::export::approval(&path).unwrap()
+            )
+            .is_ok()
+        );
     }
 }

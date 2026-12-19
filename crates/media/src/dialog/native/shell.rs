@@ -1,5 +1,5 @@
 //! A fresh STA and one shell dialog, tied to the measured parent epoch.
-use super::{Format, Owner, Selection, Stamp};
+use super::{Approval, Format, Owner, Selection};
 use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
@@ -49,7 +49,7 @@ fn format(dialog: &IFileDialog) -> Result<Format> {
     }
 }
 
-type PendingReplacement = Arc<Mutex<Option<(PathBuf, Stamp)>>>;
+type PendingReplacement = Arc<Mutex<Option<(PathBuf, Approval)>>>;
 
 #[implement(IFileDialogEvents)]
 struct Events {
@@ -119,7 +119,7 @@ impl IFileDialogEvents_Impl for Events_Impl {
         }
         // The Shell asks for permission after this callback. Do not admit a
         // different file that arrives while its confirmation is on screen.
-        let Ok(Some(identity)) = crate::export::stamp(&file) else {
+        let Ok(Some(identity)) = crate::export::approval(&file) else {
             let controls: IFileDialogCustomize = dialog.cast()?;
             let note = if self.chinese {
                 w!("文件已改变或无法访问，请另选保存位置。")

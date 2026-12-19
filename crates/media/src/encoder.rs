@@ -38,6 +38,25 @@ pub struct Encoder {
     bytes: usize,
     audio: Option<u32>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Recording,
+    Transcode,
+}
+
+/// Recompressing a decoded picture at the live recording rate can erase
+/// moving detail twice. Give the second generation half a bit per pixel
+/// per frame as its VBR target. Static pictures use only what they need.
+fn transcode_rate(w: u32, h: u32, fps: u32) -> Result<u32> {
+    checked_bytes(w, h)?;
+    u64::from(w)
+        .checked_mul(u64::from(h))
+        .and_then(|pixels| pixels.checked_mul(u64::from(fps)))
+        .and_then(|total| u32::try_from(total / 2).ok())
+        .filter(|&rate| rate > 0)
+        .ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG))
+}
 pub(crate) fn video_type(subtype: &GUID, w: u32, h: u32, video: Video) -> Result<IMFMediaType> {
     unsafe {
         let t = MFCreateMediaType()?;
@@ -118,7 +137,14 @@ pub fn validate(w: u32, h: u32, video: Video) -> Result<()> {
     }
 }
 impl Encoder {
-    pub fn new_av(path: &Path, w: u32, h: u32, audio: bool, video: Video) -> Result<Self> {
+    pub fn new_av(
+        path: &Path,
+        w: u32,
+        h: u32,
+        audio: bool,
+        video: Video,
+        purpose: Purpose,
+    ) -> Result<Self> {
         let bytes = checked_bytes(w, h)?;
         unsafe {
             let mut attrs = None;
@@ -136,11 +162,27 @@ impl Encoder {
             }
             let writer = MFCreateSinkWriterFromURL(PCWSTR(path.as_ptr()), None, &attrs)?;
             let output = output_type(w, h, video)?;
+            let options = if purpose == Purpose::Transcode {
+                output.SetUINT32(
+                    &MF_MT_AVG_BITRATE,
+                    transcode_rate(w, h, video.frame_rate.get())?,
+                )?;
+                let mut encoder = None;
+                MFCreateAttributes(&mut encoder, 1)?;
+                let encoder = encoder
+                    .ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
+                // The software H.264 encoder reads this before negotiating
+                // input. Changing it on an already configured MFT is too late.
+                encoder.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, 95)?;
+                Some(encoder)
+            } else {
+                None
+            };
             let stream = writer.AddStream(&output)?;
             writer.SetInputMediaType(
                 stream,
                 &video_type(&MFVideoFormat_NV12, w, h, video)?,
-                None,
+                options.as_ref(),
             )?;
             let audio = if audio {
                 let output = MFCreateMediaType()?;
@@ -258,5 +300,30 @@ impl Encoder {
     }
     pub fn finish(&self) -> Result<()> {
         unsafe { self.writer.Finalize() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FrameRate, Quality};
+
+    #[test]
+    fn live_recording_and_reencoding_have_separate_rate_budgets() {
+        for (frame_rate, factor) in [(FrameRate::Fps30, 1), (FrameRate::Fps60, 2)] {
+            for (quality, base) in [(Quality::Standard, 8_000_000), (Quality::High, 12_000_000)] {
+                let live = Video {
+                    frame_rate,
+                    quality,
+                };
+                assert_eq!(live.bitrate(1920, 1080).unwrap(), base * factor);
+            }
+            assert_eq!(
+                transcode_rate(1920, 1080, frame_rate.get()).unwrap(),
+                31_104_000 * factor
+            );
+        }
+        assert!(transcode_rate(16, 16, 0).is_err());
+        assert!(transcode_rate(u32::MAX, u32::MAX, 60).is_err());
     }
 }

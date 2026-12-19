@@ -292,7 +292,8 @@ mod controlled {
         match mode.as_deref() {
             Some("--long") => return extended(&root),
             Some("--palette") => return super::palette::run(&root),
-            Some("--motion") => return super::motion::run(&root),
+            Some("--motion") => return super::motion::run(&root, false),
+            Some("--motion-matrix") => return super::motion::run(&root, true),
             Some("--limits") => return super::limits::run(&root),
             Some("--storage") => {
                 let source = encode(&root, FrameRate::Fps30, true)?;

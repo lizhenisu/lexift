@@ -206,6 +206,67 @@ fn staging(root: &Path, source: &Artifact, name: &str, edit: Edit, format: Forma
     Ok(())
 }
 
+fn changed_existing(root: &Path, source: &Artifact) -> Result<()> {
+    use lexift_platform::export::FileIdentity;
+    use std::io::Write;
+    let dir = root.join("changed");
+    fs::create_dir(&dir)?;
+    let path = dir.join("asset.mp4");
+    fs::write(&path, b"old-data")?;
+    let identity = |file: &File| FileIdentity::read(file).map_err(|_| Error::PermissionDenied);
+    let original = File::open(&path)?;
+    let id = identity(&original)?;
+    let modified = original.metadata()?.modified()?;
+    drop(original);
+    let export = || {
+        Export::new(
+            source.clone(),
+            source.edit(),
+            Destination::new(path.clone(), Format::Mp4, true)?,
+        )
+    };
+    let pending = export()?;
+    let cancel = AtomicBool::new(false);
+    // Force distinct NTFS change ticks, even on a fast in-memory volume.
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    let changed = Cell::new(None);
+    let update = || -> Result<()> {
+        let mut file = File::options().write(true).open(&path)?;
+        if identity(&file)? != id {
+            return Err(Error::Stale);
+        }
+        file.write_all(b"new-data")?;
+        file.sync_all()?;
+        file.set_modified(modified)?;
+        drop(file);
+        let observed = File::open(&path)?;
+        if identity(&observed)? != id
+            || observed.metadata()?.modified()? != modified
+            || fs::read(&path)? != b"new-data"
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    };
+    let result = pending.run(&cancel, |progress| {
+        if progress.stage == ExportStage::Publishing && progress.completed == 0 {
+            changed.set(Some(update()));
+        }
+    });
+    changed
+        .get()
+        .ok_or(Error::new("no publication callback"))??;
+    if result != Err(Error::Stale) || fs::read(&path)? != b"new-data" || !clean(&dir)? {
+        return Err(Error::new("changed target accepted"));
+    }
+    export()?.run(&cancel, |_| {})?;
+    if !clean(&dir)? {
+        return Err(Error::new("stale target retry leak"));
+    }
+    println!("passed changed-target same-file retry");
+    Ok(())
+}
+
 pub fn run(root: &Path, source: Artifact, crop: FrameCrop) -> Result<()> {
     let edit = Edit {
         range: Range { start: 7, end: 55 },
@@ -219,6 +280,7 @@ pub fn run(root: &Path, source: Artifact, crop: FrameCrop) -> Result<()> {
     staging(root, &source, "direct", source.edit(), Format::Mp4)?;
     staging(root, &source, "converted", edit, Format::Mp4)?;
     staging(root, &source, "animated", edit, Format::Gif)?;
+    changed_existing(root, &source)?;
 
     let path = controlled_path(&root.join("scratch"))?;
     let last = source.clone();

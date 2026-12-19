@@ -52,10 +52,22 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
 #[cfg(windows)]
 pub(crate) type Stamp = [u8; 28];
 
+#[cfg(not(windows))]
+type Approval = Stamp;
+#[cfg(not(windows))]
+use stamp as approval;
+
+/// Consent to replace an existing user file must also become stale if its
+/// contents changed in place and a writer restored the old modification time.
+/// Private recordings set and restore read-only attributes during sealing,
+/// so those use a separate stamp that intentionally excludes ChangeTime.
+#[cfg(windows)]
+pub(crate) type Approval = [u8; size_of::<Stamp>() + 16];
+
 /// Fetch all properties from the same open handle. A name-only query
 /// followed by a second open could accidentally describe two different files.
 #[cfg(windows)]
-pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>> {
+fn existing(path: &Path) -> Result<Option<File>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let file = match fs::OpenOptions::new()
@@ -67,7 +79,41 @@ pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    stamp_file(&file).map(Some)
+    Ok(Some(file))
+}
+
+#[cfg(windows)]
+pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>> {
+    existing(path)?.as_ref().map(stamp_file).transpose()
+}
+
+#[cfg(windows)]
+pub(crate) fn approval(path: &Path) -> Result<Option<Approval>> {
+    existing(path)?.as_ref().map(approval_file).transpose()
+}
+
+#[cfg(windows)]
+fn approval_file(file: &File) -> Result<Approval> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
+    let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: The handle belongs to this file throughout the query; the
+    // output pointer and byte count describe a single FILE_BASIC_INFO.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    }
+    .map_err(|_| Error::PermissionDenied)?;
+    let mut token = [0; size_of::<Approval>()];
+    let (identity, times) = token.split_at_mut(size_of::<Stamp>());
+    identity.copy_from_slice(&stamp_file(file)?);
+    times[..8].copy_from_slice(&basic.CreationTime.to_le_bytes());
+    times[8..].copy_from_slice(&basic.ChangeTime.to_le_bytes());
+    Ok(token)
 }
 
 #[cfg(windows)]
@@ -102,7 +148,7 @@ pub(crate) fn stamp_file(file: &File) -> Result<Stamp> {
 pub struct Destination {
     path: PathBuf,
     format: Format,
-    prior: Option<Stamp>,
+    prior: Option<Approval>,
 }
 impl Destination {
     pub fn new(path: PathBuf, format: Format, replace: bool) -> Result<Self> {
@@ -118,7 +164,7 @@ impl Destination {
         {
             return Err(Error::new("File extension does not match export format"));
         }
-        let prior = stamp(&path)?;
+        let prior = approval(&path)?;
         if prior.is_some() && !replace {
             return Err(Error::Exists);
         }
@@ -135,7 +181,7 @@ impl Destination {
     pub(crate) fn from_dialog(
         path: PathBuf,
         format: Format,
-        approved: Option<Stamp>,
+        approved: Option<Approval>,
     ) -> Result<Self> {
         let destination = Self::new(path, format, approved.is_some())?;
         if destination.prior != approved {
@@ -144,7 +190,7 @@ impl Destination {
         Ok(destination)
     }
     fn check(&self) -> Result<()> {
-        if stamp(&self.path)? != self.prior {
+        if approval(&self.path)? != self.prior {
             return Err(Error::Stale);
         }
         Ok(())

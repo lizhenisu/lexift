@@ -12,11 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn source(root: &Path) -> Result<Artifact> {
-    let video = Video {
-        frame_rate: FrameRate::Fps60,
-        quality: Quality::High,
-    };
+fn source(root: &Path, video: Video) -> Result<Artifact> {
     let writer = Writer::new(
         &root.join("scratch"),
         W as u32,
@@ -24,7 +20,7 @@ fn source(root: &Path) -> Result<Artifact> {
         AudioMode::Silent,
         video,
     )?;
-    let clock = Clock::new(60, Duration::ZERO).ok_or(Error::Encode)?;
+    let clock = Clock::new(video.frame_rate.get(), Duration::ZERO).ok_or(Error::Encode)?;
     let mut pixels = background();
     for index in 0..FRAMES {
         advance(&mut pixels, index);
@@ -162,14 +158,16 @@ fn playback(source: &Artifact) -> Result<()> {
     Ok(())
 }
 
-pub fn run(root: &Path) -> Result<()> {
-    let source = source(root)?;
+fn exercise(root: &Path, video: Video, matrix: bool) -> Result<()> {
+    let source = source(root, video)?;
     let save = |name: &str, edit: Edit| {
         let destination = Destination::new(root.join(name), Format::Mp4, false)?;
         Export::new(source.clone(), edit, destination)?.run(&AtomicBool::new(false), |_| {})
     };
     save("motion.mp4", source.edit())?;
-    playback(&source)?;
+    if !matrix {
+        playback(&source)?;
+    }
     let edit = Edit {
         range: Range { start: 7, end: 119 },
         crop: Some(FrameCrop {
@@ -181,9 +179,51 @@ pub fn run(root: &Path) -> Result<()> {
         ..source.edit()
     };
     save("motion-cut.mp4", edit)?;
+    if matrix {
+        save(
+            "motion-fast.mp4",
+            Edit {
+                speed: lexift_media::Speed::Double,
+                ..edit
+            },
+        )?;
+    }
     drop(source);
-    if fs::read_dir(root.join("scratch"))?.next().is_some() || fs::read_dir(root)?.count() != 3 {
+    if fs::read_dir(root.join("scratch"))?.next().is_some()
+        || fs::read_dir(root)?.count() != 3 + usize::from(matrix)
+    {
         return Err(Error::new("motion cleanup"));
+    }
+    Ok(())
+}
+
+pub fn run(root: &Path, matrix: bool) -> Result<()> {
+    if matrix {
+        for (name, quality) in [("high", Quality::High), ("standard", Quality::Standard)] {
+            for frame_rate in [FrameRate::Fps30, FrameRate::Fps60] {
+                let group = format!("{name}-{}", frame_rate.get());
+                let folder = root.join(&group);
+                fs::create_dir(&folder)?;
+                exercise(
+                    &folder,
+                    Video {
+                        frame_rate,
+                        quality,
+                    },
+                    true,
+                )?;
+                println!("passed group {group}");
+            }
+        }
+    } else {
+        exercise(
+            root,
+            Video {
+                frame_rate: FrameRate::Fps60,
+                quality: Quality::High,
+            },
+            false,
+        )?;
     }
     println!("passed release");
     Ok(())

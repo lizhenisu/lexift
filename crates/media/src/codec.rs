@@ -3,7 +3,7 @@
 use crate::{
     Artifact, ArtifactId, ArtifactInfo, AudioMode, Error, Interruption, Result, Video,
     clock::Clock,
-    encoder::{Encoder, Media},
+    encoder::{Encoder, Media, Purpose},
 };
 use std::{
     cell::Cell,
@@ -72,8 +72,15 @@ impl Writer {
         let clock = Clock::new(video.frame_rate.get(), Duration::ZERO).ok_or(Error::Unsupported)?;
         std::fs::create_dir_all(scratch)?;
         let file = WritingFile::create(scratch)?;
-        let encoder = Encoder::new_av(file.path(), w, h, audio != AudioMode::Silent, video)
-            .map_err(|_| Error::Encode)?;
+        let encoder = Encoder::new_av(
+            file.path(),
+            w,
+            h,
+            audio != AudioMode::Silent,
+            video,
+            Purpose::Recording,
+        )
+        .map_err(|_| Error::Encode)?;
         Ok(Self {
             encoder,
             file,

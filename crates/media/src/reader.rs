@@ -247,8 +247,8 @@ impl Reader {
 }
 
 #[cfg(test)]
-mod worker_tests {
-    use super::limit_workers;
+mod tests {
+    use super::*;
 
     #[test]
     fn only_large_exports_on_larger_machines_need_a_worker_limit() {
@@ -256,5 +256,87 @@ mod worker_tests {
         assert!(!limit_workers(1920, 1078, 16));
         assert!(limit_workers(1080, 1920, 8));
         assert!(limit_workers(2560, 1440, 32));
+    }
+
+    #[test]
+    fn native_two_dimensional_samples_preserve_distinct_luma_and_chroma_rows() {
+        let _runtime = Runtime::start().unwrap();
+        let (width, height) = (34usize, 20usize);
+        let mut packed = vec![0; width * height * 3 / 2];
+        for (row, line) in packed.as_chunks_mut::<34>().0.iter_mut().enumerate() {
+            for (column, value) in line.iter_mut().enumerate() {
+                *value = (row * 7 + column) as u8;
+            }
+        }
+        for bottom_up in [false, true] {
+            // SAFETY: The runtime owns the apartment. Inspect the returned
+            // pitch only, never dereference the native row pointer. The
+            // framework receives the exact size of a packed NV12 surface.
+            unsafe {
+                let buffer = MFCreate2DMediaBuffer(
+                    width as u32,
+                    height as u32,
+                    MFVideoFormat_NV12.data1,
+                    bottom_up,
+                );
+                if bottom_up
+                    && buffer
+                        .as_ref()
+                        .is_err_and(|e| e.code() == MF_E_INVALIDMEDIATYPE)
+                {
+                    // Windows documents NV12/YUV as top-down. Exercise a
+                    // genuine negative RGB pitch separately below.
+                    println!("NV12 bottom_up=true rejected MF_E_INVALIDMEDIATYPE");
+                    continue;
+                }
+                let buffer = buffer.unwrap();
+                let surface = buffer.cast::<IMF2DBuffer>().unwrap();
+                assert_eq!(
+                    surface.GetContiguousLength().unwrap() as usize,
+                    packed.len()
+                );
+                surface.ContiguousCopyFrom(&packed).unwrap();
+                let mut base = std::ptr::null_mut();
+                let mut pitch = 0;
+                surface.Lock2D(&mut base, &mut pitch).unwrap();
+                surface.Unlock2D().unwrap();
+                assert!(!base.is_null() && pitch.unsigned_abs() >= width as u32);
+                println!("NV12 bottom_up={bottom_up} pitch={pitch} width={width}");
+                let sample = MFCreateSample().unwrap();
+                sample.AddBuffer(&buffer).unwrap();
+                let mut actual = Vec::new();
+                unpack(&sample, (width, height), &mut actual).unwrap();
+                assert_eq!(actual, packed);
+            }
+        }
+    }
+
+    #[test]
+    fn native_bottom_up_rgb_is_not_mistaken_for_a_packed_nv12_surface() {
+        let _runtime = Runtime::start().unwrap();
+        let (w, h) = (34, 20);
+        let image: Vec<u8> = (0..w * h * 4).map(|i| (i % 251) as u8).collect();
+        // SAFETY: A private, initialized RGB32 buffer. Check only the
+        // signed pitch, then release the lock before copying any bytes.
+        unsafe {
+            let buffer = MFCreate2DMediaBuffer(w, h, MFVideoFormat_RGB32.data1, true).unwrap();
+            let surface = buffer.cast::<IMF2DBuffer>().unwrap();
+            surface.ContiguousCopyFrom(&image).unwrap();
+            let mut base = std::ptr::null_mut();
+            let mut pitch = 0;
+            surface.Lock2D(&mut base, &mut pitch).unwrap();
+            surface.Unlock2D().unwrap();
+            println!("RGB32 bottom_up=true pitch={pitch} width={w}");
+            assert!(!base.is_null() && pitch < 0 && pitch.unsigned_abs() >= 4 * w);
+            let mut copied = vec![0; image.len()];
+            surface.ContiguousCopyTo(&mut copied).unwrap();
+            assert_eq!(copied, image);
+            let sample = MFCreateSample().unwrap();
+            sample.AddBuffer(&buffer).unwrap();
+            assert_eq!(
+                unpack(&sample, (w as usize, h as usize), &mut Vec::new()),
+                Err(Error::Decode)
+            );
+        }
     }
 }

@@ -5,7 +5,7 @@ use crate::{
     ArtifactInfo, Edit, Error, ExportStage, FrameCrop, Range, Result,
     clock::Clock,
     codec::Runtime,
-    encoder::Encoder,
+    encoder::{Encoder, Purpose},
     export::check as cancelled,
     reader::{decode_error as err, dimensions, prepare_export_decoder, unpack},
 };
@@ -103,6 +103,7 @@ pub(super) fn export(
             out_height,
             has_audio,
             info.video,
+            Purpose::Transcode,
         )
         .map_err(err)?;
         let clock = Clock::new(fps, Duration::ZERO)
