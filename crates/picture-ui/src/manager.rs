@@ -413,28 +413,34 @@ impl Render for PinManager {
                     ),
             )
             .child(
-                v_flex()
-                    .id("picture-manager-list")
-                    .role(Role::ListBox)
-                    .aria_label(title)
+                div()
+                    .relative()
                     .w_full()
                     .min_h_0()
                     .flex_1()
-                    .p_2()
-                    .gap_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .when(self.rows.is_empty(), |panel| {
-                        panel.items_center().justify_center().child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(lang.text("暂无贴图", "No pins")),
-                        )
-                    })
-                    .children(self.rows.iter().map(|row| self.row(row, cx)))
-                    // Kit inserts a layer as a child. Keep it after the rows
-                    // so ScrollHandle item indices still name the same pins.
+                    .child(
+                        v_flex()
+                            .id("picture-manager-list")
+                            .role(Role::ListBox)
+                            .aria_label(title)
+                            .size_full()
+                            .min_h_0()
+                            .p_2()
+                            .gap_1()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .when(self.rows.is_empty(), |panel| {
+                                panel.items_center().justify_center().child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(lang.text("暂无贴图", "No pins")),
+                                )
+                            })
+                            .children(self.rows.iter().map(|row| self.row(row, cx))),
+                    )
+                    // Kit's full-size overlay must stay outside the tracked
+                    // children. Otherwise End scrolls through padding alone.
                     .vertical_scrollbar(&self.scroll),
             );
         if let Some(id) = self.confirming {
