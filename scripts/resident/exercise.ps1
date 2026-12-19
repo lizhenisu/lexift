@@ -106,13 +106,21 @@ function Wait-ResultRow {
         try { $tree = Read-Controls $Window }
         catch [ElementNotAvailableException] { $tree = @{} }
         $row = $tree[$Command]
-        # "quit" also matches the pinyin alias qiehuanminganzhuti by
-        # subsequence. Its exact match must rank first and be selected.
+        # The theme and multiple-capture pinyin aliases match by subsequence.
+        # Check both rows below the exact match, regardless of recency.
+        $matchesQuery = if ($Command -eq 'app.quit') {
+            $null -ne $row -and $tree.ContainsKey('app.toggle-theme') -and
+                $tree.ContainsKey('capture.multiple') -and
+                $tree['app.toggle-theme'].y -gt $row.y -and
+                $tree['capture.multiple'].y -gt $row.y -and
+                $tree['app.toggle-theme'].selected -ne $true -and
+                $tree['capture.multiple'].selected -ne $true
+        } else {
+            !$tree.ContainsKey('app.quit') -and !$tree.ContainsKey('capture.multiple')
+        }
         if ($null -ne $row -and $row.enabled -and -not $row.offscreen -and $row.width -gt 0 -and
             $row.height -gt 0 -and $row.selected -ne $false -and -not $tree.ContainsKey('app.settings') -and
-            $tree.ContainsKey('app.quit') -eq ($Command -eq 'app.quit') -and
-            ($Command -ne 'app.quit' -or -not $tree.ContainsKey('app.toggle-theme') -or
-                ($tree['app.toggle-theme'].y -gt $row.y -and $tree['app.toggle-theme'].selected -ne $true))) {
+            $matchesQuery) {
             return $row
         }
         $poll.Once()
@@ -155,6 +163,17 @@ function Wait-NativePanel {
         }
         $poll.Once()
     } while ($timeout.ElapsedMilliseconds -lt 4000)
+    if ([Desktop]::Owned($app.Id,$Window)) {
+        $diagnosis = @{
+            expected = $allowed
+            dpi = [Desktop]::GetDpiForWindow($Window)
+            expected_dpi = $Display.Dpi
+            width = $client.Width
+            height = $client.Height
+            in_work_area = $Display.Work.Contains($client)
+        }
+        $diagnosis | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $output 'geometry-failure.json')
+    }
     throw 'native panel bounds or background did not reach the expected state'
 }
 
@@ -199,9 +218,8 @@ function Open-ResidentPanel {
     $lookup = [Diagnostics.Stopwatch]::StartNew()
     [Desktop]::Unicode($app.Id, $panel, $text)
     if ($NoUia) {
-        # One result occupies a 176 DIP client. The quit
-        # alias can also match a second row, producing a 228 DIP client.
-        $heights = if ($quit) { @(176,228) } else { @(176) }
+        # Verified independently by the application catalog regression test.
+        $heights = if ($quit) { @(280) } else { @(176) }
         $visible = Wait-NativePanel $panel $Display $heights
         $Trial.input_to_flush_ms = $lookup.Elapsed.TotalMilliseconds
         $row = @{ x = 0; y = $Display.Scale(72); width = $visible.Width; height = $Display.Scale(48) }

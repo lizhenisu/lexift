@@ -50,7 +50,8 @@ $child.StandardOutput.Dispose()
 Write-Output 'Statistics and in-memory probe protocol checks passed.'
 
 if ($IsWindows) {
-    Add-Type -Path (Join-Path $PSScriptRoot 'Counters.cs')
+    Add-Type -Path (Join-Path $PSScriptRoot 'Counters.cs'), (Join-Path $PSScriptRoot 'CounterTests.cs')
+    [Lexift.Lifecycle.CounterTests]::Check()
     $query = [Lexift.Lifecycle.GpuCounters]::new()
     try {
         $absent = $query.Read(-1)

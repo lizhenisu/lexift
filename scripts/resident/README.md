@@ -11,7 +11,7 @@ pwsh -NoProfile -File scripts/resident/run.ps1 -Binary target/m3/lexift-next-nat
 pwsh -NoProfile -File scripts/resident/run.ps1 -Binary target/m3/lexift-next-native.exe -Rounds 500 -NoSuspend
 ```
 
-`check.ps1` 只检查语法、原生辅助代码编译、计时器、PID 校验和合成统计。小样执行一次启动、四轮重开和短时空闲观测，跳过休眠恢复。完整运行包含五次独立进程启动及首次唤出，最后一个进程再交替双屏重开 100 轮，观察自动休眠和恢复。每个进程以快捷面板搜索退出命令并按 Enter 正常退出。退出的英文别名还可模糊匹配主题命令的拼音，因此核对精确命令排名与退出结果。
+`check.ps1` 只检查语法、原生辅助代码编译、计时器、PID 校验和合成统计。小样执行一次启动、四轮重开和短时空闲观测，跳过休眠恢复。完整运行包含五次独立进程启动及首次唤出，最后一个进程再交替双屏重开 100 轮，观察自动休眠和恢复。每个进程以快捷面板搜索退出命令并按 Enter 正常退出。退出的英文别名还可模糊匹配主题和多区域截图的拼音，因此核对精确命令排名与退出结果。
 
 `-Rounds` 可将轮数设为 100 到 1000。加 `-NoSuspend` 只做一次启动、连续重开和短时空闲观测，适合单独复核增长趋势。该模式与小样的状态均为 `diagnostic`。每 50 次关闭的资源中位数、相对上一组的变化和末轮值见 `reopen.batches`。统计在进程退出后完成，避免额外采样中断连续操作。
 
@@ -58,3 +58,7 @@ python -I -B scripts/resident-allocations.py <本次输出的时间戳目录名>
 分析结果写入测量目录的 `allocations.json`。解释内存时须结合 Windows 进程私有字节、工作集、GPU 分池计数器和 UIA 客户端状态。与 `-NoUia`、`-NoToggle` 等用例分开记录。用 `pwsh -NoProfile -File scripts/lifecycle/reclaim.ps1 -Pairs 20` 比较同一探针子进程有无回收驻留页的设备重建耗时。该对照不包含显示窗口和实际按键，不用于衡量面板首帧。
 
 加 `-LongIdle` 会在完整测试中测量 30 秒热待机，并在上次关闭超过 121 秒后再采集一次 15 秒空闲和对象计数，最后实测自动恢复。保留设备释放和驻留页回收前后的独立读数。用[离线复核脚本](analysis.md)检查真实常驻与四窗口探针的数据完整性、趋势和计时口径。
+
+## 休眠后首次恢复
+
+`native-tests` 版本仅对本套件的隔离配置记录一次 `panel-recovery.json`，通过 `profiles.jsonl` 最后一项定位。三个字段均从面板开始打开时计算，单位微秒。`device_us` 截至恢复窗口能力，`prepared_us` 截至确定命令、显示器和初始布局，`shown_us` 截至宿主显示窗口。脚本从发出热键计时，覆盖热键派发、UIA 和真实输入回读，两类间隔分开解读。首次显示不依赖参数或历史事件触发尺寸更新，原生对照要求 15 个默认命令的客户区上限为 800 DIP。退出命令精确匹配排在两个拼音子序列之前，三行共 280 DIP。

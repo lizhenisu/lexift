@@ -5,6 +5,36 @@ use lexift_platform::{Monitor, NativeWindow, Rect, WindowRole};
 use lexift_settings::{Settings, SettingsEvent};
 use lexift_ui::{Receipt, Tip};
 
+fn logical_bounds(rect: Rect, dpi: u32) -> Bounds<Pixels> {
+    let logical = |n: i32| px(n as f32 * 96. / dpi as f32);
+    Bounds::new(
+        point(logical(rect.x()), logical(rect.y())),
+        size(logical(rect.width()), logical(rect.height())),
+    )
+}
+
+// Give the backend the target display and logical size before it creates the
+// swap chain. The final native placement still validates the physical rect.
+fn panel_options(monitor: Monitor, rect: Rect, cx: &App) -> WindowOptions {
+    let mut options = WindowOptions {
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let screen = logical_bounds(monitor.bounds(), monitor.dpi());
+    let near = |a: Pixels, b: Pixels| (a - b).as_f32().abs() < 0.5;
+    if let Some(display) = cx.displays().into_iter().find(|display| {
+        let b = display.bounds();
+        near(b.origin.x, screen.origin.x)
+            && near(b.origin.y, screen.origin.y)
+            && near(b.size.width, screen.size.width)
+            && near(b.size.height, screen.size.height)
+    }) {
+        options.display_id = Some(display.id());
+        options.window_bounds = Some(WindowBounds::Windowed(logical_bounds(rect, monitor.dpi())));
+    }
+    options
+}
+
 fn hint_bounds(width: i32, height: i32) -> std::io::Result<Rect> {
     let monitor = Monitor::at_cursor()?;
     let work = monitor.work_area();
@@ -296,6 +326,14 @@ impl Desktop {
         if show_existing(self.panel, cx)? {
             return Ok(());
         }
+        #[cfg(feature = "native-tests")]
+        let started = std::time::Instant::now();
+        let restoring = cx.update(|cx| cx.graphical_environment().is_none());
+        if restoring {
+            surface::set_rendering(cx, true).await?;
+        }
+        #[cfg(feature = "native-tests")]
+        let device_us = started.elapsed().as_micros();
         let source = invocation.source();
         self.previous = source;
         let monitor = match invocation.monitor() {
@@ -312,10 +350,9 @@ impl Desktop {
         let backend = context::backend(invocation, &self.profile, self.standalone);
         let recents = self.profile.visible_recents();
         let dispatch = self.dispatch.clone();
-        let options = WindowOptions {
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
+        let options = cx.update(|cx| panel_options(monitor, bounds, cx));
+        #[cfg(feature = "native-tests")]
+        let prepared_us = started.elapsed().as_micros();
         self.panel = Some(
             surface::open(
                 cx,
@@ -381,6 +418,30 @@ impl Desktop {
             )
             .await?,
         );
+        #[cfg(feature = "native-tests")]
+        if restoring
+            && let Some(root) = self.profile.evidence.clone()
+            && root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|name| name.starts_with("perf-"))
+        {
+            let shown_us = started.elapsed().as_micros();
+            cx.background_spawn(async move {
+                use std::io::Write as _;
+                if let Ok(mut output) = std::fs::File::create_new(root.join("panel-recovery.json"))
+                {
+                    let _ = writeln!(
+                        output,
+                        "{}",
+                        serde_json::json!({
+                            "device_us": device_us, "prepared_us": prepared_us, "shown_us": shown_us
+                        })
+                    );
+                }
+            })
+            .await;
+        }
         Ok(())
     }
 }

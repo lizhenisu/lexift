@@ -101,6 +101,7 @@ function Get-ProcessSnapshot {
         top_level_windows = $native.Total
         visible_windows = $native.Visible
         gpu_memory_instances = $gpu.MemoryInstances
+        gpu_retried_status = $gpu.RetriedStatus
         gpu_engine_instances = $gpu.EngineInstances
         gpu_committed_bytes = $gpu.CommittedBytes
         gpu_dedicated_bytes = $gpu.DedicatedBytes

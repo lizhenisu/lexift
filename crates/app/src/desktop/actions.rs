@@ -225,3 +225,30 @@ impl Desktop {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{MANAGE, RECOVER, RESTORE, VISIBILITY, entry};
+    use lexift_commands::{QUIT, Source, TOGGLE_THEME};
+
+    #[test]
+    fn search_in_an_empty_workspace_ranks_quit_above_partial_alias_matches() {
+        let catalog =
+            entry::catalog().filtered(|id| !matches!(id, VISIBILITY | MANAGE | RESTORE | RECOVER));
+        for recent in [&[][..], &[TOGGLE_THEME][..]] {
+            let ids = |query| {
+                catalog
+                    .search_targets(query, &[Source::App], None, recent)
+                    .into_iter()
+                    .map(|target| target.id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids("theme"), [TOGGLE_THEME]);
+            let quit = ids("quit");
+            assert_eq!(quit.len(), 3, "{quit:?}");
+            assert_eq!(quit[0], QUIT);
+            assert!(quit.contains(&TOGGLE_THEME));
+            assert!(quit.contains(&lexift_studio_ui::MULTIPLE), "{quit:?}");
+        }
+    }
+}

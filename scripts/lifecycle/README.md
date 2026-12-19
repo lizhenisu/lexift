@@ -43,3 +43,7 @@ pwsh -NoProfile -File scripts/lifecycle/device.ps1
 - `batches.suspended` 给出从热身至末组的全部挂起值、逐次差值及相对热身和首组的变化。至少三组且每组均较上次增加、缺少有效计数器数据或挂起后 GPU 专用及共享用量任一非零，均提示复核。有限样本只反映本次负载，不能证明其他工作负载不会泄漏。
 - 每种资源记录全部退役值的分布。首轮可能初始化缓存，趋势另从第二轮起分成连续五组，若第 1、3、5 组中位数严格递增且第 4 组大于第 2 组，则列为持续增长供排查。也应复核原始曲线和空闲末值，特别是阶跃增长和非单调变化。
 - `diagnostic` 表示短测，`measured` 表示取得测量数据，`review` 表示存在增长信号或覆盖缺口，`failed` 表示测试中断。还需结合实际截图、IME、任务切换器、鼠标透传、捕获和焦点验证独立判定 M1。
+
+## 无效计数器读数
+
+`GpuCounters.Read` 在一次原始采集返回 `PDH_CSTATUS_INVALID_DATA` 或数组大小发生变化时，等待 16 毫秒再收集一次所有字段。第二次失败或其他错误使本轮失败。成功重采时 `samples.jsonl` 的 `gpu_retried_status` 保留第一个错误码，没有对应进程实例时数值为空。计数器服务的分项状态不合法时不累加该项。使用 `check.ps1` 注入单次错误、重复错误和不可重试错误，并核对本会话 DWM 的实际计数器。参见 [PDH 错误代码](https://learn.microsoft.com/en-us/windows/win32/perfctrs/pdh-error-codes) 和 [格式化计数器数组](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)。

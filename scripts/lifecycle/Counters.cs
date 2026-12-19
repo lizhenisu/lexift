@@ -21,6 +21,7 @@ namespace Lexift.Lifecycle
         private static extern uint PdhCloseQuery(IntPtr query);
 
         private const uint MoreData = 0x800007d2;
+        internal const uint InvalidData = 0xc0000bba;
         private const uint DoubleFormat = 0x200;
         private IntPtr query;
         private readonly IntPtr committed, dedicated, shared, engine;
@@ -57,22 +58,45 @@ namespace Lexift.Lifecycle
             return counter;
         }
 
+        internal sealed class CounterFailure : InvalidOperationException
+        {
+            public readonly uint Status;
+            public CounterFailure(uint status) : base($"PDH status 0x{status:x8}") { Status = status; }
+        }
+
         private static void Check(uint status)
         {
-            if (status != 0) throw new InvalidOperationException($"PDH status 0x{status:x8}");
+            if (status != 0) throw new CounterFailure(status);
         }
 
         public sealed class Reading
         {
             public int MemoryInstances;
             public int EngineInstances;
+            public string RetriedStatus;
             public double? CommittedBytes;
             public double? DedicatedBytes;
             public double? SharedBytes;
             public double? BusiestEnginePct;
         }
 
-        public Reading Read(int processId)
+        // GPU instance lists can change between sizing and formatting. A
+        // transient failure discards the entire sample, never just one field.
+        internal static Reading WithRetry(Func<Reading> read)
+        {
+            try { return read(); }
+            catch (CounterFailure error) when (error.Status == InvalidData || error.Status == MoreData)
+            {
+                System.Threading.Thread.Sleep(16);
+                var next = read();
+                next.RetriedStatus = $"0x{error.Status:x8}";
+                return next;
+            }
+        }
+
+        public Reading Read(int processId) => WithRetry(() => ReadOnce(processId));
+
+        private Reading ReadOnce(int processId)
         {
             Check(PdhCollectQueryData(query));
             string prefix = $"pid_{processId}_";
