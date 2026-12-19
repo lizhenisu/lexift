@@ -209,6 +209,7 @@ pub(super) fn run(
     };
     cx.spawn(async move |cx| {
         if desktop.start(target, cx).await.is_err() {
+            crate::diagnostics::fault(crate::diagnostics::Event::Startup);
             desktop.report_failure(cx);
         }
         #[cfg(feature = "native-tests")]
@@ -229,7 +230,10 @@ pub(super) fn run(
                 }
                 let before = desktop.available_windows();
                 if desktop.perform(action, cx).await.is_err() {
+                    crate::diagnostics::fault(crate::diagnostics::Event::Dispatch);
                     desktop.report_failure(cx);
+                } else {
+                    crate::diagnostics::handled();
                 }
                 desktop.resume_annotation(cx);
                 desktop.sync_image_history_availability(cx);
@@ -258,6 +262,9 @@ impl Desktop {
         self.history_start(cx).await;
         let status = self.publish(None, cx).await;
         if status.needs_recovery() {
+            if self.shell.is_some() {
+                crate::diagnostics::fault(crate::diagnostics::Event::Shell);
+            }
             return self.open_settings(Some(Page::Shortcuts), cx).await;
         }
         match target {
@@ -601,6 +608,7 @@ impl Desktop {
     async fn save(&mut self, edit: profile::Edit, cx: &mut AsyncApp) -> bool {
         let change = edit.change;
         if let Err(reason) = self.profile.apply(change, cx).await {
+            crate::diagnostics::fault(crate::diagnostics::Event::Preferences);
             if !cx.update(|cx| cx.global::<profile::Pending>().current(edit)) {
                 return false;
             }

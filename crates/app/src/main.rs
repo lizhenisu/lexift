@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod desktop;
+mod diagnostics;
 mod entry;
 #[cfg(feature = "heap-stats")]
 mod memory;
@@ -36,10 +37,20 @@ fn main() -> anyhow::Result<()> {
     let Some(_instance) = launch.acquire()? else {
         return Ok(());
     };
-    let profile = launch.load()?;
+    let directory = launch.directory()?;
+    let _diagnostics = directory.clone().and_then(diagnostics::install);
+    let profile = launch
+        .load(directory)
+        .inspect_err(|_| diagnostics::fault(diagnostics::Event::Startup))?;
+    if profile.read_error.is_some() {
+        diagnostics::fault(diagnostics::Event::Preferences);
+    }
     // The UI must remain reachable even when the native message host itself
     // cannot start. An absent shell enters recovery except in UI-only tests.
-    let shell = launch.start(&profile).unwrap_or_default();
+    let shell = launch
+        .start(&profile)
+        .inspect_err(|_| diagnostics::fault(diagnostics::Event::Shell))
+        .unwrap_or_default();
     let standalone = launch.standalone();
     let mode = if !standalone {
         QuitMode::Explicit

@@ -292,7 +292,7 @@ impl Launch {
         Instance::acquire()
     }
 
-    fn directory(&self) -> io::Result<Option<PathBuf>> {
+    pub(super) fn directory(&self) -> io::Result<Option<PathBuf>> {
         #[cfg(feature = "native-tests")]
         {
             if self.preview {
@@ -313,9 +313,8 @@ impl Launch {
         data_directory().map(Some)
     }
 
-    pub(super) fn load(&self) -> io::Result<Profile> {
+    pub(super) fn load(&self, directory: Option<PathBuf>) -> io::Result<Profile> {
         let system = profile::store_language(self.language);
-        let directory = self.directory()?;
         let translations = self.translations(directory.clone().unwrap_or_default())?;
         let ocr_root = directory
             .as_ref()
@@ -326,13 +325,13 @@ impl Launch {
             .as_ref()
             .map(|path| path.join("history"))
             .unwrap_or_default();
-        let store = directory.map(|path| Store::new(path, system));
+        let store = directory.clone().map(|path| Store::new(path, system));
         let mut profile = Profile::load(store, system, self.startup().ok(), translations, ocr);
         profile.history_root = history_root;
         #[cfg(feature = "native-tests")]
         if self.test_profile.is_some() {
             let mut profile = profile;
-            profile.evidence = self.directory()?;
+            profile.evidence = directory;
             #[cfg(windows)]
             if let Some(id) = self
                 .test_profile
