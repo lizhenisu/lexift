@@ -1,5 +1,32 @@
 use super::*;
 
+// GPUI normalizes Shift + a digit to its printable character on Windows.
+// Consult the active keyboard layout so the number row keeps the same order
+// across locales. The live modifier check keeps unshifted keypad keys out.
+fn drawing_key(event: &KeyDownEvent, shift_down: bool, cx: &App) -> Option<char> {
+    let key = &event.keystroke;
+    let m = key.modifiers;
+    if m.control || m.platform || m.alt || !(m.shift || shift_down) || key.key.chars().count() != 1
+    {
+        return None;
+    }
+    "1234567890-=".chars().find(|c| {
+        if m.shift && key.key.starts_with(*c) {
+            return true;
+        }
+        let binding = cx.keyboard_mapper().map_key_equivalent(
+            Keystroke {
+                modifiers: Modifiers::shift(),
+                key: c.to_string(),
+                key_char: None,
+            },
+            true,
+        );
+        let raw = binding.inner();
+        raw.key == key.key && raw.modifiers == m
+    })
+}
+
 fn arrows(key: &str) -> Option<(i32, i32)> {
     Some(match key {
         "left" => (-1, 0),
@@ -365,7 +392,25 @@ impl Board {
             self.space = false;
         }
     }
-    pub(super) fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub(super) fn toggle_targets(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.active()
+            || self.picking
+            || self.multiple.is_some()
+            || self.confirm_reset
+            || self.menu.is_some()
+            || self.selection.busy()
+            || self.selection.mode() != Mode::Rectangle
+            || self.selection.dragging()
+            || self.selection.confirmed().is_some()
+        {
+            return false;
+        }
+        self.targets.windows_only = !self.targets.windows_only;
+        self.inspect(cx);
+        cx.notify();
+        true
+    }
+    pub(super) fn key(&mut self, event: &KeyDownEvent, shift_down: bool, cx: &mut Context<Self>) {
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         self.shift_only = false;
@@ -454,24 +499,13 @@ impl Board {
             return;
         }
         let confirmed = self.selection.confirmed().is_some();
-        if m.shift
-            && !m.control
-            && !m.alt
-            && confirmed
-            && key.len() == 1
-            && let Some(c) = key.chars().next()
-            && Tool::shortcut(c).is_some()
-        {
+        if confirmed && let Some(c) = drawing_key(event, shift_down, cx) {
             self.canvas.update(cx, |v, cx| v.key(Key::Tool(c), cx));
             self.bars = true;
             cx.notify();
             return;
         }
         match (m.control, m.shift, m.alt, key) {
-            (false, false, false, "tab") if !confirmed && !self.selection.dragging() => {
-                self.targets.windows_only = !self.targets.windows_only;
-                self.inspect(cx);
-            }
             (true, false, false, "a")
                 if !self.selection.dragging() && !self.canvas.read(cx).dragging() =>
             {

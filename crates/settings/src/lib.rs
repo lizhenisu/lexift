@@ -146,6 +146,15 @@ impl PageLayout {
         }
     }
 
+    // Eight bindings, including two two-line recording labels. Fit the
+    // normal state before scrolling, leaving expanded reviews free to grow.
+    fn shortcut_inset(self) -> Rems {
+        let height = self.height.as_f32() / self.rem.as_f32();
+        let chrome = if self.compact { 7.75 } else { 9.25 };
+        let rows = 8. * 2.25 + 1.25;
+        rems(((height - chrome - rows) / 14.).clamp(0.25, 0.875))
+    }
+
     // Distribute fractional widths across cells, never the gaps. Rounding each
     // cell independently makes the fourth 125% gap a physical pixel too wide.
     fn columns<const N: usize>(self, spacing: Rems) -> ([Pixels; N], Pixels) {
@@ -457,13 +466,13 @@ impl Render for Settings {
             Page::About => self.about(language, cx).into_any_element(),
             Page::Shortcuts => v_flex()
                 .w_full()
-                .gap(if compact { rems(0.5) } else { rems(0.875) })
+                .gap(layout.shortcut_inset())
                 .child(self.shortcuts.clone())
                 .children(self.feature_shortcuts.iter().map(|editor| {
                     div()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .pt(if compact { rems(0.5) } else { rems(0.875) })
+                        .pt(layout.shortcut_inset())
                         .child(editor.clone())
                 }))
                 .into_any_element(),

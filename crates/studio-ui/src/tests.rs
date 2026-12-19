@@ -256,3 +256,51 @@ fn mask_buttons_do_not_deliver_an_outside_press_to_the_frozen_plane(cx: &mut Tes
     cx.update_window(window.into(), |_, w, _| w.remove_window())
         .unwrap();
 }
+
+#[gpui_kit::test]
+fn tab_is_scoped_to_the_focused_unconfirmed_capture_surface(cx: &mut TestAppContext) {
+    use gpui_kit::{base::Root, px, size, test::TestWindowExt};
+    use lexift_screen_ui::Surface;
+
+    let view = setup(cx);
+    let f = Frame::new(
+        Rect::new(0, 0, 1120, 690),
+        96,
+        Arc::new([40, 90, 126, 255].repeat(1120 * 690)),
+    )
+    .unwrap();
+    let surface = Surface::from_frame(&f).unwrap();
+    view.update(cx, |b, cx| {
+        let mut scene = source(7, false);
+        scene.frozen = Frozen::new(vec![f]).unwrap();
+        scene.point = Physical { x: 120, y: 170 };
+        *b = Board::new(scene, &Default::default(), cx);
+        b.arm(cx);
+    });
+    let window = cx.open_window(size(px(1120.), px(690.)), |w, cx| {
+        let viewport = cx.new(|cx| super::Viewport::new(0, view.clone(), surface, w, cx));
+        w.activate_window();
+        Root::new(viewport, w, cx)
+    });
+    for expected in [true, false] {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.press("tab", cx);
+            assert_eq!(view.read(cx).targets.windows_only, expected);
+        })
+        .unwrap();
+    }
+    view.update(cx, |b, cx| {
+        assert!(b.selection.select(Rect::new(182, 140, 732, 480)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.press("tab", cx);
+        assert!(!view.read(cx).targets.windows_only);
+        w.remove_window();
+    })
+    .unwrap();
+}

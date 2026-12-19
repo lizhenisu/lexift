@@ -117,8 +117,14 @@ impl Tray {
                         .get((value - 10) as usize)
                         .map(|(id, _)| ShellEvent::Command(id)),
                     _ => {
-                        // SAFETY: No command will open another foreground window.
-                        unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &self.data()) };
+                        // Return focus to the notification area on explicit
+                        // cancellation only while the menu still owns focus.
+                        // SAFETY: The tray HWND and its icon are still live.
+                        unsafe {
+                            if GetForegroundWindow() == self.hwnd {
+                                Shell_NotifyIconW(NIM_SETFOCUS, &self.data());
+                            }
+                        }
                         None
                     }
                 }

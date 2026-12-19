@@ -723,7 +723,29 @@ impl Render for Toolbar {
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && this.cancel(cx) {
                     cx.stop_propagation();
+                    return;
                 }
+                if !this.desktop_actions
+                    || this.input_active(cx)
+                    || this.canvas.read(cx).text_editing()
+                {
+                    return;
+                }
+                let k = &event.keystroke;
+                let m = k.modifiers;
+                if m.alt || m.platform || !m.control {
+                    return;
+                }
+                match k.key.as_str() {
+                    "s" if !event.is_held && !m.shift && this.actions.contains(&Action::Save) => {
+                        cx.emit(ToolbarEvent::Action(Action::Save));
+                    }
+                    "z" if m.shift => this.invoke_key(Key::ShiftUndo, cx),
+                    "z" => this.invoke_key(Key::Undo, cx),
+                    "y" => this.invoke_key(Key::Redo, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
             }));
         for row in 0..self.count().div_ceil(columns) {
             let chunk: Vec<_> = controls.by_ref().take(columns).collect();
@@ -778,16 +800,34 @@ impl Render for Toolbar {
                 body = body.child(self.field_view(field, cx));
             }
             if let Some(error) = self.error {
+                let language = cx.global::<Appearance>().language();
+                let message: SharedString = match &self.field {
+                    Some(f) if f.form == Form::Color => language
+                        .text("请输入六位十六进制颜色", "Enter a six-digit hex color")
+                        .into(),
+                    Some(f) if f.form == Form::Numeric => f
+                        .property
+                        .number(&self.values)
+                        .map(|(low, high, _)| {
+                            format!(
+                                "{} {low}–{high}",
+                                language.text("可用范围", "Allowed range")
+                            )
+                            .into()
+                        })
+                        .unwrap_or_else(|| error.get(cx).into()),
+                    _ => error.get(cx).into(),
+                };
                 body = body.child(
                     div()
                         .id("anno-input-error")
                         .test_support()
                         .accessibility_id("anno-input-error")
                         .role(Role::Status)
-                        .aria_label(error.get(cx))
+                        .aria_label(message.clone())
                         .text_sm()
                         .text_color(cx.theme().danger)
-                        .child(error.get(cx)),
+                        .child(message),
                 );
             }
         }

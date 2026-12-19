@@ -29,6 +29,7 @@ const PROPERTY: windows_sys::core::PCWSTR = w!("LexiftNext.FloatingRole.v1");
 const EDIT: usize = 2;
 const BAR: usize = 3;
 const HISTORY: usize = 4;
+const MOVABLE: usize = 5;
 const HISTORY_ESCAPE: i32 = 0x4C58;
 const MOVE: usize = (SC_MOVE | HTCAPTION) as usize;
 
@@ -37,6 +38,7 @@ pub(super) fn install(hwnd: HWND, role: WindowRole) -> Result<()> {
         WindowRole::Translation | WindowRole::TextPin => EDIT,
         WindowRole::SelectionToolbar => BAR,
         WindowRole::ClipboardHistory => HISTORY,
+        WindowRole::Overlay | WindowRole::PinMenu => MOVABLE,
         _ => return Ok(()),
     };
     // SAFETY: All operations target the checked HWND on the current thread.
@@ -424,7 +426,7 @@ unsafe extern "system" fn callback(
     // documented WM_GETMINMAXINFO payload is accessed, during that message.
     unsafe {
         match msg {
-            WM_MOUSEACTIVATE => {
+            WM_MOUSEACTIVATE if id != MOVABLE => {
                 return if matches!(id, BAR | HISTORY) {
                     MA_NOACTIVATE
                 } else {
@@ -474,7 +476,9 @@ unsafe extern "system" fn callback(
                 // MouseDown and let a client control consume the native edge.
                 return DefWindowProcW(hwnd, msg, w, l);
             }
-            WM_SYSCOMMAND if id == EDIT && w == MOVE => {
+            WM_SYSCOMMAND if matches!(id, EDIT | MOVABLE) && w == MOVE => {
+                // The GPUI press handler has returned. Release only this HWND's
+                // client capture before handing the caption drag to Windows.
                 if !down() {
                     return 0;
                 }
@@ -483,6 +487,9 @@ unsafe extern "system" fn callback(
                 }
                 if !GetCapture().is_null() {
                     return 0;
+                }
+                if id == MOVABLE {
+                    return DefWindowProcW(hwnd, msg, w, l);
                 }
             }
             WM_NCDESTROY => {

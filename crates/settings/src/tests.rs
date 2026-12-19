@@ -196,3 +196,63 @@ fn reset_requires_explicit_focus_on_the_destructive_action(cx: &mut TestAppConte
     });
     assert_eq!(asked.get(), 1);
 }
+
+#[gpui_kit::test]
+fn all_default_keys_are_visible_on_both_settings_layouts(cx: &mut TestAppContext) {
+    use super::shortcuts::FeatureStatus;
+    use lexift_commands::Feature;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
+        let mut features = FeatureStatus::default();
+        for feature in [Feature::RecordPause, Feature::RecordStop] {
+            features.set(
+                feature,
+                ShortcutStatus::new(feature.hotkey(), None, None, None),
+            );
+        }
+        cx.set_global(features);
+    });
+    for (width, height) in [(672., 492.), (914., 642.)] {
+        let window = cx.open_window(size(px(width), px(height)), |window, cx| {
+            let view = cx.new(|cx| Settings::new(Page::Shortcuts, window, cx));
+            Root::new(view, window, cx)
+        });
+        for language in [Language::English, Language::SimplifiedChinese] {
+            cx.update(|cx| {
+                cx.global::<Appearance>()
+                    .with_language(language)
+                    .install(cx)
+            });
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let mut bottom = px(0.);
+                for id in [
+                    "shortcut-current",
+                    "translate-shortcut-current",
+                    "ocr-shortcut-current",
+                    "annotate-shortcut-current",
+                    "capture-shortcut-current",
+                    "custom-shortcut-current",
+                    "pause-shortcut-current",
+                    "stop-shortcut-current",
+                    "stop-shortcut-record",
+                ] {
+                    let rect = w.find(id).bounds();
+                    if id != "stop-shortcut-record" {
+                        assert!(rect.top() >= bottom, "{id} {rect:?}");
+                        bottom = rect.bottom();
+                    }
+                    assert!(rect.bottom() <= w.viewport_size().height, "{id} {rect:?}");
+                }
+            })
+            .unwrap();
+        }
+        cx.update_window(window.into(), |_, w, _| w.remove_window())
+            .unwrap();
+    }
+}

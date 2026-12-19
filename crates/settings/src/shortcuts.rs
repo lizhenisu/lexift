@@ -389,6 +389,7 @@ impl Shortcuts {
         &self,
         status: ShortcutStatus,
         language: Language,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let action = if self.is_recording() {
@@ -397,6 +398,11 @@ impl Shortcuts {
             language.label(Msg::ShortcutRecordAgain)
         } else {
             language.label(Msg::ShortcutRecord)
+        };
+        let caption = if compact && self.candidate.is_none() && !self.is_recording() {
+            language.text("更改", "Change")
+        } else {
+            action
         };
         let key = status.active.unwrap_or(status.configured);
         let (symbol, name) = match self.binding {
@@ -493,7 +499,8 @@ impl Shortcuts {
                         .outline()
                         .selected(self.is_recording())
                         .disabled(self.busy(cx))
-                        .label(action)
+                        .label(caption)
+                        .accessibility_label(action)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.toggle_recording(window, cx)),
                         ),
@@ -600,7 +607,7 @@ impl Shortcuts {
 }
 
 impl Render for Shortcuts {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = cx.global::<Appearance>().language();
         let status = self.status(cx);
         let failure = self.candidate.and_then(|draft| draft.failure).or_else(|| {
@@ -635,7 +642,12 @@ impl Render for Shortcuts {
                         ))),
                 )
             })
-            .child(self.current(status, language, cx))
+            .child(self.current(
+                status,
+                language,
+                super::PageLayout::measure(window).compact,
+                cx,
+            ))
             .when_some(self.recording.as_ref(), |page, recording| {
                 let message = recording
                     .validation

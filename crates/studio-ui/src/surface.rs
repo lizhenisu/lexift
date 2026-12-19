@@ -20,6 +20,7 @@ pub struct Viewport {
     index: usize,
     board: Entity<Board>,
     focus: FocusHandle,
+    tab_held: bool,
     surface: Surface,
     cursor: Option<(Rect, Arc<RenderImage>)>,
     tools: Entity<Toolbar>,
@@ -146,7 +147,33 @@ impl Viewport {
                 cx.drop_image(image, None);
             }
         });
+        // The Kit root binds plain Tab to focus traversal before on_key_down.
+        // Claim it only on the focused, unconfirmed rectangle canvas. Editors,
+        // toolbar buttons and siblings keep their normal traversal semantics.
+        let owner = cx.weak_entity();
+        let handle = window.window_handle();
+        let tab = cx.intercept_keystrokes(move |event, w, cx| {
+            if w.window_handle() != handle
+                || event.keystroke.key != "tab"
+                || event.keystroke.modifiers != Modifiers::default()
+            {
+                return;
+            }
+            let _ = owner.update(cx, |this, cx| {
+                if !this.focus.is_focused(w) || this.typing(cx) {
+                    return;
+                }
+                if this.tab_held || this.board.update(cx, |b, cx| b.toggle_targets(cx)) {
+                    this.tab_held = true;
+                    cx.stop_propagation();
+                }
+            });
+        });
+        let blur = cx.on_blur(&focus, window, |this, _, _| this.tab_held = false);
         let activation = cx.observe_window_activation(window, |this, w, cx| {
+            if !w.is_window_active() {
+                this.tab_held = false;
+            }
             if !w.is_window_active() && this.board.read(cx).active() {
                 this.board.update(cx, |_, cx| cx.emit(Event::Focus));
             }
@@ -173,11 +200,21 @@ impl Viewport {
             surface,
             cursor,
             focus,
+            tab_held: false,
             ink,
             tools,
             style,
             shift: point(px(0.), px(0.)),
-            _subscriptions: vec![watch, canvas_events, toolbar, released, activation, resize],
+            _subscriptions: vec![
+                watch,
+                canvas_events,
+                toolbar,
+                released,
+                activation,
+                resize,
+                tab,
+                blur,
+            ],
         }
     }
     /// Staging happens only while the entire native window group is hidden.
@@ -388,10 +425,14 @@ impl Render for Viewport {
                     cx.stop_propagation();
                     return;
                 }
-                this.board.update(cx, |b, cx| b.key(e, cx));
+                this.board
+                    .update(cx, |b, cx| b.key(e, w.modifiers().shift, cx));
                 cx.stop_propagation();
             }))
             .on_key_up(cx.listener(|this, e: &KeyUpEvent, w, cx| {
+                if e.keystroke.key == "tab" {
+                    this.tab_held = false;
+                }
                 if this.style.update(cx, |s, cx| s.key_up(e, w, cx)) {
                     cx.stop_propagation();
                     return;
