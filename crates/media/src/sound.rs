@@ -73,7 +73,7 @@ impl Sound {
         }
         crate::export::check(cancel)?;
         let fps = f64::from(source.info().video.frame_rate.get());
-        let path: Vec<_> = source.file.as_os_str().encode_wide().collect();
+        let path: Vec<_> = source.path()?.as_os_str().encode_wide().collect();
         let url = BSTR::from_wide(&path);
         let (send, events) = sync_channel(16);
         // SAFETY: A private local MP4, audio stream only, no auto-play or

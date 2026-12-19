@@ -262,7 +262,7 @@ mod worker {
         while let Some((view, cancel)) = shared.take() {
             let outcome = (|| {
                 if source.is_none() {
-                    source = Some(Reader::open(&artifact.file, artifact.info())?)
+                    source = Some(Reader::open(artifact.path()?, artifact.info())?)
                 }
                 let reader = source.as_mut().unwrap();
                 render(shared, artifact, listener, reader, view, &cancel)

@@ -4,6 +4,9 @@
 #[path = "media_probe/limits.rs"]
 mod limits;
 #[cfg(all(windows, feature = "native-tests"))]
+#[path = "media_probe/motion.rs"]
+mod motion;
+#[cfg(all(windows, feature = "native-tests"))]
 #[path = "media_probe/palette.rs"]
 mod palette;
 #[cfg(all(windows, feature = "native-tests"))]
@@ -12,6 +15,9 @@ mod playback;
 #[cfg(all(windows, feature = "native-tests"))]
 #[path = "media_probe/publication.rs"]
 mod publication;
+#[cfg(all(windows, feature = "native-tests"))]
+#[path = "media_probe/storage.rs"]
+mod storage;
 #[cfg(all(windows, feature = "native-tests"))]
 #[path = "media_probe/timeline.rs"]
 mod timeline;
@@ -246,22 +252,53 @@ mod controlled {
     }
     pub fn execute() -> Result<()> {
         let stamp = std::env::args().nth(1).ok_or(Error::PermissionDenied)?;
-        if !(15..=40).contains(&stamp.len())
-            || !stamp
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'T' | b'Z' | b'.'))
+        if stamp.len() != 24
+            || !stamp.bytes().enumerate().all(|(i, b)| match i {
+                8 => b == b'T',
+                15 => b == b'.',
+                23 => b == b'Z',
+                _ => b.is_ascii_digit(),
+            })
         {
             return Err(Error::PermissionDenied);
         }
-        let root = std::env::current_dir()?
-            .join("target/m15")
-            .join(stamp)
-            .join("media");
+        let folder = std::env::current_dir()?.join("target/m15").join(stamp);
+        let mode = std::env::args().nth(2);
+        if matches!(mode.as_deref(), Some("--hold-writing" | "--hold-sealed")) {
+            if std::env::var("LEXIFT_MEDIA_EXIT_FIXTURE").as_deref() != Ok("controlled") {
+                return Err(Error::PermissionDenied);
+            }
+            let sealed = mode.as_deref() == Some("--hold-sealed");
+            let stage = if sealed { "sealed" } else { "writing" };
+            let root = folder.join(format!("hold-{stage}"));
+            fs::create_dir(&root)?;
+            if !sealed {
+                return super::storage::hold_writer(&root);
+            }
+            let video = Video {
+                frame_rate: FrameRate::Fps30,
+                quality: Quality::High,
+            };
+            let writer = Writer::new(&root, WIDTH, HEIGHT, AudioMode::Silent, video)?;
+            let clock = Clock::new(30, Duration::ZERO).ok_or(Error::Encode)?;
+            for index in 0..30 {
+                let (pts, duration) = clock.sample(index).ok_or(Error::Encode)?;
+                writer.write(&pixels(index), pts, duration)?;
+            }
+            return super::storage::hold(writer.finish(None)?, stage);
+        }
+        let root = folder.join("media");
         fs::create_dir(&root)?;
-        match std::env::args().nth(2).as_deref() {
+        match mode.as_deref() {
             Some("--long") => return extended(&root),
             Some("--palette") => return super::palette::run(&root),
+            Some("--motion") => return super::motion::run(&root),
             Some("--limits") => return super::limits::run(&root),
+            Some("--storage") => {
+                let source = encode(&root, FrameRate::Fps30, true)?;
+                save(&root, &source, source.edit(), "source", Format::Mp4)?;
+                return super::storage::run(&root, source, CROP);
+            }
             Some(_) => return Err(Error::PermissionDenied),
             None => {}
         }

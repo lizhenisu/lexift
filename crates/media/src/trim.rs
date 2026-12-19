@@ -7,7 +7,7 @@ use crate::{
     codec::Runtime,
     encoder::Encoder,
     export::check as cancelled,
-    reader::{decode_error as err, dimensions, unpack},
+    reader::{decode_error as err, dimensions, prepare_export_decoder, unpack},
 };
 use std::{
     path::Path,
@@ -18,7 +18,7 @@ use windows::{Win32::Media::MediaFoundation::*, core::*};
 /// Decode pre-roll, select original frame indices and emit one new CFR timeline.
 pub(super) fn export(
     source: &Path,
-    output: &Path,
+    output: &mut crate::export::output::Output,
     info: &ArtifactInfo,
     selection: Edit,
     cancel: &AtomicBool,
@@ -64,6 +64,7 @@ pub(super) fn export(
                 .map_err(err)?,
             )
             .map_err(err)?;
+        prepare_export_decoder(&reader, info);
         let has_audio = selection.audio != crate::ExportAudio::RemoveTrack
             && reader.GetNativeMediaType(audio, 0).is_ok();
         if selection.audio != crate::ExportAudio::RemoveTrack
@@ -96,8 +97,14 @@ pub(super) fn export(
         reader
             .SetCurrentPosition(&GUID::zeroed(), &position)
             .map_err(err)?;
-        let encoder =
-            Encoder::new_av(output, out_width, out_height, has_audio, info.video).map_err(err)?;
+        let encoder = Encoder::new_av(
+            output.begin_encoder(),
+            out_width,
+            out_height,
+            has_audio,
+            info.video,
+        )
+        .map_err(err)?;
         let clock = Clock::new(fps, Duration::ZERO)
             .ok_or_else(|| Error::new("Invalid recording frame rate"))?;
         let mut pixels = Vec::new();
@@ -341,7 +348,7 @@ pub(super) fn export(
         cancelled(cancel)?;
         progress(ExportStage::Finalizing, 0, output_frames);
         cancelled(cancel)?;
-        encoder.finish().map_err(|_| Error::Finalize)?;
+        output.finalize(|| encoder.finish().map_err(|_| Error::Finalize))?;
         cancelled(cancel)?;
 
         progress(ExportStage::Finalizing, output_frames, output_frames);

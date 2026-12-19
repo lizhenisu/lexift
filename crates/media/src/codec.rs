@@ -18,6 +18,10 @@ use std::{
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
+mod lease;
+pub(crate) use lease::SealedFile;
+use lease::WritingFile;
+
 /// Keeps COM and Media Foundation initialized, in that order, on one thread.
 pub struct Runtime {
     _startup: Media,
@@ -51,7 +55,7 @@ impl Runtime {
 
 pub struct Writer {
     encoder: Encoder,
-    file: tempfile::TempPath,
+    file: WritingFile,
     video: Video,
     audio: AudioMode,
     size: (u32, u32),
@@ -67,12 +71,8 @@ impl Writer {
         let runtime = Runtime::start()?;
         let clock = Clock::new(video.frame_rate.get(), Duration::ZERO).ok_or(Error::Unsupported)?;
         std::fs::create_dir_all(scratch)?;
-        let file = tempfile::Builder::new()
-            .prefix("lexift-next-")
-            .suffix(".part.mp4")
-            .tempfile_in(scratch)?
-            .into_temp_path();
-        let encoder = Encoder::new_av(&file, w, h, audio != AudioMode::Silent, video)
+        let file = WritingFile::create(scratch)?;
+        let encoder = Encoder::new_av(file.path(), w, h, audio != AudioMode::Silent, video)
             .map_err(|_| Error::Encode)?;
         Ok(Self {
             encoder,
@@ -122,11 +122,10 @@ impl Writer {
         let (pts, duration) = self.clock.sample(frames - 1).ok_or(Error::Finalize)?;
         let ticks = u64::try_from(pts + duration).map_err(|_| Error::Finalize)?;
         let duration = Duration::from_nanos(ticks.checked_mul(100).ok_or(Error::Finalize)?);
+        let original = self.file.protect()?;
         self.encoder.finish().map_err(|_| Error::Finalize)?;
+        let file = self.file.seal(original)?;
         drop(self.encoder);
-        if std::fs::metadata(&self.file)?.len() < 16 {
-            return Err(Error::Finalize);
-        }
         let info = ArtifactInfo {
             id: ArtifactId(NEXT.fetch_add(1, Ordering::Relaxed)),
             width: self.size.0,
@@ -139,7 +138,7 @@ impl Writer {
         };
         Ok(Artifact {
             info,
-            file: Arc::new(self.file),
+            file: Arc::new(file),
         })
     }
 }

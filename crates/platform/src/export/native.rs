@@ -9,6 +9,7 @@ use std::{
 mod dialog;
 mod file;
 pub(super) use dialog::Dialog;
+pub use file::{Commit, FileIdentity, Staging};
 
 pub(super) struct Selection {
     owner: SaveOwner,

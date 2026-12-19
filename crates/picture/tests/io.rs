@@ -167,6 +167,65 @@ fn failed_overwrite_and_late_destination_preserve_the_other_writer() {
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
 }
 #[test]
+#[cfg(windows)]
+fn an_identical_replacement_does_not_inherit_the_overwrite_decision() {
+    use std::io::Write;
+
+    let directory = isolated("identity");
+    let path = directory.join("同名.png");
+    let stop = AtomicBool::new(false);
+    let source = image();
+    let target = SaveTarget::new_file(&path, F::Png)
+        .unwrap()
+        .save(&source, &stop)
+        .unwrap();
+    // A successful save returns a usable target, including the identity
+    // of the newly published allocation.
+    let next = target.save(&source, &stop).unwrap();
+    let prior = fs::read(&path).unwrap();
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    let pending = next.prepare(&source, &stop).unwrap();
+    fs::rename(&path, directory.join("kept.png")).unwrap();
+    let mut replacement = File::create_new(&path).unwrap();
+    replacement.write_all(&prior).unwrap();
+    replacement.set_modified(time).unwrap();
+    drop(replacement);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
+    assert!(matches!(pending.publish(&stop), Err(Error::Conflict)));
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    assert_eq!(directory.read_dir().unwrap().count(), 2);
+}
+
+#[test]
+#[cfg(windows)]
+fn externally_replaced_staging_is_never_read_as_our_export_or_removed() {
+    let directory = isolated("staged");
+    let path = directory.join("output.png");
+    let stop = AtomicBool::new(false);
+    let target = SaveTarget::new_file(&path, F::Png).unwrap();
+    let pending = target.prepare(&image(), &stop).unwrap();
+    let staged = directory
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(staged.extension().unwrap(), "part");
+    let retained = directory.join("retained.png");
+    fs::rename(&staged, &retained).unwrap();
+    fs::write(&staged, b"outside").unwrap();
+    assert!(matches!(pending.publish(&stop), Err(Error::Conflict)));
+    assert_eq!(fs::read(&staged).unwrap(), b"outside");
+    assert!(!path.exists());
+    assert_eq!(
+        decode(&fs::read(retained).unwrap(), &stop).unwrap(),
+        image()
+    );
+    assert_eq!(directory.read_dir().unwrap().count(), 2);
+}
+
+#[test]
 fn original_version_is_checked_and_only_successful_exports_change_the_next_target() {
     let folder = isolated("save-as");
     let c = AtomicBool::new(false);

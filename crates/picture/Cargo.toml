@@ -14,3 +14,6 @@ lexift-annotation.workspace = true
 lexift-capture.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 sha2 = "0.10.9"
+
+[target.'cfg(windows)'.dependencies]
+lexift-platform.workspace = true

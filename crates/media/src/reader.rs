@@ -10,6 +10,43 @@ use windows::{
     core::{GUID, Interface, PCWSTR},
 };
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+fn limit_workers(width: u32, height: u32, processors: usize) -> bool {
+    processors > 4 && u64::from(width) * u64::from(height) >= 1920 * 1080
+}
+
+/// A software decoder can retain several full surfaces per worker. Only
+/// sequential exports use this hint. Interactive seeks benefit from the
+/// decoder's default parallelism, especially across long keyframe gaps.
+pub(crate) fn prepare_export_decoder(reader: &IMFSourceReader, info: &ArtifactInfo) {
+    if !limit_workers(
+        info.width,
+        info.height,
+        std::thread::available_parallelism().map_or(1, usize::from),
+    ) {
+        return;
+    }
+    let Ok(source) = reader.cast::<IMFSourceReaderEx>() else {
+        return;
+    };
+    let mut category = GUID::zeroed();
+    let mut transform = None;
+    // SAFETY: Query the configured video stream on this reader's MTA,
+    // before reading any samples. Unsupported decoders retain their
+    // defaults. This setting changes neither media type nor quality.
+    unsafe {
+        if source
+            .GetTransformForStream(VIDEO, 0, Some(&mut category), &mut transform)
+            .is_ok()
+            && category == MFT_CATEGORY_VIDEO_DECODER
+            && let Some(transform) = transform
+            && let Ok(attributes) = transform.GetAttributes()
+        {
+            let _ = attributes.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, 4);
+        }
+    }
+}
+
 pub(crate) fn decode_error(_: windows::core::Error) -> Error {
     Error::Decode
 }
@@ -85,6 +122,12 @@ pub(crate) struct Reader {
     _runtime: Runtime,
 }
 impl Reader {
+    pub fn for_export(path: &Path, info: ArtifactInfo) -> Result<Self> {
+        let source = Self::open(path, info)?;
+        prepare_export_decoder(&source.reader, &info);
+        Ok(source)
+    }
+
     pub fn open(path: &Path, info: ArtifactInfo) -> Result<Self> {
         let runtime = Runtime::start()?;
         let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -200,5 +243,18 @@ impl Reader {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::limit_workers;
+
+    #[test]
+    fn only_large_exports_on_larger_machines_need_a_worker_limit() {
+        assert!(!limit_workers(2560, 1440, 4));
+        assert!(!limit_workers(1920, 1078, 16));
+        assert!(limit_workers(1080, 1920, 8));
+        assert!(limit_workers(2560, 1440, 32));
     }
 }

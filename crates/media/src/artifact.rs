@@ -1,7 +1,11 @@
 //! The only source of a playable artifact is a finalized private writer.
 //! UI retaining a preview or an export retains the same immutable file.
+#[cfg(windows)]
+use crate::codec::SealedFile;
 use crate::{ArtifactId, AudioMode, Edit, Error, GifPlan, Interruption, Range, Result, Video};
 use std::{sync::Arc, time::Duration};
+#[cfg(not(windows))]
+type SealedFile = tempfile::TempPath;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArtifactInfo {
@@ -18,7 +22,7 @@ pub struct ArtifactInfo {
 #[derive(Clone)]
 pub struct Artifact {
     pub(crate) info: ArtifactInfo,
-    pub(crate) file: Arc<tempfile::TempPath>,
+    pub(crate) file: Arc<SealedFile>,
 }
 impl std::fmt::Debug for Artifact {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -35,7 +39,13 @@ impl Artifact {
         Range::full(self.info.frames).into()
     }
     pub fn len_bytes(&self) -> Result<u64> {
-        Ok(std::fs::metadata(&*self.file)?.len())
+        Ok(std::fs::metadata(self.path()?)?.len())
+    }
+    pub(crate) fn path(&self) -> Result<&std::path::Path> {
+        #[cfg(windows)]
+        return self.file.checked_path();
+        #[cfg(not(windows))]
+        Ok(&self.file)
     }
 }
 impl ArtifactInfo {

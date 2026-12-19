@@ -6,9 +6,9 @@ use lexift_media::{
 };
 use std::{cell::Cell, fs, path::Path, sync::atomic::AtomicBool, time::Duration};
 
-const W: usize = 2560;
-const H: usize = 1440;
-const FRAMES: u64 = 126;
+pub(super) const W: usize = 2560;
+pub(super) const H: usize = 1440;
+pub(super) const FRAMES: u64 = 126;
 const BARS: [(u8, u8, u8); 4] = [
     (63, 102, 240),
     (173, 42, 26),
@@ -16,7 +16,7 @@ const BARS: [(u8, u8, u8); 4] = [
     (106, 128, 128),
 ];
 
-fn background() -> Vec<u8> {
+pub(super) fn background() -> Vec<u8> {
     let mut frame = vec![128; W * H * 3 / 2];
     let (luma, uv) = frame.split_at_mut(W * H);
     luma.fill(32);
@@ -47,7 +47,7 @@ fn background() -> Vec<u8> {
     }
     frame
 }
-fn advance(frame: &mut [u8], index: u64) {
+pub(super) fn advance(frame: &mut [u8], index: u64) {
     for y in 40..144 {
         for bit in 0..8 {
             let at = y * W + 64 + bit * 128;

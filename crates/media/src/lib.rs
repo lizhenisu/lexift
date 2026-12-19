@@ -56,7 +56,7 @@ impl Artifact {
         {
             export::check(cancel)?;
             let mut consume = consume;
-            let mut reader = reader::Reader::open(&self.file, self.info)?;
+            let mut reader = reader::Reader::open(self.path()?, self.info)?;
             let crop = FrameCrop::full(self.info.width, self.info.height);
             for index in timeline_indices(self.info.frames) {
                 let frame = reader.read(index, crop, cancel)?;
@@ -82,7 +82,7 @@ impl Artifact {
         #[cfg(windows)]
         {
             export::check(cancel)?;
-            reader::Reader::open(&self.file, self.info)?.read(
+            reader::Reader::open(self.path()?, self.info)?.read(
                 index,
                 crop.unwrap_or(FrameCrop::full(self.info.width, self.info.height)),
                 cancel,

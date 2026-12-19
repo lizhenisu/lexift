@@ -11,6 +11,9 @@ use std::{
 #[cfg(windows)]
 mod native;
 
+#[cfg(windows)]
+pub use native::{Commit, FileIdentity, Staging};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Error {

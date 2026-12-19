@@ -2,19 +2,39 @@
 use crate::{
     Error, Image, ImageFormat, MAX_ENCODED_BYTES, Result, check, encode, screenshot_save_filename,
 };
+#[cfg(windows)]
+use lexift_platform::export::{self, FileIdentity, Staging as Temp};
 use sha2::{Digest, Sha256};
+#[cfg(not(windows))]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::AtomicBool,
     time::SystemTime,
 };
 const CHUNK: usize = 64 * 1024;
+#[cfg(not(windows))]
 static TEMP_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(windows)]
+fn publication_error(error: export::Error) -> Error {
+    match error {
+        export::Error::Cancelled => Error::Cancelled,
+        export::Error::Conflict | export::Error::Stale => Error::Conflict,
+        export::Error::Locked => Error::Busy,
+        _ => Error::Write,
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct Stamp {
+    #[cfg(windows)]
+    identity: FileIdentity,
     size: u64,
     modified: SystemTime,
     digest: [u8; 32],
@@ -61,6 +81,8 @@ fn read_checked(
         return Err(Error::Conflict);
     }
     Ok(Stamp {
+        #[cfg(windows)]
+        identity: FileIdentity::read(file).map_err(|_| Error::Read)?,
         size,
         modified,
         digest: hasher.finalize().into(),
@@ -170,23 +192,44 @@ impl SaveTarget {
     }
     pub fn prepare(&self, image: &Image, cancel: &AtomicBool) -> Result<PreparedSave> {
         let bytes = encode(image, self.format, cancel)?;
-        let (mut file, temp) = Temp::create(self.path.parent().ok_or(Error::Write)?)?;
+        self.prepare_encoded(&bytes, || check(cancel))
+    }
+    fn prepare_encoded(
+        &self,
+        bytes: &[u8],
+        validate: impl Fn() -> Result<()>,
+    ) -> Result<PreparedSave> {
+        let folder = self.path.parent().ok_or(Error::Write)?;
+        // Locals are dropped in reverse order. A failed write must release
+        // the non-shareable writer before cleanup reclaims the staging file.
+        #[cfg(windows)]
+        let temp = Temp::new(folder, ".part").map_err(publication_error)?;
+        #[cfg(windows)]
+        let mut file = temp.writer().map_err(publication_error)?;
+        #[cfg(not(windows))]
+        let (temp, mut file) = Temp::create(folder)?;
         let mut hasher = Sha256::new();
         for chunk in bytes.chunks(CHUNK) {
-            check(cancel)?;
+            validate()?;
             file.write_all(chunk).map_err(|_| Error::Write)?;
             hasher.update(chunk);
         }
         file.sync_all().map_err(|_| Error::Write)?;
+        #[cfg(windows)]
+        let identity = FileIdentity::read(&file).map_err(publication_error)?;
         drop(file);
+        #[cfg(windows)]
+        let meta = temp.metadata().map_err(publication_error)?;
+        #[cfg(not(windows))]
+        let meta = fs::metadata(&temp.path).map_err(|_| Error::Write)?;
         let version = Stamp {
+            #[cfg(windows)]
+            identity,
             size: bytes.len() as u64,
-            modified: fs::metadata(&temp.path)
-                .and_then(|meta| meta.modified())
-                .map_err(|_| Error::Write)?,
+            modified: meta.modified().map_err(|_| Error::Write)?,
             digest: hasher.finalize().into(),
         };
-        check(cancel)?;
+        validate()?;
         Ok(PreparedSave {
             temp,
             target: self.clone(),
@@ -197,12 +240,14 @@ impl SaveTarget {
         self.prepare(image, cancel)?.publish(cancel)
     }
 }
+#[cfg(not(windows))]
 struct Temp {
     path: PathBuf,
     active: bool,
 }
+#[cfg(not(windows))]
 impl Temp {
-    fn create(parent: &Path) -> Result<(File, Self)> {
+    fn create(parent: &Path) -> Result<(Self, File)> {
         for _ in 0..64 {
             let index = TEMP_ID.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(
@@ -210,7 +255,7 @@ impl Temp {
                 std::process::id()
             ));
             match File::create_new(&path) {
-                Ok(file) => return Ok((file, Self { path, active: true })),
+                Ok(file) => return Ok((Self { path, active: true }, file)),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(_) => return Err(Error::Write),
             }
@@ -218,6 +263,7 @@ impl Temp {
         Err(Error::Busy)
     }
 }
+#[cfg(not(windows))]
 impl Drop for Temp {
     fn drop(&mut self) {
         if self.active && fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_file()) {
@@ -234,6 +280,29 @@ pub struct PreparedSave {
     version: Stamp,
 }
 impl PreparedSave {
+    #[cfg(windows)]
+    pub fn publish(mut self, cancel: &AtomicBool) -> Result<SaveTarget> {
+        check(cancel)?;
+        let mut commit = self
+            .temp
+            .lock(&self.target.path, self.target.expected.is_some())
+            .map_err(publication_error)?;
+        if read_checked(commit.source(), None, cancel)? != self.version {
+            return Err(Error::Conflict);
+        }
+        if let Some(previous) = commit.existing() {
+            previous.try_lock().map_err(|_| Error::Busy)?;
+            let current = read_checked(previous, None, cancel)?;
+            if self.target.expected.as_ref() != Some(&current) {
+                return Err(Error::Conflict);
+            }
+        }
+        commit.publish(cancel).map_err(publication_error)?;
+        self.target.expected = Some(self.version);
+        Ok(self.target)
+    }
+
+    #[cfg(not(windows))]
     pub fn publish(mut self, cancel: &AtomicBool) -> Result<SaveTarget> {
         check(cancel)?;
         if current(&self.temp.path, cancel)?.as_ref() != Some(&self.version) {

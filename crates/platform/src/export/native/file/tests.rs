@@ -20,6 +20,105 @@ fn image() -> Vec<u8> {
     output
 }
 
+fn stage(root: &Path, bytes: &[u8]) -> Staging {
+    let temp = Staging::new(root, ".part").unwrap();
+    let mut writer = temp.writer().unwrap();
+    writer.write_all(bytes).unwrap();
+    writer.sync_all().unwrap();
+    assert!(temp.writer().is_err());
+    drop(writer);
+    temp
+}
+
+#[test]
+fn a_pinned_export_directory_cannot_be_renamed_until_the_operation_retires() {
+    let container = directory();
+    let path = container.path().join("pinned");
+    let outside = container.path().join("moved");
+    fs::create_dir(&path).unwrap();
+    let lease = pin_directory(&path).unwrap();
+    assert!(
+        fs::rename(&path, &outside).is_err(),
+        "directory was not pinned"
+    );
+    assert!(path.is_dir() && !outside.exists());
+    drop(lease);
+    fs::rename(&path, &outside).unwrap();
+    assert!(!path.exists() && outside.is_dir());
+}
+
+#[test]
+fn worker_output_rolls_back_cancellation_and_preserves_a_late_destination() {
+    let folder = directory();
+    let root = folder.path();
+    let target = root.join("合成结果.png");
+    let first = stage(root, b"one").lock(&target, false).unwrap();
+    assert_eq!(first.publish(&true.into()), Err(Error::Cancelled));
+    assert_eq!(root.read_dir().unwrap().count(), 0);
+    let second = stage(root, b"two").lock(&target, false).unwrap();
+    fs::write(&target, b"late").unwrap();
+    assert_eq!(second.publish(&false.into()), Err(Error::Conflict));
+    assert_eq!(fs::read(&target).unwrap(), b"late");
+    let mut replace = stage(root, b"three").lock(&target, true).unwrap();
+    assert_eq!(replace.existing().unwrap().metadata().unwrap().len(), 4);
+    assert_eq!(replace.source().metadata().unwrap().len(), 5);
+    replace.publish(&false.into()).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"three");
+    assert_eq!(root.read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn a_replaced_temporary_file_cannot_be_published_truncated_or_deleted() {
+    let folder = directory();
+    let root = folder.path();
+    let incoming = stage(root, b"original");
+    let replacement = incoming.path().to_path_buf();
+    let moved = root.join("moved");
+    fs::rename(&replacement, &moved).unwrap();
+    fs::write(&replacement, b"unrelated").unwrap();
+    assert!(matches!(incoming.writer(), Err(Error::Conflict)));
+    assert!(matches!(
+        incoming.lock(&root.join("name.png"), false),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(fs::read(&replacement).unwrap(), b"unrelated");
+    assert_eq!(fs::read(&moved).unwrap(), b"original");
+    assert_eq!(root.read_dir().unwrap().count(), 2);
+}
+
+#[test]
+fn path_encoders_can_reopen_the_original_before_a_guard_denies_another_writer() {
+    let folder = directory();
+    let root = folder.path();
+    let target = root.join("media.mp4");
+    let incoming = Staging::new(root, ".tmp.mp4").unwrap();
+    let path = incoming.path().to_path_buf();
+    let mut encoder = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    encoder.write_all(b"payload").unwrap();
+    drop(encoder);
+    let lock = incoming
+        .lock_with(&target, false, || {
+            assert!(OpenOptions::new().write(true).open(&path).is_err());
+            assert!(fs::remove_file(&path).is_err());
+        })
+        .unwrap();
+    lock.publish(&false.into()).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"payload");
+    assert!(!path.exists());
+    let outsider = directory();
+    let temp = stage(root, b"cancel");
+    assert!(matches!(
+        temp.lock(&outsider.path().join("out.mp4"), false),
+        Err(Error::Permission)
+    ));
+    assert_eq!(root.read_dir().unwrap().count(), 1);
+}
+
 fn save(path: &Path, approved: Option<Stamp>) -> Result<(), Error> {
     Target::new(path.to_owned(), approved)?.publish(&image(), &Cancellation::default(), || true)
 }

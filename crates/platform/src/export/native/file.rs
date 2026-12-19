@@ -36,8 +36,10 @@ fn classify(error: io::Error) -> Error {
     }
 }
 
+mod staging;
 #[cfg(test)]
 mod tests;
+pub use staging::{Commit, FileIdentity, Staging};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Stamp {
@@ -92,7 +94,12 @@ pub(super) fn observe(path: &Path) -> Result<Stamp, Error> {
 
 pub(super) fn pin_directory(path: &Path) -> Result<File, Error> {
     let directory = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        // Attribute-only handles do not participate in share checks.
+        // Request actual directory access so denying FILE_SHARE_DELETE
+        // keeps this parent in place until the operation retires.
+        .access_mode(
+            FILE_READ_ATTRIBUTES | windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY,
+        )
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
@@ -102,6 +109,71 @@ pub(super) fn pin_directory(path: &Path) -> Result<File, Error> {
         return Err(Error::Permission);
     }
     Ok(directory)
+}
+
+fn lock_destination(path: &Path) -> Result<File, Error> {
+    OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => Error::Conflict,
+            _ => classify(error),
+        })
+}
+
+/// Rename the exact open file. Both the dialog and worker paths supply
+/// their final owner/cancellation check immediately before publication.
+fn rename(
+    source: &File,
+    target: &Path,
+    approved: Option<Stamp>,
+    commit: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let units: Vec<u16> = target.as_os_str().encode_wide().collect();
+    if units.len() > 32767 || units.contains(&0) {
+        return Err(Error::Permission);
+    }
+    let size = size_of::<FILE_RENAME_INFO>() + units.len() * 2;
+    let mut storage = vec![0_usize; size.div_ceil(size_of::<usize>())];
+    let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    let replace = approved.is_some();
+    // SAFETY: usize storage has pointer alignment and room for the
+    // variable UTF-16 tail. The buffer is zeroed, including the flags.
+    unsafe {
+        (*info).RootDirectory = std::ptr::null_mut();
+        (*info).FileNameLength = (units.len() * 2) as u32;
+        if replace {
+            // REPLACE_IF_EXISTS | POSIX_SEMANTICS. Hold the guard
+            // against writers until the atomic switch finishes.
+            (*info).Anonymous.Flags = 1 | 2;
+        }
+        let start = info
+            .cast::<u8>()
+            .add(offset_of!(FILE_RENAME_INFO, FileName))
+            .cast::<u16>();
+        start.copy_from_nonoverlapping(units.as_ptr(), units.len());
+    }
+    if let Some(confirmed) = approved
+        && observe(target).ok() != Some(confirmed)
+    {
+        return Err(Error::Conflict);
+    }
+    let class = if replace {
+        FileRenameInfoEx
+    } else {
+        FileRenameInfo
+    };
+    commit()?;
+    // SAFETY: source and the initialized buffer above both remain live.
+    if unsafe {
+        SetFileInformationByHandle(source.as_raw_handle(), class, info.cast(), size as u32)
+    } == 0
+    {
+        return Err(classify(io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 pub(super) struct Target {
@@ -128,18 +200,7 @@ impl Target {
         let Some(confirmed) = self.approved else {
             return Ok(None);
         };
-        let file = OpenOptions::new()
-            .access_mode(FILE_GENERIC_READ | DELETE)
-            .share_mode(FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&self.path)
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::NotFound {
-                    Error::Conflict
-                } else {
-                    classify(error)
-                }
-            })?;
+        let file = lock_destination(&self.path)?;
         if stamp(&file)? != confirmed {
             return Err(Error::Conflict);
         }
@@ -188,45 +249,10 @@ impl Target {
             file.sync_all().map_err(classify)?;
             check()?;
             let _guard = self.lock_existing()?;
-            let units: Vec<u16> = self.path.as_os_str().encode_wide().collect();
-            let size = size_of::<FILE_RENAME_INFO>() + units.len() * 2;
-            let mut storage = vec![0_usize; size.div_ceil(size_of::<usize>())];
-            let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-            let replace = self.approved.is_some();
-            // SAFETY: usize storage provides pointer alignment and room for
-            // the variable UTF-16 tail. Both file handles stay open until
-            // the single, same-directory rename returns.
-            unsafe {
-                (*info).RootDirectory = std::ptr::null_mut();
-                (*info).FileNameLength = (units.len() * 2) as u32;
-                if replace {
-                    // REPLACE_IF_EXISTS | POSIX_SEMANTICS. Keep our guard
-                    // against writers open until the atomic switch finishes.
-                    (*info).Anonymous.Flags = 1 | 2;
-                }
-                let start = info
-                    .cast::<u8>()
-                    .add(offset_of!(FILE_RENAME_INFO, FileName))
-                    .cast::<u16>();
-                start.copy_from_nonoverlapping(units.as_ptr(), units.len());
+            rename(&file, &self.path, self.approved, || {
                 check()?;
-                if let Some(confirmed) = self.approved
-                    && observe(&self.path).ok() != Some(confirmed)
-                {
-                    return Err(Error::Conflict);
-                }
-                cancel.begin_commit()?;
-                let class = if replace {
-                    FileRenameInfoEx
-                } else {
-                    FileRenameInfo
-                };
-                if SetFileInformationByHandle(file.as_raw_handle(), class, info.cast(), size as u32)
-                    == 0
-                {
-                    return Err(classify(io::Error::last_os_error()));
-                }
-            }
+                cancel.begin_commit()
+            })?;
             cleanup.disable_cleanup(true);
             Ok(())
         })();

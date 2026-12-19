@@ -190,7 +190,7 @@ fn pixel_budget((cw, ch): (u32, u32), (w, h): (u32, u32)) -> u128 {
 
 pub fn export(
     source: &Path,
-    output: &Path,
+    output: &mut File,
     info: &ArtifactInfo,
     edit: Edit,
     cancel: &AtomicBool,
@@ -218,7 +218,7 @@ pub fn export(
     let steps = representatives.len() as u64 + 1;
     emit(ExportStage::AnalyzingColors, 0, steps)?;
     let mut bins = vec![Bucket::default(); 32768];
-    let mut reader = Reader::open(source, *info)?;
+    let mut reader = Reader::for_export(source, *info)?;
     for (step, &index) in representatives.iter().enumerate() {
         let target = plan.source_frame(index).ok_or(Error::Decode)?;
         let decoded = reader.read(target, crop, cancel)?;
@@ -235,7 +235,7 @@ pub fn export(
     })?;
     emit(ExportStage::AnalyzingColors, steps, steps)?;
     let (width, height) = (plan.width as u16, plan.height as u16);
-    let sink = BufWriter::new(File::create(output)?);
+    let sink = BufWriter::new(output);
     let mut encoder =
         Encoder::new(sink, width, height, palette.as_flattened()).map_err(|_| Error::Encode)?;
     encoder

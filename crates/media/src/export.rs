@@ -1,6 +1,8 @@
 //! Export a sealed artifact into an independently owned, same-directory
 //! temporary file. Publish only after finalization and a second identity check.
 use crate::{Artifact, Edit, Error, Format, FrameCrop, Result};
+#[cfg(windows)]
+pub(crate) mod output;
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -54,8 +56,8 @@ pub(crate) type Stamp = [u8; 28];
 /// followed by a second open could accidentally describe two different files.
 #[cfg(windows)]
 pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let file = match fs::OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
@@ -65,6 +67,13 @@ pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    stamp_file(&file).map(Some)
+}
+
+#[cfg(windows)]
+pub(crate) fn stamp_file(file: &File) -> Result<Stamp> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
     let mut facts = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: The owned file handle remains live through this metadata query.
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut facts) }
@@ -85,7 +94,7 @@ pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>> {
     for (bytes, field) in stamp.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
         *bytes = field.to_le_bytes();
     }
-    Ok(Some(stamp))
+    Ok(stamp)
 }
 
 /// Construct after an explicit save decision. Existing files require explicit
@@ -165,7 +174,7 @@ impl Export {
         if destination.format == Format::Gif && info.gif_plan(edit).is_err() {
             return Err(Error::new("GIF selection exceeds export limits"));
         }
-        let original: &Path = &source.file;
+        let original = source.path()?;
         if original == destination.path.as_path() {
             return Err(Error::PermissionDenied);
         }
@@ -184,14 +193,10 @@ impl Export {
         let destination = &self.destination;
         destination.check()?;
         let parent = destination.path.parent().ok_or(Error::PermissionDenied)?;
-        let temp = tempfile::Builder::new()
-            .prefix(".lexift-next-")
-            .suffix(match destination.format {
-                Format::Mp4 => ".tmp.mp4",
-                Format::Gif => ".tmp.gif",
-            })
-            .tempfile_in(parent)?
-            .into_temp_path();
+        let suffix = match destination.format {
+            Format::Mp4 => ".tmp.mp4",
+            Format::Gif => ".tmp.gif",
+        };
         let report = |stage, completed, total| {
             progress(ExportProgress {
                 stage,
@@ -199,60 +204,68 @@ impl Export {
                 total,
             })
         };
-        let source = &*self.source.file;
-        match destination.format {
-            Format::Mp4 if self.edit == self.source.edit() => copy(source, &temp, cancel, &report)?,
-            #[cfg(windows)]
-            Format::Mp4 => crate::trim::export(
-                source,
-                &temp,
-                &self.source.info(),
-                self.edit,
-                cancel,
-                &report,
-            )?,
-            #[cfg(windows)]
-            Format::Gif => crate::animate::export(
-                source,
-                &temp,
-                &self.source.info(),
-                self.edit,
-                cancel,
-                &report,
-            )?,
-            #[cfg(not(windows))]
-            _ => return Err(Error::Unsupported),
+        let source = self.source.path()?;
+        #[cfg(windows)]
+        {
+            let mut output = output::Output::new(parent, suffix)?;
+            match destination.format {
+                Format::Mp4 if self.edit == self.source.edit() => {
+                    copy(source, output.writer()?, cancel, &report)?
+                }
+                Format::Mp4 => crate::trim::export(
+                    source,
+                    &mut output,
+                    &self.source.info(),
+                    self.edit,
+                    cancel,
+                    &report,
+                )?,
+                Format::Gif => crate::animate::export(
+                    source,
+                    output.writer()?,
+                    &self.source.info(),
+                    self.edit,
+                    cancel,
+                    &report,
+                )?,
+            }
+            output.publish(destination, cancel, &report)
         }
-        check(cancel)?;
-        let file = File::options().read(true).write(true).open(&temp)?;
-        if file.metadata()?.len() == 0 {
-            return Err(Error::Finalize);
+        #[cfg(not(windows))]
+        {
+            if destination.format != Format::Mp4 || self.edit != self.source.edit() {
+                return Err(Error::Unsupported);
+            }
+            let mut output = tempfile::Builder::new()
+                .prefix(".lexift-next-")
+                .suffix(suffix)
+                .tempfile_in(parent)?;
+            copy(source, output.as_file_mut(), cancel, &report)?;
+            check(cancel)?;
+            output.as_file().sync_all()?;
+            report(ExportStage::Publishing, 0, 1);
+            check(cancel)?;
+            destination.check()?;
+            check(cancel)?;
+            let persist = if destination.prior.is_some() {
+                output.persist(&destination.path)
+            } else {
+                output.persist_noclobber(&destination.path)
+            };
+            persist.map_err(|e| Error::from(e.error))?;
+            report(ExportStage::Publishing, 1, 1);
+            Ok(())
         }
-        file.sync_all()?;
-        drop(file);
-        report(ExportStage::Publishing, 0, 1);
-        check(cancel)?;
-        destination.check()?;
-        check(cancel)?;
-        let persist = if destination.prior.is_some() {
-            temp.persist(&destination.path)
-        } else {
-            temp.persist_noclobber(&destination.path)
-        };
-        persist.map_err(|e| Error::from(e.error))?;
-        report(ExportStage::Publishing, 1, 1);
-        Ok(())
     }
 }
 fn copy(
     source: &Path,
-    output: &Path,
+    out: &mut File,
     cancel: &AtomicBool,
     notify: &impl Fn(ExportStage, u64, u64),
 ) -> Result<()> {
     let mut input = File::open(source)?;
     let total = input.metadata()?.len();
-    let mut out = File::options().write(true).truncate(true).open(output)?;
     let mut buffer = vec![0; 128 * 1024];
     let mut written = 0;
     let mut last = Instant::now();
@@ -270,7 +283,7 @@ fn copy(
             last = Instant::now();
         }
     }
-    if total != written {
+    if total == 0 || total != written || out.metadata()?.len() != total {
         return Err(Error::SourceLost);
     }
     notify(ExportStage::Copying, written, total);

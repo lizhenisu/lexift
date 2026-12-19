@@ -17,6 +17,7 @@ lexift-capture.workspace = true
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+lexift-platform.workspace = true
 gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
