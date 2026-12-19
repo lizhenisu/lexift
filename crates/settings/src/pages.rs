@@ -20,6 +20,7 @@ use lexift_ui::{Language, Msg};
 
 #[cfg(test)]
 mod tests;
+mod usage;
 
 fn heading(name: &'static str) -> impl IntoElement {
     div().font_weight(FontWeight::SEMIBOLD).child(name)
@@ -206,7 +207,12 @@ impl Settings {
             )
     }
 
-    pub(super) fn guide(&self, lang: Language, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn guide(
+        &self,
+        lang: Language,
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let status = *cx.global::<ShortcutStatus>();
         let theme = cx.theme();
         let keyboard = status.active();
@@ -308,27 +314,7 @@ impl Settings {
                             })
                     })),
             )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(heading(lang.label(Msg::TranslateSelection)))
-                            .when_some(
-                                cx.global::<FeatureStatus>()
-                                    .get(lexift_commands::Feature::Translation)
-                                    .active(),
-                                |row, key| row.child(Kbd::label(key.to_string())),
-                            ),
-                    )
-                    .child(description(
-                        "guide-translation",
-                        Role::Group,
-                        lang.label(Msg::GuideTranslation),
-                        cx,
-                    )),
-            )
+            .child(usage::topics(lang, wide, cx))
     }
 
     pub(super) fn about(&self, lang: Language, cx: &mut Context<Self>) -> impl IntoElement {

@@ -208,6 +208,11 @@ impl Settings {
             })
             .collect();
         let translation_status = cx.observe_global::<FeatureStatus>(|_, cx| cx.notify());
+        let guide_ocr = cx.observe_global::<lexift_ocr_settings::OcrStatus>(|this, cx| {
+            if this.page == Page::Guide {
+                cx.notify();
+            }
+        });
         let panel = cx.new(|cx| PanelPreferences::new(window, cx));
         let panel_edit = cx.subscribe(&panel, |_, _, event, cx| {
             cx.emit(SettingsEvent::Panel(*event))
@@ -227,6 +232,7 @@ impl Settings {
             panel_edit,
             state,
             guide,
+            guide_ocr,
             fallback,
             translation_status,
         ]);
@@ -462,7 +468,9 @@ impl Render for Settings {
         let content = match self.page {
             Page::Panel => self.panel.clone().into_any_element(),
             Page::Privacy => self.privacy(language, cx).into_any_element(),
-            Page::Guide => self.guide(language, cx).into_any_element(),
+            Page::Guide => self
+                .guide(language, layout.available >= layout.rem * 38., cx)
+                .into_any_element(),
             Page::About => self.about(language, cx).into_any_element(),
             Page::Shortcuts => v_flex()
                 .w_full()

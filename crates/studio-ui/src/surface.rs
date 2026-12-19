@@ -422,6 +422,7 @@ impl Render for Viewport {
                     return;
                 }
                 if e.keystroke.key == "escape" && this.tools.update(cx, |t, cx| t.cancel(cx)) {
+                    this.focus.focus(w, cx);
                     cx.stop_propagation();
                     return;
                 }

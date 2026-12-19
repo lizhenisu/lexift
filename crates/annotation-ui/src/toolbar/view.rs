@@ -458,8 +458,10 @@ impl Toolbar {
         let confirm = control("anno-apply", IconId::Check, Label::Apply.get(cx))
             .on_click(cx.listener(|this, _, window, cx| this.accept_field(window, cx)));
         let cancel = control("anno-cancel", IconId::X, Label::Cancel.get(cx)).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.cancel(cx);
+            cx.listener(|this, _, window, cx| {
+                if this.cancel(cx) {
+                    this.focus.focus(window, cx);
+                }
             }),
         );
         match field.form {
@@ -720,33 +722,41 @@ impl Render for Toolbar {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.moving = None),
             )
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.cancel(cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if !this.desktop_actions
-                    || this.input_active(cx)
-                    || this.canvas.read(cx).text_editing()
-                {
-                    return;
-                }
-                let k = &event.keystroke;
-                let m = k.modifiers;
-                if m.alt || m.platform || !m.control {
-                    return;
-                }
-                match k.key.as_str() {
-                    "s" if !event.is_held && !m.shift && this.actions.contains(&Action::Save) => {
-                        cx.emit(ToolbarEvent::Action(Action::Save));
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && this.cancel(cx) {
+                        // A cancelled field is about to lose its input entity.
+                        // Keep subsequent Enter and Ctrl+Z inside the owning canvas.
+                        this.focus.focus(window, cx);
+                        cx.stop_propagation();
+                        return;
                     }
-                    "z" if m.shift => this.invoke_key(Key::ShiftUndo, cx),
-                    "z" => this.invoke_key(Key::Undo, cx),
-                    "y" => this.invoke_key(Key::Redo, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }));
+                    if !this.desktop_actions
+                        || this.input_active(cx)
+                        || this.canvas.read(cx).text_editing()
+                    {
+                        return;
+                    }
+                    let k = &event.keystroke;
+                    let m = k.modifiers;
+                    if m.alt || m.platform || !m.control {
+                        return;
+                    }
+                    match k.key.as_str() {
+                        "s" if !event.is_held
+                            && !m.shift
+                            && this.actions.contains(&Action::Save) =>
+                        {
+                            cx.emit(ToolbarEvent::Action(Action::Save));
+                        }
+                        "z" if m.shift => this.invoke_key(Key::ShiftUndo, cx),
+                        "z" => this.invoke_key(Key::Undo, cx),
+                        "y" => this.invoke_key(Key::Redo, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }),
+            );
         for row in 0..self.count().div_ceil(columns) {
             let chunk: Vec<_> = controls.by_ref().take(columns).collect();
             if chunk.is_empty() {
