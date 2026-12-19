@@ -24,6 +24,8 @@ use lexift_ui::{Appearance, Language};
 
 use std::sync::Arc;
 
+const MAX_HEIGHT: f32 = 800.;
+
 /// The application owns dispatch, focus restoration and the native window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PanelEvent {
@@ -117,7 +119,7 @@ impl Panel {
             results: results::initial(&catalog, ""),
             context: ContextState::default(),
             scroll: ScrollHandle::new(),
-            max_height: 800.,
+            max_height: MAX_HEIGHT,
             recents: Vec::new(),
             catalog,
             input,
@@ -133,12 +135,24 @@ impl Panel {
     /// Client height in DIPs before opening the native window. Recent activity
     /// annotates existing rows, so the host never has to wait for storage.
     pub fn initial_height(catalog: &Catalog, cx: &App) -> f32 {
+        Self::initial_height_in(catalog, MAX_HEIGHT, cx)
+    }
+
+    /// Fit complete rows before creating the HWND, even when no later
+    /// source, theme or recent activity update will trigger an observer.
+    pub fn initial_height_in(catalog: &Catalog, available: f32, cx: &App) -> f32 {
         let count = catalog
             .entries()
             .iter()
             .filter(|command| command.is_available(Source::App))
             .count();
-        cx.theme().font_size.as_f32() * view::height_in_rems(count)
+        Self::fit_rows(
+            count,
+            cx.theme().font_size.as_f32(),
+            available.clamp(1., MAX_HEIGHT),
+            0.,
+            |_| false,
+        )
     }
 
     /// Replace the host's preference-limited snapshot. An empty list clears
@@ -163,7 +177,7 @@ impl Panel {
     }
 
     pub fn set_max_height(&mut self, limit: f32) {
-        self.max_height = limit.clamp(1., 800.);
+        self.max_height = limit.clamp(1., MAX_HEIGHT);
     }
 
     fn rebuild(&mut self, preserve: bool) {

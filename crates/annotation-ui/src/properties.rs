@@ -371,7 +371,7 @@ impl Property {
         use Label as L;
         use Property::*;
         let names: &[Label] = match self {
-            Dash => &[L::Solid, L::LongDash, L::ShortDash, L::Dot, L::DashDot],
+            Dash => &[L::Solid, L::LongDash, L::Dotted, L::DashDot, L::DashDotDot],
             Start | End => {
                 return ENDPOINTS
                     .into_iter()

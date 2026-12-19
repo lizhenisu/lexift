@@ -202,5 +202,22 @@ fn initial_height_counts_only_available_commands(cx: &mut TestAppContext) {
             .register(Catalog::builtins().get(OPEN_GUIDE).unwrap().clone())
             .unwrap();
         assert_eq!(Panel::initial_height(&catalog, cx), 176.);
+        for name in [
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n",
+        ] {
+            catalog
+                .register(Command::new(
+                    CommandId::new(name),
+                    "查看",
+                    "Inspect",
+                    "eye",
+                    Intent::KeepPanel,
+                ))
+                .unwrap();
+        }
+        assert_eq!(Panel::initial_height(&catalog, cx), 800.);
+        assert_eq!(Panel::initial_height_in(&catalog, 799., cx), 748.);
+        assert_eq!(Panel::initial_height_in(&catalog, 700., cx), 696.);
+        assert_eq!(Panel::initial_height_in(&catalog, 160., cx), 160.);
     });
 }

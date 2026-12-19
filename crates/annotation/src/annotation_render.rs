@@ -55,6 +55,22 @@ fn color_paint(color: [u8; 3]) -> Paint<'static> {
     p
 }
 
+fn line_pattern(dash: u8, width: f32, round_caps: bool) -> Option<StrokeDash> {
+    // Rounded ends already add one stroke width over the whole segment.
+    // A full-width on/off pattern would join consecutive dots at the center.
+    let dot = if round_caps { 0.05 * width } else { width };
+    let gap = 2. * width;
+    let long = 3. * width;
+    let intervals = match dash {
+        1 => vec![long, gap],
+        2 => vec![dot, if round_caps { gap } else { width }],
+        3 => vec![long, gap, dot, gap],
+        4 => vec![long, gap, dot, gap, dot, gap],
+        _ => return None,
+    };
+    StrokeDash::new(intervals, 0.)
+}
+
 fn draw_brush(pixmap: &mut Pixmap, object: &Object, monitor: Rect, scale: f32) {
     let Some(&(x, y)) = object.points.first() else {
         return;
@@ -90,20 +106,6 @@ fn draw_brush(pixmap: &mut Pixmap, object: &Object, monitor: Rect, scale: f32) {
     } else {
         object.style.dash
     };
-    let intervals = match dash {
-        1 => Some(vec![3. * width, 2. * width]),
-        2 => Some(vec![0.05 * width, 2. * width]),
-        3 => Some(vec![3. * width, 2. * width, 0.05 * width, 2. * width]),
-        4 => Some(vec![
-            3. * width,
-            2. * width,
-            0.05 * width,
-            2. * width,
-            0.05 * width,
-            2. * width,
-        ]),
-        _ => None,
-    };
     pixmap.stroke_path(
         &path,
         &paint,
@@ -111,7 +113,7 @@ fn draw_brush(pixmap: &mut Pixmap, object: &Object, monitor: Rect, scale: f32) {
             width,
             line_cap: tiny_skia::LineCap::Round,
             line_join: tiny_skia::LineJoin::Round,
-            dash: intervals.and_then(|v| StrokeDash::new(v, 0.)),
+            dash: line_pattern(dash, width, true),
             ..Stroke::default()
         },
         Transform::identity(),
@@ -209,23 +211,9 @@ fn draw_object_content(pixmap: &mut Pixmap, object: &Object, monitor: Rect, scal
     }
     if object.style.outline && (!object.style.fill || object.kind.is_spotlight()) {
         let width = (object.style.width * scale).max(1.);
-        let intervals = match object.style.dash {
-            1 => Some(vec![3. * width, 2. * width]),
-            2 => Some(vec![width, width]),
-            3 => Some(vec![3. * width, 2. * width, width, 2. * width]),
-            4 => Some(vec![
-                3. * width,
-                2. * width,
-                width,
-                2. * width,
-                width,
-                2. * width,
-            ]),
-            _ => None,
-        };
         let stroke = Stroke {
             width,
-            dash: intervals.and_then(|v| StrokeDash::new(v, 0.)),
+            dash: line_pattern(object.style.dash, width, false),
             ..Stroke::default()
         };
         pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
@@ -468,20 +456,6 @@ pub(crate) fn draw_line_annotation_prepared(
         );
     } else {
         let width = (object.style.width * scale).max(1.);
-        let intervals = match object.style.dash {
-            1 => Some(vec![3. * width, 2. * width]),
-            2 => Some(vec![width, width]),
-            3 => Some(vec![3. * width, 2. * width, width, 2. * width]),
-            4 => Some(vec![
-                3. * width,
-                2. * width,
-                width,
-                2. * width,
-                width,
-                2. * width,
-            ]),
-            _ => None,
-        };
         pixmap.stroke_path(
             &path,
             &paint,
@@ -489,7 +463,7 @@ pub(crate) fn draw_line_annotation_prepared(
                 width,
                 line_cap: tiny_skia::LineCap::Round,
                 line_join: tiny_skia::LineJoin::Round,
-                dash: intervals.and_then(|intervals| StrokeDash::new(intervals, 0.)),
+                dash: line_pattern(object.style.dash, width, true),
                 ..Stroke::default()
             },
             Transform::identity(),
@@ -2164,6 +2138,35 @@ mod tests {
         let selected = render(&session, monitor, 1., None, None).unwrap();
         assert!(selected.pixel(16, 16).unwrap().alpha() > 0);
     }
+    #[test]
+    fn round_caps_leave_visible_gaps_between_polyline_dots() {
+        let monitor = Rect::new(0, 0, 300, 64);
+        let points = vec![(20., 32.), (280., 32.)];
+        let mut object = Object {
+            image_basis: Default::default(),
+            erased: Vec::new(),
+            id: Default::default(),
+            kind: Kind::Polyline,
+            points: points.clone(),
+            bounds: Bounds::from_corners(points[0], points[1]),
+            style: Default::default(),
+            extra: Default::default(),
+        };
+        object.style.width = 10.;
+        object.style.dash = 2;
+        let mut pixels = Pixmap::new(300, 64).unwrap();
+        draw_line_annotation_prepared(&mut pixels, &object, monitor, 1., &points);
+        let row: Vec<_> = (26..274)
+            .map(|x| pixels.pixel(x, 32).unwrap().alpha())
+            .collect();
+        let empty = row.iter().filter(|&&a| a == 0).count();
+        assert!(
+            (75..=150).contains(&empty),
+            "empty centerline pixels {empty}"
+        );
+        assert!(row.contains(&255));
+    }
+
     #[test]
     fn brush_dashes_round_caps_and_alpha() {
         let monitor = Rect {

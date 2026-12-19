@@ -73,24 +73,32 @@ impl Panel {
         let count = self.results.items().len();
         let notice = if self.notice().is_some() { NOTICE } else { 0. };
         let extra = self.preview_height() + notice;
+        Self::fit_rows(count, self.rem, self.max_height, extra, |i| {
+            self.has_header(i)
+        })
+    }
+
+    pub(super) fn fit_rows(
+        count: usize,
+        rem: f32,
+        limit: f32,
+        extra: f32,
+        header: impl Fn(usize) -> bool,
+    ) -> f32 {
         if count == 0 {
-            return (height_in_rems(0) + extra) * self.rem;
+            return ((height_in_rems(0) + extra) * rem).min(limit);
         }
         let mut groups = 0.;
         let mut fitting = 0.;
         for i in 0..count {
-            if self.has_header(i) {
+            if header(i) {
                 groups += GROUP_INCREMENT;
             }
-            let next = (height_in_rems(i + 1) + groups + extra) * self.rem;
-            if next > self.max_height {
+            let next = (height_in_rems(i + 1) + groups + extra) * rem;
+            if next > limit {
                 // A group heading and its first command always enter the
                 // clipped viewport together, even with a preview open.
-                return if fitting == 0. {
-                    self.max_height
-                } else {
-                    fitting
-                };
+                return if fitting == 0. { limit } else { fitting };
             }
             fitting = next;
         }

@@ -303,9 +303,11 @@ impl Desktop {
             None => Monitor::at_cursor()?,
         };
         let catalog = Arc::new(self.catalog.filtered(|id| self.window_eligible(id)));
-        let height = cx.update(|cx| Panel::initial_height(&catalog, cx).round() as i32);
-        let bounds = monitor.position(568, height, 0.23);
         let work = monitor.work_area();
+        let work_height = work.height() as f32 * 96. / monitor.dpi() as f32;
+        let height =
+            cx.update(|cx| Panel::initial_height_in(&catalog, work_height, cx).round() as i32);
+        let bounds = monitor.position(568, height, 0.23);
         let available = (work.y() + work.height() - bounds.y()).max(1);
         let backend = context::backend(invocation, &self.profile, self.standalone);
         let recents = self.profile.visible_recents();

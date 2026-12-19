@@ -82,9 +82,10 @@ labels! {
     Dash:"线型","Line";
     Solid:"实线","Solid";
     LongDash:"长划线","Long dash";
-    ShortDash:"短划线","Short dash";
+    Dotted:"点线","Dotted";
     Dot:"点","Dot";
     DashDot:"点划线","Dash-dot";
+    DashDotDot:"双点划线","Dash-dot-dot";
     Curve:"曲线","Curve";
     Head:"箭头样式","Arrowhead";
     Start:"起点","Start";
