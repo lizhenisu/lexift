@@ -34,9 +34,17 @@ pub(crate) struct Layout {
     pub dpi: f32,
     pub top: f32,
     pub left: f32,
-    passive: bool,
+    surface: Surface,
     placing: bool,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Editor,
+    PassivePin,
+    EditingPin,
+}
+
 impl Layout {
     pub fn new(document: &Document, window: &Window, pin: Option<PinState>, editing: bool) -> Self {
         let passive = pin.filter(|_| !editing);
@@ -66,7 +74,11 @@ impl Layout {
             dpi,
             top,
             left: 0.,
-            passive: passive.is_some(),
+            surface: match (pin, editing) {
+                (None, _) => Surface::Editor,
+                (Some(_), true) => Surface::EditingPin,
+                (Some(_), false) => Surface::PassivePin,
+            },
             placing: true,
         };
         state.fit();
@@ -79,18 +91,25 @@ impl Layout {
         self.view.size[1] as f32 / self.dpi
     }
     pub fn fit(&mut self) {
-        let padding = if self.passive {
+        let passive = self.surface == Surface::PassivePin;
+        let padding = if passive {
             0.
         } else {
             GUTTER * 2. * f64::from(self.dpi)
         };
-        let max = if self.passive { f64::INFINITY } else { 1. };
+        let max = if passive { f64::INFINITY } else { 1. };
         let size = self.projection.size.map(f64::from);
         let scale = (0..2)
             .map(|i| (self.view.size[i] - padding).max(1.) / size[i])
             .fold(max, f64::min);
         self.view.center_at_scale(scale);
-        self.view.offset = self.view.offset.map(f64::round);
+        // Preserve the source point at the center of a reduced document.
+        // Rounding here at 2% would move its anchor by up to 25 source
+        // pixels when the user returns to 1:1. A native-size image or a
+        // pin still starts on the physical pixel grid.
+        if self.surface != Surface::Editor || self.view.scale >= 1. {
+            self.view.offset = self.view.offset.map(f64::round);
+        }
     }
     /// Native frame sizing can replace the provisional GPUI client area
     /// during the first presentation. Follow that change only until the

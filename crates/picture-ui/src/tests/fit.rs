@@ -1,6 +1,45 @@
 use super::*;
 
 #[gpui_kit::test]
+fn tiny_fitted_images_keep_the_exact_source_center_at_one_to_one(cx: &mut TestAppContext) {
+    init(cx);
+    let f = Fixture::open(930., false, cx);
+    f.frame(cx, |window, _| {
+        let image = document();
+        for (size, viewport, dpi) in [
+            ([600, 16000], [764., 722.], 1.),
+            ([600, 32768], [957., 904.], 1.25),
+            ([5000, 4000], [1432., 904.], 1.25),
+            ([8001, 5001], [1145., 723.], 1.),
+        ] {
+            // Geometry alone determines the anchor. Simulate the projected
+            // size without allocating another full-resolution texture.
+            let mut layout = Layout::new(&image, window, None, false);
+            let mut projection = layout.projection;
+            projection.size = size;
+            layout.reset_projection(projection);
+            layout.resize_client(viewport, dpi);
+            layout.end_placement();
+            let source_center = size.map(|n| f64::from(n) / 2.);
+            assert!(layout.view.scale < 1.);
+            for step in 0..3 {
+                assert!(layout.zoom(1.));
+                let actual = layout.view.source(layout.center());
+                for (a, expected) in actual.into_iter().zip(source_center) {
+                    assert!((a - expected).abs() < 1e-8, "{size:?} step {step}");
+                }
+                layout.resize_client([673., 483.], 1.);
+                layout.fit();
+            }
+        }
+        let mut natural = Layout::new(&image, window, None, false);
+        natural.resize_client([781., 541.], 1.);
+        assert_eq!(natural.view.scale, 1.);
+        assert_eq!(natural.view.offset.map(f64::fract), [0., 0.]);
+    });
+}
+
+#[gpui_kit::test]
 fn fitted_view_tracks_final_physical_size_but_manual_zoom_preserves_the_center(
     cx: &mut TestAppContext,
 ) {
