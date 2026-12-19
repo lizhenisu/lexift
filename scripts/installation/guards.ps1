@@ -24,6 +24,23 @@ function Assert-Product {
         $pe.ProductVersion -cne $Version) { throw 'product identity' }
 }
 
+function Get-LexiftBuildVersion {
+    $file = Join-Path $root 'Cargo.toml'
+    $version = python -I -B -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb"))["workspace"]["package"]["version"])' $file
+    if ($LASTEXITCODE -ne 0 -or $version -cnotmatch '^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$') {
+        throw 'workspace version unavailable'
+    }
+    return $version
+}
+
+function Assert-ManifestProof {
+    param([string]$Image, [Collections.IDictionary]$Spec)
+    if ($Spec.Contains('application_manifest_sha256') -and
+        [Native]::ManifestDigest($Image,$Spec.binary_sha256) -cne $Spec.application_manifest_sha256) {
+        throw 'application manifest differs from staged image'
+    }
+}
+
 function Read-Package {
     param([string]$Path,[string]$Version)
     $manifest = "$Path.json"
@@ -32,7 +49,17 @@ function Read-Package {
     }
     $entry = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json -AsHashtable
     if ($entry.product -cne 'com.lexift.next' -or $entry.version -cne $Version) { throw 'wrong product' }
-    foreach ($name in 'setup_sha256','binary_sha256','notices_sha256','license_sha256') {
+    $names = @('setup_sha256','binary_sha256','notices_sha256','license_sha256','deploy_sha256')
+    # Only the two exact archived M7 binaries predate manifest composition.
+    # Rebuilt previous-version fixtures must still supply the new evidence.
+    $originalM7 = ($Version -ceq '0.1.0-alpha.0' -and
+        $entry.binary_sha256 -ceq '5867DD16716302913AB835E169867492173781D3F0EFE23DEDE13ECE62962124') -or
+        ($Version -ceq '0.1.0-alpha.1' -and
+        $entry.binary_sha256 -ceq 'A3CA77AA387AEEC06FE2D6A1A052E549D629FCD249A4D8CAB62ED0C49694B87F')
+    if (!$originalM7 -or $entry.Contains('application_manifest_sha256')) {
+        $names += 'cargo_binary_sha256','application_manifest_sha256','mt_sha256'
+    }
+    foreach ($name in $names) {
         if ($entry[$name] -isnot [string] -or $entry[$name] -cnotmatch '^[A-F0-9]{64}$') {
             throw 'invalid hash'
         }

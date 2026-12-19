@@ -16,6 +16,7 @@ if (-not $IsWindows -or [IntPtr]::Size -ne 8) {throw '64-bit Windows required'}
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $root 'packaging/windows/build-flags.ps1')
 . (Join-Path $root 'packaging/windows/brand.ps1')
+. (Join-Path $root 'packaging/windows/manifest.ps1')
 $stamp=[DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss.fffffff'Z'")
 $base=Join-Path $root "target/m7/packaging/$stamp"
 New-Item -ItemType Directory -Path $base | Out-Null
@@ -64,10 +65,19 @@ function Invoke-ProductBuild([string]$Manifest,[string]$Version,[string]$Tag) {
     New-Item -ItemType Directory -Path $output | Out-Null
     $buildLog=Join-Path $output 'build.log'
     $events=Join-Path $output 'artifacts.jsonl'
+    # Keep the install helper's feature graph independent. Building both
+    # packages in one invocation enables the application's image codecs in
+    # the helper and invalidates its independent cargo tree comparison.
     cargo build --locked --release --manifest-path $Manifest --target $triple --target-dir $target -j $Jobs @(
-        '-p','lexift-next','--bin','lexift-next','-p','lexift-deploy','--bin','lexift-deploy','--message-format=json-render-diagnostics'
+        '-p','lexift-next','--bin','lexift-next','--message-format=json-render-diagnostics'
     ) 1> $events 2> $buildLog
     if ($LASTEXITCODE){throw "Product build failed for $Tag"}
+    $helperLog=Join-Path $output 'deploy-build.log'
+    $helperEvents=Join-Path $output 'deploy-artifacts.jsonl'
+    cargo build --locked --release --manifest-path $Manifest --target $triple --target-dir $target -j $Jobs @(
+        '-p','lexift-deploy','--bin','lexift-deploy','--message-format=json-render-diagnostics'
+    ) 1> $helperEvents 2> $helperLog
+    if ($LASTEXITCODE){throw "Deployment helper build failed for $Tag"}
     $dir=@(Get-Content -LiteralPath $events | ForEach-Object {
         $event = $_ | ConvertFrom-Json -Depth 64
         if ($event.reason -eq 'build-script-executed' -and $event.package_id -match '#lexift-next@' ) { $event.out_dir }
@@ -81,7 +91,7 @@ function Invoke-ProductBuild([string]$Manifest,[string]$Version,[string]$Tag) {
     $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($app)
     if ($info.ProductVersion -cne $Version -or $info.ProductName -cne 'Lexift Next' -or
         $info.FileVersion -cne $Version -or $info.IsDebug) {throw 'Version or build type mismatch'}
-    foreach ($path in $app,$engine,$icon) {
+    foreach ($path in $engine,$icon) {
         [IO.File]::Copy($path, (Join-Path $output (Split-Path $path -Leaf)), $false)
     }
     if($Tag -eq 'current') {
@@ -92,7 +102,9 @@ function Invoke-ProductBuild([string]$Manifest,[string]$Version,[string]$Tag) {
         $notices += [IO.File]::ReadAllText($copying)
         [IO.File]::WriteAllText($notice,$notices)
     }
-    return @{version=$Version; dir=$output; app=$hash; deploy=$deployHash; type=$Tag}
+    $image=New-LexiftWindowsImage -Original $app -Destination $output -Expected $hash
+    return @{version=$Version; dir=$output; app=$image.binary_sha256; deploy=$deployHash; type=$Tag
+        cargo=$image.cargo_sha256; manifest=$image.manifest_sha256; mt=$image.tool_sha256}
 }
 function New-Installer($Build,[string]$Language='auto') {
     $v=$Build.version
@@ -123,6 +135,7 @@ function New-Installer($Build,[string]$Language='auto') {
     $report=[ordered]@{
         product='com.lexift.next'; version=$v; target=$triple; install_mode='current-user'
         setup_sha256=$sha; binary_sha256=$Build.app; deploy_sha256=$Build.deploy
+        cargo_binary_sha256=$Build.cargo; application_manifest_sha256=$Build.manifest; mt_sha256=$Build.mt
         notices_sha256=Get-ArtifactHash $notice; license_sha256=Get-ArtifactHash $license
         signing=(Get-AuthenticodeSignature -LiteralPath $out).Status.ToString()
         nsis_sha256=Get-ArtifactHash $compiler; payload=$Build.type
@@ -147,7 +160,7 @@ try {
     $version=($meta.packages | Where-Object name -ceq 'lexift-next').version
     $env:CARGO_ENCODED_RUSTFLAGS=Get-LexiftReleaseFlags $root
     if($Previous) {
-        if ($Previous -ceq $version) {throw 'Previous version equals current'}
+        if ([semver]$Previous -ge [semver]$version) {throw 'Previous version must precede the current release'}
         $earlier=Invoke-ProductBuild (New-EarlierSource $version) $Previous 'previous'
     }
     $current=Invoke-ProductBuild (Join-Path $root 'Cargo.toml') $version 'current'

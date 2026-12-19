@@ -6,6 +6,37 @@ from graph import ROOT, require, load, sha
 from notices import read
 
 
+def reviewed_inputs(graph, *, helper=False):
+    """Inventory packaged data, including inputs eliminated at link time.
+
+    Graph already compares each listed file against its locked registry archive.
+    The deployment helper has no UI, shaders, icons or time zone database.
+    """
+    allowed = {".rs", ".md", ".natvis"}
+    if not helper:
+        allowed.update({".svg", ".json", ".cso", ".dat", ".py"})
+    result = {}
+    for key, unit in graph.external.items():
+        for path in set(unit.files):
+            if path.suffix.lower() in allowed:
+                continue
+            require(path.is_relative_to(unit.root), f"Unexpected generated data in {key}")
+            file = path.relative_to(unit.root).as_posix()
+            name = unit.meta["name"]
+            if name == "ort":
+                known = file == "src/value/impl_tensor/identity.ort"
+            elif name == "rustls-pki-types":
+                known = re.fullmatch(r"src/data/alg-[a-z0-9-]+\.der", file)
+            elif name in {"icu_normalizer_data", "icu_properties_data"} or (
+                    not helper and re.fullmatch("icu_[a-z_]+_data", name)):
+                known = re.fullmatch(r"data/[a-z0-9_]+\.rs\.data", file)
+            else:
+                known = False
+            require(known and path.stat().st_size > 0, f"New resource type in {key}")
+            result.setdefault(key, {})[file] = sha(path.read_bytes())
+    return {key: dict(sorted(items.items())) for key, items in sorted(result.items())}
+
+
 def inspect_assets(book, data: bytes):
     graph = book.graph
     kit = graph.named("gpui-kit-assets")
@@ -91,9 +122,7 @@ def inspect_assets(book, data: bytes):
                   for key, u in graph.external.items() if u.meta["name"].startswith("icu_")
                   and u.meta["name"].endswith("_data")}
     require(icu_inputs and all(icu_inputs.values()), "Review ICU data licenses")
-    ordinary_inputs = {".rs", ".svg", ".json", ".cso", ".dat", ".data", ".py", ".natvis", ".md"}
-    for key, u in graph.external.items():
-        require(all(p.suffix.lower() in ordinary_inputs for p in u.files), f"New resource type in {key}")
+    package_inputs = reviewed_inputs(graph)
 
     summary = [
         f"Lucide {provenance['version']} and Feather   |   ISC and MIT   [ {label} ]",
@@ -106,6 +135,9 @@ def inspect_assets(book, data: bytes):
         "IANA time zone data via jiff-tzdb   |   Public domain",
         "    https://data.iana.org/time-zones/tzdb/LICENSE",
         "Unicode data   |   See the ICU4X and Unicode package notices below.",
+        "ONNX identity tensor model   |   Included in the ort package.",
+        "Standard algorithm identifiers   |   Included in rustls-pki-types.",
+        "OCR engines and recognition models are separate optional downloads.",
         "Windows fonts   |   Supplied by the operating system.",
         "AccessKit Windows   |   Local modifications to UI Automation provider retirement.",
         "    See the accesskit_windows entry, including Chromium notices.",
@@ -119,6 +151,7 @@ def inspect_assets(book, data: bytes):
                   "verified_exclusions": sorted(fonts, key=lambda x: x["file"])},
         "d3d11": {"compiler_inputs": len(shaders), "linked": linked},
         "iana": tz, "icu4x_inputs": icu_inputs,
+        "reviewed_package_inputs": package_inputs,
         "excluded_sources": [
             "SQLCipher is not enabled in the locked SQLite binding.",
             "Test-only html5lib/xml5lib fixture data and TIFF test images are not application assets.",

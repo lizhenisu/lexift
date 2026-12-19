@@ -7,12 +7,15 @@ import os
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from graph import AuditError, OUT, ROOT, load, require_production, sha
 from notices import verify_spdx
-from pe import analyze
+from pe import OCR_FILES, analyze
+from assets import reviewed_inputs
+from audit import load_ocr_dependencies
 
 
 class DistributionTests(unittest.TestCase):
@@ -73,11 +76,38 @@ class DistributionTests(unittest.TestCase):
             verify_spdx("fixture", "MIT", ["MIT"])
 
     def test_reject_in_memory_probe_and_unknown_dll(self):
-        fake = self.image + b"\x00LEXIFT_TEST_CLIPBOARD_NONCE\x00unknown-module.dll\x00"
+        fake = (self.image + b"\x00LEXIFT_TEST_CLIPBOARD_NONCE\x00unknown-module.dll\x00"
+                + "\x00unknown-wide.dll\x00".encode("utf-16le"))
         result = analyze(fake, self.version, self.app_version)
         self.assertIn("LEXIFT_TEST_CLIPBOARD_NONCE", result["diagnostic_markers"])
         self.assertIn("unknown-module.dll", result["unclassified"])
+        self.assertIn("unknown-wide.dll", result["unclassified"])
         self.assertTrue(result["issues"])
+
+    def test_optional_ocr_catalog_names_are_never_direct_imports(self):
+        catalog = load_ocr_dependencies()
+        self.assertEqual({entry["name"] for entry in catalog["runtime"]}, OCR_FILES)
+        self.assertFalse(catalog["bundled"])
+        modules = {row["dll"] for row in self.report["pe"]["imports"]}
+        self.assertTrue(modules.isdisjoint(OCR_FILES))
+        self.assertEqual(set(self.report["pe"]["optional_ocr_names"]), OCR_FILES)
+        # Preserve import table offsets and use a non-mandatory DLL name.
+        original = next(name for name in modules if name.startswith("api-ms-") and len(name) > 23)
+        replacement = b"onnxruntime.dll".ljust(len(original), b"\x00")
+        fake = self.image.replace(original.encode(), replacement)
+        self.assertNotEqual(sha(self.image), sha(fake))
+        result = analyze(fake, self.version, self.app_version)
+        self.assertIn("onnxruntime.dll", result["unclassified"])
+
+    def test_helper_refuses_unreviewed_package_resources(self):
+        manifest = ROOT/"crates/ocr/src/assets.json"
+        package = SimpleNamespace(files=[manifest], root=ROOT, meta={"name": "ort"})
+        graph = SimpleNamespace(external={"ort": package})
+        with self.assertRaises(AuditError):
+            reviewed_inputs(graph, helper=True)
+        package.files = [ROOT/"src/value/impl_tensor/other.ort"]
+        with self.assertRaises(AuditError):
+            reviewed_inputs(graph, helper=False)
 
     def test_reject_invalid_version_and_subsystem(self):
         with self.assertRaises(AuditError):

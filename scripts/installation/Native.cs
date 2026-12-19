@@ -34,6 +34,16 @@ namespace Lexift.Installation
         static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int capacity);
         [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        static extern IntPtr LoadLibraryExW(string name, IntPtr file, uint flags);
+        [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+        static extern IntPtr FindResourceW(IntPtr image, IntPtr name, IntPtr type);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        static extern uint SizeofResource(IntPtr image, IntPtr resource);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        static extern IntPtr LoadResource(IntPtr image, IntPtr resource);
+        [DllImport("kernel32.dll")] static extern IntPtr LockResource(IntPtr resource);
+        [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr image);
 
         static FileInfo Details(SafeFileHandle file, bool directory)
         {
@@ -92,6 +102,39 @@ namespace Lexift.Installation
         }
 
         public static string FileIdentity(SafeFileHandle file) => Id(Details(file, false));
+
+        // Cross-check the packaged resource with the Windows loader, without
+        // resolving imports or executing the submitted binary. Keep the file
+        // pinned and verify that this is the same image as the setup payload.
+        public static string ManifestDigest(string path, string expected)
+        {
+            string id = Inspect(path, false);
+            if (id == "") throw new IOException("missing payload");
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (Id(Details(stream.SafeFileHandle, false)) != id ||
+                Convert.ToHexString(SHA256.HashData(stream)) != expected)
+                throw new IOException("unexpected payload");
+            const uint AsImageResource = 0x20, AsDataFileExclusive = 0x40;
+            var image = LoadLibraryExW(path, IntPtr.Zero, AsImageResource | AsDataFileExclusive);
+            if (image == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try {
+                // CREATEPROCESS_MANIFEST_RESOURCE_ID, RT_MANIFEST.
+                var item = FindResourceW(image, (IntPtr)1, (IntPtr)24);
+                if (item == IntPtr.Zero) throw new IOException("missing application manifest");
+                uint size = SizeofResource(image, item);
+                if (size == 0 || size > 16384) throw new IOException("invalid manifest size");
+                var handle = LoadResource(image, item);
+                if (handle == IntPtr.Zero) throw new IOException("invalid manifest resource");
+                var data = LockResource(handle);
+                if (data == IntPtr.Zero || Inspect(path, false) != id)
+                    throw new IOException("manifest changed");
+                byte[] bytes = new byte[size];
+                Marshal.Copy(data, bytes, 0, bytes.Length);
+                return Convert.ToHexString(SHA256.HashData(bytes));
+            } finally {
+                if (!FreeLibrary(image)) throw new IOException("manifest mapping not released");
+            }
+        }
 
         public static string Metadata(string path)
         {

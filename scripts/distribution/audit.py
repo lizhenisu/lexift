@@ -12,8 +12,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from graph import AuditError, Graph, OUT, ROOT, TRIPLE, require, sha
 from notices import Notices
-from assets import inspect_assets
-from pe import analyze
+from assets import inspect_assets, reviewed_inputs
+from pe import analyze, OCR_FILES
 
 
 def json_bytes(data):
@@ -31,12 +31,22 @@ def check_safe(blob):
             "Generated evidence would contain profile names")
 
 
+def load_ocr_dependencies():
+    data = json.loads((ROOT/"crates/ocr/src/assets.json").read_text("utf-8"))
+    rows = [row for row in data["files"] if row["name"].lower().endswith(".dll")]
+    require(len(rows) == len(OCR_FILES) and {row["name"] for row in rows} == OCR_FILES
+            and all(re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) and row["bytes"] > 0 for row in rows),
+            "Review optional OCR runtime catalog")
+    return {"bundled": False, "version": data["version"], "runtime": rows}
+
+
 def audit(binary, expected, winver, helper, helper_digest, helper_version):
     data = binary.read_bytes()
     digest = sha(data)
     require(digest == expected.lower(), "EXE digest does not match -ExpectedSha256")
     graph = Graph(binary, digest)
     pe = analyze(data, winver, graph.app.meta["version"])
+    ocr = load_ocr_dependencies()
     notices = Notices(graph, data)
     notices.packages()
     deploy = None
@@ -51,14 +61,12 @@ def audit(binary, expected, winver, helper, helper_digest, helper_version):
         helper_book = Notices(deploy_graph, image)
         helper_book.packages()
         notices.include_helper(helper_book)
-        for unit in deploy_graph.external.values():
-            require(all(p.suffix.lower() in {".rs", ".md", ".natvis"} for p in unit.files),
-                    f"Review installer resources in {unit.key}")
         deploy = {
             "file": helper.name, "sha256": digest2.upper(), "bytes": len(image),
             "package_version": deploy_graph.app.meta["version"], "pe": helper_pe,
             "root_fingerprint": f"{deploy_graph.fingerprint:016x}",
             "target_features": deploy_graph.app.features,
+            "reviewed_package_inputs": reviewed_inputs(deploy_graph, helper=True),
             "static_crt_requested": deploy_graph.static,
             "third_party": len(deploy_graph.external),
             "procedure_macros_excluded": sorted(deploy_graph.procs),
@@ -69,6 +77,7 @@ def audit(binary, expected, winver, helper, helper_digest, helper_version):
         if not deploy_graph.static:
             deployment_issues.append("Installer helper requires +crt-static")
     assets, supplement = inspect_assets(notices, data)
+    assets["optional_ocr"] = ocr
     content = notices.render(supplement)
     notices_blob = content.replace("\n", "\r\n").encode("utf-8-sig")
     package_blob = json_bytes(notices.deps)

@@ -46,6 +46,7 @@ function Get-InstallProof {
         $proof['LICENSE.txt'].digest -cne $manifest.license_sha256 -or
         $proof['THIRD-PARTY-NOTICES.txt'].digest -cne $manifest.notices_sha256) { throw 'installed hash' }
     Assert-Product $installedExe $manifest.version 'Lexift Next'
+    Assert-ManifestProof $installedExe $manifest
     Assert-Link $programLink $true
     Assert-Link $desktopLink $DesktopShortcut
     $desktopDigest = if ($DesktopShortcut) { [Native]::Hash($desktopLink) } else { '' }

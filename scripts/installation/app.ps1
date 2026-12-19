@@ -131,20 +131,29 @@ function Stop-InstalledApp {
         if ($timer.ElapsedMilliseconds -ge 4000) { throw 'tray popup unavailable' }
         [Threading.Thread]::Sleep(30)
         $menu = [TrayProbe]::Menu($app.Id,$trayHost)
-    } until ([TrayProbe]::MenuActive($app.Id,$trayHost,$menu))
+        $kit = [Desktop]::Find($app.Id,'Lexift Next · Menu')
+    } until ([TrayProbe]::AppMenu($app.Id,$trayHost,$kit) -or [TrayProbe]::MenuActive($app.Id,$trayHost,$menu))
     [Threading.Thread]::Sleep(180)
-    if ([TrayProbe]::Label($menu,4) -cne 'Quit Lexift Next') { throw 'wrong menu command' }
-    $item = [TrayProbe]::Item($menu,4)
-    $x = [int]($item.Left + $item.Width / 2)
-    $y = [int]($item.Top + $item.Height / 2)
-    if (-not [TrayProbe]::ItemHit($menu,4,$x,$y)) { throw 'blocked menu item' }
-    [Desktop]::Move($x,$y)
-    [Threading.Thread]::Sleep(45)
-    [TrayProbe]::PressItem($app.Id,$trayHost,$menu,4,$x,$y)
+    if($kit -ne [IntPtr]::Zero){
+        $node=(Wait-Controls $kit @('tray-menu','tray-app.quit','tray-capture.screen'))['tray-app.quit']
+        if($node.name -cne 'Quit Lexift Next' -or $node.role -cne 'ControlType.MenuItem' -or
+            ![TrayProbe]::AppMenu($app.Id,$trayHost,$kit)){throw 'wrong app menu owner'}
+        Invoke-Control $kit 'tray-app.quit'
+    }else{
+        # The archived alpha installer still uses its system menu.
+        if ([TrayProbe]::Label($menu,4) -cne 'Quit Lexift Next') { throw 'wrong menu command' }
+        $item = [TrayProbe]::Item($menu,4)
+        $x = [int]($item.Left + $item.Width / 2)
+        $y = [int]($item.Top + $item.Height / 2)
+        if (-not [TrayProbe]::ItemHit($menu,4,$x,$y)) { throw 'blocked menu item' }
+        [Desktop]::Move($x,$y)
+        [Threading.Thread]::Sleep(45)
+        [TrayProbe]::PressItem($app.Id,$trayHost,$menu,4,$x,$y)
+    }
     if (-not $app.WaitForExit(6500) -or $app.ExitCode -ne 0) { throw 'app did not exit cleanly' }
     $app.Dispose()
     $script:app = $null
     Assert-ProcessState
     Assert-StartupValue $true
-    Write-Record 'checks.jsonl' @{test=$stage; tray_owner=$true; native_quit=$true; registered_menu_callback=$true}
+    Write-Record 'checks.jsonl' @{test=$stage; tray_owner=$true; native_quit=$true; kit_menu=($kit -ne [IntPtr]::Zero); registered_menu_callback=$true}
 }

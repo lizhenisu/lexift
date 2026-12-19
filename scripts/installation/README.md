@@ -4,22 +4,22 @@
 
 ## 运行
 
-使用 64 位 PowerShell 7.4 以上、Python 3 和启用 Explorer 的 Windows，从仓库根目录执行。把本次安装器、前序安装器、普通 Release 主程序副本的路径分别赋给 `$setup`、`$previous`、`$binary`。构建产物应放在本工作树的 `target` 或 `dist` 中。两个安装器各自旁边需要构建流程生成的同名 `.exe.json`，只使用来源已知的本次构建产物。
+使用 64 位 PowerShell 7.4 以上、Python 3.11 以上和启用 Explorer 的 Windows，从仓库根目录执行。把本次安装器、前序安装器、打包目录内已合并应用清单的 Release 主程序路径分别赋给 `$setup`、`$previous`、`$binary`。将 `$previousVersion` 设为指定的前一版版本号。当前版自动读取仓库根目录的 Cargo.toml。构建产物应放在本工作树的 `target` 或 `dist` 中。两个安装器各自旁边需要构建流程生成的同名 `.exe.json`，只使用来源已知的本次构建产物。
 
 ```powershell
 pwsh -NoProfile -File scripts/installation/check.ps1
-pwsh -NoProfile -File scripts/installation/run.ps1 -Setup $setup -Previous $previous -Binary $binary -PreflightOnly
-pwsh -NoProfile -File scripts/installation/run.ps1 -Setup $setup -Previous $previous -Binary $binary
+pwsh -NoProfile -File scripts/installation/run.ps1 -Setup $setup -Previous $previous -PreviousVersion $previousVersion -Binary $binary -PreflightOnly
+pwsh -NoProfile -File scripts/installation/run.ps1 -Setup $setup -Previous $previous -PreviousVersion $previousVersion -Binary $binary
 ```
 
 - [check.ps1](check.ps1) 编译辅助代码，核对源文件身份、异常路径和内存 SQLite 正负对照。不打开安装器、应用、桌面、用户配置或注册表。
-- `-PreflightOnly` 核对两份清单、产品标识、版本、PE 信息和 SHA256。检查安装与数据目录、开始菜单及桌面快捷方式、安装注册项、登录启动值、运行进程和实例互斥量。遇到现有新版身份、目录重定向、重解析点、多硬链接或权限问题即退出。不会挪走已有数据腾出位置。完整运行也会执行这一检查。
+- `-PreflightOnly` 核对两份清单、产品标识、版本顺序、PE 信息和 SHA256。对新增[应用清单](../distribution/README.md)的安装包，由 Windows 以资源方式映射已核对身份的主程序，读取清单摘要。预检和安装后核验均执行这一检查。归档的两份 M7 载荷通过各自固定摘要辨认。检查安装与数据目录、开始菜单及桌面快捷方式、安装注册项、登录启动值、运行进程和实例互斥量。遇到现有新版身份、目录重定向、重解析点、多硬链接或权限问题即退出。不会挪走已有数据腾出位置。完整运行也会执行这一检查。
 - 结果写入 `target/m7/installation/<UTC>`。不保存用户路径、注册表正文或桌面图像。失败时记录所处阶段、异常类别、脚本行号和最近一次安装器退出码。不会在失败后自动终止进程、卸载或继续清理。先查明原因并确认现场归属，再安排后续操作。
 
 ## 验证过程
 
-1. 使用 `/S` 全新安装 `0.1.0-alpha.1`，检查四个文件、许可证与第三方声明摘要、卸载器、开始菜单目标和 64 位 HKCU 注册。验证默认不创建桌面快捷方式或启动应用。正常静默卸载后等待 NSIS 的子进程完成自清理。
-2. 从空白状态安装 `0.1.0-alpha.0`。用普通程序的 `--settings --en` 启动设置页，实际选择深色主题、青绿色强调色并启用登录启动。检查 Run 中 LexiftNext 的值精确指向本次程序及 `--background`。
+1. 使用 `/S` 全新安装当前版本，检查四个文件、许可证与第三方声明摘要、卸载器、开始菜单目标和 64 位 HKCU 注册。验证默认不创建桌面快捷方式或启动应用。正常静默卸载后等待 NSIS 的子进程完成自清理。
+2. 从空白状态安装指定前序版本。用普通程序的 `--settings --en` 启动设置页，实际选择深色主题、青绿色强调色并启用登录启动。检查 Run 中 LexiftNext 的值精确指向本次程序及 `--background`。
 3. 程序运行期间尝试升级和卸载，两者必须返回忙碌码 `10`，原程序、设置、登录启动、快捷方式和安装文件保持可用。卸载保护使用 [NSIS 的原地模式](https://nsis.sourceforge.io/Docs/Chapter3.html#installerusagecommon) `/S _?=<安装目录>` 取得真实退出码。成功卸载使用普通的 `/S`。
 4. 对已验证进程的托盘宿主发送右键菜单通知，检查实际弹出的 Windows 菜单归属、退出项 ID、标签与命中区域，点击退出。不操作 Explorer，不唤出快捷面板。此项覆盖注册回调与菜单退出，物理托盘图标点击由独立的[托盘套件](../tray/README.md)覆盖。
 5. 使用 `/S /DESKTOP` 升级，验证全部件、桌面快捷方式、启动值和升级前的配置与命令历史。旧包尝试降级必须返回 `13`。重新打开设置，检查外观和启动项已恢复，再次启动同一版本，检查第二个进程正常退出且原窗口与托盘保持可用。

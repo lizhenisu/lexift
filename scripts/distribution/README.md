@@ -27,6 +27,10 @@ python -I -B -X utf8 scripts/distribution/test_audit.py
 - dependencies.json 对应主程序的每个第三方运行时包、原始和规范化的 SPDX 表达式、已核对的许可选项、特性、来源及原文编号。旧版 Cargo 的斜杠选择写法归一为 OR。许可证的其他可选原文仍会保留。
 - THIRD-PARTY-NOTICES.txt 以 UTF-8 和 CRLF 写出，按组件索引。正文去重后用固定编号引用。清单还收录工具链随附的 Rust 标准库完整版权材料，因此会包含其他平台的通用通知。
 
+## Windows 程序清单
+
+[打包脚本](../package-windows.ps1)先对 Cargo 原始程序做上面的依赖核查，再在独立副本上[合并清单](../../packaging/windows/manifest.ps1)。[清单检查](windows_manifest.py)要求 x64 GUI 格式，拒绝已签名、未知资源布局、改动可执行代码、附加内容或普通资源变化。比较应用清单时允许 XML 名字空间前缀与分组顺序变化，只允许新增启用长路径的声明。核对 `asInvoker`、`uiAccess=false`、[PerMonitorV2](https://learn.microsoft.com/en-us/windows/win32/hidpi/setting-the-default-dpi-awareness-for-a-process)、旧缩放声明、SegmentHeap、公共控件和 Windows 兼容性。原件不写回。安装器清单的 `cargo_binary_sha256` 对应原审计，`binary_sha256` 对应实际安装文件。使用 `python -I -B scripts/distribution/test_manifest.py <原始程序> <打包副本>` 对两个已留存的文件运行离线故障对照。只修改内存副本。
+
 ## 核验边界
 
 从与 EXE 同文件或同内容的唯一输出定位 Cargo 1.100 的编译单元。按指纹实际边关系追踪目标 rlib 排除过程宏、构建脚本与测试图。对比[带目标过滤的 Cargo 依赖树](https://doc.rust-lang.org/cargo/commands/cargo-tree.html)并验证注册表压缩包的锁定校验和，逐项比较发布包与本地编译输入、许可文件。构建图表示可能链接入程序的包集合，链接器会裁剪未使用代码。未来 Cargo 内部布局或依赖许可变化时应先复核脚本，不能自动跳过不认识的记录。
@@ -36,3 +40,11 @@ python -I -B -X utf8 scripts/distribution/test_audit.py
 - 验证 Lucide 和 Feather 原始声明、可识别的嵌入 SVG、GPUI HLSL 着色器、[SQLite](https://www.sqlite.org/copyright.html) 源码标识、Unicode 与 [IANA 时区数据](https://data.iana.org/time-zones/tzdb/LICENSE)。独立检查字体文件及编译输入，测试和样例字体不应随应用分发。
 - 比较静态和延迟导入表，以及可识别的额外 DLL 字符串。核验 GUI 子系统、版本、图标、诊断特性、测试标记和构建机路径。部署时使用路径重映射与[静态 CRT](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)。对于动态版本可能缺失的[微软运行库](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)，不可直接从本机系统目录取文件入包。
 - 静态分析无法穷尽运行时加载路径，不能代替 Windows 原生和干净目标机验证。安装器本身的[压缩模块和插件许可](https://nsis.sourceforge.io/License)及其他新增文件需独立审核。发布时还需履行项目许可证中对应源码的分发要求。
+
+## 运行库和安装助手
+
+分别调用 Cargo 构建主程序和临时部署助手。分开核对各自的指纹与目标依赖树，避免[同一调用中的 Cargo 特性合并](https://doc.rust-lang.org/cargo/reference/features.html#feature-unification)将图片编码等依赖带入助手。安装程序随附二者的联合许可。
+
+- 主程序使用 Windows 音频调度、系统证书与身份服务、套接字和媒体组件。检查 [Avrt](https://learn.microsoft.com/en-us/windows/win32/api/avrt/nf-avrt-avsetmmthreadcharacteristicsw)、[Winsock](https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-wsastartup)、[Media Foundation 平台](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mfstartup)和[读写器](https://learn.microsoft.com/en-us/windows/win32/api/mfreadwrite/nf-mfreadwrite-mfcreatesinkwriterfromurl)。部署到缺少媒体组件的系统需要额外验证。不得把本机系统 DLL 复制进包。
+- [导入检查](pe.py)区分实际导入与可识别的 ASCII、UTF-16LE 字面量。OCR 引擎及提供程序两个名称须对应[可选资源目录](../../crates/ocr/src/assets.json)，作为普通导入或延迟导入时会报错。分开核对引擎及模型下载物。临时助手仅使用清理所需的目录和清单。
+- [资源核对](assets.py)在 Cargo 锁文件与注册表压缩包逐项核对后，进一步限定 ICU 的编译数据、ort 张量复制使用的恒等模型和 rustls-pki-types 标识符文件的来源、相对路径和摘要。未知项停止打包。二者各自的 `reviewed_package_inputs` 保存清单。

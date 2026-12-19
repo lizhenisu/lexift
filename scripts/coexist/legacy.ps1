@@ -6,39 +6,8 @@ using namespace System.Windows.Automation
 $script:pairOverflow = [IntPtr]::Zero
 
 function Close-PairOverflow {
-    if ($pairOverflow -eq [IntPtr]::Zero) { return }
-    # Explorer may leave its flyout open after selecting a Slint popup.
-    # Only collapse the exact flyout expanded for this notification.
-    $active = [TrayProbe]::Shell($true)
-    if ($active -eq [IntPtr]::Zero) { $script:pairOverflow = [IntPtr]::Zero; return }
-    if ($active -ne $pairOverflow) { throw 'notification overflow changed' }
-    $shell = [TrayProbe]::Shell($false)
-    if ($shell -eq [IntPtr]::Zero) { throw 'notification area unavailable' }
-    $rootNode = [AutomationElement]::FromHandle($shell)
-    $names = [OrCondition]::new(
-        [PropertyCondition]::new([AutomationElement]::NameProperty,'显示隐藏的图标'),
-        [PropertyCondition]::new([AutomationElement]::NameProperty,'Show hidden icons'))
-    foreach ($button in $rootNode.FindAll([TreeScope]::Descendants,$names)) {
-        $info = $button.Current
-        $bounds = $info.BoundingRectangle
-        if ($info.IsOffscreen -or -not $info.IsEnabled -or $bounds.IsEmpty -or
-            $info.ProcessId -ne [TrayProbe]::ProcessId($shell) -or
-            -not [TrayProbe]::Hit($shell,($bounds.Left+$bounds.Width/2),($bounds.Top+$bounds.Height/2))) { continue }
-        $pattern = $null
-        if (-not $button.TryGetCurrentPattern([InvokePattern]::Pattern,[ref]$pattern)) { continue }
-        if ([TrayProbe]::Shell($true) -eq $active) { $pattern.Invoke() }
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        do {
-            if ([TrayProbe]::Shell($true) -eq [IntPtr]::Zero) {
-                $script:pairOverflow = [IntPtr]::Zero
-                Write-Step 'overflow-closed' @{own_flyout=$true}
-                return
-            }
-            [Threading.Thread]::Sleep(40)
-        } while ($timer.ElapsedMilliseconds -lt 1000)
-        break
-    }
-    throw 'notification overflow did not close'
+    Close-TrayOverflow $pairOverflow
+    $script:pairOverflow = [IntPtr]::Zero
 }
 
 function Find-LegacyNotification {

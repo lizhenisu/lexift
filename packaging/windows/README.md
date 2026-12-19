@@ -1,12 +1,13 @@
 # Windows 安装包
 
-以 PowerShell 7.4、Rust MSVC、Windows SDK、x64 Windows 及 NSIS 3.09 Unicode 构建。在新版根目录执行。必要时通过 `-MakeNsis` 给出编译器绝对路径。编译器应附带同目录 COPYING 和标准 MUI2、nsDialogs、System、nsExec。
+以 PowerShell 7.4、Rust MSVC、含 x64 mt.exe 的 Windows SDK、x64 Windows 及 NSIS 3.09 Unicode 构建。在新版根目录执行。必要时通过 `-MakeNsis` 给出编译器绝对路径。编译器应附带同目录 COPYING 和标准 MUI2、nsDialogs、System、nsExec。
 
 ```powershell
 pwsh -NoProfile -File scripts/package-windows.ps1 -Previous 0.1.0-alpha.0 -LanguageProof
 ```
 
 - 普通版本静态链接 VC 运行时，重映射构建机路径。只编译应用和临时安装助手。脚本核对版本、哈希、授权和诊断标志，生成应用与助手的[联合许可声明](../../scripts/distribution/README.md)。使用 zlib 压缩并附 NSIS COPYING。
+- 应用清单以 GPUI Kit 嵌入的权限与缩放设置为基础。只在独立的未签名打包副本上用 [Windows SDK 的 mt.exe](https://learn.microsoft.com/en-us/windows/win32/sbscs/mt-exe) 合并[长路径声明](long-paths.xml)。`manifest-audit.json` 记录原始 Cargo 程序、最终安装载荷、清单及合并工具的摘要。程序区段、图标、版本、用户权限、DPI 及其余清单设置逐项复核。系统的[长路径策略](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)仍会影响部分 Win32 接口。程序不会更改系统策略。
 - 每轮证据在 `target/m7/packaging/<UTC>/`。current 包含安装包、单文件校验和、清单与普通程序副本。带 proof 后缀的包仅固定安装器语言，检查中英文向导。previous 为仅改变版本号的独立构建，用于同 ID 升级检查。它不是旧 Lexift 包。
 - 使用[安装验证脚本](../../scripts/installation/README.md)先核对隔离条件，再对同一份安装器实际验证。保留原字节、SHA256、版本信息和未覆盖环境。每次重新编译都要重新验证。
 - 交付时只将通过验证的普通安装包及其 .json 与 .sha256 拷贝至 `dist/`。可选参数 `-PublishLocal` 也可将新产物写入空闲名称，未完成原生验收时不能据此声明可交付。没有网络发布、仓库标签或签名操作。

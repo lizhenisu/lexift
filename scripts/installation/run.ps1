@@ -16,6 +16,7 @@ param(
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Previous,
     [Parameter(Mandatory)][string]$Binary,
+    [ValidatePattern('^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$')][string]$PreviousVersion='0.1.0-alpha.0',
     [switch]$PreflightOnly,
     [switch]$Extended
 )
@@ -48,10 +49,13 @@ $failed = $false
 $startMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 try {
     $stage = 'build-identity'
-    $current = Read-Package (Resolve-BuildFile $Setup) '0.1.0-alpha.1'
-    $earlier = Read-Package (Resolve-BuildFile $Previous) '0.1.0-alpha.0'
+    $version = Get-LexiftBuildVersion
+    if ([semver]$PreviousVersion -ge [semver]$version) { throw 'previous build must be older' }
+    $current = Read-Package (Resolve-BuildFile $Setup) $version
+    $earlier = Read-Package (Resolve-BuildFile $Previous) $PreviousVersion
     $image = Resolve-BuildFile $Binary
     Assert-Product $image $current.spec.version 'Lexift Next'
+    Assert-ManifestProof $image $current.spec
     if ($current.identity -ceq $earlier.identity -or $current.digest -ceq $earlier.digest -or
         $current.spec.binary_sha256 -ceq $earlier.spec.binary_sha256 -or
         [Native]::Hash($image) -cne $current.spec.binary_sha256) { throw 'package pairing' }

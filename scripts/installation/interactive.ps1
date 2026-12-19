@@ -149,7 +149,7 @@ $failed = $false
 $retired = $true
 $awareness = $null
 try {
-    $package = Read-Package (Resolve-BuildFile $Setup) '0.1.0-alpha.1'
+    $package = Read-Package (Resolve-BuildFile $Setup) (Get-LexiftBuildVersion)
     $local = [Environment]::GetFolderPath('LocalApplicationData','DoNotVerify')
     $roaming = [Environment]::GetFolderPath('ApplicationData','DoNotVerify')
     $programs = [Environment]::GetFolderPath('Programs','DoNotVerify')

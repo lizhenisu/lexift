@@ -204,7 +204,15 @@ class Graph:
                        "-p", application, "--edges", "normal,no-proc-macro", "--prefix", "none",
                        "--format", "{p}")
         expected = {row.split()[0] + "-" + row.split()[1].removeprefix("v") for row in tree.splitlines()}
-        require(expected == set(self.units), "Cargo tree and exact release fingerprints disagree")
+        actual = set(self.units)
+        if expected != actual:
+            # Only package/version tokens. Keep the full Cargo output (which
+            # includes developer paths) out of both local and CI reports.
+            def sample(items):
+                return ", ".join(sorted(key for key in items if re.fullmatch(r"[\w.+-]+", key))[:12])
+            raise AuditError(f"Cargo tree and exact release fingerprints disagree for {application}. "
+                             f"Tree only ({len(expected-actual)}) {sample(expected-actual)}. "
+                             f"Build only ({len(actual-expected)}) {sample(actual-expected)}")
         require(not any("slint" in name.lower() for name in self.units), "Unexpected Slint component")
         by_tag = {pkg.fingerprint: key for key, pkg in self.units.items()}
         self.edges = {k: sorted(by_tag[t] for t in deps if t in by_tag) for k, deps in self.edges.items()}
