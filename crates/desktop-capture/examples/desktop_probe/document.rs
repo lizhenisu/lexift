@@ -16,11 +16,13 @@ const AREA: RECT = RECT {
 };
 static MODE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
-/// Keep the original four commands unchanged. Larger offsets exercise the
-/// growth and memory limits, without changing the painted viewport extent.
+/// Keep the original four commands unchanged. Pairs 5/6 and 7/8 simulate
+/// changed fixed bands and ambiguous repeating content at positive offsets.
+/// Larger offsets exercise growth limits without changing the viewport.
 pub(super) fn valid_command(data: usize) -> bool {
     data == 0
         || ((1..=4).contains(&(data / 10000)) && data % 10000 <= 4096)
+        || ((5..=8).contains(&(data / 10000)) && (1..=4096).contains(&(data % 10000)))
         || ((1..=2).contains(&(data / 100000)) && data % 100000 <= 32768)
 }
 
@@ -49,12 +51,12 @@ pub(super) fn image(mode: u32) -> Vec<[u8; 4]> {
     let mut pixels = Vec::with_capacity((WIDTH * HEIGHT) as usize);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            let (n, across, extent) = if matches!(kind, 1 | 3) {
+            let (n, across, extent) = if matches!(kind, 1 | 3 | 5 | 7) {
                 (y, x, HEIGHT)
             } else {
                 (x, y, WIDTH)
             };
-            if kind >= 3 {
+            if matches!(kind, 3 | 4) {
                 // Registration texture is independent of text. Every row
                 // remains unique even between the first and last captions.
                 let cross = if kind == 3 { WIDTH } else { HEIGHT };
@@ -69,10 +71,13 @@ pub(super) fn image(mode: u32) -> Vec<[u8; 4]> {
                 pixels.push([tone, tone, tone, 255]);
                 continue;
             }
+            let changed = if matches!(kind, 5 | 6) { 0x3800 } else { 0 };
             let id = if n < 24 {
-                0xf000 + n
+                (0xf000 + n) ^ changed
             } else if n >= extent - 16 {
-                0xa000 + n - (extent - 16)
+                (0xa000 + n - (extent - 16)) ^ changed
+            } else if matches!(kind, 7 | 8) {
+                240 + (offset + n - 24) % 8
             } else {
                 offset + n - 24
             };
@@ -193,6 +198,81 @@ mod tests {
     use std::sync::{Arc, atomic::AtomicBool};
 
     #[test]
+    fn unstable_document_commands_are_bounded_and_preserve_their_other_region() {
+        for pair in [5, 6, 7, 8] {
+            assert!(!valid_command(pair * 10000));
+            assert!(valid_command(pair * 10000 + 1));
+            assert!(valid_command(pair * 10000 + 4096));
+            assert!(!valid_command(pair * 10000 + 4097));
+        }
+        for (regular, fixed, periodic) in [(10000, 50000, 70000), (20000, 60000, 80000)] {
+            let plain = image(regular + 319);
+            let changed = image(fixed + 319);
+            let repeating = image(periodic + 319);
+            assert_eq!(repeating, image(periodic + 327));
+            assert_ne!(repeating, image(periodic + 322));
+            let vertical = regular == 10000;
+            let extent = if vertical { HEIGHT } else { WIDTH } as usize;
+            for (i, pixel) in plain.iter().enumerate() {
+                let n = if vertical {
+                    i / WIDTH as usize
+                } else {
+                    i % WIDTH as usize
+                };
+                let fixed_band = n < 24 || n >= extent - 16;
+                assert_eq!(pixel != &changed[i], fixed_band);
+                assert_eq!(pixel == &repeating[i], fixed_band);
+            }
+        }
+    }
+
+    #[test]
+    fn unstable_documents_reject_header_changes_and_repeated_rows_on_both_axes() {
+        let stop = AtomicBool::new(false);
+        for (axis, normal, changed, periodic) in [
+            (Axis::Vertical, 10000, 50000, 70000),
+            (Axis::Horizontal, 20000, 60000, 80000),
+        ] {
+            let make = |code| {
+                Arc::new(Raster {
+                    bounds: Rect::new(0, 0, WIDTH as i32, HEIGHT as i32),
+                    pixels: image(code)
+                        .into_iter()
+                        .flat_map(|[b, g, r, a]| [r, g, b, a])
+                        .collect(),
+                })
+            };
+            let mut document = Stitcher::from_capture(make(normal + 240), axis, &stop).unwrap();
+            assert_eq!(
+                document.push(make(normal + 319), &stop).unwrap(),
+                Feedback::Accepted
+            );
+            let kept = document.flatten(&stop).unwrap();
+            assert_eq!(
+                document.push(make(changed + 368), &stop).unwrap(),
+                Feedback::Uncertain
+            );
+            assert_eq!(document.flatten(&stop).unwrap().pixels, kept.pixels);
+            assert_eq!(
+                document.push(make(normal + 319), &stop).unwrap(),
+                Feedback::Unchanged
+            );
+            assert_eq!(
+                document.push(make(normal + 368), &stop).unwrap(),
+                Feedback::Accepted
+            );
+
+            let first = make(periodic + 240);
+            let mut repeating = Stitcher::from_capture(first.clone(), axis, &stop).unwrap();
+            assert_eq!(
+                repeating.push(make(periodic + 243), &stop).unwrap(),
+                Feedback::Uncertain
+            );
+            assert_eq!(repeating.flatten(&stop).unwrap().pixels, first.pixels);
+        }
+    }
+
+    #[test]
     fn bound_validation_precedes_buffer_budget() {
         for (width, height, message) in [
             (8000usize, 4000usize, "Long capture buffer limit"),
@@ -275,7 +355,7 @@ mod tests {
     #[test]
     fn legacy_document_and_stress_encoding_are_identical_at_equal_offsets() {
         for axis in [1, 2] {
-            for offset in [0, 240, 4096] {
+            for offset in [0, 97, 240, 313, 361, 379, 482, 537, 4096] {
                 let old = axis * 10000 + offset;
                 let extended = axis * 100000 + offset;
                 assert!(valid_command(old) && valid_command(extended));
