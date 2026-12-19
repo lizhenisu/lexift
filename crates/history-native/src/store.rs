@@ -2,6 +2,8 @@
 //! the staged file contain ciphertext, never ordinary configuration records.
 use crate::{Error, Result};
 use lexift_history::clipboard::{History, MAX_ENTRY_BYTES, MAX_LIMIT, MAX_TOTAL_BYTES};
+#[cfg(windows)]
+use lexift_platform::export::{self, FileIdentity, Staging};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -9,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
+#[cfg(not(windows))]
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
@@ -164,8 +167,17 @@ fn unseal(bytes: &[u8]) -> Result<History> {
 #[derive(Eq, PartialEq)]
 enum Stamp {
     Missing,
-    Exact([u8; 32]),
-    Oversized(u64, SystemTime),
+    Exact {
+        digest: [u8; 32],
+        #[cfg(windows)]
+        identity: FileIdentity,
+    },
+    Oversized {
+        bytes: u64,
+        changed: SystemTime,
+        #[cfg(windows)]
+        identity: FileIdentity,
+    },
 }
 struct FileState {
     stamp: Stamp,
@@ -213,27 +225,112 @@ fn read(path: &Path) -> Result<FileState> {
         Ok(m) if m.is_file() && plain(&m) => {}
         _ => return Err(Error::Storage),
     }
-    let file = File::open(path).map_err(|_| Error::Storage)?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options.open(path).map_err(|_| Error::Storage)?;
+    inspect(&mut file, true)
+}
+
+// Retain ciphertext for the initial open only. Publication compares locked
+// files with the approved version in bounded chunks, without decrypting them.
+fn inspect(file: &mut File, keep: bool) -> Result<FileState> {
     let meta = file.metadata().map_err(|_| Error::Storage)?;
     if !meta.is_file() || !plain(&meta) {
         return Err(Error::Storage);
     }
     if meta.len() > MAX_FILE as u64 {
         return Ok(FileState {
-            stamp: Stamp::Oversized(meta.len(), meta.modified().map_err(|_| Error::Storage)?),
+            stamp: Stamp::Oversized {
+                bytes: meta.len(),
+                changed: meta.modified().map_err(|_| Error::Storage)?,
+                #[cfg(windows)]
+                identity: FileIdentity::read(file).map_err(storage_error)?,
+            },
             contents: None,
         });
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_FILE as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Error::Storage)?;
-    if bytes.len() as u64 != meta.len() {
+    let mut remaining = meta.len() as usize;
+    let mut contents = keep.then(|| Vec::with_capacity(remaining));
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 16 * 1024];
+    while remaining != 0 {
+        let n = remaining.min(buffer.len());
+        let chunk = &mut buffer[..n];
+        file.read_exact(chunk).map_err(|_| Error::Storage)?;
+        digest.update(&*chunk);
+        if let Some(data) = &mut contents {
+            data.extend_from_slice(chunk);
+        }
+        remaining -= n;
+    }
+    if file.metadata().map_err(|_| Error::Storage)?.len() != meta.len() {
         return Err(Error::Changed);
     }
     Ok(FileState {
-        stamp: Stamp::Exact(Sha256::digest(&bytes).into()),
-        contents: Some(bytes),
+        stamp: Stamp::Exact {
+            digest: digest.finalize().into(),
+            #[cfg(windows)]
+            identity: FileIdentity::read(file).map_err(storage_error)?,
+        },
+        contents,
+    })
+}
+
+#[cfg(windows)]
+fn storage_error(error: export::Error) -> Error {
+    match error {
+        export::Error::Conflict => Error::Changed,
+        _ => Error::Storage,
+    }
+}
+
+#[cfg(windows)]
+fn publish_windows(
+    path: &Path,
+    loaded: &Stamp,
+    bytes: &[u8],
+    before_lock: impl FnOnce(&Path),
+) -> Result<Stamp> {
+    let stage =
+        Staging::new(path.parent().ok_or(Error::Storage)?, ".part").map_err(storage_error)?;
+    {
+        let mut writer = stage.writer().map_err(storage_error)?;
+        writer
+            .write_all(bytes)
+            .and_then(|_| writer.sync_all())
+            .map_err(|_| Error::Storage)?;
+    }
+    before_lock(stage.path());
+    let mut publication = stage
+        .lock(path, *loaded != Stamp::Missing)
+        .map_err(storage_error)?;
+    if let Some(previous) = publication.existing()
+        && inspect(previous, false)?.stamp != *loaded
+    {
+        return Err(Error::Changed);
+    }
+    let source = publication.source();
+    let digest = Sha256::digest(bytes).into();
+    let identity = FileIdentity::read(source).map_err(storage_error)?;
+    if inspect(source, false)?.stamp != (Stamp::Exact { digest, identity }) {
+        return Err(Error::Changed);
+    }
+    let committed = publication
+        .publish_retained(&std::sync::atomic::AtomicBool::new(false))
+        .map_err(storage_error)?;
+    Ok(Stamp::Exact {
+        digest,
+        identity: FileIdentity::read(&committed).unwrap_or(identity),
     })
 }
 
@@ -248,8 +345,8 @@ impl Store {
         let FileState { stamp, contents } = read(&path)?;
         let history = match &stamp {
             Stamp::Missing => Ok(History::default()),
-            Stamp::Oversized(..) => Err(Error::Corrupt),
-            Stamp::Exact(_) => unseal(contents.as_deref().ok_or(Error::Corrupt)?),
+            Stamp::Oversized { .. } => Err(Error::Corrupt),
+            Stamp::Exact { .. } => unseal(contents.as_deref().ok_or(Error::Corrupt)?),
         };
         let blocked = history.is_err();
         Ok((
@@ -284,8 +381,22 @@ impl Store {
         check_directory(directory)?;
         fs::create_dir_all(directory).map_err(|_| Error::Storage)?;
         check_directory(directory)?;
+        #[cfg(windows)]
+        {
+            self.loaded = publish_windows(&self.path, &self.loaded, &bytes, |_| {})?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            self.publish_portable(&bytes)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn publish_portable(&mut self, bytes: &[u8]) -> Result<()> {
+        let directory = self.path.parent().ok_or(Error::Storage)?;
         let mut temp = NamedTempFile::new_in(directory).map_err(|_| Error::Storage)?;
-        temp.write_all(&bytes)
+        temp.write_all(bytes)
             .and_then(|_| temp.as_file().sync_all())
             .map_err(|_| Error::Storage)?;
         if read(&self.path)?.stamp != self.loaded {
@@ -302,7 +413,60 @@ impl Store {
         } else {
             temp.persist(&self.path).map_err(|_| Error::Storage)?;
         }
-        self.loaded = Stamp::Exact(Sha256::digest(&bytes).into());
+        self.loaded = Stamp::Exact {
+            digest: Sha256::digest(bytes).into(),
+        };
         Ok(())
+    }
+}
+
+#[cfg(all(windows, test))]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn staged_ciphertext_must_match_the_sealed_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join(FILENAME);
+        let bytes = seal(&History::default()).unwrap();
+        let result = publish_windows(&target, &Stamp::Missing, &bytes, |part| {
+            let mut damaged = bytes.clone();
+            let last = damaged.len() - 1;
+            damaged[last] ^= 1;
+            fs::write(part, damaged).unwrap();
+        });
+        assert!(matches!(result, Err(Error::Changed)));
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_replaced_temporary_path_is_neither_published_nor_deleted() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join(FILENAME);
+        let other = directory.path().join("other");
+        let bytes = seal(&History::default()).unwrap();
+        let mut replaced = None;
+        let result = publish_windows(&target, &Stamp::Missing, &bytes, |part| {
+            fs::rename(part, &other).unwrap();
+            fs::write(part, b"external").unwrap();
+            replaced = Some(part.to_owned());
+        });
+        assert!(matches!(result, Err(Error::Changed)));
+        assert!(!target.exists());
+        assert!(fs::read(other).unwrap() == bytes);
+        assert!(fs::read(replaced.unwrap()).unwrap() == b"external");
+    }
+
+    #[test]
+    fn a_new_target_after_preflight_is_never_overwritten() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join(FILENAME);
+        let bytes = seal(&History::default()).unwrap();
+        let result = publish_windows(&target, &Stamp::Missing, &bytes, |_| {
+            fs::write(&target, b"other").unwrap();
+        });
+        assert!(matches!(result, Err(Error::Changed)));
+        assert!(fs::read(target).unwrap() == b"other");
+        assert_eq!(directory.path().read_dir().unwrap().count(), 1);
     }
 }

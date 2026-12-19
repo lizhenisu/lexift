@@ -63,6 +63,11 @@ impl Focusable for ImageHistory {
     }
 }
 impl ImageHistory {
+    #[cfg(test)]
+    pub(super) fn list_range(&self) -> Pixels {
+        self.scroll.max_offset().y
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = cx.observe_global::<Appearance>(|_, cx| cx.notify());
         let status = cx.observe_global::<ImageStatus>(|this, cx| this.sync(cx));
@@ -414,10 +419,8 @@ impl ImageHistory {
             .role(Role::ListBox)
             .accessibility_id("images-list")
             .aria_label(Label::Images.get(cx))
-            .w(px(if compact { 187. } else { 246. }))
-            .h_full()
+            .size_full()
             .min_h_0()
-            .flex_none()
             .p_2()
             .gap_1()
             .border_r_1()
@@ -430,9 +433,15 @@ impl ImageHistory {
                     .rows()
                     .iter()
                     .map(|row| self.row(row, compact, cx)),
-            )
-            // Keep the scrollbar overlay after the rows: scroll_to_item
-            // addresses all direct children, including absolute overlays.
+            );
+        // A full-size overlay inside the padded scroll area would increase
+        // the scroll range and count as an extra row in scroll_to_item.
+        let list = div()
+            .relative()
+            .w(px(if compact { 187. } else { 246. }))
+            .h_full()
+            .flex_none()
+            .child(list)
             .vertical_scrollbar(&self.scroll);
         let mut canvas = v_flex()
             .id("images-preview")

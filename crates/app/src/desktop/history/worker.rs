@@ -35,7 +35,7 @@ impl Desktop {
         let required = self.profile.clipboard.enabled
             || cx
                 .background_spawn(async move {
-                    root.join("clipboard-history.dat")
+                    root.join(native::archive_layout().0)
                         .try_exists()
                         .unwrap_or(true)
                 })

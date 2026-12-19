@@ -48,6 +48,32 @@ fn a_pinned_export_directory_cannot_be_renamed_until_the_operation_retires() {
 }
 
 #[test]
+fn retained_publication_matches_the_next_open_and_guards_the_final_name() {
+    let folder = directory();
+    let root = folder.path();
+    let target = root.join("history.dat");
+    let mut previous = None;
+    for _ in 0..4 {
+        let mut pending = stage(root, b"same bytes")
+            .lock(&target, previous.is_some())
+            .unwrap();
+        let existing = pending
+            .existing()
+            .map(|file| FileIdentity::read(file).unwrap());
+        assert!(existing == previous);
+        let committed = pending.publish_retained(&false.into()).unwrap();
+        let current = FileIdentity::read(&committed).unwrap();
+        assert!(previous != Some(current));
+        assert!(fs::rename(&target, root.join("moved")).is_err());
+        drop(committed);
+        let fresh = fs::File::open(&target).unwrap();
+        assert!(FileIdentity::read(&fresh).unwrap() == current);
+        previous = Some(current);
+    }
+    assert_eq!(root.read_dir().unwrap().count(), 1);
+}
+
+#[test]
 fn worker_output_rolls_back_cancellation_and_preserves_a_late_destination() {
     let folder = directory();
     let root = folder.path();

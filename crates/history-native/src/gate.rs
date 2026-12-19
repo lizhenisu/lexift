@@ -82,6 +82,27 @@ impl Gate {
     pub fn start(&self) {
         self.active.store(true, Ordering::Release)
     }
+    /// Serialize admissions with sample delivery. At most one capture token
+    /// is pending. Always leave room for it, including when a temporary
+    /// acquisition releases concurrent user samples into a full control queue.
+    pub fn post(&self, command: Command) -> Result<()> {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if self.queue.is_closed() {
+            return Err(Error::Cancelled);
+        }
+        if self
+            .queue
+            .capacity()
+            .is_some_and(|limit| self.queue.len() + usize::from(!pending.signalled) >= limit)
+        {
+            return Err(Error::Busy);
+        }
+        self.queue.try_send(command).map_err(|_| Error::Cancelled)
+    }
+    pub fn close(&self) {
+        let _guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        self.queue.close();
+    }
     pub fn stop(&self) {
         self.active.store(false, Ordering::Release);
         self.barrier();
@@ -149,9 +170,18 @@ impl Gate {
             finished: false,
         }
     }
-    #[cfg(all(windows, not(any(test, feature = "native-tests"))))]
+    #[cfg(all(windows, any(test, not(feature = "native-tests"))))]
     pub fn report(&self, epoch: u64, error: Error) {
-        let _ = self.queue.try_send(Command::MonitorError(epoch, error));
+        // A burst of monitor errors must not prevent a committed stop
+        // request from reaching the writer, even with a sample in flight.
+        let _guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if self
+            .queue
+            .capacity()
+            .is_some_and(|limit| self.queue.len() + 2 < limit)
+        {
+            let _ = self.queue.try_send(Command::MonitorError(epoch, error));
+        }
     }
 }
 

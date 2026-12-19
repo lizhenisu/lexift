@@ -182,7 +182,13 @@ impl Commit {
         self.existing.as_mut()
     }
 
-    pub fn publish(mut self, cancel: &AtomicBool) -> Result<(), Error> {
+    pub fn publish(self, cancel: &AtomicBool) -> Result<(), Error> {
+        self.publish_retained(cancel).map(drop)
+    }
+
+    /// Retain the final handle for callers tracking the next replacement.
+    /// A file system may transfer creation metadata during atomic replacement.
+    pub fn publish_retained(mut self, cancel: &AtomicBool) -> Result<File, Error> {
         rename(&self.source, &self.target, self.approved, || {
             if cancel.load(Ordering::Acquire) {
                 Err(Error::Cancelled)
@@ -191,6 +197,6 @@ impl Commit {
             }
         })?;
         self.staging.cleanup = false;
-        Ok(())
+        Ok(self.source)
     }
 }

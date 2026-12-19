@@ -402,6 +402,16 @@ fn pictures(cx: &mut TestAppContext) -> images::History {
 }
 
 #[gpui_kit::test]
+fn short_list_never_scrolls_its_padding_or_the_overlay(cx: &mut TestAppContext) {
+    let _history = pictures(cx);
+    let f = Images::open(cx, (800., 600.), ImageHistory::new);
+    f.frame(cx, |_, cx| {
+        assert_eq!(f.view.read(cx).list_range(), px(0.));
+    });
+    f.close(cx);
+}
+
+#[gpui_kit::test]
 fn saving_history_uses_the_selected_version_and_failed_updates_stay_actionable(
     cx: &mut TestAppContext,
 ) {

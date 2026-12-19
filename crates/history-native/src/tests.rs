@@ -14,7 +14,7 @@ fn open(folder: &TempDir, prefs: Preferences) -> Service {
     Service::isolated(folder.path().to_owned(), prefs).unwrap()
 }
 fn path(folder: &TempDir) -> std::path::PathBuf {
-    folder.path().join("clipboard-history.dat")
+    folder.path().join(archive_layout().0)
 }
 fn front(service: &Service) -> EntryId {
     service.flush().unwrap();
@@ -52,6 +52,16 @@ fn paused_is_not_permission_and_encrypted_records_survive_restart() {
     );
     service.shutdown().unwrap();
     let file = fs::read(path(&dir)).unwrap();
+    let (name, prefix, max_file) = archive_layout();
+    assert_eq!(name, "clipboard-history.dat");
+    assert_eq!(prefix, b"LexiftNext:history\x01");
+    assert_eq!(max_file, lexift_history::clipboard::MAX_TOTAL_BYTES + 65536);
+    let envelope = file
+        .strip_prefix(prefix)
+        .expect("unexpected history envelope");
+    let (size, encrypted) = envelope.split_first_chunk::<4>().unwrap();
+    assert_eq!(u32::from_le_bytes(*size) as usize, encrypted.len());
+    assert!(!encrypted.is_empty() && file.len() <= max_file);
     assert!(
         !file
             .windows(SENTINEL.len())
@@ -127,6 +137,26 @@ fn tampering_truncation_and_extra_bytes_require_an_explicit_clear() {
         assert!(reader.updates().recv_blocking().unwrap().snapshot.entries()[0].text() == SENTINEL);
         reader.shutdown().unwrap();
     }
+}
+
+#[test]
+fn byte_identical_replacement_requires_a_new_clear_decision() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = open(&dir, ENABLED);
+    service.insert_sample(2, SENTINEL.into()).unwrap();
+    let current = front(&service);
+    let file = path(&dir);
+    let prior = fs::read(&file).unwrap();
+    fs::rename(&file, dir.path().join("old")).unwrap();
+    fs::write(&file, &prior).unwrap();
+    assert_eq!(service.delete(current), Err(Error::Changed));
+    assert_eq!(service.clear(), Err(Error::Changed));
+    assert!(fs::read(&file).unwrap() == prior);
+    service.shutdown().unwrap();
+    let reopened = open(&dir, ENABLED);
+    reopened.clear().unwrap();
+    reopened.shutdown().unwrap();
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
 }
 
 #[test]
