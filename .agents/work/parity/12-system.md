@@ -18,12 +18,12 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| W-08 | PMv2 DPI 感知、长路径和普通用户权限 | 保留物理像素与应用坐标的精确边界 | 检查实际 EXE 清单、两屏 DPI、工作区边缘、负坐标及任务栏避让。用按线程 PMv2 的观察器比较客户区与帧像素。高权限目标不提升当前应用，获取或注入失败给出安全回退 | `assets/windows/app.manifest` `windows/screen.rs` `platform/windows-selection-compatibility.md` | 待验 |
+| W-08 | PMv2 DPI 感知、长路径和普通用户权限 | 保留物理像素与应用坐标的精确边界 | 检查实际 EXE 清单、两屏 DPI、工作区边缘、负坐标及任务栏避让。用按线程 PMv2 的观察器比较客户区与帧像素。高权限目标不提升当前应用，获取或注入失败给出安全回退 | `assets/windows/app.manifest` `windows/screen.rs` `platform/windows-selection-compatibility.md` | [自动化通过](../deployment-results.md)、[原生通过](../deployment-results.md)、待验 |
 | W-09 | 被动窗口不夺前台，独立编辑窗口进入任务切换 | 按新角色策略重做，不依赖标题或语言 | 首次显示、激活编辑、固定、拖动、DPI 切换、菜单与系统对话框、关闭重开都核对任务栏及 Alt+Tab。无权限或准备失败不能短暂泄露辅助窗口。关闭后撤销至所属线程的监听和消息，继续输入原应用 | `windows/window_shell_policy.rs` `windows/popup.rs` 计划 | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md) |
 | W-10 | 低级输入回调、目标识别、鼠标穿透和跨线程派发 | 保留专用线程与有界投递，防止 UI 阻塞系统鼠标 | 高频划词同时首次开标注和菜单，计量指针延迟和来源窗口点击。回调不读 UIA 正文、不做磁盘操作，关功能后停止监听，重新启用没有双派发。切出时主应用仍收到 Ctrl+C、Ctrl+X、Ctrl+Z 和鼠标滚轮 | `windows/hook_thread.rs` `platform/mouse-input-isolation.md` `platform/selection-input-isolation.md` | 待验 |
 | W-11 | Windows 剪贴板文本、图像、文件及敏感排除标记 | 保留版本检查、所有权与格式边界 | 普通文本 UTF-16、DIBV5 方向与 Alpha、单文件路径、剪贴板忙、无效头部、序列变化。敏感项标记和模拟获取恢复由面板与历史两矩阵交叉复测。白名单夹具以外不读取或打印正文，不在真实用户剪贴板做破坏性试验 | `windows/clipboard.rs` `windows/clipboard/image.rs` `windows/clipboard_selection.rs` | 待验 |
 | W-12 | 系统凭证管理器，普通配置仅保存引用 | 保留平台凭证服务，隔离命名空间 | 用随机测试引用和非真实凭证，在隔离用户内读写、删除、缺失、不可用及事务恢复。拒绝越界引用，凭证值不出现在错误、日志或数据库中。卸载保留数据时仍可用，明确清除时仅清本安装所属引用 | `credential/windows.rs` `lexift-app/src/llm_credentials.rs` | [原生通过](../m3-results.md)、[自动化通过](../deployment-results.md)、[原生通过](../deployment-results.md)、待验 |
-| W-13 | Windows 语音、浏览器入口、用户级配置、日志与崩溃诊断 | 保留各自故障隔离及最小记录 | 无语音包或浏览器失败可恢复。只有明确点击才打开固定 URL。诊断用类型、耗时与计数，禁止写原文、图片、个人路径、密钥。检查普通、错误与崩溃路径、日志轮转和磁盘不可用时不阻塞 UI。旧版滚动日志最多 5 份 | `windows/speech.rs` `windows/browser.rs` `lexift-observability/src/tracing.rs` `lexift-observability/src/panic.rs` | 待验 |
+| W-13 | Windows 语音、浏览器入口、用户级配置、日志与崩溃诊断 | 保留各自故障隔离及最小记录 | 无语音包或浏览器失败可恢复。只有明确点击才打开固定 URL。诊断用类型、耗时与计数，禁止写原文、图片、个人路径、密钥。检查普通、错误与崩溃路径、日志轮转和磁盘不可用时不阻塞 UI。旧版滚动日志最多 5 份 | `windows/speech.rs` `windows/browser.rs` `lexift-observability/src/tracing.rs` `lexift-observability/src/panic.rs` | [自动化通过](../system-results.md)、[原生通过](../system-results.md)、待验 |
 | W-14 | 窗口、模型、截图、编码和播放的原生生命周期 | 保留平台抽象，按实际退出顺序验收 | 设置、贴图管理、录制、导出、播放、模型下载中分别退出。撤销托盘、热键、输入桥、订阅及任务。临时文件和锁释放。记录退出码及遗留线程、进程、GPU、句柄归属。不能通过杀掉应用或让工作集变小判定正常退出 | `lexift-app/src/bootstrap.rs` `releases/pin-exit-stability.md` `releases/recording-preview-validation.md` | 待验 |
 
 ## 安装、升级、卸载和切换
