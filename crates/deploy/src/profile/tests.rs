@@ -218,3 +218,63 @@ fn both_ocr_packages_survive_rollback_and_retire_on_explicit_success() -> Result
     assert!(!root.exists());
     Ok(())
 }
+
+#[test]
+fn only_valid_diagnostics_retire_on_explicit_purge_and_roll_back_with_settings() -> Result<()> {
+    use lexift_storage::diagnostics::{self, Event, Report};
+    let (_folder, path, translator, _) = sample()?;
+    let record = Report {
+        event: Event::Shell,
+        uptime_ms: 125,
+        handled: 2,
+        failures: 1,
+        skipped: 0,
+    };
+    let rows = (0..5)
+        .map(|day| {
+            let name = diagnostics::file(day);
+            let data = diagnostics::append(day, None, record).unwrap();
+            (path.join(name), data)
+        })
+        .collect::<Vec<_>>();
+    for (file, data) in &rows {
+        fs::write(file, data)?;
+    }
+    let mut changes = Changes::default();
+    let keep = Removal::plan(&mut changes, false, &path, |_| panic!("no purge requested"))?;
+    keep.commit(changes, || Ok(()))?;
+    let check = || -> Result<()> {
+        for (file, data) in &rows {
+            assert_eq!(&fs::read(file)?, data);
+        }
+        Ok(())
+    };
+    check()?;
+    let (plan, changes) = prepare(&path, &translator)?;
+    assert_eq!(
+        plan.commit(changes, || {
+            assert!(rows.iter().all(|(file, _)| !file.exists()));
+            Err(Failure::Registry)
+        }),
+        Err(Failure::Registry)
+    );
+    check()?;
+    for bad in [
+        b"not a Lexift log".to_vec(),
+        rows[0].1.clone(),
+        vec![0; diagnostics::LIMIT + 1],
+    ] {
+        fs::write(&rows[4].0, &bad)?;
+        assert!(prepare(&path, &translator).is_err());
+        assert_eq!(fs::read(&rows[4].0)?, bad);
+        assert!(path.join(Store::CONFIG_FILE).exists());
+    }
+    fs::write(&rows[4].0, &rows[4].1)?;
+    let other = path.join("other.log");
+    fs::write(&other, b"unrelated")?;
+    let (plan, changes) = prepare(&path, &translator)?;
+    plan.commit(changes, || Ok(()))?;
+    assert_eq!(fs::read(&other)?, b"unrelated");
+    assert!(rows.iter().all(|(file, _)| !file.exists()));
+    Ok(())
+}

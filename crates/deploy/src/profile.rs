@@ -44,6 +44,16 @@ fn documents(changes: &mut Changes, root: &Path) -> Result<()> {
             |bytes, len| len == bytes.len() as u64 && file.recognizes(bytes),
         )?;
     }
+    for name in lexift_storage::diagnostics::SLOTS {
+        checked(
+            changes,
+            &root.join(name),
+            lexift_storage::diagnostics::LIMIT as u64,
+            |bytes, len| {
+                len == bytes.len() as u64 && lexift_storage::diagnostics::recognizes(name, bytes)
+            },
+        )?;
+    }
     let recent = root.join(Store::HISTORY_FILE);
     if files::exists(&recent)? {
         checked(changes, &recent, 65_536, |bytes, _| {
