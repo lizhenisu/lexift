@@ -221,5 +221,8 @@ impl Drop for Changes {
     }
 }
 
+mod profile;
+pub(super) use profile::{Directory, inspected};
+
 #[cfg(test)]
 mod tests;

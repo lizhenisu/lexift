@@ -15,7 +15,22 @@ pub enum PreferenceFile {
 }
 
 impl PreferenceFile {
-    pub(super) fn filename(self) -> &'static str {
+    pub const ALL: [Self; 6] = [
+        Self::Capture,
+        Self::Clipboard,
+        Self::SavePaths,
+        Self::CustomPresets,
+        Self::CapturePresets,
+        Self::CustomCapture,
+    ];
+
+    /// Validate the common envelope without loading or following any save paths.
+    pub fn recognizes(self, bytes: &[u8]) -> bool {
+        bytes.len() as u64 <= settings::file_limit(std::path::Path::new(self.filename()))
+            && decode::<toml::Table>(Some(bytes)).is_ok_and(|fields| !fields.is_empty())
+    }
+
+    pub const fn filename(self) -> &'static str {
         match self {
             Self::Capture => "capture.toml",
             Self::Clipboard => "clipboard.toml",

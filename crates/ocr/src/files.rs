@@ -14,7 +14,7 @@ use std::{
 };
 
 pub(crate) const MARKER: &str = "pending-removal";
-const INTENT: &[u8] = b"LexiftNext.OCR/v1+korean-v1\n";
+pub(crate) const INTENT: &[u8] = b"LexiftNext.OCR/v1+korean-v1\n";
 const BUFFER: usize = 65536;
 
 pub(crate) fn io_error(_: io::Error) -> Error {

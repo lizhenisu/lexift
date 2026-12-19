@@ -325,6 +325,10 @@ impl Settings {
         Ok(self)
     }
 
+    pub fn recognizes(bytes: &[u8]) -> bool {
+        bytes.len() as u64 <= MAX_BYTES && Self::decode(bytes).is_ok()
+    }
+
     fn decode(bytes: &[u8]) -> Result<Self> {
         let table: toml::Table = toml::from_slice(bytes).map_err(|_| Error::InvalidConfig)?;
         let version = table
@@ -342,7 +346,7 @@ impl Settings {
     }
 }
 
-fn file_limit(path: &Path) -> u64 {
+pub(super) fn file_limit(path: &Path) -> u64 {
     use crate::PreferenceFile::{CapturePresets, CustomPresets, SavePaths};
     // 100 localized titles and descriptions with up to 64 monitor bounds
     // per physical preset. Ordinary preferences keep their tighter limit.

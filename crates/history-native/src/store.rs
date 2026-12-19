@@ -17,6 +17,12 @@ const MAX_FILE: usize = MAX_TOTAL_BYTES + 65536;
 const MAGIC: &[u8] = b"LexiftNext:history\x01";
 const INNER: &[u8] = b"LXNH\x01";
 
+/// File name, envelope prefix and whole-file cap for matching Lexift Next's
+/// archive in an authorized installation directory. No storage is opened.
+pub const fn archive_layout() -> (&'static str, &'static [u8], usize) {
+    (FILENAME, MAGIC, MAX_FILE)
+}
+
 fn encode(history: &History) -> Result<Zeroizing<Vec<u8>>> {
     if history.entries().len() > usize::from(MAX_LIMIT) || history.bytes() > MAX_TOTAL_BYTES {
         return Err(Error::TooLarge);

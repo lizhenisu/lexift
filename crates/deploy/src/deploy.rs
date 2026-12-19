@@ -32,6 +32,7 @@ pub(super) enum Failure {
     Registry,
     Link,
     Invalid,
+    Data,
 }
 
 pub(super) type Result<T> = std::result::Result<T, Failure>;
@@ -257,31 +258,17 @@ fn remove(root: &Path, purge: bool, folders: &Folders) -> Result<()> {
     ] {
         update_link(&mut changes, Some(&old), field, None, path, "no")?;
     }
-    // Explicit opt-in only. Unknown files, subdirectories and all legacy
-    // paths survive even a full removal request.
-    let data = folders.local.join("LexiftNext");
-    if purge && files::exists(&data)? {
-        let _data = files::pin(&data)?;
-        for name in [
-            "config.toml",
-            "recent.sqlite3",
-            "recent.sqlite3-wal",
-            "recent.sqlite3-shm",
-        ] {
-            let path = data.join(name);
-            if files::exists(&path)? {
-                changes.retire(&path, files::digest(&path)?)?;
-            }
-        }
-    }
+    let removal = crate::profile::Removal::plan(
+        &mut changes,
+        purge,
+        &folders.local.join("LexiftNext"),
+        lexift_translation::Store::system,
+    )?;
     drop(old);
     tx.migrate_run(&command(root)?, None)?;
     tx.delete(registry::PRODUCT)?;
-    changes.commit(|| tx.commit())?;
+    removal.commit(changes, || tx.commit())?;
     let _ = fs::remove_dir(root);
-    if purge {
-        let _ = fs::remove_dir(data);
-    }
     Ok(())
 }
 

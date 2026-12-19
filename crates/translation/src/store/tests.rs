@@ -310,3 +310,5 @@ fn isolated_profiles_never_read_environment_or_contact_hostnames() {
         Err(Error::Restricted)
     ));
 }
+
+mod removal;

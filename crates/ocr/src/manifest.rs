@@ -98,6 +98,14 @@ impl Pack {
     pub fn version(self) -> &'static str {
         &self.manifest().version
     }
+    /// Exact installed payloads. The uninstaller never enumerates a directory
+    /// or trusts resource names and digests from a runtime manifest.
+    pub fn payload(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.manifest()
+            .files
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.sha256.as_str()))
+    }
     pub fn download_bytes(self) -> u64 {
         self.manifest().bytes
     }

@@ -15,7 +15,7 @@ pub use error::{Error, Result};
 pub use language::{SourceLanguage, TargetLanguage};
 pub use lexift_platform::Secret;
 pub use model::*;
-pub use store::Store;
+pub use store::{ProfileRemoval, Store};
 pub use tokio_util::sync::CancellationToken as Cancel;
 pub use validation::{validate_header_name, validate_prompt};
 

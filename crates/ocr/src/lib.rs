@@ -28,6 +28,9 @@ mod tests;
 mod tiles;
 pub use policy::{LANGUAGES, Language, Strategy};
 
+/// Name and exact contents of our deferred resource-removal marker.
+pub const REMOVAL_MARKER: (&str, &[u8]) = (files::MARKER, files::INTENT);
+
 pub const MAX_PIXELS: u64 = 40_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

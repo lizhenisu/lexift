@@ -1,5 +1,7 @@
 mod file;
 mod journal;
+mod removal;
+pub use removal::ProfileRemoval;
 #[cfg(test)]
 mod tests;
 mod vault;

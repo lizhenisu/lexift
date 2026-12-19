@@ -82,10 +82,12 @@ SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
 !insertmacro text DeskPart "Desktop shortcut" "桌面快捷方式"
 !insertmacro text DeskDesc "Add a shortcut to your desktop." "在当前账户的桌面创建快捷方式。"
 !insertmacro text OpenNow "Start Lexift Next" "启动 Lexift Next"
-!insertmacro text Removing "Remove Lexift Next and its shortcuts from this account. Settings and recent commands are kept by default." "移除当前账户中的 Lexift Next 及其快捷方式。默认保留设置和最近命令。"
+!insertmacro text Removing "Remove Lexift Next and its shortcuts from this account. Your data is kept by default." "移除当前账户中的 Lexift Next 及其快捷方式。默认保留应用数据。"
 !insertmacro text RemovalTitle "Uninstall Lexift Next" "卸载 Lexift Next"
 !insertmacro text RemovalNote "The original Lexift app will not be affected." "原有 Lexift 应用及其数据保持不变。"
-!insertmacro text ClearData "Also delete settings and recent commands" "同时删除设置和最近命令"
+!insertmacro text ClearData "Also delete my Lexift Next data" "同时删除我的 Lexift Next 数据"
+!insertmacro text PurgeNote "Deletes settings, history, saved translation credentials and OCR resources. Exported files are kept." "将清除设置、历史记录、已保存的翻译凭证和 OCR 资源。已导出的文件会保留。"
+!insertmacro text PurgeFailed "Some data could not be verified or removed. To keep your data, run the uninstaller again with the deletion option cleared." "部分数据无法核实或清除。如需保留数据，请重新运行卸载程序并取消勾选删除选项。"
 !insertmacro text Busy "Quit Lexift Next from the system tray and try again." "请先从托盘退出 Lexift Next，再重试。"
 !insertmacro text WrongDir "Choose a local folder named Lexift Next. Avoid linked folders and very long paths." "请使用名为 Lexift Next 的本地文件夹，避免使用链接或过长的路径。"
 !insertmacro text Foreign "An existing file or registration could not be verified. Check the installation folder and shortcuts." "无法核实已有文件或登记项的归属。请检查安装目录及快捷方式。"
@@ -104,11 +106,13 @@ SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
       StrCpy $0 "$(Foreign)"
     ${ElseIf} $Status == 13
       StrCpy $0 "$(Newer)"
+    ${ElseIf} $Status == 18
+      StrCpy $0 "$(PurgeFailed)"
     ${EndIf}
     MessageBox MB_OK|MB_ICONEXCLAMATION "$0" /SD IDOK
     SetErrorLevel 2
     ${If} $Status >= 10
-    ${AndIf} $Status <= 17
+    ${AndIf} $Status <= 18
       SetErrorLevel $Status
     ${EndIf}
     Abort
@@ -209,10 +213,13 @@ Function un.ShowOption
   Pop $0
   ${NSD_CreateCheckbox} 0 69u 100% 20u "$(ClearData)"
   Pop $OptionControl
+  ${NSD_CreateLabel} 12u 90u 94% 36u "$(PurgeNote)"
+  Pop $0
   nsDialogs::Show
 FunctionEnd
 
 Function un.ReadOption
+  StrCpy $Mode "keep"
   ${NSD_GetState} $OptionControl $0
   ${If} $0 == ${BST_CHECKED}
     StrCpy $Mode "purge"

@@ -7,6 +7,8 @@ mod deploy;
 #[cfg(windows)]
 mod files;
 #[cfg(windows)]
+mod profile;
+#[cfg(windows)]
 mod registry;
 #[cfg(windows)]
 mod shell;
