@@ -15,6 +15,7 @@ native-tests = [
     "lexift-platform/native-tests", "lexift-desktop-capture/native-tests",
     "lexift-live-pin/native-tests",
     "lexift-recorder/native-tests", "lexift-history-native/native-tests",
+    "lexift-history/native-tests",
     "lexift-media/native-tests", "image/png", "dep:sha2"
 ]
 heap-stats = ["native-tests"]

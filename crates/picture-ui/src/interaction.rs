@@ -1,6 +1,6 @@
 use crate::{labels::Label, *};
 use gpui_kit::{
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent,
     component::input::{InputEvent, InputState, TextareaState},
 };
 use lexift_annotation::TextRequest;
@@ -28,14 +28,10 @@ pub(super) enum Draft {
     Resize(Box<Resize>),
 }
 impl PictureEditor {
-    fn anchor(&self, point: [f64; 2]) -> lexift_capture::Point {
-        let bounds = self
-            .pin_state
-            .map(|s| s.placement.bounds())
-            .unwrap_or_default();
+    fn menu_client(&self, point: [f64; 2]) -> lexift_capture::Point {
         lexift_capture::Point {
-            x: bounds.left.saturating_add(point[0].round() as i32),
-            y: bounds.top.saturating_add(point[1].round() as i32),
+            x: (point[0] + f64::from(self.layout.left * self.layout.dpi)).round() as i32,
+            y: (point[1] + f64::from(self.layout.top * self.layout.dpi)).round() as i32,
         }
     }
     pub(super) fn open_menu(
@@ -52,7 +48,7 @@ impl PictureEditor {
             self.release_gesture(cx);
             let at = self.layout.local(event.position);
             cx.emit(PictureEvent::Menu {
-                anchor: self.anchor(at),
+                client: self.menu_client(at),
             });
             cx.stop_propagation();
         }
@@ -178,12 +174,7 @@ impl PictureEditor {
             _ => {}
         }
     }
-    pub(super) fn scroll(
-        &mut self,
-        event: &ScrollEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.blocked()
             || self.gesture.is_some()
             || self.confirm_close
@@ -192,7 +183,12 @@ impl PictureEditor {
         {
             return;
         }
-        let delta = f64::from(event.delta.pixel_delta(window.line_height()).y.as_f32());
+        // Match the capture surface's three-line / 48 pixel unit. Font and
+        // toolbar changes must not alter the wheel's accumulated zoom.
+        let delta = match event.delta {
+            ScrollDelta::Lines(lines) => f64::from(lines.y) * 20.,
+            ScrollDelta::Pixels(px) => f64::from(px.y.as_f32()) * 1.25,
+        };
         if delta == 0. {
             return;
         }
@@ -400,7 +396,14 @@ impl PictureEditor {
         let id = window.window_handle();
         let owner = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle() != id {
+            // The Kit popup is part of this window. Its own Escape and
+            // navigation actions take precedence over the canvas bindings.
+            if window.window_handle() != id
+                || event
+                    .context_stack
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"))
+            {
                 return;
             }
             let key = &event.keystroke;
@@ -494,11 +497,16 @@ impl PictureEditor {
         if self.blocked() {
             return false;
         }
-        if self.pin.is_some() && ((shift && key == "f10") || matches!(key, "menu" | "contextmenu"))
-        {
-            cx.emit(PictureEvent::Menu {
-                anchor: self.anchor(self.layout.center()),
-            });
+        if !ctrl && !alt && ((shift && key == "f10") || matches!(key, "menu" | "contextmenu")) {
+            self.release_gesture(cx);
+            if self.pin.is_some() {
+                cx.emit(PictureEvent::Menu {
+                    client: self.menu_client(self.layout.center()),
+                });
+            } else {
+                self.focus.focus(window, cx);
+                window.dispatch_action(Box::new(gpui_kit::component::menu::ShowContextMenu), cx);
+            }
             return true;
         }
         if alt {
@@ -530,10 +538,10 @@ impl PictureEditor {
                     self.history(key == "y" || shift, cx);
                 }
                 "=" | "+" if self.passive_state().is_none() => {
-                    self.zoom(self.layout.view.scale * 1.1, cx)
+                    self.zoom(self.layout.view.next_scale(true), cx)
                 }
                 "-" if self.passive_state().is_none() => {
-                    self.zoom(self.layout.view.scale / 1.1, cx)
+                    self.zoom(self.layout.view.next_scale(false), cx)
                 }
                 _ => return false,
             }

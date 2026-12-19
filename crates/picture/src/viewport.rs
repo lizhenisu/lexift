@@ -31,6 +31,7 @@ pub struct PreciseViewport {
     pub offset: [f64; 2],
     pan: Option<([f64; 2], [f64; 2])>,
     wheel: f64,
+    editor: bool,
     pub limited: bool,
     pub precision: Option<(crate::Rect, crate::image_transform::Orientation)>,
 }
@@ -43,11 +44,40 @@ impl PreciseViewport {
             offset: [0.; 2],
             pan: None,
             wheel: 0.,
+            editor: false,
             limited: false,
             precision: None,
         };
         view.fit(1.);
         view
+    }
+    /// Standalone editors keep the file viewer's limits but share the pin
+    /// compositing path's full precision and screen-space anchor arithmetic.
+    pub fn editor(content: [f64; 4], size: [f64; 2]) -> Self {
+        let mut view = Self::new(content, size);
+        view.editor = true;
+        view.center_at_scale(view.scale);
+        view
+    }
+    fn accepted_scale(&self, scale: f64) -> f64 {
+        if self.editor {
+            scale.clamp(0.001, 10.)
+        } else {
+            scale
+        }
+    }
+    pub fn next_scale(&self, zoom_in: bool) -> f64 {
+        let step = if self.editor { 1.15 } else { 1.1 };
+        let next = if zoom_in {
+            self.scale * step
+        } else {
+            self.scale / step
+        };
+        if (self.scale < 1. && next > 1.) || (self.scale > 1. && next < 1.) {
+            1.
+        } else {
+            self.accepted_scale(next)
+        }
     }
     pub fn source(&self, p: [f64; 2]) -> [f64; 2] {
         unproject(p, self.offset, self.scale)
@@ -60,10 +90,17 @@ impl PreciseViewport {
         (0..2).all(|i| p[i] >= self.content[i] && p[i] < self.content[i + 2])
     }
     pub fn fit(&mut self, ceiling: f64) {
-        self.scale = (0..2)
+        let scale = (0..2)
             .map(|i| self.size[i] / (self.content[i + 2] - self.content[i]).max(1.))
             .fold(ceiling.min(1.), f64::min)
             .max(f64::MIN_POSITIVE);
+        self.center_at_scale(scale);
+    }
+    pub fn center_at_scale(&mut self, scale: f64) {
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
+        self.scale = self.accepted_scale(scale);
         self.offset = std::array::from_fn(|i| {
             (self.size[i] - (self.content[i + 2] - self.content[i]) * self.scale) / 2.
                 - self.content[i] * self.scale
@@ -85,10 +122,11 @@ impl PreciseViewport {
         if self.panning() || !scale.is_finite() || scale <= 0. {
             return false;
         }
+        let scale = self.accepted_scale(scale);
         let p = self.source(anchor);
         let offset = anchored(anchor, p, scale);
-        // No fixed product zoom cap: stop only before source quantization loses
-        // a screen pixel or overflows the renderer's finite coordinates.
+        // Pins have no fixed zoom cap. Both surfaces stop before source
+        // quantization loses a screen pixel or overflows finite coordinates.
         for q in [[0.; 2], self.size, anchor] {
             let source = unproject(q, offset, scale);
             let original = if let Some((full, direction)) = self.precision {
@@ -130,18 +168,14 @@ impl PreciseViewport {
         if !delta.is_finite() || self.panning() {
             return false;
         }
-        self.wheel += delta;
+        self.wheel += delta.clamp(-7680., 7680.);
         let steps = (self.wheel / 60.).trunc().clamp(-128., 128.) as i32;
         self.wheel -= f64::from(steps) * 60.;
         let mut changed = false;
         for _ in 0..steps.unsigned_abs() {
-            let mut scale = if steps > 0 {
-                self.scale * 1.1
-            } else {
-                self.scale / 1.1
-            };
-            if (self.scale < 1. && scale > 1.) || (self.scale > 1. && scale < 1.) {
-                scale = 1.;
+            let scale = self.next_scale(steps > 0);
+            if scale == self.scale {
+                break;
             }
             if !self.zoom_at(point, scale) {
                 self.limited = true;
@@ -367,6 +401,31 @@ mod precise_tests {
         for i in 0..2 {
             assert!((a[i] - b[i]).abs() < 1e-7, "{a:?} != {b:?}");
         }
+    }
+    #[test]
+    fn editor_zoom_uses_bounded_steps_and_does_not_carry_partial_wheel_across_fit() {
+        let mut editor = PreciseViewport::editor([0., 0., 681., 480.], [920., 660.]);
+        let at = [125., 245.];
+        let source = editor.source(at);
+        assert!(!editor.wheel(at, 30.));
+        editor.center_at_scale(1.);
+        assert!(!editor.wheel(at, 30.));
+        assert!(editor.wheel(at, 30.));
+        assert_eq!(editor.scale, 1.15);
+        close(editor.source(at), source);
+        assert!(editor.zoom_at(at, 0.93));
+        assert!(editor.wheel(at, 60.));
+        assert_eq!(editor.scale, 1.);
+        assert!(editor.wheel(at, f64::MAX));
+        assert_eq!(editor.scale, 10.);
+        assert!(!editor.wheel(at, 60.));
+        assert!(!editor.limited);
+        assert!(editor.wheel(at, -60.));
+        assert_eq!(editor.scale, 10. / 1.15);
+        assert!(editor.wheel(at, -f64::MAX));
+        assert_eq!(editor.scale, 0.001);
+        assert!(!editor.wheel(at, -60.));
+        close(editor.source(at), source);
     }
     #[test]
     fn negative_origin_anchor_and_physical_zoom_survive_resize() {

@@ -278,7 +278,7 @@ impl PictureEditor {
         cx.notify();
     }
     pub(super) fn resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut next = Layout::new(&self.document, window, self.passive_state());
+        let mut next = Layout::new(&self.document, window, self.pin_state, self.editing);
         if self.layout.view.size == next.view.size && self.layout.dpi == next.dpi {
             return;
         }

@@ -36,6 +36,7 @@ use words::Text;
 pub struct Thumbnail {
     bitmap: Arc<RenderImage>,
     dimensions: [u32; 2],
+    has_transparency: bool,
 }
 impl Thumbnail {
     /// One bounded sample pass on the worker. Preserve straight alpha and keep
@@ -52,6 +53,7 @@ impl Thumbnail {
         let ratio = (800. / f64::from(w)).min(368. / f64::from(h)).min(1.);
         let [ow, oh] = [w, h].map(|s| (f64::from(s) * ratio).round().max(1.) as u32);
         let mut pixels = Vec::with_capacity((ow * oh * 4) as usize);
+        let mut has_transparency = false;
         for y in 0..oh {
             if cancel.load(Ordering::Acquire) {
                 return Err(Error::Cancelled);
@@ -61,6 +63,7 @@ impl Thumbnail {
                 let ix = (u64::from(2 * x + 1) * u64::from(w) / u64::from(2 * ow)) as u32;
                 let index = ((iy * w + ix) * 4) as usize;
                 let color = &image.pixels[index..index + 4];
+                has_transparency |= color[3] != u8::MAX;
                 pixels.extend_from_slice(&[color[2], color[1], color[0], color[3]]);
             }
         }
@@ -68,6 +71,7 @@ impl Thumbnail {
         Ok(Self {
             bitmap: Arc::new(RenderImage::new([image::Frame::new(data)])),
             dimensions: [w, h],
+            has_transparency,
         })
     }
 }
@@ -146,6 +150,10 @@ impl Notice {
         match self {
             Self::Caption(t) => t.get(cx),
             Self::Problem(Error::InvalidName) => L::NameError.get(cx),
+            Self::Problem(Error::Busy) => cx
+                .global::<Appearance>()
+                .language()
+                .label(lexift_ui::Msg::SaveLocked),
             Self::Problem(e) => issue(e).get(cx),
         }
     }

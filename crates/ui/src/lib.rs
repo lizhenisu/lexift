@@ -5,6 +5,7 @@ mod confirmation;
 pub use confirmation::Confirmation;
 mod messages;
 mod tip;
+mod transparency;
 pub use appearance::{Accent, Appearance, Mode, Palette};
 use gpui_kit::{
     AssetSource, SharedString,
@@ -13,6 +14,7 @@ use gpui_kit::{
 pub use messages::Msg;
 use std::borrow::Cow;
 pub use tip::{Receipt, Tip};
+pub use transparency::transparency_grid;
 
 icon_assets!(
     ProductIcons,

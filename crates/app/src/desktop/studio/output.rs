@@ -25,7 +25,7 @@ impl Drop for Write {
 struct ImageRecord {
     geometry: captures::Capture,
     image: Option<images::Prepared>,
-    auto_failed: bool,
+    auto_notice: Option<Msg>,
     pixels: Arc<Image>,
     pin_copy: Option<Box<Request>>,
 }
@@ -161,13 +161,11 @@ impl Request {
         if !self.active() {
             return Err(Failure::Stale);
         }
-        let mut auto_failed = false;
+        let mut auto_notice = None;
         match self.action {
             Action::Copy => {
                 self.copy_image(&image, cancelled)?;
-                if self.destination.prefs.auto_save {
-                    auto_failed = self.quick(&image, cancelled).is_err();
-                }
+                auto_notice = self.destination.enqueue_auto_save(&image, false);
             }
             Action::QuickSave => self.quick(&image, cancelled)?,
             Action::Save | Action::Pin => {}
@@ -217,7 +215,7 @@ impl Request {
         Ok(Outcome::Image(Box::new(ImageRecord {
             geometry,
             image: image_asset,
-            auto_failed,
+            auto_notice,
             pixels: image,
             pin_copy: (self.action == Action::Pin && self.destination.prefs.pin_copy)
                 .then(|| Box::new(self)),
@@ -422,7 +420,7 @@ impl Desktop {
                 scene,
                 recalled,
                 pointer: b.cursor_visible(),
-                destination: publication::Target::still(&self.profile),
+                destination: publication::Target::still(&self.profile, &self.automatic),
                 engine,
                 stop,
             }
@@ -784,12 +782,8 @@ impl Desktop {
                             let stop = &copy.stop;
                             if copy.copy_image(&image, stop).is_err() {
                                 Some(Msg::PinCopyFailed)
-                            } else if copy.destination.prefs.auto_save
-                                && copy.quick(&image, stop).is_err()
-                            {
-                                Some(Msg::PinAutoSaveFailed)
                             } else {
-                                None
+                                copy.destination.enqueue_auto_save(&image, true)
                             }
                         })
                         .await;
@@ -804,12 +798,18 @@ impl Desktop {
                 let ticket = images.begin(origin?)?;
                 Some(images.complete(ticket, asset))
             });
-            if !matches!(accepted, Some(images::Admission::Accepted)) {
-                warn.get_or_insert(Msg::HistorySaveFailed);
+            match accepted {
+                Some(images::Admission::TooLarge) => {
+                    warn.get_or_insert(Msg::ImageHistoryFull);
+                }
+                None => {
+                    warn.get_or_insert(Msg::ImageHistoryFailed);
+                }
+                Some(images::Admission::Accepted | images::Admission::Stale) => {}
             }
             self.history_images_changed(cx);
-            if record.auto_failed {
-                warn = Some(Msg::AutoSaveFailed);
+            if let Some(notice) = record.auto_notice {
+                warn = Some(notice);
             }
         }
         self.end_studio(cx);

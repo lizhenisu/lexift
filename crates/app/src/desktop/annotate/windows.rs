@@ -296,6 +296,14 @@ impl Session {
             }
         }
     }
+    pub(super) fn restack(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        for h in self.handles() {
+            h.update(cx, |_, w, _| {
+                NativeWindow::from_window(w)?.set_topmost(true)
+            })??;
+        }
+        Ok(())
+    }
     pub(super) fn input(&self, drawing: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
         for (h, _) in &self.planes {
             h.update(cx, |_, w, _| {
@@ -308,11 +316,7 @@ impl Session {
             // Restoring an already topmost source can lift it above every
             // annotation HWND. Restack passively after that handoff.
             self.restore_owned(cx);
-            for (h, _) in &self.planes {
-                h.update(cx, |_, w, _| {
-                    NativeWindow::from_window(w)?.set_topmost(true)
-                })??;
-            }
+            return self.restack(cx);
         }
         if let Some(tools) = self.tools {
             tools.update(cx, |_, w, _| {

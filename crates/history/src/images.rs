@@ -63,6 +63,7 @@ pub struct Preview {
     // GPUI consumes BGRA. Convert off the UI thread, at bounded sizes.
     thumb: RgbaImage,
     large: RgbaImage,
+    has_transparency: bool,
 }
 impl Preview {
     pub fn thumbnail_bgra(&self) -> &RgbaImage {
@@ -70,6 +71,10 @@ impl Preview {
     }
     pub fn large_bgra(&self) -> &RgbaImage {
         &self.large
+    }
+    /// Reflects actual pixels in the large preview after downsampling.
+    pub fn has_transparency(&self) -> bool {
+        self.has_transparency
     }
     fn charge(&self) -> usize {
         // Reserve CPU storage and a UI copy for both resolutions.
@@ -272,6 +277,17 @@ impl History {
     }
     pub fn complete(&mut self, ticket: Ticket, prepared: Prepared) -> Admission {
         self.admit(ticket, prepared, MAX_BYTES)
+    }
+    /// Exercise the production accounting and rejection paths on a small
+    /// synthetic image. Even the isolated host cannot raise the real quota.
+    #[cfg(feature = "native-tests")]
+    pub fn complete_with_test_limit(
+        &mut self,
+        ticket: Ticket,
+        prepared: Prepared,
+        bytes: usize,
+    ) -> Admission {
+        self.admit(ticket, prepared, bytes.min(MAX_BYTES))
     }
     fn admit(&mut self, ticket: Ticket, prepared: Prepared, limit: usize) -> Admission {
         if !self.pending.remove(&ticket) {

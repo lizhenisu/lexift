@@ -37,7 +37,8 @@ pub(crate) struct Layout {
     passive: bool,
 }
 impl Layout {
-    pub fn new(document: &Document, window: &Window, passive: Option<PinState>) -> Self {
+    pub fn new(document: &Document, window: &Window, pin: Option<PinState>, editing: bool) -> Self {
+        let passive = pin.filter(|_| !editing);
         let dpi = window.scale_factor().max(0.25);
         let size = window.viewport_size();
         let top = if passive.is_some() { 0. } else { HEADER };
@@ -52,12 +53,15 @@ impl Layout {
         }
         .expect("validated source");
         let extent = projection.size.map(f64::from);
+        let content = [0., 0., extent[0], extent[1]];
+        let size = screen.map(|n| f64::from(n * dpi).round().max(1.));
         let mut state = Self {
             projection,
-            view: PreciseViewport::new(
-                [0., 0., extent[0], extent[1]],
-                screen.map(|n| f64::from(n * dpi).round().max(1.)),
-            ),
+            view: if pin.is_some() {
+                PreciseViewport::new(content, size)
+            } else {
+                PreciseViewport::editor(content, size)
+            },
             dpi,
             top,
             left: 0.,
@@ -83,10 +87,8 @@ impl Layout {
         let scale = (0..2)
             .map(|i| (self.view.size[i] - padding).max(1.) / size[i])
             .fold(max, f64::min);
-        self.view.finish_pan();
-        self.view.scale = scale;
-        self.view.offset =
-            std::array::from_fn(|i| ((self.view.size[i] - size[i] * scale) / 2.).round());
+        self.view.center_at_scale(scale);
+        self.view.offset = self.view.offset.map(f64::round);
     }
     pub fn center(&self) -> [f64; 2] {
         self.view.size.map(|n| n * 0.5)

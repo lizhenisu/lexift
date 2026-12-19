@@ -12,6 +12,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Transition {
     Tray,
+    ImageFocus,
     Closed,
     OcrEnd,
     StudioEnd,

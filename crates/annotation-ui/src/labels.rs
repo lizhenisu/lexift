@@ -30,6 +30,7 @@ labels! {
     DelayTen:"10 秒后截图","Capture after 10 seconds";
     CustomCapture:"自定义截图…","Custom screenshot…";
     SavedRegions:"区域预设…","Saved regions…";
+    ImageHistory:"图片历史","Image history";
     MultipleRegions:"多区域截图","Capture multiple regions";
     Save:"保存图片…","Save image…";
     OpenImage:"打开图片…","Open image…";

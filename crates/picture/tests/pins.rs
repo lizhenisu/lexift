@@ -222,6 +222,34 @@ fn square_rotations_and_geometry_undo_respect_the_lock_but_color_and_output_rema
 }
 
 #[test]
+fn restore_follows_the_saved_physical_area_until_it_is_unreachable() {
+    let mut pins = Pins::new();
+    let id = insert(&mut pins, fixture(405, 237));
+    let original = screen();
+    let pointer = Screen::new(Rect::new(0, 0, 1920, 1040), 1.);
+    apply(&mut pins, id, A::Preset(150));
+    let previous = pins.get(id).unwrap().state().placement;
+    assert!(pins.close(id));
+    let mut updated = original;
+    updated.scale = 1.5;
+    updated.area.bottom -= 24;
+    let available = pins
+        .prepare_restore_across([pointer, updated], pointer)
+        .unwrap();
+    assert_eq!(available.state().placement.screen(), updated);
+    assert_eq!(available.state().placement.bounds(), previous.bounds());
+    assert_eq!(available.state().placement.zoom(), previous.zoom());
+    drop(available);
+    let moved = pins.prepare_restore_across([pointer], pointer).unwrap();
+    assert_eq!(moved.state().placement.screen(), pointer);
+    assert_eq!(moved.state().placement.zoom(), previous.zoom());
+    assert!(pointer.area.contains_rect(moved.state().placement.bounds()));
+    assert_eq!(moved.state().placement.center(), [960., 520.]);
+    assert!(pins.commit_restore(moved).is_ok());
+    assert!(!pins.can_restore());
+}
+
+#[test]
 fn repeated_close_restore_consumes_one_record_and_shutdown_releases_all_frames() {
     let mut pins = Pins::new();
     let doc = fixture(181, 121);

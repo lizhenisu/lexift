@@ -53,6 +53,7 @@ impl Drop for Pending {
 }
 pub(in crate::desktop) struct Picker {
     opened: Cell<Option<Opened>>,
+    origin: Option<Foreground>,
     directory: Option<PathBuf>,
     proposed: String,
     dialog: Dialog,
@@ -64,6 +65,21 @@ pub(in crate::desktop) struct Picker {
     scope: Scope,
 }
 impl Picker {
+    /// Callers with a still-visible owner must not take the foreground
+    /// back if the user moved away while the thumbnail was being prepared.
+    pub(in crate::desktop) fn require_owner(mut self, owner: Foreground) -> Self {
+        self.origin = Some(owner);
+        self.previous = Some(owner);
+        self
+    }
+
+    fn can_show(&self, stop: &AtomicBool) -> bool {
+        !stop.load(Ordering::Acquire)
+            && self
+                .origin
+                .is_none_or(|owner| Foreground::capture() == Some(owner))
+    }
+
     /// Attach one prompt to this preview only, after the native handoff.
     pub(in crate::desktop) fn on_opened(
         self,
@@ -102,6 +118,7 @@ impl Picker {
         };
         Self {
             opened: Cell::new(None),
+            origin: None,
             directory,
             proposed,
             dialog: Rc::new(Cell::new(None)),
@@ -263,7 +280,7 @@ impl Picker {
             .background_spawn(async move { ui::Thumbnail::prepare(&frame, &guard) })
             .await?;
         let options = self.options(target.as_ref(), cx).await;
-        if stop.load(Ordering::Acquire) {
+        if !self.can_show(&stop) {
             return Err(Error::Cancelled);
         }
         let title = cx.update(|cx| {
@@ -320,7 +337,7 @@ impl Picker {
         )
         .await
         .map_err(|_| Error::Render)?;
-        if stop.load(Ordering::Acquire) {
+        if !self.can_show(&stop) {
             remove(handle, cx);
             return Err(Error::Cancelled);
         }
@@ -523,20 +540,24 @@ impl Desktop {
             return;
         };
         let result = pending.done.try_recv().unwrap_or(Err(Error::Cancelled));
+        let mut warning = None;
         if let Some(ticket) = pending.ticket {
             if let Ok((_, image)) = &result {
-                self.record_picture(
-                    ticket,
-                    pending.entry.source.kind,
-                    pending.job.snapshot.clone(),
-                    image.clone(),
-                    !pending.job.include_annotations,
-                    cx,
-                )
-                .await;
+                warning = self
+                    .record_picture(
+                        ticket,
+                        pending.entry.source.kind,
+                        pending.job.snapshot.clone(),
+                        image.clone(),
+                        !pending.job.include_annotations,
+                        cx,
+                    )
+                    .await;
             } else {
                 self.studio.images.cancel(ticket);
             }
+        } else if result.is_ok() {
+            warning = Some(Msg::ImageHistoryFailed);
         }
         self.pictures.output = false;
         self.history_images_changed(cx);
@@ -547,11 +568,16 @@ impl Desktop {
             Err(e) => Outcome::Failed(e),
         };
         if let Some(owner) = view(handle, cx) {
-            let _ = handle.update(cx, |_, w, cx| {
-                owner.update(cx, |editor, cx| {
-                    editor.finish_output(request, outcome, w, cx)
+            let accepted = handle
+                .update(cx, |_, w, cx| {
+                    owner.update(cx, |editor, cx| {
+                        editor.finish_output(request, outcome, w, cx)
+                    })
                 })
-            });
+                .unwrap_or(false);
+            if accepted && let Some(message) = warning {
+                let _ = self.receipt(message, cx).await;
+            }
         }
     }
 }

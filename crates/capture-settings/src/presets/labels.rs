@@ -42,7 +42,7 @@ copy! {
     Duplicate:"复制预设","Duplicate";
     CopySuffix:"副本","copy";
     Empty:"还没有预设","No presets yet";
-    EmptyHint:"填写右侧参数并保存，便可在截图和保存时选用。","Save a preset here to use it when capturing or saving an image.";
+    EmptyHint:"截图和保存图片时都能使用预设。","Use presets when capturing or saving an image.";
     NameInvalid:"请输入 1 至 64 个字符的名称。","Enter a name with 1 to 64 characters.";
     DescriptionInvalid:"描述请控制在 256 个字符内。","Keep the description to 256 characters.";
     DuplicateName:"名称已被占用，请换一个名称。","This name is already in use.";

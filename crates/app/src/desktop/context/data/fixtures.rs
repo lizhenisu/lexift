@@ -8,15 +8,52 @@ pub(super) const OLD_VERSION: u32 = 81;
 pub(super) const NEW_VERSION: u32 = 82;
 const RICH: &str = "　  Lexift demo\r\n示例 文本\t42  　";
 const SELECTION: &str = "SEL-7K3-ABCD";
+const RETIRED_PREVIEW: &str = "HIST-PREVIEW-4BD8";
 
 fn instruction(directory: &Path) -> Option<String> {
+    marker(directory, "context")
+}
+
+fn marker(directory: &Path, name: &str) -> Option<String> {
     let mut value = String::new();
-    std::fs::File::open(directory.join("context"))
+    std::fs::File::open(directory.join(name))
         .ok()?
         .take(129)
         .read_to_string(&mut value)
         .ok()?;
     (value.len() <= 128 && value.is_ascii()).then_some(value)
+}
+
+// The preview has already been computed on the worker. Allow a fixture to
+// retire its owner, open an empty replacement panel and then let the result
+// return through the normal callback. The signals contain no preview data.
+pub(super) fn finish_preview(directory: &Path, result: &Preview) -> Result<(), Msg> {
+    if !matches!(result, Preview::Text { text, clipped: false } if text.as_ref() == RETIRED_PREVIEW)
+    {
+        return Ok(());
+    }
+    if instruction(directory).as_deref() != Some("history-preview")
+        || marker(directory, "history-fixture").as_deref() != Some("commands")
+    {
+        return Err(Msg::PreviewFailed);
+    }
+    let signal = |name: &str| {
+        std::fs::File::create_new(directory.join(name))
+            .map(drop)
+            .map_err(|_| Msg::PreviewFailed)
+    };
+    signal("preview-ready")?;
+    let limit = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < limit {
+        if marker(directory, "preview-release").as_deref() == Some("go")
+            && instruction(directory).as_deref() == Some("empty")
+            && marker(directory, "history-fixture").as_deref() == Some("commands")
+        {
+            return signal("preview-returned");
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    Err(Msg::PreviewFailed)
 }
 
 // The launcher has already authorized a short-lived, guarded test process.
@@ -59,6 +96,20 @@ impl Backend {
     }
 }
 
+/// Each numbered line is 32 UTF-8 bytes or 23 UTF-16 code units, including
+/// CRLF. Both variants fit inside the native selection and clipboard limits.
+fn pin_sample(oversized: bool) -> Option<String> {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(65_537);
+    for i in 1..=2048 {
+        write!(text, "文字贴图 · Lexift ID-{i:04}\r\n").ok()?;
+    }
+    if oversized {
+        text.push('!');
+    }
+    Some(text)
+}
+
 fn sample() -> Option<clipboard::Image> {
     use image::ImageEncoder as _;
     let mut png = Vec::new();
@@ -95,6 +146,12 @@ pub(super) fn read(
     }
     match lane {
         Read::Selection => match mode {
+            "history-preview"
+                if marker(directory, "history-fixture").as_deref() == Some("commands") =>
+            {
+                Some(Item::selection(RETIRED_PREVIEW.into(), revision))
+            }
+            "pin-oversized" => Some(Item::selection(pin_sample(true)?, revision)),
             "long" => {
                 use std::fmt::Write as _;
                 let mut text = String::from("SEL-7K3-ABCD");
@@ -119,6 +176,7 @@ pub(super) fn read(
             }
         },
         Read::Clipboard => match mode {
+            "pin-exact" => Some(Item::from_clipboard(Snapshot::Text(pin_sample(false)?), 78)),
             "text" | "dual" | "late-clipboard" | "late-selection" | "stale" => {
                 Some(Item::from_clipboard(
                     Snapshot::Text("CLIP-8M4-ABCDEFGHI".into()),

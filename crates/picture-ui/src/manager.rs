@@ -9,7 +9,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     div, img,
     prelude::FluentBuilder as _,
@@ -82,7 +84,7 @@ fn thumbnail(image: &RenderImage) -> Option<Arc<RenderImage>> {
     let image = image::RgbaImage::from_raw(width as u32, height as u32, buf)?;
     Some(Arc::new(RenderImage::new([image::Frame::new(image)])))
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Manage {
     Dismiss,
     Visibility(u64, bool),
@@ -105,6 +107,14 @@ impl Focusable for PinManager {
 }
 impl EventEmitter<Manage> for PinManager {}
 impl PinManager {
+    /// Limit the initial list to complete rows. Extra entries are reached
+    /// with the same scroll handle used by Home/End and keyboard navigation.
+    pub fn preferred_height(count: usize) -> i32 {
+        let rows = count.min(7) as i32;
+        // Header, two borders, vertical padding, rows and inter-row gaps.
+        (48 + 2 + 16 + rows * 62 + (rows - 1).max(0) * 4).max(154)
+    }
+
     pub fn new(rows: Vec<PinRow>, cx: &mut Context<Self>) -> Self {
         let appearance = cx.observe_global::<Appearance>(|_, cx| cx.notify());
         let release = cx.on_release(|this, cx| this.release_images(cx));
@@ -193,7 +203,13 @@ impl PinManager {
                         _ => max.min(self.index() + 1),
                     };
                     self.selected = Some(self.rows[i].id);
-                    self.scroll.scroll_to_item(i);
+                    if i == 0 {
+                        self.scroll.set_offset(Default::default());
+                    } else if i == max {
+                        self.scroll.scroll_to_bottom();
+                    } else {
+                        self.scroll.scroll_to_item(i);
+                    }
                     cx.notify();
                 }
                 "enter" if !row.blocked => self.request(Manage::Locate(id), cx),
@@ -416,7 +432,10 @@ impl Render for PinManager {
                                 .child(lang.text("暂无贴图", "No pins")),
                         )
                     })
-                    .children(self.rows.iter().map(|row| self.row(row, cx))),
+                    .children(self.rows.iter().map(|row| self.row(row, cx)))
+                    // Kit inserts a layer as a child. Keep it after the rows
+                    // so ScrollHandle item indices still name the same pins.
+                    .vertical_scrollbar(&self.scroll),
             );
         if let Some(id) = self.confirming {
             let message = lang.text("关闭实时贴图？", "Close this live pin?");

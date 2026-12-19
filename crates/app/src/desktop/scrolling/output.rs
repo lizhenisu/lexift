@@ -58,7 +58,7 @@ enum Outcome {
 struct Record {
     kind: Output,
     document: Document,
-    prepared: Option<images::Prepared>,
+    prepared: Option<Result<images::Prepared, images::Error>>,
     warning: Option<Msg>,
     pin_copy: Option<(publication::Target, Arc<Image>, Foreground)>,
 }
@@ -72,16 +72,13 @@ fn failure(error: publication::Error) -> Notice {
 }
 fn copy(
     target: &publication::Target,
-    frame: &Image,
+    frame: &Arc<Image>,
     owner: Foreground,
     stop: &AtomicBool,
 ) -> Result<Option<Msg>, Notice> {
     let current = || !stop.load(Ordering::Acquire) && Foreground::capture() == Some(owner);
     target.copy_image(frame, stop, current).map_err(failure)?;
-    Ok(
-        (target.prefs.auto_save && target.quick(frame, stop, current).is_err())
-            .then_some(Msg::AutoSaveFailed),
-    )
+    Ok(target.enqueue_auto_save(frame, false))
 }
 
 impl Plan {
@@ -154,9 +151,7 @@ impl Plan {
             }
             let document = Document::from_image((*source).clone(), Origin::LongCapture)
                 .map_err(|_| Notice::Failed)?;
-            let prepared = if kind == Output::Edit {
-                None
-            } else {
+            let prepared = (kind != Output::Edit).then(|| {
                 images::Prepared::new(
                     images::Kind::LongImage,
                     document.snapshot(),
@@ -164,8 +159,7 @@ impl Plan {
                     false,
                     &stop,
                 )
-                .ok()
-            };
+            });
             let pin_copy = (kind == Output::Pin && self.target.prefs.pin_copy).then_some((
                 self.target,
                 source,
@@ -211,7 +205,7 @@ impl Desktop {
             s.sync(cx);
             return Ok(());
         }
-        let target = publication::Target::scroll(&self.profile);
+        let target = publication::Target::scroll(&self.profile, &self.automatic);
         let first_save = kind == Some(Output::Quick) && target.prefs.directory.is_none();
         let after_folder = if first_save {
             AfterFolder::QuickSave
@@ -403,16 +397,12 @@ impl Desktop {
                         })
                         .await;
                 }
-                if kind != Output::Edit {
-                    let history = &mut self.studio.images;
-                    let admission = prepared.and_then(|entry| {
-                        let ticket = history.begin(origin?)?;
-                        Some(history.complete(ticket, entry))
-                    });
-                    if !matches!(admission, Some(images::Admission::Accepted)) {
-                        warning.get_or_insert(Msg::HistorySaveFailed);
-                    }
-                    self.history_images_changed(cx);
+                if let Some(prepared) = prepared {
+                    let notice = match origin.and_then(|id| self.studio.images.begin(id)) {
+                        Some(ticket) => self.finish_image_history(ticket, prepared, cx),
+                        None => Some(Msg::ImageHistoryFailed),
+                    };
+                    warning = warning.or(notice);
                 }
             }
         }

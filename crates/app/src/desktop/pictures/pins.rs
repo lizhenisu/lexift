@@ -268,8 +268,11 @@ impl Desktop {
         let Some(source) = self.pictures.last else {
             return Ok(());
         };
-        let monitor = screen(Monitor::at_cursor()?);
-        let candidate = self.pictures.pins.prepare_restore(monitor)?;
+        let candidate = self.pictures.pins.prepare_restore_across(
+            Monitor::all()?.into_iter().map(screen),
+            screen(Monitor::at_cursor()?),
+        )?;
+        let monitor = candidate.state().placement.screen();
         let pin = candidate.id();
         let opening = Opening {
             document: candidate.document().clone(),

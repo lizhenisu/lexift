@@ -82,6 +82,40 @@ impl Fixture {
 }
 
 #[gpui_kit::test]
+fn selecting_a_partly_visible_preset_reveals_the_whole_row(cx: &mut TestAppContext) {
+    let mut all = CustomPresets::default();
+    for i in 1..=12 {
+        all.apply(&CustomEdit::Save {
+            id: None,
+            title: format!("Preset {i}"),
+            description: String::new(),
+            parameters: CustomPreferences {
+                size: (400, 240),
+                fixed_size: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    }
+    let f = Fixture::with_presets(all, [548., 452.], cx);
+    f.frame(cx, |w, cx| {
+        let row = w.find("preset-row-6").bounds();
+        let controls = w.find("preset-reset").bounds();
+        assert!(row.top() < controls.top() && row.bottom() > controls.top());
+        let mut hit = row.center();
+        hit.y = row.top() + px(6.);
+        w.pointer_down(hit, gpui_kit::MouseButton::Left, cx);
+        w.pointer_up(hit, gpui_kit::MouseButton::Left, cx);
+    });
+    f.frame(cx, |w, _| {
+        let row = w.find("preset-row-6");
+        assert_eq!(row.checked(), Some(true));
+        assert_eq!(w.find("preset-name").value(), Some("Preset 6"));
+        assert!(row.bounds().bottom() + px(4.) <= w.find("preset-reset").bounds().top());
+    });
+}
+
+#[gpui_kit::test]
 fn full_manager_preserves_identity_and_suppresses_stale_write_replies(cx: &mut TestAppContext) {
     let mut all = CustomPresets::default();
     for i in 1..=100 {

@@ -80,9 +80,121 @@ fn direct_output_and_editable_copy_survive_eviction_but_history_releases_its_own
 }
 
 #[test]
+fn actual_byte_quota_rejects_a_large_allocation_without_losing_the_last_good_image() {
+    assert_eq!(MAX_ENTRIES, 20);
+    assert_eq!(MAX_BYTES, 512 * 1024 * 1024);
+    let mut history = History::new();
+    let origin = history.origin().unwrap();
+    let original = history.begin(origin).unwrap();
+    let normal = asset();
+    let old = Arc::downgrade(normal.output());
+    assert_eq!(
+        history.complete(original, normal.clone()),
+        Admission::Accepted
+    );
+    let bytes = history.retained_bytes();
+    let revision = history.snapshot().revision();
+
+    // A real retained allocation, without decoding a huge file or writing
+    // the unused pages. The ledger must charge capacity, not just length.
+    let mut allocation = Vec::new();
+    allocation.try_reserve_exact(MAX_BYTES).unwrap();
+    allocation.extend_from_slice(&normal.output().pixels);
+    let inflated = Arc::new(Image::new(normal.output().bounds, allocation).unwrap());
+    let weak = Arc::downgrade(&inflated);
+    let inflated = Prepared::new(
+        Kind::Imported,
+        normal.document().clone(),
+        inflated,
+        false,
+        &LIVE,
+    )
+    .unwrap();
+    let pending = history.begin(origin).unwrap();
+    let replacement = history.begin(origin).unwrap();
+    let other = history.origin().unwrap();
+    let first = history.begin(other).unwrap();
+    assert_eq!(
+        history.complete(first, inflated.clone()),
+        Admission::TooLarge
+    );
+    #[cfg(feature = "native-tests")]
+    {
+        let too_high = history.begin(other).unwrap();
+        assert_eq!(
+            history.complete_with_test_limit(too_high, inflated.clone(), usize::MAX),
+            Admission::TooLarge
+        );
+    }
+    assert_eq!(history.complete(replacement, inflated), Admission::TooLarge);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(history.retained_bytes(), bytes);
+    assert_eq!(history.snapshot().revision(), revision);
+    assert_eq!(history.entries().len(), 1);
+    let retained = history.get(original).unwrap().asset();
+    assert!(Arc::ptr_eq(retained.output(), &old.upgrade().unwrap()));
+    assert_eq!(history.complete(pending, normal), Admission::Accepted);
+    assert!(history.get(original).is_none());
+    assert!(history.get(pending).is_some());
+    history.clear();
+    assert!(old.upgrade().is_none());
+}
+
+#[test]
+fn growing_a_same_origin_asset_must_not_discard_the_previous_version_on_rejection() {
+    let mut history = History::new();
+    let origin = history.origin().unwrap();
+    let current = history.begin(origin).unwrap();
+    let bounds = Rect::new(0, 0, 400, 240);
+    let source = Image::new(bounds, [31, 211, 129, 255].repeat(400 * 240)).unwrap();
+    let document = Document::from_image(source.clone(), Source::File)
+        .unwrap()
+        .snapshot();
+    let make = |image| {
+        Prepared::new(
+            Kind::Imported,
+            document.clone(),
+            Arc::new(image),
+            false,
+            &LIVE,
+        )
+        .unwrap()
+    };
+    let limit = 2 * 1024 * 1024;
+    assert_eq!(
+        history.admit(current, make(source), limit),
+        Admission::Accepted
+    );
+    for (w, h, expected) in [
+        (560, 336, Admission::TooLarge),
+        (200, 120, Admission::Accepted),
+    ] {
+        let previous = history.retained_bytes();
+        let output = Image::new(
+            Rect::new(0, 0, w, h),
+            [100, 73, 20, 255].repeat((w * h) as usize),
+        )
+        .unwrap();
+        let ticket = history.begin(origin).unwrap();
+        assert_eq!(history.admit(ticket, make(output), limit), expected);
+        assert_eq!(history.entries().len(), 1);
+        let entry = &history.entries()[0];
+        assert_eq!(entry.asset().document().visible(), bounds);
+        if expected == Admission::TooLarge {
+            assert_eq!(entry.ticket(), current);
+            assert_eq!(history.retained_bytes(), previous);
+        } else {
+            assert_eq!(entry.ticket(), ticket);
+            assert!(history.retained_bytes() < previous);
+        }
+    }
+}
+
+#[test]
 fn preview_does_not_discard_straight_rgb_from_original_or_bleed_through_alpha() {
     let image = Image::new(Rect::new(0, 0, 2, 1), vec![255, 2, 2, 0, 4, 8, 255, 255]).unwrap();
     let scaled = preview::prepare(&image, &LIVE).unwrap();
+    assert!(scaled.has_transparency());
     assert_eq!(&scaled.large_bgra().as_raw()[4..], [255, 8, 4, 255]);
     assert_eq!(image.pixels[0], 255);
     let canceled = AtomicBool::new(true);
@@ -90,6 +202,26 @@ fn preview_does_not_discard_straight_rgb_from_original_or_bleed_through_alpha() 
         preview::prepare(&image, &canceled),
         Err(Error::Cancelled)
     ));
+}
+
+#[test]
+fn grid_tracks_the_displayed_alpha_after_resampling() {
+    for (alpha, grid) in [(255, false), (254, true), (0, true)] {
+        let input = Image::new(
+            Rect::new(0, 0, 2, 1),
+            vec![130, 62, 5, 255, 41, 7, 100, alpha],
+        )
+        .unwrap();
+        assert_eq!(
+            preview::prepare(&input, &LIVE).unwrap().has_transparency(),
+            grid
+        );
+    }
+    let mut pixels = [9, 3, 17, 255].repeat(1920);
+    // The first pair rounds to fully opaque at 960 × 1.
+    pixels[3] = 254;
+    let input = Image::new(Rect::new(0, 0, 1920, 1), pixels).unwrap();
+    assert!(!preview::prepare(&input, &LIVE).unwrap().has_transparency());
 }
 
 #[test]

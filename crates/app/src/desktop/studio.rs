@@ -62,6 +62,24 @@ pub(super) struct Hub {
     pub(super) images: lexift_history::images::History,
 }
 impl Hub {
+    pub(super) fn editing(&self, cx: &AsyncApp) -> bool {
+        self.pending.is_none()
+            && self.write.is_none()
+            && self.dialog.is_none()
+            && self.batch.is_none()
+            && self.switching.is_none()
+            && self.offer.is_none()
+            && self.live.as_ref().is_some_and(|group| {
+                !group.suspended
+                    && group.picking.is_none()
+                    && cx.update(|cx| {
+                        let board = group.board.read(cx);
+                        board.active()
+                            && !board.selection().busy()
+                            && board.selection().confirmed().is_some()
+                    })
+            })
+    }
     pub(super) fn active(&self) -> bool {
         self.pending.is_some()
             || self.live.is_some()

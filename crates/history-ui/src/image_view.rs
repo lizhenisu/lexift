@@ -1,22 +1,37 @@
 use super::*;
 use controls::{alert, button, caption, empty, glyph, icon, prompt, window_shell};
-use std::{collections::HashMap, time::SystemTime};
+use std::time::SystemTime;
 use time::{OffsetDateTime, UtcOffset};
 
 pub struct ImageHistory {
     focus: FocusHandle,
     scroll: ScrollHandle,
     selected: Option<Ticket>,
+    selected_index: usize,
     pressed: Option<Ticket>,
-    thumbnails: HashMap<Ticket, Arc<RenderImage>>,
-    preview: Option<(Ticket, Arc<RenderImage>)>,
+    thumbnails: Vec<Texture>,
+    preview: Option<Texture>,
     offset: Option<UtcOffset>,
     controller: Option<AnyEntity>,
     _subscriptions: [Subscription; 3],
 }
 
-fn texture(bgra: &image::RgbaImage) -> Arc<RenderImage> {
-    Arc::new(RenderImage::new([image::Frame::new(bgra.clone())]))
+// The history budget charges one UI copy per unique preview, not per
+// logical origin. Keep the source alive while matching by allocation.
+struct Texture {
+    source: Arc<images::Preview>,
+    bitmap: Arc<RenderImage>,
+}
+impl Texture {
+    fn new(row: &images::Row, bgra: &image::RgbaImage) -> Self {
+        Self {
+            source: row.preview.clone(),
+            bitmap: Arc::new(RenderImage::new([image::Frame::new(bgra.clone())])),
+        }
+    }
+    fn matches(&self, row: &images::Row) -> bool {
+        Arc::ptr_eq(&self.source, &row.preview)
+    }
 }
 fn kind(value: images::Kind) -> Label {
     match value {
@@ -53,16 +68,17 @@ impl ImageHistory {
         let status = cx.observe_global::<ImageStatus>(|this, cx| this.sync(cx));
         let release = cx.on_release(|this, cx| {
             this.drop_preview(cx);
-            for (_, thumb) in this.thumbnails.drain() {
-                cx.drop_image(thumb, None);
+            for thumb in this.thumbnails.drain(..) {
+                cx.drop_image(thumb.bitmap, None);
             }
         });
         let mut page = Self {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             selected: None,
+            selected_index: 0,
             pressed: None,
-            thumbnails: HashMap::new(),
+            thumbnails: Vec::new(),
             preview: None,
             offset: UtcOffset::current_local_offset().ok(),
             controller: None,
@@ -82,20 +98,37 @@ impl ImageHistory {
         self.selected
     }
     fn drop_preview(&mut self, cx: &mut App) {
-        if let Some((_, image)) = self.preview.take() {
-            cx.drop_image(image, None);
+        if let Some(image) = self.preview.take() {
+            cx.drop_image(image.bitmap, None);
         }
+    }
+    fn update_preview(&mut self, row: Option<&images::Row>, cx: &mut App) {
+        if let (Some(image), Some(row)) = (&self.preview, row)
+            && image.matches(row)
+        {
+            return;
+        }
+        self.drop_preview(cx);
+        self.preview = row.map(|r| Texture::new(r, r.preview.large_bgra()));
+    }
+    #[cfg(test)]
+    pub(super) fn cached_textures(&self) -> Vec<std::sync::Weak<RenderImage>> {
+        self.thumbnails
+            .iter()
+            .chain(&self.preview)
+            .map(|image| Arc::downgrade(&image.bitmap))
+            .collect()
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
         let snapshot = cx
             .try_global::<ImageStatus>()
             .map(|s| s.snapshot.clone())
             .unwrap_or_default();
-        self.thumbnails.retain(|ticket, image| {
-            if snapshot.get(*ticket).is_some() {
+        self.thumbnails.retain(|image| {
+            if snapshot.rows().iter().any(|row| image.matches(row)) {
                 true
             } else {
-                cx.drop_image(image.clone(), None);
+                cx.drop_image(image.bitmap.clone(), None);
                 false
             }
         });
@@ -107,19 +140,24 @@ impl ImageHistory {
             {
                 next = Some(i);
             }
-            self.thumbnails
-                .entry(row.ticket)
-                .or_insert_with(|| texture(row.preview.thumbnail_bgra()));
+            if !self.thumbnails.iter().any(|image| image.matches(row)) {
+                self.thumbnails
+                    .push(Texture::new(row, row.preview.thumbnail_bgra()));
+            }
         }
         let next = next.unwrap_or(0);
         let current = snapshot.rows().get(next).map(|v| v.ticket);
-        if self.selected != current {
+        // A newer image can move the same ticket below the fold. Preserve
+        // the preview texture and only reposition on an actual list change.
+        let moved = self.selected_index != next;
+        let replaced = self.selected != current;
+        self.selected_index = next;
+        if replaced {
             self.selected = current;
-            self.drop_preview(cx);
-            if let Some(row) = snapshot.rows().get(next) {
-                self.preview = Some((row.ticket, texture(row.preview.large_bgra())));
-                self.scroll.scroll_to_item(next);
-            }
+            self.update_preview(snapshot.rows().get(next), cx);
+        }
+        if current.is_some() && (moved || replaced) {
+            self.scroll.scroll_to_item(next);
         }
         cx.notify();
     }
@@ -130,12 +168,13 @@ impl ImageHistory {
         let Some(index) = snapshot.rows().iter().position(|r| r.ticket == ticket) else {
             return;
         };
-        if self.selected == Some(ticket) {
-            return;
+        if self.selected != Some(ticket) {
+            self.selected = Some(ticket);
+            self.selected_index = index;
+            self.update_preview(snapshot.rows().get(index), cx);
         }
-        self.selected = Some(ticket);
-        self.drop_preview(cx);
-        self.preview = Some((ticket, texture(snapshot.rows()[index].preview.large_bgra())));
+        // Keyboard navigation at a list boundary can target the same
+        // selection after the user scrolled it out of view with the wheel.
         self.scroll.scroll_to_item(index);
         cx.notify();
     }
@@ -317,7 +356,7 @@ impl ImageHistory {
         if compact {
             item = item.py_1();
         }
-        if let Some(image) = self.thumbnails.get(&ticket) {
+        if let Some(image) = self.thumbnails.iter().find(|image| image.matches(row)) {
             item = item.child(
                 h_flex()
                     .flex_none()
@@ -326,7 +365,7 @@ impl ImageHistory {
                     .rounded(cx.theme().radius)
                     .bg(cx.theme().background)
                     .child(
-                        img(image.clone())
+                        img(image.bitmap.clone())
                             .size_full()
                             .object_fit(ObjectFit::Contain),
                     ),
@@ -385,14 +424,16 @@ impl ImageHistory {
             .border_color(cx.theme().border)
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .vertical_scrollbar(&self.scroll)
             .children(
                 status
                     .snapshot
                     .rows()
                     .iter()
                     .map(|row| self.row(row, compact, cx)),
-            );
+            )
+            // Keep the scrollbar overlay after the rows: scroll_to_item
+            // addresses all direct children, including absolute overlays.
+            .vertical_scrollbar(&self.scroll);
         let mut canvas = v_flex()
             .id("images-preview")
             .role(Role::Group)
@@ -406,13 +447,23 @@ impl ImageHistory {
             .items_center()
             .justify_center()
             .bg(cx.theme().muted);
-        if let Some((ticket, image)) = &self.preview
-            && status.snapshot.get(*ticket).is_some()
+        if let Some(image) = &self.preview
+            && self
+                .selected
+                .and_then(|t| status.snapshot.get(t))
+                .is_some_and(|r| image.matches(r))
         {
+            let mut frame = div().relative().size_full();
+            if image.source.has_transparency() {
+                let (w, h) = image.source.large_bgra().dimensions();
+                frame = frame.child(lexift_ui::transparency_grid(Some([w, h]), cx));
+            }
             canvas = canvas.child(
-                img(image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
+                frame.child(
+                    img(image.bitmap.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
             );
         }
         h_flex()

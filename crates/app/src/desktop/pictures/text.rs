@@ -196,16 +196,27 @@ impl Desktop {
         }
         #[cfg(feature = "native-tests")]
         {
+            use sha2::{Digest, Sha256};
             let Some(path) = self.profile.evidence.clone() else {
                 return false;
             };
-            let phase = match text.as_ref() {
-                "  Lexift\r\n中英 🚀\r\nLine 3  " => "text-full",
-                "Lexift" | "中英" | "Line" => "text-part",
-                _ => return false,
-            };
-            cx.background_spawn(async move { std::fs::File::create_new(path.join(phase)).is_ok() })
-                .await
+            cx.background_spawn(async move {
+                let phase = match text.as_ref() {
+                    "  Lexift\r\n中英 🚀\r\nLine 3  " => "text-full",
+                    "Lexift" | "中英" | "Line" => "text-part",
+                    // Match the independently computed hash of the fixed 2,048
+                    // line UTF-8 fixture. No text or digest is written to disk.
+                    s if s.len() == 65_536
+                        && format!("{:X}", Sha256::digest(s.as_bytes()))
+                            == "381B6AD16D314F60C5AD061C30F8EF6A7CC7AA23F66E49EEF76ABBBDA0D809FF" =>
+                    {
+                        "text-boundary"
+                    }
+                    _ => return false,
+                };
+                std::fs::File::create_new(path.join(phase)).is_ok()
+            })
+            .await
         }
     }
 }

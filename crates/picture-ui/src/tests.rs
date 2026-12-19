@@ -469,3 +469,212 @@ fn locked_menu_disables_geometry_for_keyboard_mouse_and_accessibility(cx: &mut T
     );
     assert!(owner.is_some());
 }
+
+#[gpui_kit::test]
+fn editor_context_menu_holds_focus_and_consumes_its_own_escape(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = Fixture::open(880., false, cx);
+    for key in ["shift-f10", "menu"] {
+        fixture.press(key, cx);
+        fixture.frame(cx, |w, cx| {
+            assert!(w.focused(cx).is_some());
+            assert!(!fixture.owner.read(cx).focus.is_focused(w));
+        });
+        fixture.press("down", cx);
+        fixture.press("escape", cx);
+        fixture.frame(cx, |w, cx| {
+            assert!(fixture.owner.read(cx).focus.is_focused(w));
+        });
+        assert!(
+            !fixture
+                .events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, PictureEvent::Close))
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn editor_and_pin_keep_separate_zoom_steps_and_limits(cx: &mut TestAppContext) {
+    init(cx);
+    for pin in [false, true] {
+        let fixture = Fixture::open(860., pin, cx);
+        if pin {
+            fixture.modify(cx, |editor, w, cx| editor.set_editing(true, w, cx));
+        }
+        fixture.click("picture-zoom-in", cx);
+        fixture.modify(cx, |editor, _, cx| {
+            assert_eq!(editor.scale(), if pin { 1.1 } else { 1.15 });
+            editor.zoom(21., cx);
+            assert_eq!(editor.scale(), if pin { 21. } else { 10. });
+        });
+        fixture.frame(cx, |w, _| {
+            assert_eq!(w.find("picture-zoom-in").disabled() == Some(true), !pin);
+        });
+        fixture.modify(cx, |editor, _, cx| {
+            editor.zoom(0.0005, cx);
+            assert_eq!(editor.scale(), if pin { 0.0005 } else { 0.001 });
+            assert!(!editor.dirty());
+        });
+        fixture.frame(cx, |w, _| {
+            if !pin {
+                assert_eq!(w.find("picture-zoom-reset").label(), Some("0.1%"));
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn editing_menu_uses_current_client_coordinates(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = Fixture::open(400., true, cx);
+    let mut dpi = 0.;
+    fixture.modify(cx, |editor, w, cx| {
+        dpi = w.scale_factor();
+        editor.set_editing(true, w, cx);
+    });
+    fixture.press("shift-f10", cx);
+    let at = fixture
+        .events
+        .borrow()
+        .iter()
+        .find_map(|event| match event {
+            PictureEvent::Menu { client } => Some(*client),
+            _ => None,
+        });
+    // A 48 DIP title bar and 42 DIP footer leave the stage center 3 DIP
+    // below the client's center. The pin's saved origin is on another screen.
+    assert!(dpi > 0.);
+    assert_eq!(
+        at,
+        Some(lexift_capture::Point {
+            x: (200. * dpi).round() as i32,
+            y: (258. * dpi).round() as i32,
+        })
+    );
+}
+
+#[gpui_kit::test]
+fn pin_menu_rejects_oversized_zoom_before_dispatch(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = Fixture::open(400., true, cx);
+    fixture.modify(cx, |editor, _, cx| {
+        let mut pin = editor.pin_state.unwrap();
+        let mut screen = pin.placement.screen();
+        screen.max_pixels = 80_000;
+        pin.placement = pin.placement.rehome(screen).unwrap();
+        editor.set_pin_state(pin, cx);
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let window = cx.open_window(size(px(272.), px(520.)), |window, cx| {
+        let menu = cx.new(|cx| PinMenu::new(fixture.owner.clone(), window, cx));
+        let log = events.clone();
+        window
+            .subscribe(&menu, cx, move |_, event: &PinMenuEvent, _, _| {
+                log.borrow_mut().push(*event);
+            })
+            .detach();
+        menu.focus_handle(cx).focus(window, cx);
+        window.activate_window();
+        Root::new(menu, window, cx)
+    });
+    let handle: AnyWindowHandle = window.into();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("picture-menu-zoom", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_ne!(w.find("picture-menu-zoom-150").disabled(), Some(true));
+        assert_eq!(w.find("picture-menu-zoom-200").disabled(), Some(true));
+        w.click("picture-menu-zoom-200", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .all(|e| matches!(e, PinMenuEvent::Size(_)))
+    );
+    for key in ["end", "up", "enter"] {
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.press(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        events.borrow().last(),
+        Some(&PinMenuEvent::Choose(PinCommand::Window(
+            PinAction::Preset(150)
+        ),))
+    );
+}
+
+#[gpui_kit::test]
+fn mixed_manager_height_and_navigation_stay_on_whole_rows(cx: &mut TestAppContext) {
+    init(cx);
+    assert_eq!(PinManager::preferred_height(0), 154);
+    assert_eq!(PinManager::preferred_height(1), 154);
+    assert_eq!(PinManager::preferred_height(2), 194);
+    assert_eq!(PinManager::preferred_height(7), 524);
+    assert_eq!(PinManager::preferred_height(usize::MAX), 524);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let handle = cx.open_window(
+        size(px(448.), px(PinManager::preferred_height(21) as f32)),
+        |window, cx| {
+            let rows = (1..=21)
+                .map(|id| PinRow::text(id, "row".into(), false, true))
+                .collect();
+            let manager = cx.new(|cx| PinManager::new(rows, cx));
+            let log = events.clone();
+            window
+                .subscribe(&manager, cx, move |_, event: &Manage, _, _| {
+                    log.borrow_mut().push(*event)
+                })
+                .detach();
+            manager.focus_handle(cx).focus(window, cx);
+            window.activate_window();
+            Root::new(manager, window, cx)
+        },
+    );
+    let handle: AnyWindowHandle = handle.into();
+    for (key, expected) in [
+        ("end", 21),
+        ("enter", 21),
+        ("up", 20),
+        ("enter", 20),
+        ("home", 1),
+        ("enter", 1),
+    ] {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.press(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let id = format!("picture-row-{expected}");
+            let row = w.find(id).bounds();
+            assert!(
+                row.top() >= px(48.) && row.bottom() <= px(524.),
+                "{key}: {row:?}"
+            );
+            assert_eq!(row.size.height, px(62.));
+        })
+        .unwrap();
+    }
+    cx.run_until_parked();
+    assert_eq!(
+        &*events.borrow(),
+        &[Manage::Locate(21), Manage::Locate(20), Manage::Locate(1)]
+    );
+}

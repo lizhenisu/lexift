@@ -216,9 +216,31 @@ impl Session {
 }
 
 impl Desktop {
+    pub(super) fn ink_passthrough(&self, cx: &AsyncApp) -> bool {
+        self.annotation.session.as_ref().is_some_and(|s| {
+            s.paused.is_none() && cx.update(|cx| s.canvas.read(cx).tool() == Tool::Select)
+        })
+    }
+    pub(super) fn ink_target(&self, cx: &AsyncApp) -> Option<(u64, Foreground)> {
+        let session = self.annotation.session.as_ref()?;
+        self.ink_passthrough(cx)
+            .then_some((session.id, session.previous?))
+    }
+    pub(super) fn restore_ink_order(&self, cx: &mut AsyncApp) {
+        // An always-on-top source can rise above both ink and its toolbar on
+        // reactivation. Only restack for that very source, without focusing it.
+        if let Some(s) = &self.annotation.session
+            && s.previous.is_some()
+            && s.previous == Foreground::capture()
+            && self.ink_passthrough(cx)
+        {
+            let _ = s.restack(cx);
+        }
+    }
     pub(super) fn close_annotation(&mut self, cx: &mut AsyncApp) {
         if let Some(session) = self.annotation.session.take() {
             session.close(cx);
+            let _ = self.sync_image_layer(cx);
         }
     }
     pub(super) fn resume_annotation(&mut self, cx: &mut AsyncApp) {
@@ -290,6 +312,7 @@ impl Desktop {
         #[cfg(all(windows, feature = "recording-images"))]
         session.observe_tools(&self.profile, cx);
         self.annotation.session = Some(session);
+        self.sync_image_layer(cx)?;
         if self
             .profile
             .record(lexift_studio_ui::ANNOTATE, cx)
@@ -306,6 +329,7 @@ impl Desktop {
         Input(id, event): Input,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        let recording = matches!(event, Signal::Capture(_)) && self.recording_busy();
         let Some(s) = self
             .annotation
             .session
@@ -323,7 +347,7 @@ impl Desktop {
             }
             Signal::CheckDisplays | Signal::Lost => return Ok(()),
             Signal::Capture(action) if s.saving.is_none() => {
-                if self.studio.active() || self.scrolling.active() || self.recording_busy() {
+                if self.studio.active() || self.scrolling.active() || recording {
                     return Ok(());
                 }
                 return match action {
@@ -343,6 +367,14 @@ impl Desktop {
                     DesktopAction::Custom => self.custom_capture(cx).await,
                     DesktopAction::Regions => self.region_library(false, cx).await,
                     DesktopAction::Multiple => self.capture_multiple(cx).await,
+                    DesktopAction::ImageHistory => {
+                        if !s.settle(cx) {
+                            return Ok(());
+                        }
+                        s.canvas.update(cx, |c, cx| c.set_tool(Tool::Select, cx));
+                        s.input(false, cx)?;
+                        self.window_command(None, actions::IMAGES, cx).await
+                    }
                     DesktopAction::Delay(_) | DesktopAction::Drag => Ok(()),
                 };
             }
@@ -371,7 +403,9 @@ impl Desktop {
                     return self.receipt(Msg::ActionFailed, cx).await;
                 }
                 s.failed = false;
-                false
+                // Input-mode changes may have raised the transparent planes.
+                self.sync_image_layer(cx)?;
+                return Ok(());
             }
             Signal::Tool(ToolAction::Close) => {
                 self.close_annotation(cx);

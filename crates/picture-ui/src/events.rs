@@ -75,8 +75,15 @@ pub enum Outcome {
 }
 #[derive(Clone)]
 pub enum PictureEvent {
-    Menu { anchor: lexift_capture::Point },
-    Ready { revision: u64, size: [u32; 2] },
+    /// Physical client coordinates. The window can be larger than the
+    /// retained passive placement during editing.
+    Menu {
+        client: lexift_capture::Point,
+    },
+    Ready {
+        revision: u64,
+        size: [u32; 2],
+    },
     Output(Output),
     CancelOutput(u64),
     Close,
@@ -84,7 +91,9 @@ pub enum PictureEvent {
     BeginEdit,
     EndEdit,
     Freeze,
-    Changed { revision: u64 },
+    Changed {
+        revision: u64,
+    },
     Failed(Error),
 }
 impl EventEmitter<PictureEvent> for PictureEditor {}

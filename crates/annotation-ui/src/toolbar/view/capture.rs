@@ -15,10 +15,11 @@ impl Toolbar {
             ),
             Regions => ("anno-regions", IconId::Bookmark, Label::SavedRegions),
             Multiple => ("anno-multiple", IconId::Grid2x2, Label::MultipleRegions),
+            ImageHistory => ("anno-history", IconId::Images, Label::ImageHistory),
             Drag => unreachable!("the grip is a pointer gesture"),
         };
         let text = label.get(cx);
-        let wide = self.content_width() >= 822.;
+        let wide = self.content_width() >= 900.;
         let button = match action {
             Delay(seconds) => item(id, format!("{seconds} s"))
                 .tooltip(text)
@@ -47,9 +48,10 @@ impl Toolbar {
             DesktopAction::Custom,
             DesktopAction::Regions,
             DesktopAction::Multiple,
+            DesktopAction::ImageHistory,
         ];
         for (i, row) in choices
-            .chunks(if self.content_width() < 340. { 3 } else { 6 })
+            .chunks(if self.content_width() < 420. { 4 } else { 7 })
             .enumerate()
         {
             bar = bar.child(

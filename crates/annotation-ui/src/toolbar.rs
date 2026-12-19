@@ -62,6 +62,7 @@ pub enum DesktopAction {
     Custom,
     Regions,
     Multiple,
+    ImageHistory,
     Drag,
 }
 
@@ -407,7 +408,7 @@ impl Toolbar {
         }
         let mut height = self.count().div_ceil(self.columns()) as f32 * ROW + PAD;
         if self.more {
-            height += if self.desktop_actions && self.content_width() < 340. {
+            height += if self.desktop_actions && self.content_width() < 420. {
                 2. * TEXT_HEIGHT
             } else {
                 TEXT_HEIGHT

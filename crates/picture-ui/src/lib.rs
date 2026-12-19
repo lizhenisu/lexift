@@ -106,14 +106,14 @@ impl PictureEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let layout = Layout::new(&document, window, pin.map(|(_, s)| s));
+        let layout = Layout::new(&document, window, pin.map(|(_, s)| s), false);
         let host = if pin.is_some() {
             Host::Pin
         } else {
             Host::Image
         };
         let canvas = cx.new(|cx| {
-            let mut canvas = Canvas::new(vec![(document.full(), 1.)], host, cx);
+            let mut canvas = Canvas::new(document.frozen().monitors(), host, cx);
             canvas.restore(document.session().clone(), cx);
             canvas
         });
@@ -292,7 +292,7 @@ impl PictureEditor {
             }
             self.focus.focus(window, cx);
         }
-        self.layout = Layout::new(&self.document, window, self.passive_state());
+        self.layout = Layout::new(&self.document, window, self.pin_state, self.editing);
         if editing && let Some(command) = self.postponed.take() {
             self.menu_action(command, window, cx);
         }
@@ -450,7 +450,7 @@ impl PictureEditor {
         let session = self.document.session().clone();
         self.skip_canvas = self.canvas.update(cx, |canvas, cx| {
             let current = canvas.tool();
-            canvas.restore(session, cx);
+            canvas.replay_picture(session, cx);
             canvas.set_tool(current, cx);
             canvas.revision()
         });

@@ -60,15 +60,17 @@ labels! {
     Busy=>("操作尚未结束，请稍候。","An operation is still in progress."),
     Unavailable=>("历史记录暂时不可用。","History is unavailable."),
     ImageError=>("图片操作失败，请重试。","Couldn’t complete this image action. Try again."),
+    ImageHistoryFull=>("图片已保存。历史容量不足，已保留原记录。","Image saved. History is full, so the previous entry was kept."),
+    ImageHistoryUpdate=>("图片已保存。未能更新历史，已保留原记录。","Image saved. History couldn’t update, so the previous entry was kept."),
     Images=>("图片历史","Image history"),
     ImageEmpty=>("还没有图片","No images yet"),
     ImageHint=>("本次运行中复制、保存或贴出的图片会显示在这里。","Images you copy, save or pin during this session will appear here."),
     Session=>("仅本次运行","This session"),
     ClearImages=>("清空图片历史","Clear image history"),
     ClearImagesQuestion=>("清空图片历史？","Clear image history?"),
-    ClearImagesWarning=>("将移除本次运行中的全部历史图片。已保存的文件和贴图会保留。","This removes all images from this session’s history. Saved files and pinned images will stay."),
+    ClearImagesWarning=>("将清空本次图片历史，已保存的文件和贴图会保留。","Saved files and pinned images will stay."),
     Edit=>("编辑","Edit"),
-    Save=>("保存…","Save…"),
+    Save=>("保存图片…","Save image…"),
     PinImage=>("贴图","Pin image"),
     Screenshot=>("截图","Screenshot"),
     Scrolling=>("长截图","Scrolling capture"),
@@ -92,6 +94,8 @@ impl Failure {
             Self::Unavailable => Label::Unavailable,
             Self::Changed => Label::Changed,
             Self::Image => Label::ImageError,
+            Self::ImageHistoryFull => Label::ImageHistoryFull,
+            Self::ImageHistoryUpdate => Label::ImageHistoryUpdate,
         }
     }
 }

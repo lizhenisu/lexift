@@ -170,7 +170,19 @@ impl Desktop {
                             let _ = ready.try_send(Err(failure));
                             return;
                         }
-                        PictureEvent::Menu { anchor } => Input::Menu(id, anchor),
+                        PictureEvent::Menu { client } => {
+                            let Ok(bounds) = NativeWindow::from_window(w).and_then(|n| n.bounds())
+                            else {
+                                return;
+                            };
+                            Input::Menu(
+                                id,
+                                lexift_capture::Point {
+                                    x: bounds.x().saturating_add(client.x),
+                                    y: bounds.y().saturating_add(client.y),
+                                },
+                            )
+                        }
                         PictureEvent::Output(ref output) => Input::Output(id, output.id),
                         PictureEvent::CancelOutput(request) => Input::CancelOutput(id, request),
                         PictureEvent::Close => Input::Close(id),

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::prelude::FluentBuilder;
 
 fn icon(value: I) -> Icon {
     Icon::default().path(value.path()).size_4()
@@ -119,11 +120,16 @@ impl SavePreview {
                     .justify_center()
                     .child(
                         div()
+                            .relative()
                             .w(px(width))
                             .h(px(height))
                             .flex_none()
                             .bg(bg)
                             .shadow_sm()
+                            .when(
+                                self.thumbnail.has_transparency && self.format == ImageFormat::Png,
+                                |box_| box_.child(lexift_ui::transparency_grid(None, cx)),
+                            )
                             .child(
                                 img(self.thumbnail.bitmap.clone())
                                     .size_full()

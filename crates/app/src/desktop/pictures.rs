@@ -70,6 +70,9 @@ impl Hub {
     pub(super) fn window_count(&self) -> usize {
         self.entries.len()
     }
+    pub(super) fn publishing(&self) -> bool {
+        self.output
+    }
     fn next(&mut self) -> anyhow::Result<u64> {
         self.serial = self.serial.checked_add(1).ok_or(Error::Limit)?;
         Ok(self.serial)

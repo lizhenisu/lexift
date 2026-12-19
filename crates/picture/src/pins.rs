@@ -686,6 +686,30 @@ impl Pins {
     pub fn can_restore(&self) -> bool {
         self.closed.is_some() && !self.retired && self.editor.is_none()
     }
+    /// Keep a still reachable pin on its own display even when the request
+    /// came from a different one. Use fresh work areas and DPI on every try.
+    pub fn prepare_restore_across(
+        &self,
+        displays: impl IntoIterator<Item = Screen>,
+        fallback: Screen,
+    ) -> Result<Restore> {
+        let placement = self.closed.as_ref().ok_or(Error::Stale)?.state.placement;
+        let bounds = placement.bounds();
+        let origin = lexift_capture::Point {
+            x: bounds.left,
+            y: bounds.top,
+        };
+        let target = displays
+            .into_iter()
+            .filter_map(|screen| {
+                let overlap = bounds.intersection(screen.area)?;
+                let visible = u64::from(overlap.width()) * u64::from(overlap.height());
+                Some(((screen.area.contains(origin), visible), screen))
+            })
+            .max_by_key(|(score, _)| *score)
+            .map_or(fallback, |(_, screen)| screen);
+        self.prepare_restore(target)
+    }
     pub fn prepare_restore(&self, screen: Screen) -> Result<Restore> {
         if self.editor.is_some() {
             return Err(Error::Busy);

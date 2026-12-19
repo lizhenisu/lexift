@@ -74,8 +74,7 @@ impl Manager {
             .p_2()
             .gap_1()
             .overflow_y_scroll()
-            .track_scroll(&self.list)
-            .vertical_scrollbar(&self.list);
+            .track_scroll(&self.list);
         if self.confirmed.0.entries.is_empty() {
             list = list.child(
                 v_flex()
@@ -141,7 +140,8 @@ impl Manager {
             .flex_none()
             .border_r_1()
             .border_color(cx.theme().border)
-            .child(list)
+            // scroll_to_item indexes direct children, including overlays.
+            .child(list.vertical_scrollbar(&self.list))
             .child(
                 h_flex().p_3().w_full().child(
                     button("preset-reset", L::Reset.get(cx))

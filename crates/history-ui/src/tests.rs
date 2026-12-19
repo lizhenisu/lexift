@@ -253,9 +253,13 @@ fn pinning_controls_paste_dismissal_and_error_timer_does_not_escape_the_window(
     });
     f.advance(300, cx);
     f.frame(cx, |window, _| {
-        assert!(window.try_find("clipboard-error").is_none())
+        assert!(window.try_find("clipboard-error").is_none());
+        assert_eq!(window.find("clipboard-pin").checked(), Some(false));
     });
     f.click("clipboard-pin", cx);
+    f.frame(cx, |window, _| {
+        assert_eq!(window.find("clipboard-pin").checked(), Some(true))
+    });
     let run = f.transfer("paste", 2, cx);
     f.finish(run, Ok(()), cx);
     assert!(matches!(
@@ -395,6 +399,127 @@ fn pictures(cx: &mut TestAppContext) -> images::History {
         ..Default::default()
     });
     h
+}
+
+#[gpui_kit::test]
+fn saving_history_uses_the_selected_version_and_failed_updates_stay_actionable(
+    cx: &mut TestAppContext,
+) {
+    let history = pictures(cx);
+    let selected = history.entries()[0].ticket();
+    let f = Images::open(cx, (448., 332.), ImageHistory::new);
+    f.click("images-save", cx);
+    assert_eq!(*f.events.borrow(), [ImageEvent::Save(selected)]);
+    cx.set_global(ImageStatus {
+        snapshot: history.snapshot(),
+        busy: true,
+        ..Default::default()
+    });
+    f.frame(cx, |window, _| {
+        for action in ["images-save", "images-copy", "images-pin", "images-delete"] {
+            assert_eq!(window.find(action).disabled(), Some(true));
+        }
+    });
+    f.click("images-save", cx);
+    assert_eq!(f.events.borrow().len(), 1);
+    for failure in [Failure::ImageHistoryFull, Failure::ImageHistoryUpdate] {
+        cx.set_global(ImageStatus {
+            snapshot: history.snapshot(),
+            error: Some(failure),
+            ..Default::default()
+        });
+        f.frame(cx, |window, _| {
+            let error = window.find("images-error");
+            let save = window.find("images-save");
+            assert!(error.label().unwrap().starts_with("Image saved."));
+            assert!(error.bounds().bottom() <= save.bounds().top());
+            assert_eq!(save.label(), Some("Save image…"));
+            assert_ne!(save.disabled(), Some(true));
+        });
+    }
+    f.click("images-save", cx);
+    assert_eq!(f.events.borrow().last(), Some(&ImageEvent::Save(selected)));
+    assert_eq!(f.events.borrow().len(), 2);
+    f.close(cx);
+}
+
+#[gpui_kit::test]
+fn shared_history_allocations_keep_only_one_ui_copy_per_preview(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut history = images::History::new();
+    let assets = [item(), item(), item()];
+    for index in 0..23 {
+        let origin = history.origin().unwrap();
+        let ticket = history.begin(origin).unwrap();
+        history.complete(ticket, assets[index % assets.len()].clone());
+    }
+    assert_eq!(history.entries().len(), 20);
+    let cost = history.retained_bytes();
+    cx.set_global(ImageStatus {
+        snapshot: history.snapshot(),
+        ..Default::default()
+    });
+    let f = Images::open(cx, (448., 332.), ImageHistory::new);
+    let initial = cx.update(|cx| f.view.read(cx).cached_textures());
+    // Three unique thumbnail allocations and one selected preview.
+    assert_eq!(initial.len(), 4);
+    let current = history.entries()[0].ticket();
+    let next = history.begin(current.origin()).unwrap();
+    history.complete(next, assets[1].clone());
+    assert_eq!(history.retained_bytes(), cost);
+    cx.set_global(ImageStatus {
+        snapshot: history.snapshot(),
+        ..Default::default()
+    });
+    f.frame(cx, |_, _| {});
+    let refreshed = cx.update(|cx| f.view.read(cx).cached_textures());
+    assert_eq!(refreshed.len(), 4);
+    assert!(initial.iter().zip(&refreshed).all(|(a, b)| a.ptr_eq(b)));
+    f.press("down", cx);
+    f.frame(cx, |_, _| {});
+    let changed = cx.update(|cx| f.view.read(cx).cached_textures());
+    assert_eq!(changed.len(), 4);
+    assert!(!changed[3].ptr_eq(&initial[3]));
+    history.clear();
+    cx.set_global(ImageStatus::default());
+    f.frame(cx, |_, _| {});
+    assert!(cx.update(|cx| f.view.read(cx).cached_textures().is_empty()));
+    f.close(cx);
+    assert!(
+        initial
+            .iter()
+            .chain(&changed)
+            .all(|image| image.upgrade().is_none())
+    );
+}
+
+#[gpui_kit::test]
+fn newly_inserted_images_keep_the_selected_origin_in_view(cx: &mut TestAppContext) {
+    let mut history = pictures(cx);
+    let selected = history.entries()[0].ticket();
+    let f = Images::open(cx, (448., 332.), ImageHistory::new);
+    for _ in 0..8 {
+        let origin = history.origin().unwrap();
+        let ticket = history.begin(origin).unwrap();
+        history.complete(ticket, item());
+        cx.set_global(ImageStatus {
+            snapshot: history.snapshot(),
+            ..Default::default()
+        });
+        f.frame(cx, |_, _| {});
+    }
+    f.frame(cx, |window, _| {
+        let row = window.find("images-row-3").bounds();
+        assert!(row.top() >= window.find("images-title").bounds().bottom());
+        let action = window.find("images-copy").bounds();
+        assert!(
+            row.bottom() <= action.top(),
+            "row {row:?}, action {action:?}"
+        );
+    });
+    f.press("enter", cx);
+    assert_eq!(*f.events.borrow(), [ImageEvent::Edit(selected)]);
+    f.close(cx);
 }
 
 #[gpui_kit::test]

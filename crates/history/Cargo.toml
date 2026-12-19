@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+native-tests = []
+
 [dependencies]
 lexift-annotation.workspace = true
 lexift-capture.workspace = true

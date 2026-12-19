@@ -55,6 +55,8 @@ pub enum Failure {
     Busy,
     Unavailable,
     Image,
+    ImageHistoryFull,
+    ImageHistoryUpdate,
 }
 
 #[derive(Clone, Default)]

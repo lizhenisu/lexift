@@ -11,6 +11,19 @@ use gpui_kit::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+#[test]
+fn only_non_opaque_previews_need_a_grid() {
+    for alpha in [0, 64, 254, 255] {
+        let image = Image::new(
+            lexift_capture::Rect::new(0, 0, 2, 1),
+            vec![12, 13, 14, 255, 20, 18, 37, alpha],
+        )
+        .unwrap();
+        let thumb = Thumbnail::prepare(&image, &AtomicBool::new(false)).unwrap();
+        assert_eq!(thumb.has_transparency, alpha < 255);
+    }
+}
+
 struct Fixture {
     handle: AnyWindowHandle,
     view: Entity<SavePreview>,
@@ -102,6 +115,22 @@ impl Fixture {
         self.events.borrow_mut().pop().expect("no request")
     }
 }
+#[gpui_kit::test]
+fn a_locked_target_explains_recovery_and_preserves_the_draft(cx: &mut TestAppContext) {
+    let f = Fixture::new(false, cx);
+    f.type_in("picture-save-name", "held.png", cx);
+    f.click("picture-save-submit", cx);
+    f.reply(SaveReply::Failed(Error::Busy), cx);
+    f.frame(cx, |window, _| {
+        assert_eq!(
+            window.find("picture-save-status").label(),
+            Some("The file is in use. Close it and try again.")
+        );
+        assert_ne!(window.find("picture-save-submit").disabled(), Some(true));
+        assert_eq!(window.find_by_label("File name").value(), Some("held.png"));
+    });
+}
+
 #[gpui_kit::test]
 fn format_and_units_expose_selection_while_writing_and_after_failure(cx: &mut TestAppContext) {
     let f = Fixture::new(false, cx);

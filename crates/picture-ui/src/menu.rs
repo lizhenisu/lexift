@@ -364,23 +364,29 @@ impl PictureEditor {
             }
             Page::Zoom => {
                 if let Some(pin) = self.pin_state {
+                    let lang = cx.global::<Appearance>().language();
                     for value in ZOOM_PRESETS {
+                        let fits = pin.placement.preset(value).is_ok();
+                        let label = if fits {
+                            format!("{value}%")
+                        } else {
+                            format!("{value}% · {}", lang.text("超出限制", "Too large"))
+                        };
                         rows.push(
                             Row::new(
                                 &format!("zoom-{value}"),
-                                format!("{value}%"),
+                                label,
                                 I::ZoomIn,
                                 Do(C::Window(PinAction::Preset(value))),
                             )
+                            .available(fits && movable && !self.editing)
                             .active((pin.placement.zoom() * 100. - f64::from(value)).abs() < 0.01),
                         );
                     }
-                    rows.push(item(
-                        "fit",
-                        L::FitWork,
-                        I::Expand,
-                        C::Window(PinAction::Fit),
-                    ));
+                    rows.push(
+                        item("fit", L::FitWork, I::Expand, C::Window(PinAction::Fit))
+                            .available(movable && !self.editing),
+                    );
                 }
             }
             Page::Window => {

@@ -625,6 +625,7 @@ fn desktop_capture_row_fits_and_has_an_independent_action_for_each_delay(cx: &mu
             ("anno-custom", DesktopAction::Custom),
             ("anno-multiple", DesktopAction::Multiple),
             ("anno-regions", DesktopAction::Regions),
+            ("anno-history", DesktopAction::ImageHistory),
         ] {
             f.click(cx, "anno-capture-options");
             f.frame(cx, |w, cx| {
@@ -638,7 +639,7 @@ fn desktop_capture_row_fits_and_has_an_independent_action_for_each_delay(cx: &mu
             });
             assert_eq!(input.borrow().last(), Some(&command));
         }
-        assert_eq!(input.borrow().len(), 7);
+        assert_eq!(input.borrow().len(), 8);
         assert_eq!(input.borrow()[0], DesktopAction::Capture);
         f.click(cx, "anno-capture-options");
         f.click(cx, "anno-collapse");

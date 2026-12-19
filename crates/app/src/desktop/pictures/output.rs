@@ -3,12 +3,30 @@ use super::*;
 
 struct Delivery(Outcome, Option<Arc<Image>>, Option<Msg>);
 
+fn history_notice(result: Result<images::Admission, images::Error>) -> Option<Msg> {
+    match result {
+        Ok(images::Admission::TooLarge) | Err(images::Error::TooLarge) => {
+            Some(Msg::ImageHistoryFull)
+        }
+        Err(images::Error::Invalid) => Some(Msg::ImageHistoryFailed),
+        Ok(images::Admission::Accepted | images::Admission::Stale)
+        | Err(images::Error::Cancelled) => None,
+    }
+}
+
+fn publication_notice(primary: Option<Msg>, history: Option<Msg>) -> Option<Msg> {
+    match primary {
+        None | Some(Msg::ImageCopySucceeded | Msg::SaveSucceeded) => history.or(primary),
+        _ => primary,
+    }
+}
+
 impl Desktop {
     // This side effect only runs after a pin has been installed. A failed
     // copy or auto-save must never undo the successful pin or report success.
     pub(in crate::desktop) fn copy_pinned_result(
         target: &Target,
-        frame: &Image,
+        frame: &Arc<Image>,
         owner: Option<Foreground>,
         stop: &AtomicBool,
     ) -> Option<Msg> {
@@ -16,10 +34,8 @@ impl Desktop {
             || owner.is_some() && Foreground::capture() == owner && !stop.load(Ordering::Acquire);
         if target.copy_image(frame, stop, live).is_err() {
             Some(Msg::PinCopyFailed)
-        } else if target.prefs.auto_save && target.quick(frame, stop, live).is_err() {
-            Some(Msg::PinAutoSaveFailed)
         } else {
-            None
+            target.enqueue_auto_save(frame, true)
         }
     }
 
@@ -61,9 +77,8 @@ impl Desktop {
         let mut receipt = None;
         let result = match work {
             Ok(Delivery(outcome, image, notice)) => {
-                receipt = notice;
-                if let Some(ticket) = ticket {
-                    if let Some(image) = image {
+                let history = match (ticket, image) {
+                    (Some(ticket), Some(image)) => {
                         self.record_picture(
                             ticket,
                             entry.source.kind,
@@ -72,11 +87,16 @@ impl Desktop {
                             !job.include_annotations,
                             cx,
                         )
-                        .await;
-                    } else {
-                        self.studio.images.cancel(ticket);
+                        .await
                     }
-                }
+                    (Some(ticket), None) => {
+                        self.studio.images.cancel(ticket);
+                        None
+                    }
+                    (None, Some(_)) => Some(Msg::ImageHistoryFailed),
+                    (None, None) => None,
+                };
+                receipt = publication_notice(notice, history);
                 outcome
             }
             Err(error) => {
@@ -117,18 +137,30 @@ impl Desktop {
         image: Arc<Image>,
         hidden: bool,
         cx: &mut AsyncApp,
-    ) {
+    ) -> Option<Msg> {
         let prepared = cx
             .background_spawn(async move {
                 images::Prepared::new(kind, snapshot, image, hidden, &AtomicBool::new(false))
             })
             .await;
-        if let Ok(record) = prepared {
-            self.studio.images.complete(ticket, record);
-        } else {
-            self.studio.images.cancel(ticket);
-        }
+        self.finish_image_history(ticket, prepared, cx)
+    }
+
+    pub(in crate::desktop) fn finish_image_history(
+        &mut self,
+        ticket: images::Ticket,
+        prepared: Result<images::Prepared, images::Error>,
+        cx: &mut AsyncApp,
+    ) -> Option<Msg> {
+        let result = match prepared {
+            Ok(record) => Ok(self.studio.images.complete(ticket, record)),
+            Err(error) => {
+                self.studio.images.cancel(ticket);
+                Err(error)
+            }
+        };
         self.history_images_changed(cx);
+        history_notice(result)
     }
 
     async fn publish_picture(
@@ -162,10 +194,15 @@ impl Desktop {
         }
         let active = Foreground::capture();
         let mut receipt = None;
-        let pin_copy = (job.kind == OutputKind::Pin
-            && source.kind == Kind::LongImage
-            && self.profile.capture.pin_copy)
-            .then(|| Target::still(&self.profile));
+        // A retained long-image history entry or an ordinary pin has its own
+        // output semantics. Only a live long-capture editor opt-in applies.
+        let long_editor = job.snapshot.origin() == Origin::LongCapture;
+        let auto_save =
+            (job.kind == OutputKind::Copy && long_editor && self.profile.capture.auto_save)
+                .then(|| Target::still(&self.profile, &self.automatic));
+        let pin_copy =
+            (job.kind == OutputKind::Pin && long_editor && self.profile.capture.pin_copy)
+                .then(|| Target::still(&self.profile, &self.automatic));
         #[cfg(not(feature = "native-tests"))]
         let stamp = (job.kind == OutputKind::Copy)
             .then(lexift_platform::clipboard::version)
@@ -196,7 +233,7 @@ impl Desktop {
             }
             OutputKind::Quick => {
                 let frame = image.clone();
-                let target = Target::still(&self.profile);
+                let target = Target::still(&self.profile, &self.automatic);
                 receipt = Some(Msg::SaveSucceeded);
                 let cancel = job.cancel;
                 cx.background_spawn(async move {
@@ -255,24 +292,9 @@ impl Desktop {
                     }
                 })
                 .await?;
-                receipt = Some(Msg::ImageCopySucceeded);
-                if source.kind == Kind::LongImage && self.profile.capture.auto_save {
-                    let frame = image.clone();
-                    let target = Target::still(&self.profile);
-                    let cancel = job.cancel;
-                    let result = cx
-                        .background_spawn(async move {
-                            target.quick(&frame, &cancel, || {
-                                active.is_some()
-                                    && Foreground::capture() == active
-                                    && !cancel.load(Ordering::Acquire)
-                            })
-                        })
-                        .await;
-                    if result.is_err() {
-                        receipt = Some(Msg::AutoSaveFailed);
-                    }
-                }
+                receipt = auto_save
+                    .and_then(|target| target.enqueue_auto_save(&image, false))
+                    .or(Some(Msg::ImageCopySucceeded));
             }
             OutputKind::Ocr => {
                 if !self.profile.saved.ocr_enabled() || self.ocr.resources_busy {
@@ -308,5 +330,48 @@ impl Desktop {
             }
         }
         Ok(Delivery(Outcome::Done, Some(image), receipt))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Msg, history_notice,
+        images::{Admission, Error},
+        publication_notice,
+    };
+
+    #[test]
+    fn image_history_reports_partial_failure_without_overriding_an_output_problem() {
+        for result in [
+            Ok(Admission::Accepted),
+            Ok(Admission::Stale),
+            Err(Error::Cancelled),
+        ] {
+            assert_eq!(history_notice(result), None);
+        }
+        for result in [Ok(Admission::TooLarge), Err(Error::TooLarge)] {
+            let failure = history_notice(result);
+            assert_eq!(failure, Some(Msg::ImageHistoryFull));
+            for success in [
+                None,
+                Some(Msg::ImageCopySucceeded),
+                Some(Msg::SaveSucceeded),
+            ] {
+                assert_eq!(publication_notice(success, failure), failure);
+                assert_eq!(publication_notice(success, None), success);
+            }
+            for prior in [
+                Msg::AutoSaveBusy,
+                Msg::PinCopyFailed,
+                Msg::PinAutoSaveFailed,
+            ] {
+                assert_eq!(publication_notice(Some(prior), failure), Some(prior));
+            }
+        }
+        assert_eq!(
+            history_notice(Err(Error::Invalid)),
+            Some(Msg::ImageHistoryFailed)
+        );
     }
 }

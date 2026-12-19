@@ -255,9 +255,15 @@ impl PictureEditor {
     fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let [w, h] = self.document.size();
         let scale = self.layout.view.scale;
+        let zoom_out = self.layout.view.next_scale(false);
+        let zoom_in = self.layout.view.next_scale(true);
         let busy = self.busy() || self.confirm_close || self.draft.is_some();
         let readout = format!("{w} × {h} px");
-        let zoom = format!("{:.0}%", scale * 100.);
+        let zoom = if scale < 0.01 {
+            format!("{:.1}%", scale * 100.)
+        } else {
+            format!("{:.0}%", scale * 100.)
+        };
         h_flex()
             .w_full()
             .h(px(geometry::FOOTER))
@@ -280,8 +286,8 @@ impl PictureEditor {
             .child(div().flex_1())
             .child(
                 action("picture-zoom-out", L::ZoomOut, I::ZoomOut, cx)
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.zoom(scale / 1.1, cx))),
+                    .disabled(busy || scale == zoom_out)
+                    .on_click(cx.listener(move |this, _, _, cx| this.zoom(zoom_out, cx))),
             )
             .child(
                 Button::new("picture-zoom-reset")
@@ -297,8 +303,8 @@ impl PictureEditor {
             )
             .child(
                 action("picture-zoom-in", L::ZoomIn, I::ZoomIn, cx)
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.zoom(scale * 1.1, cx))),
+                    .disabled(busy || scale == zoom_in)
+                    .on_click(cx.listener(move |this, _, _, cx| this.zoom(zoom_in, cx))),
             )
             .child(
                 action("picture-fit", L::Fit, I::Expand, cx)
@@ -807,6 +813,7 @@ impl PictureEditor {
         let body = div()
             .id("picture-stage")
             .test_support()
+            .track_focus(&self.focus)
             .accessibility_id("picture-stage")
             .role(Role::Group)
             .aria_label(L::Canvas.get(cx))
@@ -881,7 +888,6 @@ impl Render for PictureEditor {
             .role(Role::Group)
             .aria_label(title)
             .accessibility_id("picture-root")
-            .track_focus(&self.focus)
             .relative()
             .size_full()
             .overflow_hidden()

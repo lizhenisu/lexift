@@ -70,11 +70,8 @@ impl Desktop {
             return Ok(());
         }
         let rows = self.manager_rows(cx);
-        let area = Monitor::at_cursor()?.position(
-            448,
-            ((rows.len() as i32) * 67 + 66).clamp(154, 555),
-            0.35,
-        );
+        let area =
+            Monitor::at_cursor()?.position(448, PinManager::preferred_height(rows.len()), 0.35);
         let id = self.pictures.next()?;
         let dispatch = self.dispatch.clone();
         let title = cx.update(|cx| {
@@ -115,9 +112,9 @@ impl Desktop {
         command: Manage,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
-        if self.pictures.manager.is_none_or(|(id, _)| id != token) {
+        let Some((_, manager)) = self.pictures.manager.filter(|(id, _)| *id == token) else {
             return Ok(());
-        }
+        };
         let id = match command {
             Manage::Dismiss => {
                 self.hide_manager(cx);
@@ -160,6 +157,17 @@ impl Desktop {
         } else {
             return Ok(());
         };
+        if matches!(command, Manage::Visibility(_, false) | Manage::Locate(_)) {
+            // Showing a topmost pin can cover its still-focused manager.
+            // Reorder only while that exact manager owns the foreground.
+            manager.update(cx, |_, window, _| {
+                let native = NativeWindow::from_window(window)?;
+                if native.is_foreground() {
+                    native.set_topmost(true)?;
+                }
+                Ok::<(), std::io::Error>(())
+            })??;
+        }
         if matches!(command, Manage::Locate(_)) {
             self.remove_locator(cx);
             let area = target.update(cx, |_, w, _| NativeWindow::from_window(w)?.bounds())??;

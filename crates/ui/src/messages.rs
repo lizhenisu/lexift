@@ -142,6 +142,8 @@ keys! {
     // Application feedback
     ActionFailed,
     HistorySaveFailed,
+    ImageHistoryFull,
+    ImageHistoryFailed,
     SettingsNewer,
     SettingsInvalid,
     SettingsChanged,
@@ -215,6 +217,9 @@ keys! {
     WritingText,
     SaveFailed,
     AutoSaveFailed,
+    AutoSaveBusy,
+    PinAutoSaveBusy,
+    AutoSaveInterrupted,
     PinCopyFailed,
     TextPinLimit,
     TextPinTooLarge,

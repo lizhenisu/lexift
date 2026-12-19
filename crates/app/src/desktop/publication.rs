@@ -5,6 +5,11 @@ use lexift_capture::{Image, preferences::Preferences};
 use lexift_picture::{ImageFormat, SaveTarget};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod automatic;
+pub(super) use automatic::Automatic;
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(super) enum Error {
     Stale,
@@ -16,8 +21,10 @@ pub(super) enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone)]
 pub(super) struct Target {
     pub(super) prefs: Preferences,
+    automatic: automatic::Access,
     #[cfg(not(feature = "native-tests"))]
     version: Option<u32>,
     #[cfg(feature = "native-tests")]
@@ -41,16 +48,17 @@ fn file_name(settings: &Preferences) -> String {
 }
 
 impl Target {
-    pub(super) fn scroll(profile: &Profile) -> Self {
+    pub(super) fn scroll(profile: &Profile, automatic: &Automatic) -> Self {
         Self {
             #[cfg(feature = "native-tests")]
             kind: "scroll",
-            ..Self::still(profile)
+            ..Self::still(profile, automatic)
         }
     }
-    pub(super) fn still(profile: &Profile) -> Self {
+    pub(super) fn still(profile: &Profile, automatic: &Automatic) -> Self {
         Self {
             prefs: profile.capture.clone(),
+            automatic: automatic.access(),
             #[cfg(not(feature = "native-tests"))]
             version: lexift_platform::clipboard::version(),
             #[cfg(feature = "native-tests")]
@@ -154,6 +162,15 @@ impl Target {
         cancel: &AtomicBool,
         live: impl Fn() -> bool,
     ) -> Result<()> {
+        self.quick_named(file_name(&self.prefs), image, cancel, live)
+    }
+    fn quick_named(
+        &self,
+        name: String,
+        image: &Image,
+        cancel: &AtomicBool,
+        live: impl Fn() -> bool,
+    ) -> Result<()> {
         if !live() || cancel.load(Ordering::Acquire) {
             return Err(Error::Stale);
         }
@@ -184,7 +201,7 @@ impl Target {
                 }
             }
         }
-        Self::publish_unique(folder, file_name(&self.prefs), image, cancel, live)
+        Self::publish_unique(folder, name, image, cancel, live)
     }
     pub(super) fn batch_stem() -> String {
         let filename = file_name(&Preferences::default());

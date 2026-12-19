@@ -202,6 +202,15 @@ impl Backend {
         let source = item.source();
         self.check_version(source)?;
         let result = item.preview()?;
+        #[cfg(feature = "native-tests")]
+        if let Self::Test {
+            directory,
+            live: false,
+            ..
+        } = self
+        {
+            fixtures::finish_preview(directory, &result)?;
+        }
         self.check_version(source)?;
         Ok(result)
     }

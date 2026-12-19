@@ -280,6 +280,7 @@ impl ClipboardHistory {
                     },
                     cx,
                 )
+                .toggled(self.pinned)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pinned = !this.pinned;
                     cx.emit(ClipboardEvent::Pin(this.pinned));

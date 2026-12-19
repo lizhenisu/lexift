@@ -75,6 +75,7 @@ enum ActionRequest {
     Recording(recording::Input),
     PinText(AnyWindowHandle, lexift_panel::PanelRequest),
     HistoryPreference(AnyWindowHandle, lexift_history_ui::PreferenceEvent),
+    AutoSaveNotice,
     Closed,
     Suspend,
     ReleasePages,
@@ -101,6 +102,7 @@ struct Desktop {
     pictures: pictures::Hub,
     recording: recording::Hub,
     history: history::Hub,
+    automatic: publication::Automatic,
     standalone: bool,
     profile: Profile,
     idle: idle::Idle,
@@ -174,6 +176,7 @@ pub(super) fn run(
         catalog: Arc::new(entry::catalog()),
         history: history::Hub::new(&profile, dispatch.clone(), cx),
         recording: recording::Hub::new(&profile, dispatch.clone(), cx),
+        automatic: publication::Automatic::new(dispatch.clone(), cx),
         dispatch,
         active: InFlight::default(),
         shell,
@@ -229,6 +232,13 @@ pub(super) fn run(
                     desktop.report_failure(cx);
                 }
                 desktop.resume_annotation(cx);
+                desktop.sync_image_history_availability(cx);
+                if !desktop.studio.active()
+                    && !desktop.scrolling.active()
+                    && let Some(message) = desktop.automatic.take_notice()
+                {
+                    let _ = desktop.receipt(message, cx).await;
+                }
                 if desktop.available_windows() != before {
                     desktop.refresh_menu(cx).await;
                 }
@@ -296,6 +306,7 @@ impl Desktop {
         if !matches!(
             action,
             ActionRequest::Closed
+                | ActionRequest::AutoSaveNotice
                 | ActionRequest::Suspend
                 | ActionRequest::ReleasePages
                 | ActionRequest::Native(ShellEvent::StatusChanged(_))
@@ -412,6 +423,7 @@ impl Desktop {
             ActionRequest::Edit(change) => {
                 self.save(change, cx).await;
             }
+            ActionRequest::AutoSaveNotice => {}
             ActionRequest::Closed => {
                 self.prune_tray(cx);
                 self.ocr_closed(cx);
@@ -568,6 +580,13 @@ impl Desktop {
             }
             self.sync_system(None, cx);
             if id == QUIT {
+                if let Some(message) = self.automatic.finish(cx).await
+                    && self.receipt(message, cx).await.is_ok()
+                {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1800))
+                        .await;
+                }
                 cx.update(|cx| cx.quit());
             }
         }

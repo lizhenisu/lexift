@@ -90,8 +90,13 @@ pub(super) fn copied(root: Option<&Path>, png: &[u8]) -> Result<(), Failure> {
     record(root, "history-copy.png", png)
 }
 
+pub(super) fn image_limit(root: &Path) -> Option<usize> {
+    marker(root, "history-fixture", "image-budget").then_some(2 * 1024 * 1024)
+}
+
 pub(super) fn images(root: &Path) -> Vec<images::Prepared> {
-    if !marker(root, "history-fixture", "images") {
+    let capacity = marker(root, "history-fixture", "image-list");
+    if !capacity && !marker(root, "history-fixture", "images") {
         return vec![];
     }
     let live = AtomicBool::new(false);
@@ -128,5 +133,11 @@ pub(super) fn images(root: &Path) -> Vec<images::Prepared> {
         };
         items.push(ready);
     }
-    items
+    if capacity {
+        // Logical origins may share immutable pixels. Cross the real item
+        // limit without needing a separate backing store for each row.
+        items.iter().cycle().take(23).cloned().collect()
+    } else {
+        items
+    }
 }

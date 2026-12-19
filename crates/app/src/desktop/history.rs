@@ -24,6 +24,7 @@ pub(super) enum Input {
     Settings(AnyWindowHandle),
     Delete(AnyWindowHandle, EntryId),
     Images(AnyWindowHandle, ImageEvent),
+    ImageFocus(AnyWindowHandle),
     Finished(Ticket, Result<bool, Failure>),
 }
 
@@ -34,9 +35,13 @@ pub(super) struct Hub {
     shutdown: Option<Subscription>,
     clipboard: Option<Handle>,
     images: Option<Handle>,
+    images_raised: bool,
+    return_to_ink: Option<(u64, Foreground)>,
     output: Option<image::Output>,
     #[cfg(feature = "native-tests")]
     seeded: bool,
+    #[cfg(feature = "native-tests")]
+    image_limit: Option<usize>,
 }
 
 impl Hub {
@@ -53,9 +58,13 @@ impl Hub {
             shutdown: None,
             clipboard: None,
             images: None,
+            images_raised: false,
+            return_to_ink: None,
             output: None,
             #[cfg(feature = "native-tests")]
             seeded: false,
+            #[cfg(feature = "native-tests")]
+            image_limit: None,
         }
     }
 }
@@ -115,7 +124,11 @@ impl Desktop {
             .is_some_and(|window| !owns(Some(window), window.into(), cx))
         {
             self.history.images = None;
-            self.cancel_history_output();
+            self.history.return_to_ink = None;
+            if std::mem::take(&mut self.history.images_raised) {
+                self.restore_ink_order(cx);
+            }
+            self.cancel_history_output(cx);
             cx.update(|cx| cx.set_global(ImageStatus::default()));
         }
     }
@@ -139,6 +152,9 @@ impl Desktop {
             }
             Input::Delete(owner, key) if owns(self.history.clipboard, owner, cx) => {
                 self.history_delete(key, cx).await;
+            }
+            Input::ImageFocus(owner) if owns(self.history.images, owner, cx) => {
+                self.sync_image_layer(cx)?;
             }
             Input::Images(owner, event) if owns(self.history.images, owner, cx) => {
                 self.history_photo_action(event, cx).await?;

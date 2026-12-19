@@ -127,6 +127,8 @@ pub(super) const fn label(message: Msg) -> &'static str {
         // Application feedback
         Msg::ActionFailed => "无法完成操作，请重试。",
         Msg::HistorySaveFailed => "操作已完成，最近使用记录未保存。",
+        Msg::ImageHistoryFull => "图片已输出，超出容量限制，未加入图片历史。",
+        Msg::ImageHistoryFailed => "图片已输出，未能更新图片历史。",
         Msg::SettingsNewer => "设置文件来自更新版本，已保留原文件。请升级 Lexift Next。",
         Msg::SettingsInvalid => "设置文件格式有误，已保留原文件。",
         Msg::SettingsChanged => "设置文件已更改。请重试。",
@@ -202,6 +204,9 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::WritingText => "正在复制…",
         Msg::SaveFailed => "无法保存图片，请检查路径和写入权限。",
         Msg::AutoSaveFailed => "图片已复制，自动保存失败。请检查目录。",
+        Msg::AutoSaveBusy => "图片已复制。自动保存队列已满。",
+        Msg::PinAutoSaveBusy => "已贴图并复制。自动保存队列已满。",
+        Msg::AutoSaveInterrupted => "自动保存超时，请检查保存目录。",
         Msg::PinCopyFailed => "已贴图，复制失败。请右键单击贴图重试。",
         Msg::TextPinLimit => "已达 20 张文字贴图上限，请先关闭一张",
         Msg::TextPinTooLarge => "单张文字贴图最多支持 64 KiB",

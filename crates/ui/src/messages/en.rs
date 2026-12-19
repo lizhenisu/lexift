@@ -143,6 +143,8 @@ pub(super) const fn label(message: Msg) -> &'static str {
         // Application feedback
         Msg::ActionFailed => "Couldn’t finish the action. Try again.",
         Msg::HistorySaveFailed => "Action completed. Couldn’t save recent activity.",
+        Msg::ImageHistoryFull => "Image ready. It’s too large for image history.",
+        Msg::ImageHistoryFailed => "Image ready. Couldn’t update image history.",
         Msg::SettingsNewer => "Newer settings detected. Update Lexift Next to edit them.",
         Msg::SettingsInvalid => "The settings file is invalid and has been left unchanged.",
         Msg::SettingsChanged => "Settings changed on disk. Try again.",
@@ -228,6 +230,9 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::WritingText => "Copying…",
         Msg::SaveFailed => "Couldn’t save the image. Check the location and permissions.",
         Msg::AutoSaveFailed => "Image copied. Auto-save failed. Check the save folder.",
+        Msg::AutoSaveBusy => "Image copied. The auto-save queue is full.",
+        Msg::PinAutoSaveBusy => "Image pinned and copied. The auto-save queue is full.",
+        Msg::AutoSaveInterrupted => "Auto-save timed out. Check the save folder.",
         Msg::PinCopyFailed => "Image pinned. Copy failed. Right-click the pin to retry.",
         Msg::TextPinLimit => "Close one of the 20 text pins first.",
         Msg::TextPinTooLarge => "Text pins support up to 64 KiB.",
