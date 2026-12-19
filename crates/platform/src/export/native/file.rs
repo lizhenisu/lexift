@@ -36,6 +36,8 @@ fn classify(error: io::Error) -> Error {
     }
 }
 
+mod document;
+pub use document::update_document;
 mod staging;
 #[cfg(test)]
 mod tests;

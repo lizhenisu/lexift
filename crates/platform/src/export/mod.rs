@@ -12,7 +12,7 @@ use std::{
 mod native;
 
 #[cfg(windows)]
-pub use native::{Commit, FileIdentity, Staging};
+pub use native::{Commit, FileIdentity, Staging, update_document};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
