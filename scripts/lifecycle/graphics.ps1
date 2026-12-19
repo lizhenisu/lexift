@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param(
     [ValidateRange(2, 50)][int]$Cycles = 10,
-    [ValidateRange(200, 5000)][int]$PauseMs = 700
+    [ValidateRange(200, 5000)][int]$PauseMs = 700,
+    [switch]$Adapters
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -21,7 +22,28 @@ $script:child = $script:drain = $null
 $script:step = 'setup'
 $query = $null
 $rows = [Collections.Generic.List[object]]::new()
-$modes = 'none','factory','adapter','device','trim'
+$modes = if ($Adapters) { 'system','low-power','performance','warp' }
+    else { 'none','factory','adapter','device','trim' }
+function Measure-Adapter {
+    param([string]$Mode, [int]$Trial)
+    $sample = Invoke-Probe $Mode
+    if (!$sample.available) {throw "adapter unavailable for $Mode"}
+    [Threading.Thread]::Sleep($PauseMs)
+    $child.Refresh()
+    $gpu = $query.Read($child.Id)
+    $row = [ordered]@{
+        mode=$Mode; trial=$Trial; index=$sample.index
+        matches_default=[int]$sample.matches_default; software=[int]$sample.software
+        total_ms=$sample.total_us / 1000; device_ms=$sample.device_us / 1000
+        release_ms=$sample.release_us / 1000
+        handles=$child.HandleCount; threads=$child.Threads.Count
+        private_bytes=$child.PrivateMemorySize64; working_set_bytes=$child.WorkingSet64
+        gpu_dedicated_bytes=$gpu.DedicatedBytes; gpu_shared_bytes=$gpu.SharedBytes
+        gpu_committed_bytes=$gpu.CommittedBytes
+    }
+    Write-Evidence 'controls.jsonl' $row
+    $rows.Add($row)
+}
 function Measure-Control {
     param([string]$Mode, [int]$Trial)
     $prepare = Invoke-Probe $Mode
@@ -57,7 +79,7 @@ function Measure-Control {
 }
 try {
     Write-Evidence 'session.json' ([ordered]@{
-        utc=$run; cycles=$Cycles; pause_ms=$PauseMs
+        utc=$run; cycles=$Cycles; pause_ms=$PauseMs; adapters=[bool]$Adapters
         sha256=(Get-FileHash $executable).Hash
         script_sha256=(Get-FileHash $PSCommandPath).Hash
     })
@@ -68,7 +90,9 @@ try {
     for($trial=1; $trial -le $Cycles; $trial++) {
         # Vary order. All previous references are retired before the next pair.
         for($i=0; $i -lt $modes.Count; $i++) {
-            Measure-Control $modes[($trial-1+$i)%$modes.Count] $trial
+            $mode=$modes[($trial-1+$i)%$modes.Count]
+            if($Adapters){Measure-Adapter $mode $trial}
+            else{Measure-Control $mode $trial}
         }
     }
     Stop-Probe

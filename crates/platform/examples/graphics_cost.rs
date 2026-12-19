@@ -19,7 +19,11 @@ mod probe {
                     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
                     ID3D11Device, ID3D11DeviceContext,
                 },
-                Dxgi::{CreateDXGIFactory2, IDXGIAdapter1, IDXGIFactory6},
+                Dxgi::{
+                    CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE,
+                    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+                    IDXGIAdapter1, IDXGIFactory6,
+                },
             },
         },
         core::Interface,
@@ -36,7 +40,15 @@ mod probe {
         index: u32,
     }
 
-    fn prepare() -> Result<Stage, ()> {
+    #[derive(Clone, Copy)]
+    enum Preference {
+        Default,
+        LowPower,
+        HighPerformance,
+        Warp,
+    }
+
+    fn prepare(preference: Preference) -> Result<Stage, ()> {
         let start = Instant::now();
         // SAFETY: use the process's default factory and owned COM references.
         let factory: IDXGIFactory6 =
@@ -45,9 +57,19 @@ mod probe {
         for index in 0..32 {
             // SAFETY: index is bounded and all returned references stay live
             // until the corresponding scenario explicitly releases them.
-            let adapter: IDXGIAdapter1 = unsafe { factory.EnumAdapters(index) }
-                .and_then(|a| a.cast())
-                .map_err(|_| ())?;
+            let adapter: IDXGIAdapter1 = unsafe {
+                match preference {
+                    Preference::Default => factory.EnumAdapters(index).and_then(|a| a.cast()),
+                    Preference::LowPower => {
+                        factory.EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
+                    }
+                    Preference::HighPerformance => factory
+                        .EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE),
+                    Preference::Warp if index == 0 => factory.EnumWarpAdapter(),
+                    Preference::Warp => return Err(()),
+                }
+            }
+            .map_err(|_| ())?;
             let _ = unsafe { adapter.GetDesc1() }.map_err(|_| ())?;
             let adapter_us = start.elapsed().as_micros() - factory_us;
             let (mut device, mut context) = (None, None);
@@ -101,6 +123,50 @@ mod probe {
                     held = (None, None, None);
                     println!("{{\"ok\":true}}");
                 }
+                "system" | "low-power" | "performance" | "warp" => {
+                    held = (None, None, None);
+                    let preference = match command.as_str() {
+                        "system" => Preference::Default,
+                        "low-power" => Preference::LowPower,
+                        "performance" => Preference::HighPerformance,
+                        _ => Preference::Warp,
+                    };
+                    let Ok(stage) = prepare(preference) else {
+                        println!("{{\"ok\":true,\"available\":false}}");
+                        continue;
+                    };
+                    // SAFETY: Owned factory and adapter live until the
+                    // comparison finishes. Never return a name or device ID.
+                    let (matching, software) = unsafe {
+                        let original = stage
+                            .factory
+                            .EnumAdapters1(0)
+                            .and_then(|a| a.GetDesc1())
+                            .map_err(|_| ())?;
+                        let selected = stage.adapter.GetDesc1().map_err(|_| ())?;
+                        (
+                            original.AdapterLuid == selected.AdapterLuid,
+                            selected.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+                        )
+                    };
+                    let total = stage.factory_us + stage.adapter_us + stage.device_us;
+                    let device = stage.device_us;
+                    let index = stage.index;
+                    let releasing = Instant::now();
+                    drop(stage);
+                    println!(
+                        concat!(
+                            "{{\"ok\":true,\"available\":true,\"matches_default\":{},",
+                            "\"software\":{},\"index\":{},\"total_us\":{},\"device_us\":{},\"release_us\":{}}}"
+                        ),
+                        matching,
+                        software,
+                        index,
+                        total,
+                        device,
+                        releasing.elapsed().as_micros()
+                    );
+                }
                 "none" | "factory" | "adapter" | "device" | "trim" => {
                     let Stage {
                         factory,
@@ -111,7 +177,7 @@ mod probe {
                         adapter_us,
                         device_us,
                         index,
-                    } = prepare()?;
+                    } = prepare(Preference::Default)?;
                     let start = Instant::now();
                     if command == "trim" {
                         let dxgi: windows::Win32::Graphics::Dxgi::IDXGIDevice3 =

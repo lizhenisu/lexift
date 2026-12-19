@@ -58,3 +58,5 @@ pwsh -NoProfile -File scripts/lifecycle/graphics.ps1 -Cycles 10 -PauseMs 700
 ~~~
 
 [设备对照程序](../../crates/platform/examples/graphics_cost.rs)不创建窗口、不读取桌面。依次采用全部释放、仅保留 DXGI 工厂、仅保留适配器、保留无渲染内容的设备和[清理内部缓冲区](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim)后保留设备五种条件。轮换顺序，等待后采样专用及共享显存、进程私有内存和线程等数据，再独立创建一套设备。输出记录工厂创建、枚举首个适配器及查询描述、创建设备和释放的微秒数，保存在 `target/lifecycle/<UTC>`。退回其他适配器的样本标记失败。所有保留条件仅为进程内开销对照，不改变正式版的图形会话策略。探针不测 UIA、交换链、真实输入和后续渲染时间。
+
+额外传入 `-Adapters` 后，按系统顺序、[低功耗优先和高性能优先](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_6/nf-dxgi1_6-idxgifactory6-enumadapterbygpupreference)及 [WARP](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgifactory4-enumwarpadapter) 轮换创建设备。每轮都完整释放，再等待同样时长后采样。只记录顺序、是否与默认适配器相同和是否为软件设备，不保存驱动名称或设备标识。该测试不更改任何系统图形首选项，也不据此直接切换产品后端。
