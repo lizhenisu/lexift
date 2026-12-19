@@ -29,7 +29,7 @@ impl Fixture {
                 wValidBitsPerSample: self.bits,
             },
             dwChannelMask: self.mask,
-            SubFormat: if self.bits == 16 {
+            SubFormat: if self.bits != 32 {
                 MFAudioFormat_PCM
             } else {
                 MFAudioFormat_Float
@@ -41,9 +41,10 @@ impl Fixture {
     }
 
     fn pcm(&self, block: u32) -> Vec<u8> {
-        let count = self.rate / 100;
         let mut pcm = Vec::new();
-        for i in block * count..(block + 1) * count {
+        // Alternating 220/221-frame packets at 22.05 kHz must retain
+        // their sample positions instead of losing half a frame per block.
+        for i in block * self.rate / 100..(block + 1) * self.rate / 100 {
             let phase = f64::from(i) * TAU / f64::from(self.rate);
             for ch in 0..self.channels {
                 let value = match ch {
@@ -53,6 +54,9 @@ impl Fixture {
                 };
                 if self.bits == 16 {
                     pcm.extend_from_slice(&((value * 32767.).round() as i16).to_le_bytes());
+                } else if self.bits == 24 {
+                    let signed = (value * 8_388_607.).round() as i32;
+                    pcm.extend_from_slice(&signed.to_le_bytes()[..3]);
                 } else {
                     pcm.extend_from_slice(&(value as f32).to_le_bytes());
                 }
@@ -62,7 +66,7 @@ impl Fixture {
     }
 
     fn verify(&self) {
-        let converter = self.converter();
+        let mut converter = self.converter();
         let count = self.rate / 100;
         let first = self.pcm(0);
         assert!(
@@ -71,14 +75,17 @@ impl Fixture {
                 .is_err()
         );
         assert!(converter.input(&first, count, u64::MAX).is_err());
+        assert!(converter.input(&first, count, i64::MAX as u64 - 1).is_err());
         assert!(converter.input(&[], 0, 0).is_err());
         assert!(converter.input(&first, self.rate / 2 + 1, 0).is_err());
         let mut audio = Vec::new();
         let mut timestamps = Vec::new();
         let start = 10_000_000;
         for block in 0..50 {
-            let now = start + u64::from(block) * 100_000;
-            for (pts, samples) in converter.input(&self.pcm(block), count, now).unwrap() {
+            let at = block * self.rate / 100;
+            let frames = (block + 1) * self.rate / 100 - at;
+            let now = start + u64::from(at) * 10_000_000 / u64::from(self.rate);
+            for (pts, samples) in converter.input(&self.pcm(block), frames, now).unwrap() {
                 timestamps.push(pts);
                 audio.extend(samples);
             }
@@ -98,7 +105,7 @@ impl Fixture {
         );
         assert!(timestamps[0].abs_diff(start) <= 10_000);
         assert!(timestamps.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(audio.len().abs_diff(24_000) <= 2);
+        assert_eq!(audio.len(), 24_000);
         assert!(
             audio
                 .iter()
@@ -128,20 +135,20 @@ impl Fixture {
             assert!(power > 0.02 && power > 20. * amplitude(channel, 1100. - tone));
         }
         converter.reset().unwrap();
-        converter.input(&self.pcm(9), count, 30_000_000).unwrap();
+        converter.input(&self.pcm(8), count, 30_000_000).unwrap();
         converter.reset().unwrap();
-        let silence = vec![0; first.len()];
         let mut drained = Vec::new();
         for block in 0..10 {
-            drained.extend(
-                converter
-                    .input(&silence, count, 50_000_000 + block * 100_000)
-                    .unwrap(),
-            );
+            let at = block * self.rate / 100;
+            let frames = (block + 1) * self.rate / 100 - at;
+            let now = 50_000_000 + u64::from(at) * 10_000_000 / u64::from(self.rate);
+            let silence =
+                vec![0; (frames * u32::from(self.channels) * u32::from(self.bits) / 8) as usize];
+            drained.extend(converter.input(&silence, frames, now).unwrap());
         }
         drained.extend(converter.finish().unwrap());
         let total = drained.iter().map(|(_, pcm)| pcm.len()).sum::<usize>();
-        assert!(total.abs_diff(4800) <= 2);
+        assert_eq!(total, 4800);
         for (pts, pcm) in drained {
             assert!(pts >= 49_990_000 && pcm.iter().flatten().all(|v| v.abs() < 0.0001));
         }
@@ -149,9 +156,44 @@ impl Fixture {
 }
 
 #[test]
+fn tail_extension_never_fills_a_lost_native_sample() {
+    assert_eq!(last_period(8_000, 4_000, 23_995), 5);
+    assert_eq!(last_period(8_000, 4_000, 23_994), 0);
+    assert_eq!(last_period(8_000, 4_000, 24_001), 0);
+    assert_eq!(last_period(22_050, 11_025, 23_998), 2);
+    assert_eq!(last_period(48_000, 24_000, 23_999), 0);
+    assert_eq!(last_period(96_000, 48_000, 23_999), 0);
+    assert_eq!(last_period(44_100, u64::MAX, 0), 0);
+}
+
+#[test]
 fn resampler_converts_pcm_float_and_surround_and_flushes_previous_audio() {
     let _runtime = Runtime::start().unwrap();
     for fixture in [
+        Fixture {
+            rate: 8_000,
+            channels: 1,
+            bits: 16,
+            mask: 4,
+        },
+        Fixture {
+            rate: 22_050,
+            channels: 1,
+            bits: 16,
+            mask: 4,
+        },
+        Fixture {
+            rate: 48_000,
+            channels: 2,
+            bits: 24,
+            mask: 3,
+        },
+        Fixture {
+            rate: 192_000,
+            channels: 8,
+            bits: 32,
+            mask: 0x63f,
+        },
         Fixture {
             rate: 44_100,
             channels: 1,

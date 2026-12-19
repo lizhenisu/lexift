@@ -138,3 +138,50 @@ pub fn inject_recording_fault_for_test(fault: Fault) -> Result<()> {
 pub(super) fn active(fault: Fault) -> bool {
     FAULT.load(Ordering::Acquire) == fault as u8
 }
+
+/// Optional native host measurements. This is compiled only into the
+/// synthetic source build. Refuse arbitrary output paths and any non-fixture
+/// profile. Times are monotonic 100 ns QPC readings, not wall-clock times.
+pub(super) fn timing(
+    workspace: &std::path::Path,
+    request: &crate::Prepare,
+    first: Option<i64>,
+    sealed: Option<i64>,
+) {
+    use std::{fs, io::Write, os::windows::fs::MetadataExt, path::Path};
+    let (Some(first), Some(sealed), Some(profile)) = (first, sealed, workspace.parent()) else {
+        return;
+    };
+    let Some(name) = profile.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let session = request.identity.session;
+    if !(1..=41).contains(&session)
+        || first <= 0
+        || sealed <= first
+        || name.len() != 32
+        || !name.as_bytes().iter().all(u8::is_ascii_hexdigit)
+        || workspace != profile.join("Recording")
+        || !Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .is_some_and(|base| base.join("target/m3/profiles").join(name) == profile)
+    {
+        return;
+    }
+    let destination = profile.join("record-timing");
+    if !destination.ancestors().take(5).all(|p| {
+        p.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
+    }) || !approved(request.monitor_bounds)
+    {
+        return;
+    }
+    let path = destination.join(format!("session-{session}.txt"));
+    if let Ok(mut file) = fs::File::create_new(path) {
+        let pid = std::process::id();
+        let fps = request.video.frame_rate.get();
+        let high = u8::from(request.video.quality == crate::Quality::High);
+        let _ = writeln!(file, "{pid} {session} {fps} {high} {first} {sealed}");
+    }
+}

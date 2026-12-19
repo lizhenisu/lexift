@@ -4,6 +4,9 @@
 #[path = "media_probe/limits.rs"]
 mod limits;
 #[cfg(all(windows, feature = "native-tests"))]
+#[path = "media_probe/minimum.rs"]
+mod minimum;
+#[cfg(all(windows, feature = "native-tests"))]
 #[path = "media_probe/motion.rs"]
 mod motion;
 #[cfg(all(windows, feature = "native-tests"))]
@@ -118,7 +121,7 @@ mod controlled {
         }
         Ok(artifact)
     }
-    fn save(
+    pub(super) fn save(
         root: &Path,
         source: &Artifact,
         edit: Edit,
@@ -295,6 +298,20 @@ mod controlled {
             Some("--motion") => return super::motion::run(&root, false),
             Some("--motion-matrix") => return super::motion::run(&root, true),
             Some("--limits") => return super::limits::run(&root),
+            Some("--minimum-input") => return super::minimum::input(&root),
+            Some("--minimum") => {
+                for rate in [FrameRate::Fps30, FrameRate::Fps60] {
+                    let source = encode(&root, rate, true)?;
+                    super::minimum::inspect(&root, &source)?;
+                }
+                if fs::read_dir(root.join("scratch"))?.next().is_some()
+                    || fs::read_dir(&root)?.count() != 27
+                {
+                    return Err(Error::new("unexpected minimum files"));
+                }
+                println!("passed release");
+                return Ok(());
+            }
             Some("--storage") => {
                 let source = encode(&root, FrameRate::Fps30, true)?;
                 save(&root, &source, source.edit(), "source", Format::Mp4)?;

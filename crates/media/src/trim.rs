@@ -105,7 +105,7 @@ pub(super) fn export(
             info.video,
             Purpose::Transcode,
         )
-        .map_err(err)?;
+        .map_err(|_| Error::Encode)?;
         let clock = Clock::new(fps, Duration::ZERO)
             .ok_or_else(|| Error::new("Invalid recording frame rate"))?;
         let mut pixels = Vec::new();
@@ -350,6 +350,7 @@ pub(super) fn export(
         progress(ExportStage::Finalizing, 0, output_frames);
         cancelled(cancel)?;
         output.finalize(|| encoder.finish().map_err(|_| Error::Finalize))?;
+        output.finish_aperture((out_width, out_height), cancel)?;
         cancelled(cancel)?;
 
         progress(ExportStage::Finalizing, output_frames, output_frames);

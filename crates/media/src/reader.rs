@@ -60,11 +60,14 @@ pub(crate) fn dimensions(kind: &IMFMediaType, info: &ArtifactInfo) -> Result<(us
         )
     };
     let (w, h) = ((size >> 32) as u32, size as u32);
+    // A tiny visible frame may be inside the MFT's smallest 48-pixel
+    // coding surface. Keep the normal alignment bound for every other size.
+    let (coded_width, coded_height) = crate::aperture::encode_size((info.width, info.height));
     if format != MFVideoFormat_NV12
         || w < info.width
         || h < info.height
-        || w - info.width >= 32
-        || h - info.height >= 32
+        || (w - info.width >= 32 && w != coded_width)
+        || (h - info.height >= 32 && h != coded_height)
         || !w.is_multiple_of(2)
         || !h.is_multiple_of(2)
         || u64::from(w) * u64::from(h) > 16 * 1024 * 1024 / 3 * 2

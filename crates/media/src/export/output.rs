@@ -111,6 +111,19 @@ impl Output {
         Ok(())
     }
 
+    /// The reader and exclusive writer are pinned to the finalized file.
+    pub(crate) fn finish_aperture(
+        &mut self,
+        visible: (u32, u32),
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if crate::aperture::encode_size(visible) != visible {
+            let writer = self.writer.as_mut().ok_or(Error::Stale)?;
+            crate::aperture::finish(&mut self.attributes.file, writer, visible, cancel)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn publish(
         mut self,
         destination: &Destination,
@@ -218,6 +231,31 @@ mod tests {
         assert_eq!(result, Err(Error::Finalize));
         drop(stage);
         assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn unsupported_narrow_recording_does_not_disturb_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let prior = dir.path().join("unchanged.mp4");
+        fs::write(&prior, b"unchanged").unwrap();
+        let mut stage = Output::new(dir.path(), ".tmp.mp4").unwrap();
+        let path = stage.begin_encoder().to_owned();
+        let mut sink = File::create(&path).unwrap();
+        sink.write_all(&[55; 128]).unwrap();
+        stage
+            .finalize(|| {
+                drop(sink);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            stage.finish_aperture((16, 16), &AtomicBool::new(false)),
+            Err(Error::Finalize)
+        );
+        drop(stage);
+        assert!(!path.exists());
+        assert_eq!(fs::read(&prior).unwrap(), b"unchanged");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

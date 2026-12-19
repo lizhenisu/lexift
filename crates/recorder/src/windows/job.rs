@@ -332,6 +332,8 @@ impl Job {
             .ok_or(Error::Unavailable)?
             .finish(interrupted)?;
         let finalize = finalize_started.elapsed();
+        #[cfg(feature = "native-tests")]
+        let sealed_qpc = qpc_100ns().ok();
         let audio_samples = self.audio.written;
         self.audio = audio::Sources::default();
         self.phase = Phase::Sealed;
@@ -355,6 +357,13 @@ impl Job {
             submit_p95_ms: d.submit.p95_ms(),
             estimated_texture_bytes: self.estimated_texture_bytes,
         };
+        #[cfg(feature = "native-tests")]
+        guarded::timing(
+            &self.workspace,
+            &self.request,
+            d.first_encoded_qpc,
+            sealed_qpc,
+        );
         (self.listener)(Notice::Finished {
             identity: self.request.identity,
             artifact,
@@ -814,7 +823,13 @@ impl Job {
         // polling loop. Optional statistics cannot fail a working recording.
         match self.encoder.as_ref().unwrap().encoded_samples() {
             Ok(0) => {}
-            Ok(_) => self.diagnostics.first_encoded = self.diagnostics.started.map(|s| s.elapsed()),
+            Ok(_) => {
+                self.diagnostics.first_encoded = self.diagnostics.started.map(|s| s.elapsed());
+                #[cfg(feature = "native-tests")]
+                {
+                    self.diagnostics.first_encoded_qpc = qpc_100ns().ok();
+                }
+            }
             Err(_) => self.diagnostics.encoded_statistics_unavailable = true,
         }
     }

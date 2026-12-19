@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([switch]$SkipBuild,[switch]$NativeOnly,[switch]$Long,[switch]$Palette,[switch]$Limits,[switch]$Storage,[switch]$Motion,[switch]$MotionMatrix,[switch]$Measure)
-if (@($Long,$Palette,$Limits,$Storage,$Motion,$MotionMatrix | Where-Object {$_}).Count -gt 1){throw 'run each media fixture separately'}
+param([switch]$SkipBuild,[switch]$NativeOnly,[switch]$Long,[switch]$Palette,[switch]$Limits,[switch]$Storage,[switch]$Motion,[switch]$Minimum,[switch]$MinimumInput,[switch]$MotionMatrix,[switch]$Measure)
+if (@($Long,$Palette,$Limits,$Storage,$Motion,$MotionMatrix,$Minimum,$MinimumInput | Where-Object {$_}).Count -gt 1){throw 'run each media fixture separately'}
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if (-not $IsWindows) {throw 'Media Foundation requires Windows'}
@@ -35,6 +35,8 @@ if ($Palette) {$start.ArgumentList.Add('--palette')}
 if ($Limits) {$start.ArgumentList.Add('--limits')}
 if ($Storage) {$start.ArgumentList.Add('--storage')}
 if ($Motion) {$start.ArgumentList.Add('--motion')}
+if ($Minimum) {$start.ArgumentList.Add('--minimum')}
+if ($MinimumInput) {$start.ArgumentList.Add('--minimum-input')}
 if ($MotionMatrix) {$start.ArgumentList.Add('--motion-matrix')}
 $started=$false
 try {
@@ -114,11 +116,11 @@ if ($Storage) {
     Test-InterruptedRecording 'sealed'
 }
 if ($NativeOnly) {Write-Host 'native export only, independent decode pending';return}
-$review=if($Long){'long.py'}elseif($Palette){'palette.py'}elseif($Limits){'limits.py'}elseif($Storage){'storage.py'}elseif($Motion -or $MotionMatrix){'motion.py'}else{'verify.py'}
-[string[]]$options=if ($MotionMatrix){'--matrix'}else{@()}
+$review=if($Long){'long.py'}elseif($Palette){'palette.py'}elseif($Limits){'limits.py'}elseif($Storage){'storage.py'}elseif($Minimum -or $MinimumInput){'minimum.py'}elseif($Motion -or $MotionMatrix){'motion.py'}else{'verify.py'}
+[string[]]$options=if ($MotionMatrix){'--matrix'}elseif($MinimumInput){'--input'}else{@()}
 python -B (Join-Path $PSScriptRoot $review) $stamp @options
 if ($LASTEXITCODE -ne 0) {throw 'independent decoder verification failed'}
-if ($Palette -or $Limits -or $Storage -or $Motion -or $MotionMatrix){return}
+if ($Palette -or $Limits -or $Storage -or $Motion -or $MotionMatrix -or $Minimum -or $MinimumInput){return}
 python -B (Join-Path $PSScriptRoot 'timeline.py') $stamp
 if ($LASTEXITCODE -ne 0) {throw 'thumbnail verification failed'}
 if (-not $Long) {

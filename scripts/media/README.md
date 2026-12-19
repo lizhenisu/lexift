@@ -137,3 +137,10 @@ foreach ($option in 'Storage','Palette','Limits','Long','Motion','MotionMatrix')
 另行执行 `-MotionMatrix -Measure`，以标准与高清两档、30 与 60 Hz 两档各生成一份 1440p 原片、两份 1080p 成品。原速和 2× 分别保留 112 和 56 帧，末帧均应为源编号 118。共 12 片 1,176 帧。独立复测命令为 `python -B scripts/media/motion.py <本次时间戳> --matrix`，仅对尚未生成验证报告的 `-NativeOnly` 结果使用。
 
 实时捕获仍按所选分辨率、帧率和画质协商，完整原片不经再压缩。必须转码时单独设置每帧每像素 0.5 比特的可变码率目标，并在建立输入类型前选择偏向画质的压缩复杂度。这样可以保留更多运动细节。运动较密集的成品可能大于原片，静态内容的实际比特率通常明显低于目标。详见[同一色卡的对照结果](../../.agents/work/media-results.md)。
+
+## 小尺寸录制与导出
+
+Windows 软件编码器在任一边不超过 32 像素时可能拒绝输入。仅对这些窄边使用 48 像素编码表面，将选区最后一列或一行的亮度和色度延伸至填充区域。保持可见尺寸，禁止读取选区之外的画面。封尾前只处理本进程已验证的独占暂存文件，更新 H.264 可见区域、视频轨及样本描述中的宽高。若编码器输出的结构、画幅或格式与约定不匹配，保留旧目标和原片并报告失败。普通尺寸无此额外步骤。
+
+- `pwsh -NoProfile -File scripts/media/run.ps1 -Minimum -Measure` 使用已独立复核的 320×192 合成源，30 和 60 Hz 各检查 8 种区域，还包括最小 16×16、仅宽或仅高不足 34、32 与 34 的边界、非整宏块尺寸。部分选区右侧、下侧紧贴红色画面，预览和成品的所选部分应该全蓝。额外关闭解码裁剪检查隐藏的编码像素，不能出现相邻的红色。另测黑白交替编号、原速、双倍速、保留 AAC、去掉音轨及 GIF。使用 `-NativeOnly` 时另运行 `python -B scripts/media/minimum.py <时间戳>`。
+- `pwsh -NoProfile -File scripts/media/run.ps1 -MinimumInput -Measure` 直接把合成的极小 NV12 输入交给 Windows 录制 writer。检查原生媒体类型协商、封尾、Windows 解码器选帧、原片另存、时间裁剪成 MP4 和 GIF，包含 2×2、16×16 与单边较窄的画面。使用 `-NativeOnly` 时另运行 `python -B scripts/media/minimum.py <时间戳> --input`。该项不采集显示器，由 [录制验证](../recorder/README.md) 的独立宿主场景检查实际区域选择。

@@ -36,6 +36,8 @@ pub struct Encoder {
     writer: IMFSinkWriter,
     stream: u32,
     bytes: usize,
+    coded_bytes: usize,
+    padded: Option<(u32, u32)>,
     audio: Option<u32>,
 }
 
@@ -89,6 +91,8 @@ fn output_type(w: u32, h: u32, video: Video) -> Result<IMFMediaType> {
 }
 /// Negotiate a software MFT without capture, BeginWriting or any output file.
 pub fn validate(w: u32, h: u32, video: Video) -> Result<()> {
+    checked_bytes(w, h)?;
+    let (w, h) = crate::aperture::encode_size((w, h));
     checked_bytes(w, h)?;
     unsafe {
         let output = MFT_REGISTER_TYPE_INFO {
@@ -146,6 +150,10 @@ impl Encoder {
         purpose: Purpose,
     ) -> Result<Self> {
         let bytes = checked_bytes(w, h)?;
+        let visible = (w, h);
+        let (w, h) = crate::aperture::encode_size(visible);
+        let coded_bytes = checked_bytes(w, h)?;
+        let padded = (visible != (w, h)).then_some(visible);
         unsafe {
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 3)?;
@@ -213,6 +221,8 @@ impl Encoder {
                 writer,
                 stream,
                 bytes,
+                coded_bytes,
+                padded,
                 audio,
             })
         }
@@ -228,12 +238,25 @@ impl Encoder {
                     windows::Win32::Foundation::E_INVALIDARG,
                 ));
             }
-            let buffer = MFCreateMemoryBuffer(self.bytes as u32)?;
+            let buffer = MFCreateMemoryBuffer(self.coded_bytes as u32)?;
             let mut destination = std::ptr::null_mut();
             buffer.Lock(&mut destination, None, None)?;
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), destination, pixels.len());
+            if destination.is_null() {
+                let _ = buffer.Unlock();
+                return Err(Error::from_hresult(windows::Win32::Foundation::E_POINTER));
+            }
+            if let Some(visible) = self.padded {
+                // SAFETY: The fresh, locked buffer has exactly coded_bytes.
+                // Initialize before making a mutable slice. Normal recordings
+                // stay on the single-copy path.
+                std::ptr::write_bytes(destination, 0, self.coded_bytes);
+                let output = std::slice::from_raw_parts_mut(destination, self.coded_bytes);
+                crate::aperture::pad_nv12(pixels, visible, output);
+            } else {
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), destination, pixels.len());
+            }
             buffer.Unlock()?;
-            buffer.SetCurrentLength(pixels.len() as u32)?;
+            buffer.SetCurrentLength(self.coded_bytes as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts)?;

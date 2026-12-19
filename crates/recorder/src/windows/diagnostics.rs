@@ -55,6 +55,8 @@ pub(super) struct Diagnostics {
     pub stopping: Option<Instant>,
     pub first_submitted: Option<Duration>,
     pub first_encoded: Option<Duration>,
+    #[cfg(feature = "native-tests")]
+    pub first_encoded_qpc: Option<i64>,
     pub encoded_statistics_unavailable: bool,
 }
 

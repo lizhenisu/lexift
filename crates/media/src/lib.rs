@@ -1,6 +1,8 @@
 //! Bounded video, audio, preview and export primitives for sealed recordings.
 #[cfg(windows)]
 mod animate;
+#[cfg(windows)]
+mod aperture;
 mod artifact;
 pub mod audio;
 pub mod clock;

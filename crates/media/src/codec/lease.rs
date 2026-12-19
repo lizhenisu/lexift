@@ -77,6 +77,47 @@ impl WritingFile {
         Ok(original)
     }
 
+    /// Correct only our own narrow recording before exposing an Artifact.
+    /// The original delete-on-close handle stays live. Reopen that object
+    /// with exclusive write access and recheck the post-finalization seal.
+    pub(super) fn correct_aperture(
+        &self,
+        visible: (u32, u32),
+        original: &Permissions,
+    ) -> Result<()> {
+        let expected = stamp_file(&self.owner)?;
+        if self.owner.metadata()?.len() < 16 || expected[..ID_BYTES] != self.id {
+            return Err(Error::Finalize);
+        }
+        self.owner.set_permissions(original.clone())?;
+        // SAFETY: The owner is a live kernel file handle. No path lookup is
+        // performed, and no second writer or replacement can enter.
+        let raw = unsafe {
+            ReOpenFile(
+                HANDLE(self.owner.as_raw_handle()),
+                FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
+                FILE_SHARE_READ | FILE_SHARE_DELETE,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+            )
+        }
+        .map_err(|_| Error::PermissionDenied)?;
+        // SAFETY: ReOpenFile transferred a fresh owning handle.
+        let mut writer = unsafe { File::from_raw_handle(raw.0) };
+        self.protect()?;
+        if stamp_file(&writer)? != expected {
+            return Err(Error::Stale);
+        }
+        let mut reader = writer.try_clone()?;
+        crate::aperture::finish(
+            &mut reader,
+            &mut writer,
+            visible,
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
+        writer.sync_all()?;
+        Ok(())
+    }
+
     pub(super) fn seal(self, original: Permissions) -> Result<SealedFile> {
         let sealed = stamp_file(&self.owner)?;
         if self.owner.metadata()?.len() < 16 || sealed[..ID_BYTES] != self.id {
@@ -171,6 +212,36 @@ mod tests {
         let original = owner.protect().unwrap();
         assert!(owner.seal(original).is_err());
         drop(competing);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_narrow_seal_rejects_another_writer_and_cleans_unparseable_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = WritingFile::create(dir.path()).unwrap();
+        let path = owner.path().to_owned();
+        let mut competing = File::options().write(true).open(&path).unwrap();
+        competing.write_all(&[73; 128]).unwrap();
+        let original = owner.protect().unwrap();
+        assert_eq!(
+            owner.correct_aperture((16, 16), &original),
+            Err(Error::PermissionDenied)
+        );
+        drop(competing);
+        drop(owner);
+        assert!(!path.exists());
+
+        let owner = WritingFile::create(dir.path()).unwrap();
+        let path = owner.path().to_owned();
+        fs::write(&path, [42; 128]).unwrap();
+        let original = owner.protect().unwrap();
+        assert_eq!(
+            owner.correct_aperture((16, 16), &original),
+            Err(Error::Finalize)
+        );
+        assert_eq!(fs::read(&path).unwrap(), [42; 128]);
+        assert!(File::options().write(true).open(&path).is_err());
+        drop(owner);
         assert!(!path.exists());
     }
 

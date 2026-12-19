@@ -131,6 +131,9 @@ impl Writer {
         let duration = Duration::from_nanos(ticks.checked_mul(100).ok_or(Error::Finalize)?);
         let original = self.file.protect()?;
         self.encoder.finish().map_err(|_| Error::Finalize)?;
+        if crate::aperture::encode_size(self.size) != self.size {
+            self.file.correct_aperture(self.size, &original)?;
+        }
         let file = self.file.seal(original)?;
         drop(self.encoder);
         let info = ArtifactInfo {
@@ -147,5 +150,49 @@ impl Writer {
             info,
             file: Arc::new(file),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Destination, Export, Format, FrameRate, Quality};
+    use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn tiny_sources_are_already_complete_before_the_first_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        for rate in [FrameRate::Fps30, FrameRate::Fps60] {
+            let clock = Clock::new(rate.get(), Duration::ZERO).unwrap();
+            for (w, h) in [(2u32, 2u32), (16, 16), (64, 16), (16, 64), (32, 32)] {
+                let video = Video {
+                    frame_rate: rate,
+                    quality: Quality::High,
+                };
+                let writer = Writer::new(&scratch, w, h, AudioMode::Silent, video).unwrap();
+                let mut pixels = vec![128; (w * h * 3 / 2) as usize];
+                for index in 0u64..6 {
+                    let (pts, duration) = clock.sample(index).unwrap();
+                    pixels[..(w * h) as usize].fill(if index.is_multiple_of(2) { 16 } else { 235 });
+                    writer.write(&pixels, pts, duration).unwrap();
+                }
+                let source = writer.finish(None).unwrap();
+                let private = source.path().unwrap().to_owned();
+                let original = fs::read(&private).unwrap();
+                assert!(!original.is_empty());
+                let path = dir.path().join(format!("{}-{w}x{h}.mp4", rate.get()));
+                let destination = Destination::new(path.clone(), Format::Mp4, false).unwrap();
+                Export::new(source.clone(), source.edit(), destination)
+                    .unwrap()
+                    .run(&AtomicBool::new(false), |_| {})
+                    .unwrap();
+                assert_eq!(fs::read(&path).unwrap(), original);
+                assert_eq!(fs::read(&private).unwrap(), original);
+                drop(source);
+                assert!(!private.exists());
+            }
+        }
+        assert!(fs::read_dir(scratch).unwrap().next().is_none());
     }
 }
