@@ -501,6 +501,44 @@ impl Editor {
         let progress = self.pending.finish_polyline();
         self.progress(progress)
     }
+    /// Resolve a screenshot command at key-down, before the host queues work.
+    /// A late mouse-up must not change the document on retry or after Escape.
+    pub fn prepare_output(&mut self, pin: bool) -> bool {
+        if !self.has_draft() {
+            return true;
+        }
+        if self.pending.polyline().is_some() && !self.dragging() {
+            return self.finish_polyline();
+        }
+        let Some(Capture::Drawing(press)) = self.pointer.as_ref().map(|p| &p.capture) else {
+            // Text, handle drags and two-click arrows own their input.
+            return false;
+        };
+        if pin {
+            if !matches!(
+                press.info().kind,
+                Kind::Arrow | Kind::Pencil | Kind::Rectangle | Kind::Ellipse
+            ) {
+                return false;
+            }
+            return self.finish_stroke();
+        }
+        self.pointer = None;
+        true
+    }
+    /// Commit exactly the visible sample, even for a short arrow. Do not
+    /// synthesize a new point or start the second half of a two-click tool.
+    pub fn finish_stroke(&mut self) -> bool {
+        let Some(Capture::Drawing(press)) = self.pointer.as_ref().map(|p| &p.capture) else {
+            return false;
+        };
+        if press.info().kind == Kind::Magnifier {
+            return false;
+        }
+        let item = press.preview().cloned();
+        self.pointer = None;
+        item.is_none_or(|object| self.place(object))
+    }
     pub fn cancel(&mut self) -> bool {
         self.flush_width();
         self.arrow_created = None;

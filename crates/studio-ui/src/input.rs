@@ -2,6 +2,8 @@ use super::*;
 
 #[cfg(test)]
 mod live_pin_tests;
+#[cfg(test)]
+mod output_tests;
 
 // GPUI normalizes Shift + a digit to its printable character on Windows.
 // Consult the active keyboard layout so the number row keeps the same order
@@ -101,6 +103,15 @@ impl Board {
             }
         }
         if matches!(action, Action::Frame { .. } | Action::Refresh) && !self.can_change_frame(cx) {
+            return;
+        }
+        if matches!(
+            action,
+            Action::Copy | Action::Save | Action::QuickSave | Action::Pin
+        ) && !self
+            .canvas
+            .update(cx, |c, cx| c.prepare_output(action == Action::Pin, cx))
+        {
             return;
         }
         let discard = matches!(
@@ -291,7 +302,9 @@ impl Board {
         if self.confirm_reset || self.menu.is_some() {
             self.menu = None;
             self.decide(false, cx);
-        } else if self.canvas.update(cx, |v, cx| v.key(Key::Escape, cx))
+        } else if self
+            .canvas
+            .update(cx, |v, cx| v.finish_stroke(cx) || v.key(Key::Escape, cx))
             || self.selection.cancel_held_adjustment()
         {
             self.inspect(cx);
@@ -553,9 +566,6 @@ impl Board {
                 if self.selection.close_polygon().is_err() {
                     self.note("请先添加至少三个顶点", "Add at least three points", cx)
                 }
-            }
-            (false, false, false, "enter") if self.canvas.read(cx).editor().has_draft() => {
-                self.canvas.update(cx, |v, cx| v.finish_polyline(cx));
             }
             (false, false, false, "enter") if confirmed => self.request(Action::Copy, cx),
             (true, shift, false, "s") if confirmed => self.request(

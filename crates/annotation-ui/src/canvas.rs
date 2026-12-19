@@ -258,6 +258,23 @@ impl Canvas {
         self.changed(cx);
         true
     }
+    pub fn prepare_output(&mut self, pin: bool, cx: &mut Context<Self>) -> bool {
+        if !self.editor.has_draft() {
+            return true;
+        }
+        let ready = self.editor.prepare_output(pin);
+        if !self.editor.has_draft() {
+            self.changed(cx);
+        }
+        ready
+    }
+    pub fn finish_stroke(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.editor.finish_stroke() {
+            return false;
+        }
+        self.changed(cx);
+        true
+    }
     pub fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         let parameter = self.parameter_drag.is_some();
         self.finish_parameter_drag(false);
