@@ -425,6 +425,63 @@ fn effects_wait_for_an_immutable_frame_and_release_sources_on_clear(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn fonts_are_lazy_and_failed_requests_can_be_retried_from_the_toolbar(cx: &mut TestAppContext) {
+    init(cx);
+    let f = Fixture::open(cx, Host::Screenshot, 800.);
+    f.tool(cx, Tool::Rectangle);
+    f.canvas.update(cx, |doc, cx| {
+        assert_eq!(doc.font_state(), FontState::Idle);
+        doc.prepare_fonts_with(|| false, cx);
+        doc.set_tool(Tool::Text, cx);
+        doc.prepare_fonts_with(|| panic!("duplicate request"), cx);
+        assert_eq!(doc.font_state(), FontState::Loading);
+        assert!(!doc.begin((20., 30.), 1., cx));
+    });
+    cx.run_until_parked();
+    f.frame(cx, |window, cx| {
+        assert_eq!(f.canvas.read(cx).font_state(), FontState::Failed);
+        assert!(window.try_find("anno-font-retry").is_some());
+    });
+    f.tool(cx, Tool::Sequence);
+    f.frame(cx, |_, cx| {
+        assert_eq!(f.canvas.read(cx).font_state(), FontState::Failed)
+    });
+    f.click(cx, "anno-font-retry");
+    cx.run_until_parked();
+    for tool in [Tool::Text, Tool::Watermark, Tool::Sequence] {
+        f.tool(cx, tool);
+        f.frame(cx, |window, cx| {
+            assert_eq!(f.canvas.read(cx).font_state(), FontState::Ready);
+            assert!(window.try_find("anno-font-retry").is_none());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn closing_while_fonts_load_releases_the_canvas_and_reopening_starts_idle(cx: &mut TestAppContext) {
+    init(cx);
+    let f = Fixture::open(cx, Host::Screenshot, 800.);
+    f.canvas.update(cx, |doc, cx| {
+        doc.set_tool(Tool::Sequence, cx);
+        assert_eq!(doc.font_state(), FontState::Loading);
+    });
+    let weak = f.canvas.downgrade();
+    cx.update_window(f.window, |_, w, _| w.remove_window())
+        .unwrap();
+    drop(f);
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none());
+    let next = Fixture::open(cx, Host::Screenshot, 800.);
+    next.frame(cx, |_, cx| {
+        assert_eq!(next.canvas.read(cx).font_state(), FontState::Idle)
+    });
+    next.tool(cx, Tool::Sequence);
+    next.frame(cx, |_, cx| {
+        assert_eq!(next.canvas.read(cx).font_state(), FontState::Ready)
+    });
+}
+
+#[gpui_kit::test]
 fn inline_text_commits_with_ctrl_enter_and_escape_drops_the_next_draft(cx: &mut TestAppContext) {
     init(cx);
     let f = ViewFixture::open(cx);

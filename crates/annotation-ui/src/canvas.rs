@@ -139,7 +139,9 @@ impl Canvas {
         }
         self.hovered = None;
         self.sync_text(cx);
-        if matches!(tool, Tool::Text | Tool::Sequence | Tool::Watermark) {
+        if self.fonts == FontState::Idle
+            && matches!(tool, Tool::Text | Tool::Sequence | Tool::Watermark)
+        {
             self.prepare_fonts(cx);
         }
         cx.emit(CanvasEvent::ToolChanged(tool));
@@ -147,14 +149,19 @@ impl Canvas {
         true
     }
     pub fn prepare_fonts(&mut self, cx: &mut Context<Self>) {
+        self.prepare_fonts_with(|| !lexift_annotation::font_families().is_empty(), cx);
+    }
+    pub(crate) fn prepare_fonts_with(
+        &mut self,
+        scan: impl FnOnce() -> bool + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(self.fonts, FontState::Ready | FontState::Loading) {
             return;
         }
         self.fonts = FontState::Loading;
         self.font_task = Some(cx.spawn(async move |weak, cx| {
-            let available = cx
-                .background_spawn(async { !lexift_annotation::font_families().is_empty() })
-                .await;
+            let available = cx.background_spawn(async move { scan() }).await;
             let _ = weak.update(cx, |this, cx| {
                 this.fonts = if available {
                     FontState::Ready
