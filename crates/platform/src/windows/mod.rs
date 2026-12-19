@@ -21,7 +21,7 @@ mod tests;
 pub use accessibility::{ProviderBatch, provider_retirements, retire_accessibility};
 pub(crate) use browser::open_link;
 pub use dismissal::DismissWatcher;
-pub use focus::Foreground;
+pub use focus::{Foreground, SourceFocus};
 pub use identity::{Instance, data_directory};
 pub use monitor::enable_per_monitor_dpi;
 pub use shell::{NativeShell, PendingHotkey, Shortcut};

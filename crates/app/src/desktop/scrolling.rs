@@ -38,6 +38,7 @@ impl Hub {
 pub(super) enum Input {
     View(u64, Action),
     Frame(u64),
+    SourceReturned(u64),
     Preview(u64, u64),
     Delivered(u64, u64),
 }
@@ -136,7 +137,7 @@ impl Desktop {
             cx,
         )
         .await;
-        let windows = display::Windows::open(
+        let mut windows = display::Windows::open(
             id,
             bounds,
             state,
@@ -146,6 +147,9 @@ impl Desktop {
             cx,
         )
         .await?;
+        if let Some(token) = source {
+            windows.observe_source(token, id, self.dispatch.clone(), cx);
+        }
         let worker = worker::spawn(id, &windows, state, self.dispatch.clone(), cx);
         let mut session = Session {
             id,
@@ -212,6 +216,7 @@ impl Desktop {
         let id = match input {
             Input::View(id, _)
             | Input::Frame(id)
+            | Input::SourceReturned(id)
             | Input::Preview(id, _)
             | Input::Delivered(id, _) => id,
         };
@@ -220,6 +225,11 @@ impl Desktop {
         };
         match input {
             Input::View(_, Action::Exit) => self.leave_scroll(cx),
+            Input::SourceReturned(_) => {
+                if !s.busy() && s.windows.source_returned() {
+                    s.windows.reassert(cx);
+                }
+            }
             Input::View(_, Action::LostFocus) => {
                 if !s.busy() && !s.windows.hidden() {
                     s.windows.reassert(cx);
@@ -265,6 +275,7 @@ impl Desktop {
                         if s.windows.covered(moved) {
                             if s.bounds != moved {
                                 s.source = None;
+                                s.windows.forget_source();
                             }
                             s.bounds = moved;
                             s.controls.notice = Notice::Normal;

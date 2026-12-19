@@ -1,3 +1,6 @@
+mod source;
+pub use source::SourceFocus;
+
 use std::{
     io::{Error, ErrorKind, Result},
     num::NonZeroIsize,

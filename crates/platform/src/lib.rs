@@ -29,7 +29,8 @@ pub use links::ProjectLink;
 pub use native::fixture::{restrict_pointer_for_test, restrict_selection_for_test};
 pub use native::{
     DismissWatcher, Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut,
-    Startup, data_directory, enable_per_monitor_dpi, release_idle_pages, retire_accessibility,
+    SourceFocus, Startup, data_directory, enable_per_monitor_dpi, release_idle_pages,
+    retire_accessibility,
 };
 #[cfg(windows)]
 pub use native::{ProviderBatch, provider_retirements};

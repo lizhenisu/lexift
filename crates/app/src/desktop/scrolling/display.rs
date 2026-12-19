@@ -17,6 +17,7 @@ pub(super) struct Windows {
     retired: bool,
     shown: bool,
     thumb: Option<Rect>,
+    source_focus: Option<(Task<()>, lexift_platform::SourceFocus)>,
 }
 
 fn region(area: Rect) -> Region {
@@ -301,6 +302,7 @@ impl Windows {
             shown: false,
             retired: false,
             thumb: None,
+            source_focus: None,
         };
         windows.show(cx)?;
         Ok(windows)
@@ -334,6 +336,44 @@ impl Windows {
                 NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground())
             })
             .unwrap_or(false)
+    }
+    pub fn observe_source(
+        &mut self,
+        source: WindowToken,
+        id: u64,
+        dispatch: Dispatch,
+        cx: &mut AsyncApp,
+    ) {
+        // Receiving a foreground event must never send a wheel step, restart
+        // a paused session, or issue a focus request. If the source has gone
+        // away, the existing viewport and target checks remain authoritative.
+        let Ok(watch) = lexift_platform::SourceFocus::watch(source.0) else {
+            return;
+        };
+        let events = watch.events();
+        let task = cx.spawn(async move |_| {
+            while events.recv().await.is_ok() {
+                if dispatch
+                    .send(ActionRequest::Scroll(Input::SourceReturned(id)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.source_focus = Some((task, watch));
+    }
+    pub fn forget_source(&mut self) {
+        self.source_focus = None;
+    }
+    pub fn source_returned(&self) -> bool {
+        self.shown
+            && !self.retired
+            && self
+                .source_focus
+                .as_ref()
+                .is_some_and(|(_, watch)| watch.returned_topmost())
     }
     pub fn show(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         for (_, handle) in &self.guides {
@@ -420,6 +460,7 @@ impl Windows {
         if std::mem::replace(&mut self.retired, true) {
             return;
         }
+        self.forget_source();
         self.shown = false;
         remove(self.toolbar, cx);
         remove(self.preview, cx);

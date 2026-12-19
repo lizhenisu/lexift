@@ -191,6 +191,19 @@ impl Monitor {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Foreground(Infallible);
 
+pub struct SourceFocus(Infallible);
+impl SourceFocus {
+    pub fn watch(_: isize) -> Result<Self> {
+        unsupported()
+    }
+    pub fn events(&self) -> async_channel::Receiver<()> {
+        match self.0 {}
+    }
+    pub fn returned_topmost(&self) -> bool {
+        match self.0 {}
+    }
+}
+
 impl Foreground {
     pub fn capture() -> Option<Self> {
         None
