@@ -237,6 +237,41 @@ fn repeated_receipts_extend_without_clearing_a_newer_prompt(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn failure_banner_consumes_a_row_press_and_retry_ignores_the_old_receipt(cx: &mut TestAppContext) {
+    records(cx);
+    let f = Text::open(cx, (340., 300.), ClipboardHistory::new);
+    let failed = f.transfer("copy", 2, cx);
+    f.finish(failed.clone(), Err(Failure::Clipboard), cx);
+    f.frame(cx, |window, cx| {
+        let center = window.find("clipboard-error").bounds().center();
+        let row = window.find("clipboard-paste-1").bounds();
+        assert!(center.y > row.top() && center.y < row.bottom());
+        assert!(center.x > row.left() && center.x < row.right());
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_up(center, MouseButton::Left, cx);
+    });
+    assert!(f.events.borrow().is_empty());
+    let retry = f.transfer("copy", 2, cx);
+    f.finish(failed, Ok(()), cx);
+    f.frame(cx, |window, _| {
+        assert!(window.try_find("clipboard-error").is_none());
+        assert_eq!(window.find("clipboard-copy-2").label(), Some("Copying"));
+        assert_eq!(window.find("clipboard-paste-1").disabled(), Some(true));
+    });
+    f.finish(retry, Ok(()), cx);
+    f.advance(1200, cx);
+    f.frame(cx, |window, _| {
+        assert_eq!(window.find("clipboard-copy-2").label(), Some("Copied"));
+    });
+    f.advance(350, cx);
+    f.frame(cx, |window, _| {
+        assert_eq!(window.find("clipboard-copy-2").label(), Some("Copy"));
+    });
+    assert!(f.events.borrow().is_empty());
+    f.close(cx);
+}
+
+#[gpui_kit::test]
 fn pinning_controls_paste_dismissal_and_error_timer_does_not_escape_the_window(
     cx: &mut TestAppContext,
 ) {
@@ -351,6 +386,61 @@ fn limits_accept_full_width_input_but_never_save_a_partial_count(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn preference_failures_retry_the_original_control_not_the_archive_writer(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = Settings::open(cx, (500., 480.), HistoryPreferences::new);
+    let problem = |cx: &mut TestAppContext, enabled, error| {
+        cx.set_global(ClipboardStatus {
+            preferences: Preferences { enabled, limit: 50 },
+            error: Some(error),
+            ..Default::default()
+        });
+    };
+    for (enabled, error, verb) in [
+        (false, Failure::EnableRecording, "start"),
+        (true, Failure::PauseRecording, "pause"),
+    ] {
+        problem(cx, enabled, error);
+        f.frame(cx, |window, _| {
+            let alert = window.find("history-preferences-error");
+            assert!(alert.label().unwrap().contains(verb));
+            assert!(window.try_find("history-retry").is_none());
+            assert_eq!(window.find("history-record").checked(), Some(enabled));
+        });
+        f.click("history-record", cx);
+        assert_eq!(
+            f.events.borrow_mut().pop(),
+            Some(PreferenceEvent::Save(Preferences {
+                enabled: !enabled,
+                limit: 50,
+            }))
+        );
+    }
+    f.frame(cx, |window, cx| {
+        window.click("history-limit", cx);
+        window.press("ctrl-a", cx);
+        window.input("91", cx);
+    });
+    problem(cx, true, Failure::RetentionLimit);
+    f.frame(cx, |window, _| {
+        assert!(window.try_find("history-retry").is_none());
+        assert_eq!(window.find("history-limit").value(), Some("91"));
+    });
+    f.click("history-apply", cx);
+    assert_eq!(
+        f.events.borrow_mut().pop(),
+        Some(PreferenceEvent::Save(Preferences {
+            enabled: true,
+            limit: 91,
+        }))
+    );
+    problem(cx, true, Failure::Storage);
+    f.click("history-retry", cx);
+    assert_eq!(*f.events.borrow(), [PreferenceEvent::Retry]);
+    f.close(cx);
+}
+
+#[gpui_kit::test]
 fn clear_needs_explicit_confirmation_and_the_same_snapshot_and_page(cx: &mut TestAppContext) {
     let mut history = records(cx);
     let f = Settings::open(cx, (500., 480.), HistoryPreferences::new);
@@ -371,6 +461,49 @@ fn clear_needs_explicit_confirmation_and_the_same_snapshot_and_page(cx: &mut Tes
     f.click("history-clear", cx);
     f.click("clipboard-clear-confirm", cx);
     assert_eq!(*f.events.borrow(), [PreferenceEvent::Clear]);
+    f.close(cx);
+}
+
+#[gpui_kit::test]
+fn uncommitted_history_exit_requires_an_explicit_choice(cx: &mut TestAppContext) {
+    records(cx);
+    let f = Settings::open(cx, (540., 440.), HistoryPreferences::new);
+    let accepted = Rc::new(std::cell::Cell::new(0_usize));
+    let ask = |cx: &mut TestAppContext| {
+        let copy = accepted.clone();
+        f.frame(cx, |window, cx| {
+            super::confirm_history_exit(window, cx, move |_, _| copy.set(copy.get() + 1));
+        });
+        f.advance(300, cx);
+        f.frame(cx, |window, _| {
+            assert!(window.find("history-exit-confirm").visible());
+            assert!(window.find("history-exit-cancel").visible());
+        });
+    };
+    for key in ["enter", "escape"] {
+        ask(cx);
+        f.press(key, cx);
+        f.advance(300, cx);
+        f.frame(cx, |window, _| {
+            assert!(window.try_find("history-exit-confirm").is_none());
+        });
+        assert_eq!(accepted.get(), 0);
+    }
+    ask(cx);
+    f.click("history-exit-cancel", cx);
+    f.advance(300, cx);
+    assert_eq!(accepted.get(), 0);
+    cx.update(|cx| {
+        Appearance::default()
+            .with_language(Language::SimplifiedChinese)
+            .with_mode(Mode::Dark)
+            .install(cx)
+    });
+    ask(cx);
+    f.click("history-exit-confirm", cx);
+    f.advance(300, cx);
+    assert_eq!(accepted.get(), 1);
+    assert!(f.events.borrow().is_empty());
     f.close(cx);
 }
 
@@ -409,6 +542,58 @@ fn short_list_never_scrolls_its_padding_or_the_overlay(cx: &mut TestAppContext) 
         assert_eq!(f.view.read(cx).list_range(), px(0.));
     });
     f.close(cx);
+}
+
+#[gpui_kit::test]
+fn tall_history_previews_fit_above_the_toolbar_without_cropping(cx: &mut TestAppContext) {
+    setup(cx);
+    let mut history = images::History::new();
+    for (width, height) in [(450, 501), (250, 730), (571, 380)] {
+        let pixels = [90, 100, 110, if height == 730 { 128 } else { 255 }];
+        let image = Image::new(
+            Rect::new(0, 0, width, height),
+            pixels.repeat((width * height) as usize),
+        )
+        .unwrap();
+        let doc = Document::from_image(image.clone(), Origin::LongCapture).unwrap();
+        let prepared = Prepared::new(
+            Kind::LongImage,
+            doc.snapshot(),
+            Arc::new(image),
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let origin = history.origin().unwrap();
+        let ticket = history.begin(origin).unwrap();
+        history.complete(ticket, prepared);
+        cx.set_global(ImageStatus {
+            snapshot: history.snapshot(),
+            ..Default::default()
+        });
+        for dimensions in [(800., 600.), (448., 332.)] {
+            let f = Images::open(cx, dimensions, ImageHistory::new);
+            f.frame(cx, |window, cx| {
+                let frame = window.find("images-preview").bounds();
+                let image = f.view.read(cx).painted_preview().unwrap();
+                let controls = window.find("images-save").bounds();
+                assert!(image.left() >= frame.left() + px(14.));
+                assert!(image.top() >= frame.top() + px(14.));
+                assert!(image.right() <= frame.right() - px(14.));
+                assert!(image.bottom() <= frame.bottom() - px(14.));
+                assert!(image.bottom() < controls.top());
+                let center = image.center() - frame.center();
+                assert!(center.x.abs() <= px(1.) && center.y.abs() <= px(1.));
+                let ratio = f32::from(image.size.width) / f32::from(image.size.height);
+                assert!((ratio - width as f32 / height as f32).abs() < 0.01);
+                assert!(
+                    image.size.width + px(34.) >= frame.size.width
+                        || image.size.height + px(34.) >= frame.size.height
+                );
+            });
+            f.close(cx);
+        }
+    }
 }
 
 #[gpui_kit::test]

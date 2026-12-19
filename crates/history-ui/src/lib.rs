@@ -45,6 +45,9 @@ pub const IMAGE_MIN_HEIGHT: u32 = 332;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     Storage,
+    EnableRecording,
+    PauseRecording,
+    RetentionLimit,
     Corrupt,
     Changed,
     Monitoring,

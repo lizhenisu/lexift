@@ -11,6 +11,8 @@ pub struct ImageHistory {
     pressed: Option<Ticket>,
     thumbnails: Vec<Texture>,
     preview: Option<Texture>,
+    #[cfg(test)]
+    painted: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     offset: Option<UtcOffset>,
     controller: Option<AnyEntity>,
     _subscriptions: [Subscription; 3],
@@ -68,6 +70,11 @@ impl ImageHistory {
         self.scroll.max_offset().y
     }
 
+    #[cfg(test)]
+    pub(super) fn painted_preview(&self) -> Option<Bounds<Pixels>> {
+        self.painted.get()
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = cx.observe_global::<Appearance>(|_, cx| cx.notify());
         let status = cx.observe_global::<ImageStatus>(|this, cx| this.sync(cx));
@@ -85,6 +92,8 @@ impl ImageHistory {
             pressed: None,
             thumbnails: Vec::new(),
             preview: None,
+            #[cfg(test)]
+            painted: Default::default(),
             offset: UtcOffset::current_local_offset().ok(),
             controller: None,
             _subscriptions: [appearance, status, release],
@@ -103,6 +112,8 @@ impl ImageHistory {
         self.selected
     }
     fn drop_preview(&mut self, cx: &mut App) {
+        #[cfg(test)]
+        self.painted.set(None);
         if let Some(image) = self.preview.take() {
             cx.drop_image(image.bitmap, None);
         }
@@ -372,6 +383,7 @@ impl ImageHistory {
                     .child(
                         img(image.bitmap.clone())
                             .size_full()
+                            .aspect_square()
                             .object_fit(ObjectFit::Contain),
                     ),
             );
@@ -445,6 +457,7 @@ impl ImageHistory {
             .vertical_scrollbar(&self.scroll);
         let mut canvas = v_flex()
             .id("images-preview")
+            .test_support()
             .role(Role::Group)
             .accessibility_id("images-preview")
             .aria_label(Label::Preview.get(cx))
@@ -452,6 +465,7 @@ impl ImageHistory {
             .min_w_0()
             .min_h_0()
             .h_full()
+            .overflow_hidden()
             .p_4()
             .items_center()
             .justify_center()
@@ -462,18 +476,40 @@ impl ImageHistory {
                 .and_then(|t| status.snapshot.get(t))
                 .is_some_and(|r| image.matches(r))
         {
-            let mut frame = div().relative().size_full();
+            // GPUI's img requests its intrinsic aspect ratio during layout.
+            // A portrait source can enlarge a percentage-sized child beyond
+            // the footer before ObjectFit runs. Fit both layers to the same
+            // final padded viewport without giving the bitmap a layout vote.
+            let mut frame = div()
+                .relative()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden();
             if image.source.has_transparency() {
                 let (w, h) = image.source.large_bgra().dimensions();
                 frame = frame.child(lexift_ui::transparency_grid(Some([w, h]), cx));
             }
-            canvas = canvas.child(
-                frame.child(
-                    img(image.bitmap.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
-            );
+            let bitmap = image.bitmap.clone();
+            #[cfg(test)]
+            let painted = self.painted.clone();
+            let preview = gpui_kit::canvas(
+                |_, _, _| (),
+                move |area, _, window, _| {
+                    if area.size.width <= px(0.) || area.size.height <= px(0.) {
+                        return;
+                    }
+                    let bounds = ObjectFit::Contain.get_bounds(area, bitmap.size(0));
+                    #[cfg(test)]
+                    painted.set(Some(bounds));
+                    let _ = window.paint_image(area, bounds, Corners::default(), bitmap, 0, false);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full();
+            canvas = canvas.child(frame.child(preview));
         }
         h_flex()
             .w_full()

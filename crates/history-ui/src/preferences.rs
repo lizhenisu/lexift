@@ -272,11 +272,20 @@ impl Render for HistoryPreferences {
                 error.label(),
                 cx,
             ));
+            // A failed TOML commit leaves the switch or Apply available.
+            // Retrying the archive writer cannot save those settings.
             if matches!(error, Failure::Monitoring | Failure::Storage) {
                 row = row.child(
                     button("history-retry", Label::Retry, cx)
                         .disabled(status.busy)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreferenceEvent::Retry))),
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if cx
+                                .try_global::<ClipboardStatus>()
+                                .is_some_and(|s| !s.busy && s.error == Some(error))
+                            {
+                                cx.emit(PreferenceEvent::Retry)
+                            }
+                        })),
                 );
             }
             page = page.child(row);

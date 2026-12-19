@@ -171,14 +171,18 @@ impl Desktop {
         match event {
             HistoryPreference::Save(prefs) => {
                 if !prefs.valid() {
-                    return Err(Failure::Storage);
+                    return Err(Failure::RetentionLimit);
                 }
                 // Commit before granting permission. Changing only the row
                 // limit must never turn passive recording on.
-                self.profile
-                    .save_clipboard(prefs, cx)
-                    .await
-                    .map_err(|_| Failure::Storage)?;
+                let previous = self.profile.clipboard;
+                self.profile.save_clipboard(prefs, cx).await.map_err(|_| {
+                    match (previous.enabled, prefs.enabled) {
+                        (false, true) => Failure::EnableRecording,
+                        (true, false) => Failure::PauseRecording,
+                        _ => Failure::RetentionLimit,
+                    }
+                })?;
                 cx.update(|cx| cx.global_mut::<ClipboardStatus>().preferences = prefs);
                 let service = self.ensure_history(cx).await?;
                 #[cfg(feature = "native-tests")]
