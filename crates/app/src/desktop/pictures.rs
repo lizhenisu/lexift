@@ -145,6 +145,20 @@ pub(super) enum Input {
     Text(u64, text::Request),
     Manage(u64, ui::Manage),
 }
+impl Input {
+    /// These callbacks can outlive the triggering menu or owner. An accepted
+    /// result replaces the hint explicitly. A stale result must leave it alone.
+    pub(super) fn preserves_tip(self) -> bool {
+        matches!(
+            self,
+            Self::Popup(_, PinMenuEvent::Dismiss, _)
+                | Self::Copied(..)
+                | Self::Saved(..)
+                | Self::Recognized(..)
+                | Self::LiveSize(..)
+        )
+    }
+}
 impl Desktop {
     pub(super) fn pictures_busy(&self) -> bool {
         self.pictures.output
@@ -426,4 +440,40 @@ fn view(handle: Handle, cx: &mut AsyncApp) -> Option<Entity<PictureEditor>> {
         })
         .ok()
         .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CopyGuard, Input, OutputKind, PinMenuEvent, ui::PinCommand};
+
+    #[test]
+    fn background_picture_callbacks_never_dismiss_a_new_owners_receipt() {
+        for callback in [
+            Input::Popup(1, PinMenuEvent::Dismiss, CopyGuard::default()),
+            Input::Copied(11, 7),
+            Input::Saved(11, 8),
+            Input::Recognized(11, 9),
+            Input::LiveSize(11, [410, 230]),
+        ] {
+            assert!(callback.preserves_tip());
+        }
+        for action in [
+            Input::Close(11),
+            Input::CancelOutput(11, 7),
+            Input::Edit(11, true),
+            Input::Output(11, 8, CopyGuard::default()),
+            Input::Popup(
+                2,
+                PinMenuEvent::Choose(PinCommand::Close),
+                CopyGuard::default(),
+            ),
+            Input::Popup(
+                3,
+                PinMenuEvent::Choose(PinCommand::Output(OutputKind::Copy)),
+                CopyGuard::default(),
+            ),
+        ] {
+            assert!(!action.preserves_tip());
+        }
+    }
 }

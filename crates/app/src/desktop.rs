@@ -317,7 +317,8 @@ impl Desktop {
                 | ActionRequest::Suspend
                 | ActionRequest::ReleasePages
                 | ActionRequest::Native(ShellEvent::StatusChanged(_))
-        ) {
+        ) && !matches!(action, ActionRequest::Pictures(input) if input.preserves_tip())
+        {
             self.hide_tip(cx);
         }
         match action {
