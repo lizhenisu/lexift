@@ -100,6 +100,20 @@ pub struct PinManager {
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
+/// At 125% a row is 77.5 device pixels. Keep every hit target at the same
+/// integral height and spread the half-pixel remainder over successive gaps.
+/// Rounding each track independently would drift by a pixel every two rows.
+pub(crate) fn row_metrics(index: usize, last: bool, scale: f32) -> (f32, f32) {
+    let scale = scale.max(0.25);
+    let top = |i: usize| (66. * i as f32 * scale).round();
+    let height = (62. * scale).round();
+    let gap = if last {
+        0.
+    } else {
+        (top(index + 1) - top(index) - height).max(0.)
+    };
+    (height / scale, gap / scale)
+}
 impl Focusable for PinManager {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -220,7 +234,14 @@ impl PinManager {
         }
         cx.stop_propagation();
     }
-    fn row(&self, row: &PinRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        index: usize,
+        row: &PinRow,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (height, gap) = row_metrics(index, index + 1 == self.rows.len(), scale);
         let lang = cx.global::<Appearance>().language();
         let id = row.id;
         let name = if row.text {
@@ -280,7 +301,8 @@ impl PinManager {
             .aria_selected(selected)
             .w_full()
             .min_w_0()
-            .h(px(62.))
+            .h(px(height))
+            .mb(px(gap))
             .flex_none()
             .p_2()
             .gap_2()
@@ -353,7 +375,8 @@ impl PinManager {
     }
 }
 impl Render for PinManager {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.scale_factor();
         let lang = cx.global::<Appearance>().language();
         let title = lang.text("管理贴图", "Manage pins");
         let close = lang.text("关闭", "Close");
@@ -426,7 +449,6 @@ impl Render for PinManager {
                             .size_full()
                             .min_h_0()
                             .p_2()
-                            .gap_1()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .when(self.rows.is_empty(), |panel| {
@@ -437,7 +459,12 @@ impl Render for PinManager {
                                         .child(lang.text("暂无贴图", "No pins")),
                                 )
                             })
-                            .children(self.rows.iter().map(|row| self.row(row, cx))),
+                            .children(
+                                self.rows
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, row)| self.row(i, row, scale, cx)),
+                            ),
                     )
                     // Kit's full-size overlay must stay outside the tracked
                     // children. Otherwise End scrolls through padding alone.

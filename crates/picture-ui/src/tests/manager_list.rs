@@ -1,5 +1,32 @@
 use super::*;
 
+mod geometry {
+    use crate::manager::row_metrics;
+
+    #[test]
+    fn fractional_rows_keep_their_physical_height_without_accumulating_scroll_error() {
+        for scale in [1_f32, 1.125, 1.25, 1.5, 1.75, 2.] {
+            for count in [1, 2, 7, 21, 40] {
+                let mut y = 0.;
+                for i in 0..count {
+                    let (height, gap) = row_metrics(i, i + 1 == count, scale);
+                    assert!((y - i as f32 * 66. * scale).abs() <= 0.501);
+                    assert!((height * scale - (62. * scale).round()).abs() < 0.001);
+                    if i + 1 == count {
+                        assert_eq!(gap, 0.);
+                    } else {
+                        assert!((gap * scale - 4. * scale).abs() <= 1.);
+                    }
+                    y += (height + gap) * scale;
+                }
+                assert!((y - (count as f32 * 66. - 4.) * scale).abs() <= 1.001);
+            }
+        }
+        assert_eq!(row_metrics(0, false, 1.25), (62.4, 4.));
+        assert_eq!(row_metrics(1, false, 1.25), (62.4, 3.2));
+    }
+}
+
 fn rows(count: u64) -> Vec<PinRow> {
     (1..=count)
         .map(|id| PinRow::text(id, "sample".into(), false, true))
