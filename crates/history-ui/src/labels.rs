@@ -53,6 +53,7 @@ labels! {
     Storage=>("历史记录未能保存，请重试。","Couldn’t save history. Try again."),
     ClearFailed=>("未能清空历史，请再次确认。","Couldn’t clear history. Confirm again to retry."),
     DeleteFailed=>("未能删除记录，请再次确认。","Couldn’t delete this entry. Confirm again to retry."),
+    CompactDeleteFailed=>("未能删除记录，请再次确认。","Couldn’t delete. Confirm to retry."),
     EnableRecording=>("未能启用记录，请重试。","Couldn’t start recording. Try again."),
     PauseRecording=>("未能暂停记录，请重试。","Couldn’t pause recording. Try again."),
     RetentionLimit=>("保留条数未保存，请重新应用。","Couldn’t save the limit. Select Apply to try again."),

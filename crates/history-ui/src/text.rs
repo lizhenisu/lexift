@@ -587,9 +587,14 @@ impl Render for ClipboardHistory {
         if temporary.is_none()
             && let Some(error) = status.error.filter(|e| *e != Failure::Corrupt || count > 0)
         {
+            let message = if narrow && error == Failure::DeleteFailed {
+                Label::CompactDeleteFailed
+            } else {
+                error.label()
+            };
             root = root.child(h_flex().w_full().px_3().py_2().flex_shrink_0().child(alert(
                 "clipboard-error",
-                error.label(),
+                message,
                 cx,
             )));
         }

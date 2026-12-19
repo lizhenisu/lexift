@@ -33,12 +33,16 @@ pub(super) fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 pub(super) fn alert(id: &'static str, label: Label, cx: &App) -> AnyElement {
     let text = label.get(cx);
+    let accessible = match label {
+        Label::CompactDeleteFailed => Label::DeleteFailed.get(cx),
+        _ => text,
+    };
     h_flex()
         .id(id)
         .role(Role::Alert)
         .test_support()
         .accessibility_id(id)
-        .aria_label(text)
+        .aria_label(accessible)
         .min_w_0()
         .flex_1()
         .text_color(cx.theme().danger)

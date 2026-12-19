@@ -259,6 +259,15 @@ fn persistent_errors_leave_the_retry_target_visible_in_the_minimum_window(cx: &m
                 let action = window.find(control);
                 let warning = window.find("clipboard-error");
                 assert!(action.visible() && warning.visible());
+                if failure == Failure::DeleteFailed {
+                    assert!(warning.bounds().size.height <= px(28.));
+                    if lang == Language::English {
+                        assert_eq!(
+                            warning.label(),
+                            Some("Couldn’t delete this entry. Confirm again to retry.")
+                        );
+                    }
+                }
                 assert!(action.bounds().bottom() <= warning.bounds().top());
                 assert!(
                     warning.bounds().bottom() <= window.find("clipboard-settings").bounds().top()
