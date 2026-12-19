@@ -1,8 +1,8 @@
-use super::*;
-use gpui_kit::component::{
-    input::{InputEvent, InputState},
-    slider::{SliderEvent, SliderState},
+use super::{
+    input::{FieldInput, TEMPLATE_BYTES},
+    *,
 };
+use gpui_kit::component::slider::{SliderEvent, SliderState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Form {
@@ -15,12 +15,12 @@ pub(super) enum Form {
 pub(super) struct Field {
     pub property: Property,
     pub form: Form,
-    pub input: Entity<InputState>,
+    pub input: FieldInput,
     pub slider: Option<Entity<SliderState>>,
     pub hsv: [i32; 3],
     pub channel: usize,
     pub page: usize,
-    focus: bool,
+    pub(super) focus: bool,
     _events: Vec<Subscription>,
 }
 pub(super) fn hex(c: [u8; 3]) -> String {
@@ -84,7 +84,7 @@ impl Field {
                 }
             }
             Form::Numeric => 44.,
-            Form::Template => 86.,
+            Form::Template => 126.,
             Form::Font => 112.,
             Form::Choice => 48.,
         }
@@ -133,9 +133,7 @@ impl Toolbar {
         let Some(field) = self.field.as_ref().filter(|f| f.property == p) else {
             return;
         };
-        field
-            .input
-            .update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        field.input.set_line(value.to_string(), window, cx);
         if let Some(slider) = &field.slider {
             slider.update(cx, |s, cx| s.set_value(value as f32, window, cx));
         }
@@ -161,43 +159,7 @@ impl Toolbar {
             Form::Template => Label::Template.get(cx),
             _ => "",
         };
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(initial)
-                .placeholder(placeholder)
-                .validate(move |s, _| {
-                    s.len() <= if form == Form::Template { 4096 } else { 256 }
-                        && !s.chars().any(char::is_control)
-                })
-        });
-        let event = cx.subscribe_in(&input, window, |this, entity, event, window, cx| {
-            let Some(field) = this.field.as_mut().filter(|field| &field.input == entity) else {
-                return;
-            };
-            match event {
-                InputEvent::Change => {
-                    if field.form == Form::Font {
-                        field.page = 0;
-                    }
-                    this.error = None;
-                    this.resize(cx);
-                }
-                InputEvent::PressEnter { .. } if !entity.read(cx).is_composing() => {
-                    this.accept_field(window, cx)
-                }
-                InputEvent::Focus => field.focus = true,
-                InputEvent::Blur => {
-                    field.focus = false;
-                    if matches!(field.form, Form::Numeric | Form::Color)
-                        && !entity.read(cx).is_composing()
-                    {
-                        this.commit_input(window, cx);
-                    }
-                }
-                _ => {}
-            }
-        });
-        let mut events = vec![event];
+        let (input, mut events) = FieldInput::create(form, initial, placeholder, window, cx);
         let slider = range
             .filter(|_| p != Property::Number)
             .map(|(min, max, n)| {
@@ -233,9 +195,7 @@ impl Toolbar {
                         }
                         n.to_string()
                     };
-                    field
-                        .input
-                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                    field.input.set_line(text, window, cx);
                     this.apply(p, values, dragging, cx);
                 });
                 events.push(event);
@@ -253,10 +213,7 @@ impl Toolbar {
             _events: events,
         });
         if matches!(form, Form::Template | Form::Numeric | Form::Font) {
-            input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            input.select_all(window, cx);
         }
         self.resize(cx);
     }
@@ -301,9 +258,7 @@ impl Toolbar {
         let mut values = self.values.clone();
         property.set_color(&mut values.settings, color);
         field.hsv = hsv(color);
-        field
-            .input
-            .update(cx, |s, cx| s.set_value(hex(color), window, cx));
+        field.input.set_line(hex(color), window, cx);
         if let Some(slider) = &field.slider {
             slider.update(cx, |s, cx| {
                 s.set_value(field.hsv[field.channel] as f32, window, cx)
@@ -315,14 +270,20 @@ impl Toolbar {
         let Some(field) = &self.field else {
             return false;
         };
-        if field.input.read(cx).is_composing() {
+        if field.input.composing(cx) {
             return false;
         }
-        let raw = field.input.read(cx).value();
+        let raw = field.input.value(cx);
         let mut next = self.values.clone();
         let p = field.property;
         let success = match field.form {
-            Form::Template => self.apply_mark(raw.to_string(), cx),
+            Form::Template => {
+                raw.len() <= TEMPLATE_BYTES
+                    && !raw
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                    && self.apply_mark(raw.replace("\r\n", "\n").replace('\r', "\n"), cx)
+            }
             Form::Numeric => {
                 if let Ok(value) = raw.trim().parse::<i32>()
                     && p.set_number(&mut next, value)
@@ -366,7 +327,7 @@ impl Toolbar {
         if self.canvas.read(cx).font_state() != FontState::Ready {
             return vec![];
         }
-        let query = field.input.read(cx).value().trim().to_lowercase();
+        let query = field.input.value(cx).trim().to_lowercase();
         lexift_annotation::font_families()
             .iter()
             .filter(|font| query.is_empty() || font.to_lowercase().contains(&query))

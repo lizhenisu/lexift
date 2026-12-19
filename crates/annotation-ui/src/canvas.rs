@@ -5,6 +5,7 @@ use lexift_annotation::{
 };
 use lexift_capture::{Frozen, Rect};
 use std::time::Instant;
+pub(crate) mod fonts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {
@@ -41,12 +42,13 @@ pub struct Canvas {
     revision: u64,
     fonts: FontState,
     font_task: Option<Task<()>>,
+    _font_subscriptions: [gpui_kit::Subscription; 2],
     text: Option<TextRequest>,
     pub(crate) parameter_drag: Option<lexift_annotation::ObjectId>,
 }
 impl EventEmitter<CanvasEvent> for Canvas {}
 impl Canvas {
-    pub fn new(monitors: Vec<(Rect, f32)>, host: Host, _cx: &mut Context<Self>) -> Self {
+    pub fn new(monitors: Vec<(Rect, f32)>, host: Host, cx: &mut Context<Self>) -> Self {
         let mut editor = Editor::new();
         editor.set_monitors(&monitors);
         Self {
@@ -59,6 +61,7 @@ impl Canvas {
             revision: 0,
             fonts: FontState::Idle,
             font_task: None,
+            _font_subscriptions: fonts::observe(cx),
             text: None,
             parameter_drag: None,
         }
@@ -144,6 +147,7 @@ impl Canvas {
         {
             self.prepare_fonts(cx);
         }
+        self.update_family(false, cx);
         cx.emit(CanvasEvent::ToolChanged(tool));
         self.changed(cx);
         true
@@ -169,6 +173,11 @@ impl Canvas {
                     FontState::Failed
                 };
                 this.font_task = None;
+                if available {
+                    this.update_family(true, cx);
+                } else {
+                    cx.emit(fonts::FontsChanged { loaded: false });
+                }
                 cx.notify();
             });
         }));
@@ -180,6 +189,7 @@ impl Canvas {
         {
             return false;
         }
+        self.update_family(false, cx);
         self.finish_parameter_drag(true);
         if !self.editor.begin(at, scale) {
             return false;
@@ -288,7 +298,7 @@ impl Canvas {
         before || result
     }
     pub fn edit_text(&mut self, id: ObjectId, scale: f32, cx: &mut Context<Self>) -> bool {
-        if !self.editor.edit_text(id, scale) {
+        if self.fonts != FontState::Ready || !self.editor.edit_text(id, scale) {
             return false;
         }
         self.sync_text(cx);

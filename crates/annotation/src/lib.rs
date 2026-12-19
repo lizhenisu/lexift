@@ -34,7 +34,7 @@ pub fn clear_render_cache() {
 }
 pub mod annotation_text;
 pub use annotation_text::{resolve_watermark_template, text_bounds};
-pub use font_service::font_families;
+pub use font_service::{default_font_family, font_families};
 pub mod annotation_erase;
 pub mod image_color;
 pub mod image_crop;

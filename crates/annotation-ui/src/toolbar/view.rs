@@ -12,7 +12,6 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::Input,
         menu::DropdownMenu as _,
         slider::Slider,
         toolbar::Toolbar as KitBar,
@@ -311,35 +310,11 @@ impl Toolbar {
     }
     fn property_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.canvas.read(cx);
-        if matches!(
+        let waiting = matches!(
             self.target.tool,
             Tool::Text | Tool::Watermark | Tool::Sequence
-        ) && state.font_state() != FontState::Ready
-        {
-            let failed = state.font_state() == FontState::Failed;
-            let text = if failed {
-                Label::FontError
-            } else {
-                Label::LoadingFonts
-            }
-            .get(cx);
-            return h_flex()
-                .h(px(TEXT_HEIGHT))
-                .text_sm()
-                .gap_2()
-                .child(text)
-                .when(failed, |row| {
-                    row.child(
-                        item("anno-font-retry", Label::Retry.get(cx)).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.canvas
-                                    .update(cx, |canvas, cx| canvas.prepare_fonts(cx))
-                            },
-                        )),
-                    )
-                })
-                .into_any_element();
-        }
+        ) && state.font_state() != FontState::Ready;
+        let failed = state.font_state() == FontState::Failed;
         let editing = state.editor.has_draft();
         let fields = crate::properties::properties(
             self.target.tool,
@@ -347,7 +322,8 @@ impl Toolbar {
             self.target.selected.is_some(),
         );
         let variants = self.variants();
-        let remaining = self.content_width() - PAD - variants.len() as f32 * ROW;
+        let status_width = if waiting { 108. } else { 0. };
+        let remaining = self.content_width() - PAD - variants.len() as f32 * ROW - status_width;
         let mut count = (remaining / 128.) as usize;
         let paged = fields.len() > count;
         if paged {
@@ -361,6 +337,33 @@ impl Toolbar {
             .p_0()
             .gap(px(4.))
             .h(px(TEXT_HEIGHT));
+        if waiting {
+            row = if failed {
+                row.content(
+                    item("anno-font-retry", Label::Retry.get(cx))
+                        .icon(icon(IconId::RotateCcw))
+                        .tooltip(Label::FontError.get(cx))
+                        .accessibility_label(format!(
+                            "{} · {}",
+                            Label::FontError.get(cx),
+                            Label::Retry.get(cx)
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.canvas
+                                .update(cx, |canvas, cx| canvas.prepare_fonts(cx));
+                        })),
+                )
+            } else {
+                row.content(
+                    div()
+                        .text_sm()
+                        .w(px(100.))
+                        .overflow_hidden()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Label::LoadingFonts.get(cx)),
+                )
+            };
+        }
         for &mode in variants {
             let (id, label, _) = tool_meta(mode);
             row = row.content(
@@ -395,7 +398,11 @@ impl Toolbar {
                 .when_some(toggled, |b, on| b.toggled(on))
                 .when(toggled.is_none(), |b| b.aria_expanded(selected))
                 .tooltip(label)
-                .disabled(editing)
+                .disabled(
+                    editing
+                        || waiting
+                            && matches!(p, Property::Font | Property::Template | Property::Caption),
+                )
                 .max_w(px((remaining - if paged { 78. } else { 0. }).min(126.)));
             let glyph = match p {
                 Property::Bold => Some(IconId::Bold),
@@ -443,13 +450,7 @@ impl Toolbar {
             .get(cx);
         let width = self.content_width();
         let compact = width < 540.;
-        let input = |width: f32, label: &'static str| {
-            Input::new(&field.input)
-                .small()
-                .w(px(width))
-                .aria_label(label)
-                .accessibility_id("anno-value")
-        };
+        let input = |width: f32, label: &'static str| field.input.element(width, label);
         let mut body = v_flex()
             .gap_1()
             .h(px(field.height(width)))
@@ -643,14 +644,7 @@ impl Toolbar {
                             match form {
                                 Form::Template => {
                                     if let Some(field) = &this.field {
-                                        let mut raw = field.input.read(cx).value().to_string();
-                                        if raw.len() + text.len() <= 4096 {
-                                            raw.push_str(text);
-                                            field.input.update(cx, |s, cx| {
-                                                s.set_value(raw, window, cx);
-                                                s.focus(window, cx)
-                                            });
-                                        }
+                                        field.input.insert_time(text, window, cx);
                                     }
                                     return;
                                 }

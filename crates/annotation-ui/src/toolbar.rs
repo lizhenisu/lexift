@@ -13,6 +13,7 @@ use gpui_kit::{
 use lexift_annotation::{ObjectId, Watermark, WatermarkPosition};
 use lexift_ui::Appearance;
 mod fields;
+mod input;
 mod view;
 use fields::Field;
 
@@ -144,6 +145,28 @@ impl Toolbar {
             window,
             |this, _, event: &CanvasEvent, window, cx| this.sync(*event, window, cx),
         );
+        let fonts = cx.subscribe_in(
+            &canvas,
+            window,
+            |this, _, event: &crate::canvas::fonts::FontsChanged, window, cx| {
+                let state = this.canvas.read(cx);
+                if this.target != Target::current(state) {
+                    return;
+                }
+                // An asynchronously completed scan must not overwrite
+                // numeric, color or text edits made while it was pending.
+                this.values.settings.text.font_family = Self::read(state).settings.text.font_family;
+                if event.loaded
+                    && this.target.tool == Tool::Watermark
+                    && !this.collapsed
+                    && this.field.is_none()
+                    && !this.more
+                {
+                    this.open_field(Property::Template, window, cx);
+                }
+                this.resize(cx);
+            },
+        );
         let theme = cx.observe_global::<Appearance>(|_, cx| cx.notify());
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
@@ -177,7 +200,7 @@ impl Toolbar {
             max_width: MAX_WIDTH,
             error: None,
             size: size(px(0.), px(0.)),
-            _subscriptions: vec![changed, theme, activation],
+            _subscriptions: vec![changed, theme, activation, fonts],
         };
         value.remember();
         value.size = value.measure();
@@ -293,7 +316,10 @@ impl Toolbar {
             self.error = None;
             self.property_page = 0;
             self.remember();
-            if self.target.tool == Tool::Watermark && !self.collapsed {
+            if self.target.tool == Tool::Watermark
+                && !self.collapsed
+                && self.canvas.read(cx).font_state() == FontState::Ready
+            {
                 self.open_field(Property::Template, window, cx);
             }
         } else if !matches!(self.target.tool, Tool::Watermark) || self.field.is_none() {
@@ -466,6 +492,20 @@ impl Toolbar {
         sliding: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        let chosen = (property == Property::Font).then(|| values.settings.text.font_family.clone());
+        let applied = self.apply_value(property, values, sliding, cx);
+        if applied && let Some(family) = chosen {
+            crate::canvas::fonts::remember(self.target.tool, family, cx);
+        }
+        applied
+    }
+    fn apply_value(
+        &mut self,
+        property: Property,
+        values: Values,
+        sliding: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let target = self.target;
         if Target::current(self.canvas.read(cx)) != target || !values.settings.valid() {
             return false;
@@ -484,7 +524,7 @@ impl Toolbar {
         if target.tool == Tool::Watermark {
             self.values = values;
             if let Some(template) = self.watermark.clone().filter(|s| !s.is_empty()) {
-                return self.apply_mark(template, cx);
+                return self.update_mark(template, true, cx);
             }
             self.resize(cx);
             return true;
@@ -521,7 +561,13 @@ impl Toolbar {
         applied
     }
     fn apply_mark(&mut self, template: String, cx: &mut Context<Self>) -> bool {
-        if self.target.tool != Tool::Watermark || self.canvas.read(cx).tool() != Tool::Watermark {
+        self.update_mark(template, false, cx)
+    }
+    fn update_mark(&mut self, template: String, restyle: bool, cx: &mut Context<Self>) -> bool {
+        if self.target.tool != Tool::Watermark
+            || self.canvas.read(cx).tool() != Tool::Watermark
+            || self.canvas.read(cx).font_state() != FontState::Ready
+        {
             return false;
         }
         let v = &self.values;
@@ -535,7 +581,12 @@ impl Toolbar {
             position: v.position,
         };
         let success = self.canvas.update(cx, |canvas, cx| {
-            if canvas.editor.apply_watermark(mark).is_err() {
+            let result = if restyle {
+                canvas.editor.restyle_watermark(mark)
+            } else {
+                canvas.editor.apply_watermark(mark)
+            };
+            if result.is_err() {
                 return false;
             }
             canvas.changed(cx);
@@ -551,6 +602,13 @@ impl Toolbar {
         success
     }
     fn edit(&mut self, property: Property, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            property,
+            Property::Font | Property::Template | Property::Caption
+        ) && self.canvas.read(cx).font_state() != FontState::Ready
+        {
+            return;
+        }
         if self.target != Target::current(self.canvas.read(cx)) {
             return;
         }

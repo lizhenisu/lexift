@@ -2,9 +2,14 @@
 use crate::{Extra, Session};
 use fontdb::Database;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+mod defaults;
+use defaults::Defaults;
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
 pub(crate) struct Directory {
     pub db: Arc<Database>,
     names: Vec<String>,
+    defaults: Defaults,
 }
 
 fn enumerate() -> Directory {
@@ -15,9 +20,11 @@ fn enumerate() -> Directory {
         .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
         .collect();
     super::annotation_text::normalize_family_names(&mut names);
+    let defaults = Defaults::resolve(&db, &names);
     Directory {
         db: Arc::new(db),
         names,
+        defaults,
     }
 }
 
@@ -62,7 +69,6 @@ impl Catalog {
 }
 
 pub(crate) fn snapshot() -> &'static Directory {
-    static CATALOG: OnceLock<Catalog> = OnceLock::new();
     static EMPTY: OnceLock<Directory> = OnceLock::new();
     CATALOG
         .get_or_init(Catalog::default)
@@ -71,11 +77,18 @@ pub(crate) fn snapshot() -> &'static Directory {
             EMPTY.get_or_init(|| Directory {
                 db: Arc::new(Database::new()),
                 names: Vec::new(),
+                defaults: Defaults::default(),
             })
         })
 }
 pub fn font_families() -> &'static [String] {
     &snapshot().names
+}
+
+/// Reads only the prepared metadata. Never starts or waits for a scan.
+pub fn default_font_family(locale: &str) -> Option<&'static str> {
+    let directory = CATALOG.get()?.ready.get()?;
+    directory.defaults.family(locale)
 }
 pub(crate) fn ready() -> bool {
     !font_families().is_empty()
@@ -115,6 +128,7 @@ mod tests {
                                 Directory {
                                     db: Arc::new(Database::new()),
                                     names: vec![],
+                                    defaults: Defaults::default(),
                                 }
                             })
                             .is_none()
@@ -128,6 +142,7 @@ mod tests {
             .load(|| Directory {
                 db: Arc::new(Database::new()),
                 names: vec!["Example".into()],
+                defaults: Defaults::default(),
             })
             .unwrap();
         let next = catalog

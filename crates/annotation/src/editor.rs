@@ -754,6 +754,27 @@ impl Editor {
         }
     }
     pub fn apply_watermark(&mut self, mut mark: Watermark) -> crate::Result<()> {
+        let now = time::OffsetDateTime::now_local()
+            .map_err(|_| crate::Error::new("Local time unavailable"))?;
+        if mark.template.len() > crate::MAX_TEXT_BYTES {
+            return Err(crate::Error::new("Watermark too long"));
+        }
+        mark.content = annotation_text::resolve_watermark_template(&mark.template, now);
+        self.commit_watermark(mark)
+    }
+    /// A change to presentation is not another application of the template.
+    /// Recover the exact text from the document, even across date changes.
+    pub fn restyle_watermark(&mut self, mut mark: Watermark) -> crate::Result<()> {
+        let current = self
+            .session
+            .watermark
+            .as_ref()
+            .filter(|w| w.template == mark.template)
+            .ok_or_else(|| crate::Error::new("Watermark changed"))?;
+        mark.content.clone_from(&current.content);
+        self.commit_watermark(mark)
+    }
+    fn commit_watermark(&mut self, mut mark: Watermark) -> crate::Result<()> {
         if mark.template.len() > crate::MAX_TEXT_BYTES
             || mark.font_family.len() > 1024
             || !(5.0..=144.).contains(&mark.font_size)
@@ -762,9 +783,6 @@ impl Editor {
             return Err(crate::Error::new("Invalid watermark"));
         }
         mark.font_size = self.source_watermark_size(mark.font_size);
-        let now = time::OffsetDateTime::now_local()
-            .map_err(|_| crate::Error::new("Local time unavailable"))?;
-        mark.content = annotation_text::resolve_watermark_template(&mark.template, now);
         if mark.content.len() > crate::MAX_TEXT_BYTES {
             return Err(crate::Error::new("Watermark too long"));
         }

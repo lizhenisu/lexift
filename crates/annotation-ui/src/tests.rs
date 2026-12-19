@@ -7,6 +7,8 @@ use lexift_annotation::{Extra, Kind};
 use lexift_capture::{Frame, Frozen, Rect};
 use lexift_ui::{Accent, Appearance, Language, Mode};
 use std::sync::Arc;
+mod fonts;
+mod watermark;
 
 const BOUNDS: Rect = Rect::new(-600, -120, 600, 480);
 struct Fixture {
