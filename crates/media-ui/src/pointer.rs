@@ -37,7 +37,10 @@ impl Editor {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.waiting || self.saving != SaveState::Idle || self.drag.is_some() {
+        // A new physical press can follow a lost capture whose button-up
+        // went to another application. Never attach it to an old draft.
+        self.cancel_drag(cx);
+        if self.waiting || self.saving != SaveState::Idle {
             return;
         }
         self.focus.focus(w, cx);
@@ -67,6 +70,7 @@ impl Editor {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_drag(cx);
         if !self.editable() {
             return;
         }
@@ -86,9 +90,10 @@ impl Editor {
         } else {
             Handle::Position
         };
-        self.handle = handle;
+        let previous_handle = std::mem::replace(&mut self.handle, handle);
         self.drag = Some(Drag::Trim {
             handle,
+            previous_handle,
             original: self.current,
             draft: range,
             offset: match handle {
@@ -108,6 +113,7 @@ impl Editor {
             }
             Some(Drag::Trim {
                 handle,
+                previous_handle,
                 original,
                 offset,
                 ..
@@ -115,6 +121,7 @@ impl Editor {
                 let (draft, index) = handle.at(original.edit.range, self.frame_at(p.x - offset));
                 self.drag = Some(Drag::Trim {
                     handle,
+                    previous_handle,
                     original,
                     draft,
                     offset,
@@ -132,8 +139,16 @@ impl Editor {
             None => {}
         }
     }
-    pub(super) fn up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.is_none() {
+    /// The platform tracks each window's own press before GPUI handles a
+    /// nested capture change. A late mouse-up alone is not a commit signal.
+    pub(super) fn active_drag(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        if self.drag.is_some() && (self.drag_cancelled)(w) {
+            self.cancel_drag(cx);
+        }
+        self.drag.is_some()
+    }
+    pub(super) fn up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.active_drag(w, cx) {
             return;
         }
         self.drag_to(e.position, cx);
@@ -156,7 +171,12 @@ impl Editor {
                 self.draft = Some(drag.origin());
                 cx.notify();
             }
-            Some(Drag::Trim { original, .. }) => {
+            Some(Drag::Trim {
+                original,
+                previous_handle,
+                ..
+            }) => {
+                self.handle = previous_handle;
                 self.current = View {
                     request: self.current.request,
                     ..original

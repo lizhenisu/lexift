@@ -164,6 +164,7 @@ pub(super) fn fit(area: Bounds<Pixels>, width: u32, height: u32) -> Bounds<Pixel
 pub(super) enum Drag {
     Trim {
         handle: Handle,
+        previous_handle: Handle,
         original: View,
         draft: Range,
         offset: Pixels,

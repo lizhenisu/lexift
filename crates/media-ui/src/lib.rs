@@ -78,6 +78,7 @@ pub struct Editor {
     handle: Handle,
     draft: Option<FrameCrop>,
     drag: Option<Drag>,
+    drag_cancelled: fn(&Window) -> bool,
     stage: Rc<Cell<Bounds<Pixels>>>,
     track: Rc<Cell<Bounds<Pixels>>>,
     receiver: Option<Task<()>>,
@@ -90,7 +91,12 @@ impl Focusable for Editor {
     }
 }
 impl Editor {
-    pub fn new(artifact: Artifact, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        artifact: Artifact,
+        drag_cancelled: fn(&Window) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let current = View::initial(&artifact);
@@ -126,6 +132,7 @@ impl Editor {
             handle: Handle::Position,
             draft: None,
             drag: None,
+            drag_cancelled,
             stage: Rc::default(),
             track: Rc::default(),
             receiver: None,

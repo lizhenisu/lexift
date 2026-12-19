@@ -215,10 +215,15 @@ fn shortcut_feedback_keeps_the_clock_visible_and_the_controls_live(cx: &mut Test
                 w.render_frame(cx);
                 let timer = w.find("record-time");
                 assert!(timer.label().is_some_and(|t| t.contains("1:01:01")));
+                assert_eq!(
+                    w.find("record-drag").label(),
+                    Some(language.text("移动录制控制条", "Move recording controls"))
+                );
                 let alert = w.find("record-feedback");
                 assert_eq!(alert.label(), Some(label));
                 let mut edge = px(0.);
                 for id in [
+                    "record-drag",
                     "record-time",
                     "record-feedback",
                     "record-drawing",

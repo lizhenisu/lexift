@@ -557,10 +557,16 @@ impl Render for Editor {
                     cx.propagate()
                 }
             }))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, w, cx| {
+                this.active_drag(w, cx);
+            }))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
+                if !this.active_drag(w, cx) {
+                    return;
+                }
                 if e.pressed_button == Some(MouseButton::Left) {
                     this.drag_to(e.position, cx)
-                } else if this.drag.is_some() {
+                } else {
                     this.cancel_drag(cx)
                 }
             }))

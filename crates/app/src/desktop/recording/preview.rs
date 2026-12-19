@@ -46,7 +46,16 @@ impl Session {
             options,
             move |w, cx| {
                 windows::sync_appearance(w, cx);
-                let editor = cx.new(|cx| video::Editor::new(artifact, w, cx));
+                let editor = cx.new(|cx| {
+                    video::Editor::new(
+                        artifact,
+                        |window| {
+                            NativeWindow::from_window(window).is_ok_and(|n| n.drag_cancelled())
+                        },
+                        w,
+                        cx,
+                    )
+                });
                 let owner = editor.downgrade();
                 w.on_window_should_close(cx, move |w, cx| {
                     let Some(owner) = owner.upgrade() else {

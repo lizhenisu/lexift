@@ -512,6 +512,10 @@ impl Render for Toolbar {
             .child(
                 h_flex()
                     .id("record-drag")
+                    .test_support()
+                    .accessibility_id("record-drag")
+                    .role(Role::Group)
+                    .aria_label(lang.text("移动录制控制条", "Move recording controls"))
                     .h_full()
                     .px_1()
                     .cursor_grab()
