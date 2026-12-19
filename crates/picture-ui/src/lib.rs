@@ -168,7 +168,10 @@ impl PictureEditor {
             this.resize(window, cx);
         });
         let focus = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                this.resize(window, cx);
+                this.layout.end_placement();
+            } else {
                 this.release_gesture(cx);
                 if let Some(Draft::Resize(form)) = &mut this.draft {
                     form.deactivate();
@@ -258,7 +261,7 @@ impl PictureEditor {
             .is_some_and(|job| job.kind.recognizes())
     }
     fn reading_pan(&self) -> bool {
-        matches!(self.gesture, Some(Gesture::Pan { reading: true }))
+        matches!(self.gesture, Some(Gesture::Pan { reading: true, .. }))
     }
     fn browsing_during_ocr(&self) -> bool {
         self.recognizing() || self.reading_pan()
@@ -391,6 +394,9 @@ impl PictureEditor {
             self.focus.focus(window, cx);
         }
         self.layout = Layout::new(&self.document, window, self.pin_state, self.editing);
+        if editing {
+            self.layout.end_placement();
+        }
         if editing && let Some(command) = self.postponed.take() {
             self.menu_action(command, window, cx);
         }

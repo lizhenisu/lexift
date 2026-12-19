@@ -294,17 +294,21 @@ impl PictureEditor {
         cx.notify();
     }
     pub(super) fn resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut next = Layout::new(&self.document, window, self.pin_state, self.editing);
+        let next = Layout::new(&self.document, window, self.pin_state, self.editing);
         if self.layout.view.size == next.view.size && self.layout.dpi == next.dpi {
             return;
         }
-        if self.passive_state().is_none() {
-            let size = next.view.size;
-            next.projection = self.layout.projection;
-            next.view = self.layout.view.clone();
-            next.view.resize(size);
+        if self.passive_state().is_some() {
+            self.layout = next;
+        } else {
+            if matches!(self.gesture, Some(Gesture::Pan { .. })) {
+                self.release_gesture(cx);
+            }
+            self.layout.resize_client(next.view.size, next.dpi);
+            if let Some(Draft::Crop { before, .. }) = &mut self.draft {
+                before.resize_client(next.view.size, next.dpi);
+            }
         }
-        self.layout = next;
         self.adjust_toolbar(cx);
         self.update_viewport(cx);
     }

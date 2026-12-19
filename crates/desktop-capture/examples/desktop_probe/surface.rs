@@ -2,6 +2,7 @@
 use super::{ACTIVATE_OTHER, Check, DOCUMENT, HORIZONTAL, VERTICAL, document, require};
 use lexift_platform::Monitor;
 use std::{
+    cell::Cell,
     io::{self, BufRead, Read, Write},
     ptr::{null, null_mut},
     sync::atomic::{AtomicI32, AtomicIsize, Ordering},
@@ -13,6 +14,7 @@ use windows_sys::{
         Graphics::{Dwm::DwmFlush, Gdi::*},
         System::Threading::GetCurrentThreadId,
         UI::{
+            Input::Ime::{HIMC, ImmAssociateContext},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
@@ -24,6 +26,49 @@ const COMMAND: u32 = WM_APP + 204;
 static ROOTS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 static V: AtomicI32 = AtomicI32::new(0);
 static H: AtomicI32 = AtomicI32::new(0);
+
+#[derive(Clone, Copy)]
+struct LetterProbe {
+    target: HWND,
+    previous: Option<HIMC>,
+    received: u32,
+    composition: bool,
+}
+
+thread_local! {
+    // A single opt-in check on one opaque document window. No hooks, global
+    // layout change, input text or observation of other applications.
+    static LETTER: Cell<Option<LetterProbe>> = const { Cell::new(None) };
+}
+
+fn letter_probe(target: HWND, command: isize) -> Check<()> {
+    if command == -3 {
+        let state = LETTER.take().ok_or("no letter probe")?;
+        require(state.target == target, "letter probe target")?;
+        if let Some(context) = state.previous {
+            // SAFETY: The owner thread restores only this live fixture's
+            // original input context immediately after the requested key.
+            unsafe {
+                ImmAssociateContext(target, context);
+            }
+        }
+        return answer(&format!(
+            r#"{{"Ok":true,"Letters":{},"Composition":{}}}"#,
+            state.received, state.composition
+        ));
+    }
+    require(LETTER.get().is_none(), "letter probe active")?;
+    // SAFETY: The handle is resolved from this thread's private surface
+    // list. No controller-supplied window handle reaches this function.
+    let previous = (command == -1).then(|| unsafe { ImmAssociateContext(target, null_mut()) });
+    LETTER.set(Some(LetterProbe {
+        target,
+        previous,
+        received: 0,
+        composition: false,
+    }));
+    answer(r#"{"Ok":true}"#)
+}
 
 unsafe extern "system" fn handle(
     hwnd: HWND,
@@ -37,6 +82,18 @@ unsafe extern "system" fn handle(
     // The test commands cannot identify an arbitrary external target.
     unsafe {
         match msg {
+            WM_KEYDOWN | WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+                if let Some(mut probe) = LETTER.get().filter(|s| s.target == hwnd) {
+                    if msg == WM_KEYDOWN {
+                        if wp == 0x4c && lp & (1 << 30) == 0 {
+                            probe.received = probe.received.saturating_add(1);
+                        }
+                    } else {
+                        probe.composition = true;
+                    }
+                    LETTER.set(Some(probe));
+                }
+            }
             WM_ERASEBKGND => return 1,
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
@@ -89,8 +146,17 @@ struct Surface {
 }
 impl Drop for Surface {
     fn drop(&mut self) {
-        // SAFETY: Window and controls belong to this single UI thread.
-        unsafe { DestroyWindow(self.window) };
+        // SAFETY: Window, input association and controls belong to this
+        // single UI thread. Restore the opt-in association on early exit.
+        unsafe {
+            if let Some(probe) = LETTER.get().filter(|p| p.target == self.window) {
+                LETTER.set(None);
+                if let Some(context) = probe.previous {
+                    ImmAssociateContext(self.window, context);
+                }
+            }
+            DestroyWindow(self.window);
+        }
     }
 }
 impl Surface {
@@ -183,6 +249,12 @@ fn instruction(line: &str) -> Option<(usize, isize)> {
     };
     let value = match cmd {
         "activate" => 0,
+        "letter" => match pieces.next()? {
+            "raw" => -1,
+            "normal" => -2,
+            "finish" => -3,
+            _ => return None,
+        },
         "document" => {
             let data = pieces.next()?.parse::<isize>().ok()?;
             if data < 0 || !document::valid_command(data as usize) {
@@ -255,6 +327,10 @@ pub fn run() -> Check<()> {
                     .find(|s| s.dpi == msg.wParam as u32)
                     .ok_or("target")?
                     .window;
+                if msg.lParam < 0 {
+                    letter_probe(target, msg.lParam)?;
+                    continue;
+                }
                 if msg.lParam > 0 {
                     let ok = SendMessageW(target, DOCUMENT, (msg.lParam - 1) as usize, 0) != 0
                         && DwmFlush() >= 0;
@@ -284,5 +360,32 @@ pub fn run() -> Check<()> {
                 DispatchMessageW(&msg);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instruction;
+
+    #[test]
+    fn letter_probe_only_selects_its_own_synthetic_displays_and_fixed_mode() {
+        for dpi in [96, 120] {
+            for (kind, code) in [("normal", -2), ("raw", -1), ("finish", -3)] {
+                assert_eq!(
+                    instruction(&format!("letter {dpi} {kind}")),
+                    Some((dpi, code))
+                );
+            }
+        }
+        for invalid in [
+            "letter 144 raw",
+            "letter 96",
+            "letter 120 raw 0",
+            "letter 96 arbitrary",
+        ] {
+            assert_eq!(instruction(invalid), None);
+        }
+        assert_eq!(instruction("activate 120"), Some((120, 0)));
+        assert_eq!(instruction("document 96 10240"), Some((96, 10241)));
     }
 }

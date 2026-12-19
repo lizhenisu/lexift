@@ -35,6 +35,7 @@ pub(crate) struct Layout {
     pub top: f32,
     pub left: f32,
     passive: bool,
+    placing: bool,
 }
 impl Layout {
     pub fn new(document: &Document, window: &Window, pin: Option<PinState>, editing: bool) -> Self {
@@ -66,6 +67,7 @@ impl Layout {
             top,
             left: 0.,
             passive: passive.is_some(),
+            placing: true,
         };
         state.fit();
         state
@@ -89,6 +91,39 @@ impl Layout {
             .fold(max, f64::min);
         self.view.center_at_scale(scale);
         self.view.offset = self.view.offset.map(f64::round);
+    }
+    /// Native frame sizing can replace the provisional GPUI client area
+    /// during the first presentation. Follow that change only until the
+    /// editor becomes active, then retain the physical scale and center.
+    pub fn resize_client(&mut self, size: [f64; 2], dpi: f32) {
+        self.dpi = dpi;
+        self.view.resize(size);
+        if self.placing {
+            self.fit();
+        }
+    }
+    pub fn end_placement(&mut self) {
+        self.placing = false;
+    }
+    pub fn zoom(&mut self, scale: f64) -> bool {
+        if !self.view.zoom_at(self.center(), scale) {
+            return false;
+        }
+        self.end_placement();
+        true
+    }
+    pub fn wheel(&mut self, point: [f64; 2], delta: f64) -> bool {
+        if !self.view.wheel(point, delta) {
+            return false;
+        }
+        self.end_placement();
+        true
+    }
+    pub fn finish_pan(&mut self, original: [f64; 2]) {
+        self.view.finish_pan();
+        if self.view.offset != original {
+            self.end_placement();
+        }
     }
     pub fn center(&self) -> [f64; 2] {
         self.view.size.map(|n| n * 0.5)

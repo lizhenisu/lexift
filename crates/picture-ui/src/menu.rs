@@ -94,7 +94,7 @@ impl Page {
             Self::Brightness => L::Brightness,
             Self::Contrast => L::Contrast,
             Self::Direction => L::Direction,
-            Self::Window => L::PinTitle,
+            Self::Window => L::WindowSettings,
             Self::Opacity => L::Opacity,
         }
     }
@@ -230,7 +230,12 @@ impl PictureEditor {
         let color = self.document.session().image_color;
         let movable = !self.locked();
         if self.recognizing() && page == Page::Root {
-            rows.push(item("cancel-ocr", L::StopOcr, I::X, C::CancelRecognition));
+            rows.push(item(
+                "cancel-ocr",
+                L::StopOcr,
+                I::Square,
+                C::CancelRecognition,
+            ));
             if self.pin.is_some() {
                 if !self.editing {
                     rows.push(sub("zoom", Page::Zoom, I::ZoomIn).available(movable));

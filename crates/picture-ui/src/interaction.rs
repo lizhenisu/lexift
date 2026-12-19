@@ -7,7 +7,7 @@ use lexift_annotation::TextRequest;
 use lexift_picture::{Axis, ResizeDraft, image_crop::Crop};
 
 pub(super) enum Gesture {
-    Pan { reading: bool },
+    Pan { reading: bool, original: [f64; 2] },
     Draw,
     Crop,
     Move { start: [f64; 2] },
@@ -155,9 +155,9 @@ impl PictureEditor {
         let point = self.layout.local(event.position);
         let p = self.layout.source(point);
         match self.gesture.take() {
-            Some(Gesture::Pan { .. }) => {
+            Some(Gesture::Pan { original, .. }) => {
                 self.layout.view.pan_to(point);
-                self.layout.view.finish_pan();
+                self.layout.finish_pan(original);
                 self.update_viewport(cx);
             }
             Some(Gesture::Crop) => {
@@ -201,7 +201,7 @@ impl PictureEditor {
                     delta,
                 }));
             }
-        } else if self.layout.view.wheel(point, delta) {
+        } else if self.layout.wheel(point, delta) {
             self.update_viewport(cx);
         } else if self.layout.view.limited {
             self.fail(Error::TooLarge, cx);
@@ -212,7 +212,7 @@ impl PictureEditor {
         if self.navigation_blocked() || self.gesture.is_some() {
             return;
         }
-        if !self.layout.view.zoom_at(self.layout.center(), scale) {
+        if !self.layout.zoom(scale) {
             self.fail(Error::TooLarge, cx);
         } else {
             self.update_viewport(cx);
@@ -228,12 +228,13 @@ impl PictureEditor {
         self.layout.view.begin_pan(at);
         self.gesture = Some(Gesture::Pan {
             reading: self.recognizing(),
+            original: self.layout.view.offset,
         });
     }
     pub(super) fn release_gesture(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.gesture, Some(Gesture::Pan { .. })) {
+        if let Some(Gesture::Pan { original, .. }) = self.gesture {
             self.gesture = None;
-            self.layout.view.finish_pan();
+            self.layout.finish_pan(original);
             cx.notify();
         } else {
             self.cancel_gesture(cx);

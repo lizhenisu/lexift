@@ -239,7 +239,7 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::TextPinLimit => "Close one of the 20 text pins first.",
         Msg::TextPinTooLarge => "Text pins support up to 64 KiB.",
         Msg::PinThroughEnabled => "Click-through is on. Restore input in Manage pins.",
-        Msg::PinRecoveryPartial => "Some pins still pass clicks through. Try again.",
+        Msg::PinRecoveryPartial => "Some pins still use click-through.",
         Msg::PinAutoSaveFailed => {
             "Image pinned and copied. Auto-save failed. Check the save folder."
         }

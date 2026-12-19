@@ -17,6 +17,7 @@ macro_rules! labels {
 labels! {
     Title:"图片编辑器","Image editor";
     PinTitle:"图片贴图","Pinned image";
+    WindowSettings:"窗口设置","Window settings";
     Canvas:"图片画布","Image canvas";
     Annotate:"标注","Annotate";
     Browse:"浏览","Browse";

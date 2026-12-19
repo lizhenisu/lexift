@@ -191,11 +191,25 @@ pub(super) fn spawn(
 
 impl Engine {
     fn drive(&mut self, request: Option<Request>) -> Option<Packet> {
+        self.drive_with(request, Self::sample)
+    }
+
+    fn drive_with(
+        &mut self,
+        request: Option<Request>,
+        sample: impl FnOnce(&mut Self),
+    ) -> Option<Packet> {
         let prior = self.snapshot;
         let mut image = None;
         let mut first = false;
         let mut failed = false;
         let command = request.is_some();
+        // A missed frame invalidates the stitcher's current position. Read
+        // the recovered viewport before acknowledging Resume. Otherwise the
+        // user can scroll beyond the last anchor in the next 60 ms.
+        let poll = request
+            .as_ref()
+            .is_none_or(|request| matches!(request.action, Action::Resume));
         if let Some(request) = request {
             self.stop_auto();
             match request.action {
@@ -248,9 +262,9 @@ impl Engine {
         if !first
             && !failed
             && self.snapshot.phase == Phase::Running
-            && (!command || self.deferred.is_some())
+            && (poll || self.deferred.is_some())
         {
-            self.sample();
+            sample(self);
         }
         if let Some(action) = self.deferred
             && !self.settling()
@@ -620,5 +634,38 @@ mod tests {
         assert!(engine.settling());
         engine.last_wheel = Some(Instant::now() - auto_scroll::STEP_TIMEOUT);
         assert!(!engine.settling());
+    }
+
+    #[test]
+    fn resume_revalidates_the_last_anchor_before_reporting_a_running_state() {
+        let mut engine = frozen();
+        engine.snapshot.notice = Notice::Lost;
+        engine.snapshot.position = None;
+        engine.stitch.as_mut().unwrap().invalidate_position();
+        let denied = engine
+            .drive_with(command(Action::Resume), |s| s.pause(Notice::Lost))
+            .unwrap();
+        assert_eq!(denied.state.phase, Phase::Paused);
+        assert_eq!(denied.state.notice, Notice::Lost);
+        assert_eq!(denied.state.position, None);
+        let restored = engine
+            .drive_with(command(Action::Resume), |s| {
+                let frame = lexift_capture::Raster {
+                    bounds: Region::new(-100, 0, -4, 170),
+                    pixels: vec![0x18; 96 * 170 * 4],
+                };
+                let feedback = s
+                    .stitch
+                    .as_mut()
+                    .unwrap()
+                    .sample(Arc::new(frame), super::Growth::Both, &s.stop)
+                    .unwrap();
+                assert_eq!(feedback, Feedback::Unchanged);
+            })
+            .unwrap();
+        assert_eq!(restored.state.phase, Phase::Running);
+        assert_eq!(restored.state.position, Some(0));
+        assert_eq!(restored.state.dimensions, [96, 170]);
+        assert_eq!(restored.state.notice, Notice::Normal);
     }
 }
