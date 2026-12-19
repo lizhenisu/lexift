@@ -1,11 +1,13 @@
 //! UI-independent pointer capture, pending multi-click tools and keyboard editing.
 mod pixels;
+mod pointer;
 use crate::{
     Bounds, Extra, Hit, Kind, Object, ObjectId, Rect, Session, Settings, Style, TextAnnotation,
     Tool, Watermark, annotation_sequence, annotation_text,
     drawing::{self, PendingState, Press, Progress, Release},
     eraser, magnifier_output_for_source,
 };
+pub use pointer::PointerRole;
 use std::{
     sync::Arc,
     time::{Duration, Instant},

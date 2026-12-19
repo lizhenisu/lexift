@@ -16,7 +16,7 @@ mod preview;
 mod properties;
 pub use preview::{PreviewLayer, damage};
 mod tools;
-pub use editor::{Editor, Key, TextRequest};
+pub use editor::{Editor, Key, PointerRole, TextRequest};
 pub use tools::{Settings, Tool};
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_POINTS: usize = 128 * 1024;

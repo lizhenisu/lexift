@@ -44,6 +44,18 @@ impl Crop {
         };
         Some([axis(p[0], b.left, b.right), axis(p[1], b.top, b.bottom)])
     }
+    fn operation(&self, p: [f64; 2], tolerance: f64) -> Option<[i8; 2]> {
+        self.hit(p, tolerance)
+            .filter(|axes| self.bounds != self.image || *axes != [0, 0])
+    }
+    /// The interior of an uncropped image starts a new crop. Once a gesture
+    /// starts its axes stay fixed even outside the image or over another edge.
+    pub fn pointer_axes(&self, p: [f64; 2], tolerance: f64) -> Option<[i8; 2]> {
+        match &self.drag {
+            Some(drag) => drag.axes,
+            None => self.operation(p, tolerance),
+        }
+    }
     pub fn begin(&mut self, p: [f64; 2], tolerance: f64) {
         if p.iter().any(|x| !x.is_finite()) {
             return;
@@ -51,9 +63,7 @@ impl Crop {
         self.drag = Some(Drag {
             before: self.bounds,
             start: p,
-            axes: self
-                .hit(p, tolerance)
-                .filter(|axes| self.bounds != self.image || *axes != [0, 0]),
+            axes: self.operation(p, tolerance),
         });
     }
     pub fn update(&mut self, p: [f64; 2]) {
@@ -137,6 +147,21 @@ mod tests {
             right: r,
             bottom: b,
         }
+    }
+    #[test]
+    fn crop_pointer_tracks_the_transaction_and_full_interior() {
+        let mut c = Crop::new(rect(0, 0, 140, 110), None);
+        assert_eq!(c.pointer_axes([65., 60.], 6.), None);
+        c.begin([12., 13.], 6.);
+        c.update([120., 93.]);
+        assert_eq!(c.pointer_axes([120., 93.], 6.), None);
+        c.finish();
+        assert_eq!(c.pointer_axes([65., 60.], 6.), Some([0, 0]));
+        c.begin([12., 13.], 6.);
+        c.update([68., 54.]);
+        assert_eq!(c.pointer_axes([120., 93.], 6.), Some([-1, -1]));
+        c.cancel_drag();
+        assert_eq!(c.pointer_axes([120., 93.], 6.), Some([1, 1]));
     }
     #[test]
     fn crop_handle_hit_tolerance_does_not_jump_and_full_interior_starts_selection() {

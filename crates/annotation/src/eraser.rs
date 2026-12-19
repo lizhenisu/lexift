@@ -112,7 +112,6 @@ impl Press {
         }
         self.last = point;
     }
-    #[cfg(test)]
     pub fn edit_hit(&self) -> Option<RectangleEraseHit> {
         self.edit.map(|(_, hit)| hit)
     }
