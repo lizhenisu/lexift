@@ -6,6 +6,8 @@ use gpui_kit::{
 use lexift_ui::Appearance;
 use std::{cell::RefCell, rc::Rc};
 
+mod options;
+
 fn presentation(phase: Phase) -> Presentation {
     Presentation {
         width: 1920,

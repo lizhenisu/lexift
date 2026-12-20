@@ -64,7 +64,13 @@ fn quality(value: Quality, lang: Language) -> &'static str {
 }
 
 impl Toolbar {
-    fn options(&self, section: Section, lang: Language, cx: &mut Context<Self>) -> AnyElement {
+    fn options(
+        &self,
+        section: Section,
+        lang: Language,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let name = match section {
             Section::Audio => lang.text("声音", "Audio"),
             Section::Video => lang.text("画质", "Video"),
@@ -80,7 +86,7 @@ impl Toolbar {
                     lang.text("返回", "Back"),
                     IconName::ArrowLeft,
                 )
-                .label(name)
+                .when(!compact, |back| back.label(name))
                 .on_click(cx.listener(|this, _, window, cx| this.section(None, window, cx))),
             )
             .child(divider(cx));
@@ -95,11 +101,19 @@ impl Toolbar {
                 row.child(
                     ButtonGroup::new("record-audio-options")
                         .small()
+                        .flex_1()
+                        .min_w_0()
                         .children(modes.map(|mode| {
                             let (id, symbol, text) = audio(mode, lang);
+                            // Preserve the natural widths of longer source names, then
+                            // distribute the rest. A narrow strip retains every label.
                             Button::new(id)
+                                .h_8()
+                                .flex_auto()
+                                .min_w_0()
                                 .label(text)
-                                .icon(icon(symbol))
+                                .when(!compact, |b| b.icon(icon(symbol)))
+                                .when(compact, |b| b.px_1())
                                 .selected(self.presentation.audio == mode)
                                 .toggled(self.presentation.audio == mode)
                                 .accessibility_id(id)
@@ -120,6 +134,8 @@ impl Toolbar {
                 row.child(
                     ButtonGroup::new("record-rates")
                         .small()
+                        .flex_1()
+                        .min_w_0()
                         .children(rates.map(|rate| {
                             let id = if rate == FrameRate::Fps30 {
                                 "record-30"
@@ -128,6 +144,9 @@ impl Toolbar {
                             };
                             let label = format!("{} fps", rate.get());
                             Button::new(id)
+                                .h_8()
+                                .flex_1()
+                                .min_w_0()
                                 .selected(video.frame_rate == rate)
                                 .toggled(video.frame_rate == rate)
                                 .accessibility_id(id)
@@ -150,6 +169,8 @@ impl Toolbar {
                 .child(
                     ButtonGroup::new("record-qualities")
                         .small()
+                        .flex_1()
+                        .min_w_0()
                         .children(qualities.map(|q| {
                             let id = if q == Quality::High {
                                 "record-high"
@@ -158,6 +179,9 @@ impl Toolbar {
                             };
                             let label = quality(q, lang);
                             Button::new(id)
+                                .h_8()
+                                .flex_1()
+                                .min_w_0()
                                 .selected(video.quality == q)
                                 .toggled(video.quality == q)
                                 .accessibility_id(id)
@@ -178,20 +202,29 @@ impl Toolbar {
                 .into_any_element()
             }
             Section::Delay => row
-                .children(
+                // The timer opens on the right. Keep its choices near the
+                // original pointer, with a generous but bounded hit target.
+                .child(h_flex().flex_1().min_w_0().justify_end().gap_2().children(
                     [(3, "delay-3"), (5, "delay-5"), (10, "delay-10")].map(|(delay, id)| {
                         let text = format!("{delay} {}", lang.text("秒", "s"));
                         Button::new(id)
                             .small()
                             .h_8()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(rems(7.))
                             .label(text.clone())
                             .accessibility_id(id)
                             .accessibility_label(text)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select(Event::StartAfter(delay), window, cx)
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                // A second release at the former timer button
+                                // must not start capturing without a choice.
+                                if event.click_count() == 1 {
+                                    this.select(Event::StartAfter(delay), window, cx)
+                                }
                             }))
                     }),
-                )
+                ))
                 .into_any_element(),
         }
     }
@@ -486,7 +519,7 @@ impl Render for Toolbar {
         let lang = cx.global::<Appearance>().language();
         let compact = window.viewport_size().width < window.rem_size() * 35.;
         let controls = match self.section {
-            Some(section) => self.options(section, lang, cx),
+            Some(section) => self.options(section, lang, compact, cx),
             None => self.controls(lang, compact, cx),
         };
         h_flex()
