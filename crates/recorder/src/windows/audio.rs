@@ -130,21 +130,11 @@ impl Sources {
                 for packet in source.drain()? {
                     if index == 0
                         && let Some(committed) = self.system_silence_committed
+                        && crosses_silence(committed, packet.qpc, &packet.frames)
                     {
-                        let late = ((committed - packet.qpc as f64) * f64::from(SAMPLE_RATE)
-                            / 10_000_000.)
-                            .ceil()
-                            .max(0.) as usize;
-                        if packet
-                            .frames
-                            .iter()
-                            .take(late)
-                            .any(|s| s.iter().any(|v| v.abs() > f32::EPSILON))
-                        {
-                            return Err(Error::new(
-                                "Recording audio arrived after its committed silence interval",
-                            ));
-                        }
+                        return Err(Error::new(
+                            "Recording audio arrived after its committed silence interval",
+                        ));
                     }
                     if packet.silence_gap {
                         stream.push_after_silence(packet.position, packet.qpc, packet.frames)?;
@@ -217,5 +207,92 @@ impl Sources {
             ));
         }
         Ok(output)
+    }
+}
+
+// ready_count records the timestamp of the last sample actually admitted
+// as silence. A late sample at exactly that instant is also a conflict.
+fn crosses_silence(last: f64, qpc: u64, frames: &[[f32; 2]]) -> bool {
+    frames
+        .iter()
+        .enumerate()
+        .take_while(|(index, _)| {
+            qpc as f64 + *index as f64 * 10_000_000. / f64::from(SAMPLE_RATE) <= last
+        })
+        .any(|(_, stereo)| stereo.iter().any(|v| v.abs() > f32::EPSILON))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lexift_media::clock::Clock;
+    use std::time::Duration;
+
+    #[test]
+    fn committed_silence_includes_exact_first_and_last_samples() {
+        let signal = [0., -0.75];
+        let quiet = [0.; 2];
+        assert!(crosses_silence(1_000_000., 1_000_000, &[signal]));
+        assert!(crosses_silence(
+            1_000_625.,
+            1_000_000,
+            &[quiet, quiet, quiet, signal]
+        ));
+        assert!(crosses_silence(1_000_625., 1_000_624, &[signal]));
+        assert!(!crosses_silence(1_000_625., 1_000_626, &[signal]));
+        assert!(!crosses_silence(1_000_625., 1_000_625, &[quiet, signal]));
+    }
+
+    #[test]
+    fn recording_clock_preserves_the_loopback_horizon_across_pause_and_resume() {
+        for fps in [30, 60] {
+            let mut clock = Clock::new(fps, Duration::ZERO).unwrap();
+            let mut audio = Sources {
+                mode: Mode::System,
+                ..Default::default()
+            };
+            for start in [0, 5300] {
+                let now = Duration::from_millis(start);
+                if start > 0 {
+                    assert_eq!(clock.audio_sample(now).unwrap(), 14_400);
+                    assert!(clock.resume(now));
+                    audio.clear_segment();
+                }
+                let origin = 10_000_000 + start * 10_000;
+                audio.segment(origin as i64, clock.audio_sample(now).unwrap());
+                assert!(audio.system_silence_committed.is_none());
+                assert_eq!(audio.ready_count(4, origin as i64 + 1_000_000), 0);
+                assert_eq!(audio.ready_count(4, origin as i64 + 1_000_626), 4);
+                let last = audio.system_silence_committed.unwrap();
+                assert_eq!(last, origin as f64 + 625.);
+                assert!(crosses_silence(last, origin + 625, &[[1., 0.]]));
+                assert!(!crosses_silence(last, origin + 626, &[[1., 0.]]));
+                assert_eq!(audio.render(4).unwrap(), [[0.; 2]; 4]);
+                audio.written += 4;
+
+                let end = now + Duration::from_millis(300);
+                let (pts, duration) = clock.sample(clock.frames(end) - 1).unwrap();
+                let target = ((pts + duration) as u64 * 48_000).div_ceil(10_000_000);
+                while audio.written < target {
+                    let count = (target - audio.written).min(480) as usize;
+                    assert_eq!(audio.ready_count(count, origin as i64 + 4_000_000), count);
+                    assert!(
+                        audio
+                            .render(count)
+                            .unwrap()
+                            .iter()
+                            .all(|sample| *sample == [0.; 2])
+                    );
+                    audio.written += count as u64;
+                }
+                assert_eq!(audio.written, clock.audio_sample(end).unwrap());
+                assert!(clock.pause(end));
+            }
+            assert_eq!(
+                clock.stop(Duration::from_secs(20)),
+                Duration::from_millis(600)
+            );
+            assert_eq!(audio.written, 28_800);
+        }
     }
 }

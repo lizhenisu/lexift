@@ -159,6 +159,11 @@ struct Block {
     period: f64,
     frames: Vec<[f32; 2]>,
 }
+impl Block {
+    fn end(&self) -> f64 {
+        self.start + self.period * self.frames.len() as f64
+    }
+}
 /// Timestamped, bounded source PCM. A slow phase correction reconciles device
 /// samples with QPC without dropping or repeating whole audio packets.
 #[derive(Default)]
@@ -242,13 +247,14 @@ impl Stream {
                 .checked_add(frames.len() as u64)
                 .ok_or_else(|| Error::new("Audio position overflow"))?,
         );
-        self.end = start + self.period * frames.len() as f64;
-        self.retained += frames.len();
-        self.blocks.push_back(Block {
+        let block = Block {
             start,
             period: self.period,
             frames,
-        });
+        };
+        self.end = block.end();
+        self.retained += block.frames.len();
+        self.blocks.push_back(block);
         Ok(())
     }
     /// Missing source data represents silence only while the native endpoint
@@ -257,11 +263,7 @@ impl Stream {
         if !qpc.is_finite() {
             return Err(Error::new("Invalid audio clock"));
         }
-        while self
-            .blocks
-            .front()
-            .is_some_and(|b| qpc >= b.start + b.period * b.frames.len() as f64)
-        {
+        while self.blocks.front().is_some_and(|b| qpc >= b.end()) {
             self.retained -= self.blocks.pop_front().unwrap().frames.len();
         }
         let Some(block) = self.blocks.front() else {
@@ -271,13 +273,22 @@ impl Stream {
             return Ok([0.; 2]);
         }
         let position = (qpc - block.start) / block.period;
-        let left = position.floor() as usize;
-        let fraction = (position - left as f64) as f32;
+        // A QPC just below the exclusive end may round up to len after
+        // division. Empty blocks cannot enter the queue.
+        let left = (position as usize).min(block.frames.len() - 1);
+        let fraction = (position - left as f64).min(1.) as f32;
         let next = block
             .frames
             .get(left + 1)
+            // Only contiguous packets share the interpolation boundary.
+            // A resumed loopback must never color the preceding packet.
+            .or_else(|| {
+                self.blocks
+                    .get(1)
+                    .filter(|following| following.start == block.end())
+                    .and_then(|following| following.frames.first())
+            })
             .copied()
-            .or_else(|| self.blocks.get(1).and_then(|b| b.frames.first()).copied())
             .unwrap_or(block.frames[left]);
         Ok(std::array::from_fn(|i| {
             clean(block.frames[left][i]) * (1. - fraction) + clean(next[i]) * fraction
@@ -337,6 +348,16 @@ mod tests {
         }
     }
     #[test]
+    fn fractional_time_before_an_exclusive_end_is_in_bounds() {
+        let mut stream = Stream::default();
+        stream.push(0, 0, vec![[0.625; 2]; 17], false).unwrap();
+        let end = stream.covered_until().unwrap();
+        let last = end.next_down();
+        assert_eq!(last / stream.period, 17.);
+        assert_eq!(stream.sample(last).unwrap(), [0.625; 2]);
+        assert_eq!(stream.sample(end).unwrap(), [0.; 2]);
+    }
+    #[test]
     fn located_loopback_silence_keeps_real_time_without_allocating_zero_packets() {
         let mut stream = Stream::default();
         stream
@@ -346,7 +367,10 @@ mod tests {
             .push_after_silence(480, 601_000_000, vec![[0.75; 2]; 480])
             .unwrap();
         assert_eq!(stream.sample(1_050_000.).unwrap(), [0.25; 2]);
+        assert_eq!(stream.sample(1_099_896.).unwrap(), [0.25; 2]);
+        assert_eq!(stream.sample(1_100_000.).unwrap(), [0.; 2]);
         assert_eq!(stream.sample(300_000_000.).unwrap(), [0.; 2]);
+        assert_eq!(stream.sample(600_999_999.).unwrap(), [0.; 2]);
         assert_eq!(stream.sample(601_000_000.).unwrap(), [0.75; 2]);
         assert!(
             stream
