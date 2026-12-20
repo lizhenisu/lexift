@@ -238,6 +238,10 @@ impl Desktop {
             Input::SourceReturned(_) => {
                 if !s.busy() && s.windows.source_returned() {
                     s.windows.reassert(cx);
+                    #[cfg(all(windows, feature = "recording-images"))]
+                    if s.controls.phase == Phase::Paused && s.controls.notice == Notice::Lost {
+                        s.prove(&self.profile, cx);
+                    }
                 }
             }
             Input::View(_, Action::LostFocus, _) => {

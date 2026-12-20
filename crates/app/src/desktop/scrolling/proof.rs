@@ -38,6 +38,9 @@ impl Session {
             (Phase::Running, Mode::Running, _) => "auto",
             (Phase::Running, _, true) => "extended",
             (Phase::Running, _, false) => "ready",
+            (Phase::Paused, _, _) if !self.busy() && self.controls.notice == Notice::Lost => {
+                "protected"
+            }
             (Phase::Paused, _, _) => "paused",
             _ => return,
         };
