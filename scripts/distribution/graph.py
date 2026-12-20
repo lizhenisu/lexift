@@ -29,9 +29,9 @@ OVERRIDES = {
     },
     "gpui-pre-windows-0.3.16": {
         "archive_sha256": "04e1ede9f667cf0963cd268c308f547e66a23b66f756ef55bf638c097b516504",
-        "tree_sha256": "ea43c36d1ce5caf645df59d270ef68a51c1d2974f407ac501bbfa27d08d37eae",
+        "tree_sha256": "6e3c5b15ad5a03e67a08356f11d87323094a19032be1c6c8b75998b976c96a0c",
         "revision": "344bcda06a42124147911e689684d48a8853ef6b",
-        "change": "Lexift Next preserves the order of text and subsequent keys in the Windows message loop.",
+        "change": "Lexift Next preserves text input order and refreshes client cursors, including the Windows move cursor.",
     },
 }
 

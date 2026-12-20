@@ -94,6 +94,9 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     static IBEAM: OnceLock<SafeCursor> = OnceLock::new();
     static CROSS: OnceLock<SafeCursor> = OnceLock::new();
     static HAND: OnceLock<SafeCursor> = OnceLock::new();
+    // Modified by Lexift Next. Use the shared move cursor for a draggable
+    // surface and its capture. The OS owns this shared cursor.
+    static SIZEALL: OnceLock<SafeCursor> = OnceLock::new();
     static SIZEWE: OnceLock<SafeCursor> = OnceLock::new();
     static SIZENS: OnceLock<SafeCursor> = OnceLock::new();
     static SIZENWSE: OnceLock<SafeCursor> = OnceLock::new();
@@ -103,6 +106,7 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
         CursorStyle::IBeam | CursorStyle::IBeamCursorForVerticalLayout => (&IBEAM, IDC_IBEAM),
         CursorStyle::Crosshair => (&CROSS, IDC_CROSS),
         CursorStyle::PointingHand | CursorStyle::DragLink => (&HAND, IDC_HAND),
+        CursorStyle::OpenHand | CursorStyle::ClosedHand => (&SIZEALL, IDC_SIZEALL),
         CursorStyle::ResizeLeft
         | CursorStyle::ResizeRight
         | CursorStyle::ResizeLeftRight

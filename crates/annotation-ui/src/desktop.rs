@@ -2,7 +2,7 @@
 //! The application owns native hit testing and the lifetime of all planes.
 use crate::{AnnotationView, Canvas, Key, Tool, ViewEvent};
 use gpui_kit::*;
-use lexift_annotation::{Hit, Kind, Session};
+use lexift_annotation::Session;
 use lexift_capture::Rect;
 use lexift_ui::Appearance;
 
@@ -229,39 +229,5 @@ impl Render for DesktopPlane {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .on_key_down(cx.listener(Self::keyboard))
             .child(self.view.clone())
-    }
-}
-
-impl Canvas {
-    pub fn pointer_style(&self, at: (f32, f32), scale: f32) -> CursorStyle {
-        use CursorStyle::*;
-        if self.tool() == Tool::Select {
-            return Arrow;
-        }
-        if self.editor.has_draft()
-            || matches!(self.tool(), Tool::EraserBrush | Tool::EraserRectangle)
-        {
-            return Crosshair;
-        }
-        let handle = match self.editor.session().hit(at, scale) {
-            Some(Hit::Object(_)) => return OpenHand,
-            Some(Hit::Handle(i)) => i,
-            None => return Crosshair,
-        };
-        let Some(item) = self.editor.selected() else {
-            return Crosshair;
-        };
-        match item.kind {
-            Kind::Text if handle == 3 => ResizeUpLeftDownRight,
-            Kind::Text | Kind::Sequence => PointingHand,
-            Kind::Arrow | Kind::Polyline | Kind::HighlightLine => ClosedHand,
-            _ if handle >= 8 && item.kind != Kind::Magnifier => PointingHand,
-            _ => match handle % 8 {
-                1 | 6 => ResizeUpDown,
-                3 | 4 => ResizeLeftRight,
-                0 | 7 => ResizeUpLeftDownRight,
-                _ => ResizeUpRightDownLeft,
-            },
-        }
     }
 }

@@ -3,6 +3,8 @@
 mod canvas;
 mod desktop;
 mod labels;
+mod pointer;
+pub use pointer::pointer_style;
 mod properties;
 mod surface;
 #[cfg(test)]

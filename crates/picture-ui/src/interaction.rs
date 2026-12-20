@@ -118,6 +118,49 @@ impl PictureEditor {
             }
         }
     }
+    pub(super) fn cursor_at(
+        &self,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &App,
+    ) -> gpui_kit::CursorStyle {
+        use gpui_kit::CursorStyle::*;
+        use lexift_annotation::PointerRole;
+        if self.navigation_blocked() || self.confirm_close || self.edit_input.is_some() {
+            return Arrow;
+        }
+        if matches!(
+            self.gesture,
+            Some(Gesture::Pan { .. } | Gesture::Move { .. })
+        ) {
+            return ClosedHand;
+        }
+        if let Some(state) = self.passive_state() {
+            return if state.policy.locked { Arrow } else { OpenHand };
+        }
+        let local = self.layout.local(at);
+        let source = self.layout.source(local);
+        let orientation = self.layout.projection.orientation;
+        let role = match &self.draft {
+            Some(Draft::Resize(_)) => return Arrow,
+            Some(Draft::Crop { model, .. }) => {
+                let tolerance = 7. * f64::from(self.layout.dpi) / self.layout.view.scale;
+                PointerRole::axes(model.pointer_axes(source, tolerance))
+            }
+            None => {
+                let canvas = self.canvas.read(cx);
+                if !self.tools || self.browsing_during_ocr() || canvas.tool() == Tool::Select {
+                    return OpenHand;
+                }
+                if !canvas.dragging() && !self.layout.view.contains(local) {
+                    return Arrow;
+                }
+                canvas
+                    .editor()
+                    .pointer_role((source[0] as f32, source[1] as f32), self.layout.units())
+            }
+        };
+        lexift_annotation_ui::pointer_style(role.oriented(orientation), self.gesture.is_some())
+    }
     pub(super) fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.navigation_blocked() || self.confirm_close || self.edit_input.is_some() {
             return;
@@ -125,6 +168,13 @@ impl PictureEditor {
         if self.gesture.is_some() && event.pressed_button != Some(MouseButton::Left) {
             self.release_gesture(cx);
             return;
+        }
+        if self.gesture.is_none() {
+            let cursor = self.cursor_at(event.position, cx);
+            if self.stage_cursor != cursor {
+                self.stage_cursor = cursor;
+                cx.notify();
+            }
         }
         let point = self.layout.local(event.position);
         match self.gesture {

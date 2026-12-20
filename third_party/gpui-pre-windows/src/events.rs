@@ -352,6 +352,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
+        self.state.client_pointer.set(true);
         self.start_tracking_mouse(handle, TME_LEAVE);
         self.restore_cursor_after_hide();
 
@@ -398,6 +399,7 @@ impl WindowsWindowInner {
 
     fn handle_mouse_leave_msg(&self) -> Option<isize> {
         self.state.hovered.set(false);
+        self.state.client_pointer.set(false);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
@@ -1044,6 +1046,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        self.state.client_pointer.set(false);
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
@@ -1179,23 +1182,43 @@ impl WindowsWindowInner {
         None
     }
 
-    fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
-        let had_cursor = self.state.current_cursor.get().is_some();
+    // Modified by Lexift Next. The style message is broadcast after a frame.
+    // Keep every window's cache current but only touch the live pointer for
+    // the client that owns it. A non-client resize must keep the OS cursor.
+    fn owns_client_cursor(&self, handle: HWND) -> bool {
+        if !self.state.client_pointer.get() || !unsafe { IsWindowEnabled(handle).as_bool() } {
+            return false;
+        }
+        let capture = unsafe { GetCapture() };
+        if !capture.0.is_null() {
+            return capture == handle;
+        }
+        let mut point = POINT::default();
+        self.state.hovered.get()
+            && unsafe { GetCursorPos(&mut point).is_ok() && WindowFromPoint(point) == handle }
+    }
 
-        self.state.current_cursor.set(if lparam.0 == 0 {
+    fn handle_cursor_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        let cursor = if lparam.0 == 0 {
             None
         } else {
             Some(HCURSOR(lparam.0 as _))
-        });
+        };
+        self.state.current_cursor.set(cursor);
 
-        if had_cursor != self.state.current_cursor.get().is_some() {
-            unsafe { SetCursor(self.state.current_cursor.get()) };
+        // WM_SETCURSOR precedes hit testing by the new frame. There need not
+        // be another mouse movement, especially during pointer capture.
+        if self.state.cursor_visible.load(Ordering::Relaxed) && self.owns_client_cursor(handle) {
+            unsafe { SetCursor(cursor) };
         }
 
         Some(0)
     }
 
     fn handle_set_cursor(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        self.state
+            .client_pointer
+            .set(lparam.loword() as u32 == HTCLIENT);
         if unsafe { !IsWindowEnabled(handle).as_bool() }
             || matches!(
                 lparam.loword() as u32,
@@ -1338,7 +1361,7 @@ impl WindowsWindowInner {
             return None;
         }
         match message {
-            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(lparam),
+            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(handle, lparam),
             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),

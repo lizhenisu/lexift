@@ -328,11 +328,21 @@ impl Render for Viewport {
         let lang = cx.global::<Appearance>().language();
         let b = self.board.read(cx);
         let editing = b.selection.confirmed().is_some();
-        let drawing = editing && b.canvas.read(cx).tool() != Tool::Select;
+        let canvas = b.canvas.read(cx);
+        let drawing =
+            editing && b.selection.adjustment().is_none() && canvas.tool() != Tool::Select;
         let cursor = if b.batch_locked() {
             CursorStyle::Arrow
         } else if drawing {
-            CursorStyle::Crosshair
+            if canvas.dragging()
+                || b.selection
+                    .confirmed()
+                    .is_some_and(|r| r.contains(b.pointer))
+            {
+                canvas.pointer_style((b.pointer.x as f32, b.pointer.y as f32), space.scale)
+            } else {
+                CursorStyle::Arrow
+            }
         } else {
             match b.selection.editor().hit(b.pointer, space.scale, true) {
                 Some(lexift_capture::RegionAdjustment::Move) => CursorStyle::ClosedHand,

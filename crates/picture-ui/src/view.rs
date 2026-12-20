@@ -959,21 +959,7 @@ impl PictureEditor {
             .size_full()
             .overflow_hidden()
             .when(!passive, |body| body.bg(cx.theme().muted).child(dots(cx)))
-            .when(self.gesture.is_some(), |b| b.cursor_grabbing())
-            .when(
-                self.gesture.is_none()
-                    && !passive
-                    && (!self.tools
-                        || self.browsing_during_ocr()
-                        || self.canvas.read(cx).tool() == Tool::Select),
-                |b| b.cursor_grab(),
-            )
-            .when(
-                self.tools
-                    && !self.browsing_during_ocr()
-                    && self.canvas.read(cx).tool() != Tool::Select,
-                |b| b.cursor_crosshair(),
-            )
+            .cursor(self.stage_cursor)
             .children(self.image())
             .children(self.handles(cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
@@ -999,6 +985,7 @@ impl PictureEditor {
 impl Render for PictureEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stage_paint(window, cx);
+        self.stage_cursor = self.cursor_at(window.mouse_position(), cx);
         #[cfg(feature = "native-tests")]
         if let Some(epoch) = self.pending_paint.take() {
             self.probe.paint(epoch, window);
