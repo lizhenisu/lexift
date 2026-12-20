@@ -14,8 +14,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from graph import AuditError, OUT, OVERRIDES, ROOT, load, require_production, sha, verify_override
 from notices import verify_spdx
 from pe import MEDIA_FILES, OCR_FILES, analyze
-from assets import reviewed_inputs
+from assets import backend_changes, reviewed_inputs
 from audit import load_ocr_dependencies
+
+
+class BackendNotesTests(unittest.TestCase):
+    def test_only_local_platform_changes_come_from_the_provided_book(self):
+        graph = SimpleNamespace(external={
+            "gpui-pre-windows-1": SimpleNamespace(meta={"name": "gpui-pre-windows"}, checksum=None),
+            "gpui-pre-d3d11-1": SimpleNamespace(meta={"name": "gpui-pre-d3d11"}, checksum="verified"),
+            "other-1": SimpleNamespace(meta={"name": "other"}, checksum=None),
+        })
+        book = SimpleNamespace(graph=graph, exceptions={})
+        with self.assertRaises(AuditError):
+            list(backend_changes(book))
+        book.exceptions["gpui-pre-windows-1"] = {"change": " "}
+        with self.assertRaises(AuditError):
+            list(backend_changes(book))
+        book.exceptions["gpui-pre-windows-1"] = {"change": "Cursor refresh"}
+        self.assertEqual(list(backend_changes(book)), ["gpui-pre-windows-1   |   Cursor refresh"])
 
 
 class DistributionTests(unittest.TestCase):

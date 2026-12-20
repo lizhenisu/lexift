@@ -37,6 +37,14 @@ def reviewed_inputs(graph, *, helper=False):
     return {key: dict(sorted(items.items())) for key, items in sorted(result.items())}
 
 
+def backend_changes(book):
+    for key, unit in book.graph.external.items():
+        if not unit.checksum and unit.meta["name"].startswith("gpui-pre-"):
+            change = book.exceptions.get(key, {}).get("change")
+            require(isinstance(change, str) and change.strip(), f"Missing platform note for {key}")
+            yield f"{key}   |   {change}"
+
+
 def inspect_assets(book, data: bytes):
     graph = book.graph
     kit = graph.named("gpui-kit-assets")
@@ -142,9 +150,7 @@ def inspect_assets(book, data: bytes):
         "AccessKit Windows   |   Local modifications to UI Automation provider retirement.",
         "    See the accesskit_windows entry, including Chromium notices.",
     ]
-    for key, unit in graph.external.items():
-        if not unit.checksum and unit.meta["name"].startswith("gpui-pre-"):
-            summary.append(f"{key}   |   {notices.exceptions[key]['change']}")
+    summary.extend(backend_changes(book))
     result = {
         "svg_documents": [{"sha256": h, "sources": names} for h, names in sorted(found.items())],
         "lucide": {**provenance, "licenses": ["ISC","MIT"], "notice": label},
