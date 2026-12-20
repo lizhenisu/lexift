@@ -51,6 +51,7 @@ type Result<T, E = Failure> = std::result::Result<T, E>;
 type Recognition = (lexift_ocr::LocalOcr, lexift_ocr::Strategy);
 struct Request {
     action: Action,
+    lifetime: display::Lifetime,
     foreground: Foreground,
     region: Option<Output>,
     sample: Option<String>,
@@ -80,7 +81,8 @@ impl From<publication::Error> for Failure {
 
 impl Request {
     fn active(&self) -> bool {
-        !self.stop.load(Ordering::Acquire)
+        !self.lifetime.retired()
+            && !self.stop.load(Ordering::Acquire)
             && Foreground::capture() == Some(self.foreground)
             && self
                 .region
@@ -227,12 +229,13 @@ impl Desktop {
     pub(super) async fn studio_action(
         &mut self,
         action: Action,
+        version: Option<u32>,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let Some(group) = &self.studio.live else {
             return Ok(());
         };
-        if self.studio.write.is_some() || group.suspended {
+        if self.studio.write.is_some() || group.suspended || group.lifetime.retired() {
             return Ok(());
         }
         let board = group.board.clone();
@@ -403,6 +406,7 @@ impl Desktop {
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
         let scene = group.scene.clone();
+        let lifetime = group.lifetime.clone();
         let recalled = group.recalled.as_ref().map(|(_, c)| c.clone());
         let id = group.id;
         if engine.is_some() {
@@ -412,6 +416,7 @@ impl Desktop {
             let b = board.read(cx);
             Request {
                 action,
+                lifetime,
                 foreground,
                 region: region.clone(),
                 sample,
@@ -420,7 +425,11 @@ impl Desktop {
                 scene,
                 recalled,
                 pointer: b.cursor_visible(),
-                destination: publication::Target::still(&self.profile, &self.automatic),
+                destination: publication::Target::with_version(
+                    &self.profile,
+                    &self.automatic,
+                    version,
+                ),
                 engine,
                 stop,
             }

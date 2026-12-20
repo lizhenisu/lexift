@@ -119,7 +119,7 @@ impl Desktop {
             }
         });
         if accepted == Some(true) && picker.quick {
-            self.studio_action(Action::QuickSave, cx).await?;
+            self.studio_action(Action::QuickSave, None, cx).await?;
         }
         Ok(())
     }

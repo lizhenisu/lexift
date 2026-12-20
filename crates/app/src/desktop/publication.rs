@@ -56,11 +56,26 @@ impl Target {
         }
     }
     pub(super) fn still(profile: &Profile, automatic: &Automatic) -> Self {
+        #[cfg(not(feature = "native-tests"))]
+        let version = lexift_platform::clipboard::version();
+        #[cfg(feature = "native-tests")]
+        let version = None;
+        Self::with_version(profile, automatic, version)
+    }
+    /// The original input callback owns this stamp. In particular, an
+    /// unavailable version must remain unavailable across a dispatcher wait.
+    pub(super) fn with_version(
+        profile: &Profile,
+        automatic: &Automatic,
+        version: Option<u32>,
+    ) -> Self {
+        #[cfg(feature = "native-tests")]
+        let _ = version;
         Self {
             prefs: profile.capture.clone(),
             automatic: automatic.access(),
             #[cfg(not(feature = "native-tests"))]
-            version: lexift_platform::clipboard::version(),
+            version: version.filter(|&n| n != 0),
             #[cfg(feature = "native-tests")]
             evidence: profile.evidence.clone(),
             #[cfg(feature = "native-tests")]

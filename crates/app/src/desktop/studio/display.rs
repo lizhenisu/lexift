@@ -2,6 +2,50 @@ use super::*;
 use lexift_capture::{ElementQuery, ElementQueryResult};
 use lexift_history::captures::SelectionId;
 
+#[cfg(not(feature = "native-tests"))]
+use lexift_platform::clipboard::version;
+#[cfg(feature = "native-tests")]
+fn version() -> Option<u32> {
+    None
+}
+
+/// One flag per set of viewports. No UI handles cross the worker boundary.
+/// Cancelling or retiring even one screen invalidates the whole source.
+#[derive(Clone, Default)]
+pub(super) struct Lifetime(Arc<AtomicBool>);
+
+impl Lifetime {
+    pub(super) fn retired(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    fn retire(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+    fn input(
+        &self,
+        id: u64,
+        event: Event,
+        copy_pin: bool,
+        read: impl FnOnce() -> Option<u32>,
+    ) -> Input {
+        if matches!(event, Event::Cancel | Event::ChangedDisplay) {
+            self.retire();
+        }
+        let copies = matches!(
+            event,
+            Event::Requested(
+                Action::Copy | Action::CopyText | Action::CopyColor | Action::CopyPosition
+            )
+        ) || (copy_pin && event == Event::Requested(Action::Pin));
+        let stamp = if copies && !self.retired() {
+            read().filter(|&n| n != 0)
+        } else {
+            None
+        };
+        Input::View(id, event, stamp)
+    }
+}
+
 pub(super) struct Geometry(pub(super) Arc<capture::Scene>);
 impl lexift_studio_ui::Elements for Geometry {
     fn prepare(&self, cancel: &AtomicBool) -> bool {
@@ -17,6 +61,7 @@ impl lexift_studio_ui::Elements for Geometry {
 
 pub(super) struct Group {
     pub(super) id: u64,
+    pub(super) lifetime: Lifetime,
     pub(super) command: CommandId,
     pub(super) scene: Arc<capture::Scene>,
     pub(super) board: Entity<Board>,
@@ -74,9 +119,12 @@ impl Group {
             );
         }
         let send = desktop.dispatch.clone();
+        let lifetime = Lifetime::default();
+        let owner = lifetime.clone();
+        let copy_pin = desktop.profile.capture.pin_copy;
         let events = cx.update(|cx| {
             cx.subscribe(&board, move |_, e: &Event, _| {
-                let request = ActionRequest::Studio(Input::View(id, *e));
+                let request = ActionRequest::Studio(owner.input(id, *e, copy_pin, version));
                 match e {
                     Event::Cancel | Event::ChangedDisplay => {
                         send.post(Transition::StudioEnd, request)
@@ -90,6 +138,7 @@ impl Group {
         });
         let mut group = Self {
             id,
+            lifetime,
             command: if start.preset.is_some() {
                 lexift_studio_ui::REGIONS
             } else if start.initial.is_some() {
@@ -127,6 +176,7 @@ impl Group {
                 "selection source retired"
             );
             let board = self.board.clone();
+            let lifetime = self.lifetime.clone();
             let rect = ocr::overlay::native(surface.bounds());
             let handle = surface::prepare(
                 cx,
@@ -136,7 +186,10 @@ impl Group {
                 WindowOptions::default(),
                 move |w, cx| {
                     windows::sync_appearance(w, cx);
-                    cx.new(|cx| Viewport::new(index, board, surface, w, cx))
+                    cx.new(|cx| {
+                        cx.on_release(move |_, _| lifetime.retire()).detach();
+                        Viewport::new(index, board, surface, w, cx)
+                    })
                 },
             )
             .await?;
@@ -249,6 +302,7 @@ impl Group {
         }
     }
     pub(super) fn close(self, cx: &mut AsyncApp) {
+        self.lifetime.retire();
         self.scene.retire_queries();
         for (h, _) in self.windows {
             let _ = h.update(cx, |_, w, _| {
@@ -259,6 +313,66 @@ impl Group {
                 }
                 w.remove_window();
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Event, Input, Lifetime};
+    use std::cell::Cell;
+
+    #[test]
+    fn versions_are_captured_before_enqueue_and_missing_stamps_stay_missing() {
+        let session = Lifetime::default();
+        for action in [
+            Action::Copy,
+            Action::CopyPosition,
+            Action::CopyColor,
+            Action::CopyText,
+            Action::Pin,
+        ] {
+            let original = Cell::new(Some(72));
+            let input = session.input(4, Event::Requested(action), true, || original.get());
+            original.set(Some(91));
+            let Input::View(4, Event::Requested(queued), stamp) = input else {
+                panic!("wrong request")
+            };
+            assert_eq!(queued, action);
+            assert_eq!(stamp, Some(72));
+            assert!(!lexift_platform::clipboard::version_matches(
+                stamp.unwrap(),
+                original.get()
+            ));
+            for unavailable in [None, Some(0)] {
+                let input = session.input(4, Event::Requested(action), true, || unavailable);
+                assert!(matches!(input, Input::View(4, _, None)));
+            }
+        }
+    }
+
+    #[test]
+    fn non_copy_actions_and_retired_surfaces_never_query_the_clipboard() {
+        for event in [Event::Cancel, Event::ChangedDisplay] {
+            let session = Lifetime::default();
+            let worker = session.clone();
+            let no_read = || panic!("clipboard consulted");
+            for action in [
+                Action::Pin,
+                Action::QuickSave,
+                Action::Save,
+                Action::Recognize,
+                Action::Scroll,
+                Action::SaveBatch,
+            ] {
+                let input = session.input(2, Event::Requested(action), false, no_read);
+                assert!(matches!(input, Input::View(2, _, None)));
+            }
+            assert!(!worker.retired());
+            session.input(2, event, false, no_read);
+            assert!(worker.retired());
+            session.input(2, Event::Requested(Action::Copy), true, no_read);
+            assert!(!Lifetime::default().retired());
         }
     }
 }

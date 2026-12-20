@@ -24,7 +24,7 @@ static FREEZING: AtomicUsize = AtomicUsize::new(0);
 #[derive(Clone, Copy)]
 pub(super) enum Input {
     Ready(u64),
-    View(u64, Event),
+    View(u64, Event, Option<u32>),
     Finished(u64, u64),
     Saved(u64, u64),
     Folder(u64, u64),
@@ -380,7 +380,7 @@ impl Desktop {
         input: Input,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
-        let (id, event) = match input {
+        let (id, event, version) = match input {
             Input::Offer(owner, proposal, answer) => {
                 return self.save_offer(owner, proposal, answer, cx).await;
             }
@@ -401,7 +401,7 @@ impl Desktop {
             Input::Saved(id, request) => return self.studio_saved(id, request, cx).await,
             Input::Switched(id, request) => return self.studio_switched(id, request, cx).await,
             Input::Finished(id, request) => return self.studio_finished(id, request, cx).await,
-            Input::View(id, e) => (id, e),
+            Input::View(id, e, version) => (id, e, version),
         };
         let Some(group) = self.studio.live.as_ref().filter(|g| g.id == id) else {
             return Ok(());
@@ -442,7 +442,7 @@ impl Desktop {
                 self.studio.write = None;
                 self.capture_status(false, cx);
             }
-            Event::Requested(action) => self.studio_action(action, cx).await?,
+            Event::Requested(action) => self.studio_action(action, version, cx).await?,
             Event::Transparent(_) => {}
         }
         Ok(())
