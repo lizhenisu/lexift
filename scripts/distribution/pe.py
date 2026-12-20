@@ -31,6 +31,9 @@ TEST_STRINGS = (
     "lexift.invalid/part-", "recording-images", "--ocr-window-source",
     "LexiftFixtureAbsentMedia.dll", "record-missing-media", "picture-copy-ready",
     "picture-copy-delay", "picture-copy-cancelled", "picture-copy-timeout",
+    "picture-fault", "empty-clipboard", "record-ink", "stroke_bins",
+    "lexift-scroll-copy-delay", "lexift-scroll-copy-ready", "lexift-scroll-copy-cancelled",
+    "lexift-scroll-copy-stale", "lexift-scroll-copy-timeout",
     "LEXIFT_DIAGNOSTIC_PROBE", "LEXIFT_DIAGNOSTIC_MODE", "DO-NOT-LOG",
 )
 
