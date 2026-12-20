@@ -1,16 +1,16 @@
-// Validate the local dependency direction and documentation used to resume
-// development. Cargo itself checks the package graph for cycles.
+// Validate dependency direction across all declared targets and local documentation.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkGraph } from './workspace-graph.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const read = path => readFileSync(join(root, path), 'utf8')
 const run = (exe, ...args) => execFileSync(exe, args, { cwd: root, encoding: 'utf8' }).trim()
 const workspace = JSON.parse(run('cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'))
 const local = new Set(workspace.packages.map(p => p.name))
-const errors = []
+const errors = checkGraph(workspace.packages)
 if (/^name = "(?:i-)?slint(?:-|")/m.test(read('Cargo.lock'))) errors.push('Slint in the dependency graph')
 
 for (const pkg of workspace.packages) {
