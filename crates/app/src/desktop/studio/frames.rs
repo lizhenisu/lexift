@@ -5,6 +5,9 @@ use display::Geometry;
 use lexift_history::captures::{Capture, SelectionId, Step};
 use lexift_studio_ui::{FrameUpdate, Scene};
 
+#[cfg(test)]
+mod tests;
+
 type Recall = Option<(SelectionId, Capture)>;
 enum Plan {
     Refresh,
