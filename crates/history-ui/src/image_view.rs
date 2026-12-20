@@ -219,12 +219,18 @@ impl ImageHistory {
         ticket: Ticket,
         event: &ClickEvent,
         action: ImageEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // The toolbar survives an update of the selected origin. A press
         // made before the replacement must never act on its newer version.
-        if matches!(event, ClickEvent::Mouse(_)) && self.pressed.take() != Some(ticket) {
-            return;
+        if matches!(event, ClickEvent::Mouse(_)) {
+            if self.pressed.take() != Some(ticket) {
+                return;
+            }
+            // A mouse click may leave keyboard focus on a different button,
+            // including Delete. Enter should now open the selected image.
+            self.focus.focus(window, cx);
         }
         self.action(action, cx);
     }
@@ -541,8 +547,8 @@ impl ImageHistory {
             .primary()
             .icon(icon(IconName::Pencil))
             .disabled(status.busy || status.editing)
-            .on_click(cx.listener(move |this, e, _, cx| {
-                this.activate(ticket, e, ImageEvent::Edit(ticket), cx)
+            .on_click(cx.listener(move |this, e, w, cx| {
+                this.activate(ticket, e, ImageEvent::Edit(ticket), w, cx)
             }));
         bar = bar.child(edit);
         for (id, label, mark, event) in [
@@ -570,10 +576,9 @@ impl ImageHistory {
             } else {
                 button(id, label, cx).ghost().icon(icon(mark))
             };
-            bar =
-                bar.child(control.disabled(status.busy || status.editing).on_click(
-                    cx.listener(move |this, e, _, cx| this.activate(ticket, e, event, cx)),
-                ));
+            bar = bar.child(control.disabled(status.busy || status.editing).on_click(
+                cx.listener(move |this, e, w, cx| this.activate(ticket, e, event, w, cx)),
+            ));
         }
         if status.busy {
             bar = bar.child(Spinner::new().small());
@@ -581,8 +586,8 @@ impl ImageHistory {
         bar.child(div().flex_1()).child(
             glyph("images-delete", Label::Delete, IconName::Trash, cx)
                 .disabled(status.busy)
-                .on_click(cx.listener(move |this, e, _, cx| {
-                    this.activate(ticket, e, ImageEvent::Delete(ticket), cx)
+                .on_click(cx.listener(move |this, e, w, cx| {
+                    this.activate(ticket, e, ImageEvent::Delete(ticket), w, cx)
                 })),
         )
     }

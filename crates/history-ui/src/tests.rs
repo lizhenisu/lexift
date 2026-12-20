@@ -847,6 +847,117 @@ fn image_selection_tracks_origin_and_keyboard_actions_require_current_version(
     assert_eq!(f.events.borrow().last(), Some(&ImageEvent::Close));
     f.close(cx);
 }
+
+fn tab_to_image_action(f: &Images, id: &str, cx: &mut TestAppContext) {
+    for _ in 0..12 {
+        let mut focused = false;
+        f.frame(cx, |window, cx| {
+            focused = window.find(id.to_owned()).focused() == Some(true);
+            if !focused {
+                window.press("tab", cx);
+            }
+        });
+        if focused {
+            return;
+        }
+    }
+    panic!("image action not reachable by Tab: {id}");
+}
+
+#[gpui_kit::test]
+fn image_copy_by_mouse_returns_enter_to_the_current_selection(cx: &mut TestAppContext) {
+    let mut h = pictures(cx);
+    // A fast worker may publish before an intermediate busy frame is drawn.
+    for (previous, show_busy) in [
+        ("images-delete", false),
+        ("images-delete", true),
+        ("images-copy", true),
+    ] {
+        let f = Images::open(cx, (800., 600.), ImageHistory::new);
+        let copied = h.entries()[0].ticket();
+        tab_to_image_action(&f, previous, cx);
+        f.click("images-copy", cx);
+        assert_eq!(*f.events.borrow(), [ImageEvent::Copy(copied)]);
+        if show_busy {
+            cx.set_global(ImageStatus {
+                snapshot: h.snapshot(),
+                busy: true,
+                ..Default::default()
+            });
+            f.press("enter", cx);
+            assert_eq!(*f.events.borrow(), [ImageEvent::Copy(copied)]);
+        }
+        let published = h.begin(copied.origin()).unwrap();
+        h.complete(published, item());
+        cx.set_global(ImageStatus {
+            snapshot: h.snapshot(),
+            ..Default::default()
+        });
+        f.press("enter", cx);
+        assert_eq!(
+            *f.events.borrow(),
+            [ImageEvent::Copy(copied), ImageEvent::Edit(published)],
+            "last keyboard focus was {previous}"
+        );
+        f.close(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn image_keyboard_navigation_can_still_activate_the_focused_action(cx: &mut TestAppContext) {
+    let h = pictures(cx);
+    let f = Images::open(cx, (448., 332.), ImageHistory::new);
+    tab_to_image_action(&f, "images-copy", cx);
+    f.press("enter", cx);
+    assert_eq!(
+        *f.events.borrow(),
+        [ImageEvent::Copy(h.entries()[0].ticket())]
+    );
+    f.close(cx);
+}
+
+#[gpui_kit::test]
+fn enter_after_mouse_copy_before_any_callback_cannot_delete(cx: &mut TestAppContext) {
+    let h = pictures(cx);
+    let f = Images::open(cx, (800., 600.), ImageHistory::new);
+    let ticket = h.entries()[0].ticket();
+    tab_to_image_action(&f, "images-delete", cx);
+    f.click("images-copy", cx);
+    f.press("enter", cx);
+    assert_eq!(
+        *f.events.borrow(),
+        [ImageEvent::Copy(ticket), ImageEvent::Edit(ticket)]
+    );
+    f.close(cx);
+}
+
+#[gpui_kit::test]
+fn failed_mouse_copy_cannot_leave_enter_bound_to_delete(cx: &mut TestAppContext) {
+    let h = pictures(cx);
+    let f = Images::open(cx, (448., 332.), ImageHistory::new);
+    let ticket = h.entries()[0].ticket();
+    tab_to_image_action(&f, "images-delete", cx);
+    f.click("images-copy", cx);
+    cx.set_global(ImageStatus {
+        snapshot: h.snapshot(),
+        busy: true,
+        ..Default::default()
+    });
+    f.press("enter", cx);
+    assert_eq!(*f.events.borrow(), [ImageEvent::Copy(ticket)]);
+    cx.set_global(ImageStatus {
+        snapshot: h.snapshot(),
+        error: Some(Failure::Changed),
+        ..Default::default()
+    });
+    f.press("enter", cx);
+    assert_eq!(
+        *f.events.borrow(),
+        [ImageEvent::Copy(ticket), ImageEvent::Edit(ticket)]
+    );
+    f.close(cx);
+}
+
 #[gpui_kit::test]
 fn same_origin_replacement_while_button_is_held_never_acts_on_the_new_row(cx: &mut TestAppContext) {
     let mut h = pictures(cx);
