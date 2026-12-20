@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
+pub(super) mod references;
 
 fn system() -> Result<Table> {
     Table::load(Library::open, Library::symbol)
@@ -8,31 +9,48 @@ fn system() -> Result<Table> {
 #[test]
 fn unavailable_images_leave_the_cache_retryable() {
     for missing in [Image::Platform, Image::ReadWrite] {
+        references::start();
         let slot = Cache::default();
-        let denied = slot.acquire(|| {
-            Table::load(
-                |image| {
-                    if image == missing {
-                        // SAFETY: This deliberately absent system-only test image
-                        // cannot redirect resolution to a file in a user directory.
-                        unsafe {
-                            LoadLibraryExW(
-                                w!("LexiftFixtureAbsentMedia.dll"),
-                                None,
-                                LOAD_LIBRARY_SEARCH_SYSTEM32,
-                            )
+        let acquired_per_attempt = usize::from(missing == Image::ReadWrite);
+        for cycle in 1..=32 {
+            let denied = slot.acquire(|| {
+                Table::load(
+                    |image| {
+                        if image == missing {
+                            // SAFETY: This deliberately absent system-only test image
+                            // cannot redirect resolution to a file in a user directory.
+                            unsafe {
+                                LoadLibraryExW(
+                                    w!("LexiftFixtureAbsentMedia.dll"),
+                                    None,
+                                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                                )
+                            }
+                            .map(Library)
+                        } else {
+                            Library::open(image)
                         }
-                        .map(Library)
-                    } else {
-                        Library::open(image)
-                    }
-                },
-                Library::symbol,
-            )
-        });
-        assert!(denied.is_err());
-        assert!(slot.ready.get().is_none());
+                    },
+                    Library::symbol,
+                )
+            });
+            assert!(denied.is_err_and(|error| error.code() == HRESULT::from_win32(126)));
+            assert!(slot.ready.get().is_none());
+            references::check(
+                cycle * (1 + acquired_per_attempt),
+                cycle * acquired_per_attempt,
+                0,
+            );
+        }
         assert!(slot.acquire(system).is_ok());
+        let attempts = 32 * (1 + acquired_per_attempt) + 2;
+        let opened = 32 * acquired_per_attempt + 2;
+        references::check(attempts, opened, 2);
+        assert!(slot.acquire(|| panic!("success was not cached")).is_ok());
+        references::check(attempts, opened, 2);
+        drop(slot);
+        references::check(attempts, opened, 0);
+        references::finish();
     }
 }
 
@@ -50,6 +68,7 @@ fn each_import_is_required_before_any_table_can_be_observed() {
         c"MFCreateSourceReaderFromURL",
         c"MFCreateSinkWriterFromURL",
     ] {
+        references::start();
         let slot = Cache::default();
         let denied = slot.acquire(|| {
             Table::load(Library::open, |lib, name| {
@@ -62,9 +81,14 @@ fn each_import_is_required_before_any_table_can_be_observed() {
         });
         assert!(denied.is_err(), "{symbol:?}");
         assert!(slot.ready.get().is_none());
+        references::check(2, 2, 0);
         let first = slot.acquire(system).unwrap();
         let second = slot.acquire(|| panic!("loaded already")).unwrap();
         assert!(std::ptr::eq(first, second));
+        references::check(4, 4, 2);
+        drop(slot);
+        references::check(4, 4, 0);
+        references::finish();
     }
 }
 

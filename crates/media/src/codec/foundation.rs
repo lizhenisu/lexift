@@ -11,11 +11,11 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, E_NOINTERFACE, E_POINTER, FreeLibrary, HMODULE},
+        Foundation::{E_FAIL, E_NOINTERFACE, E_POINTER, HMODULE},
         Media::{Audio::WAVEFORMATEX, MediaFoundation::*},
         System::{
             Com::CoTaskMemFree,
-            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32},
         },
     },
     core::{Error, GUID, HRESULT, Interface, PCSTR, PCWSTR, Result, w},
@@ -23,6 +23,10 @@ use windows::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use tests::references::{free as FreeLibrary, load as LoadLibraryExW};
+#[cfg(not(test))]
+use windows::Win32::{Foundation::FreeLibrary, System::LibraryLoader::LoadLibraryExW};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Image {
