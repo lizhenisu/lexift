@@ -247,6 +247,83 @@ mod tests {
     use lexift_commands::{QUIT, Source, TOGGLE_THEME};
 
     #[test]
+    fn every_registered_command_can_be_rendered_and_invoked_from_a_real_source_kind() {
+        use gpui_kit::AssetSource;
+        use lexift_ui::LexiftAssets;
+
+        let catalog = entry::catalog();
+        let sources = [
+            Source::App,
+            Source::Selection(1),
+            Source::SelectionRequest(2),
+            Source::ClipboardText(3),
+            Source::ClipboardImage(4),
+        ];
+        for command in catalog.entries() {
+            let id = command.id();
+            assert_eq!(catalog.resolve(id.as_str()), Some(id));
+            assert!(
+                sources.iter().any(|&source| command.is_available(source)),
+                "{id:?}"
+            );
+            let path = format!("icons/{}.svg", command.icon());
+            let svg = LexiftAssets
+                .load(&path)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{id:?} {path}"));
+            assert!(
+                std::str::from_utf8(&svg).unwrap().contains("<svg"),
+                "{id:?}"
+            );
+            for label in [command.zh(), command.en()] {
+                assert_eq!(label.trim(), label, "{id:?}");
+                assert!(!label.is_empty(), "{id:?}");
+            }
+        }
+        assert!(catalog.resolve("unknown.plugin").is_none());
+    }
+
+    #[test]
+    fn one_command_identity_survives_panel_filtering_and_duplicate_delivery() {
+        use lexift_commands::{InFlight, OPEN_GUIDE, OPEN_SETTINGS};
+        use std::collections::HashSet;
+
+        let all = entry::catalog();
+        let mut seen = HashSet::new();
+        let mut inflight = InFlight::default();
+        let filtered = all.filtered(|id| !matches!(id, MANAGE | RECOVER | RESTORE | VISIBILITY));
+        for id in [OPEN_SETTINGS, OPEN_GUIDE, QUIT]
+            .into_iter()
+            .chain(super::CAPTURE)
+            .chain(super::WINDOWS)
+        {
+            assert!(seen.insert(id), "duplicate tray command {id:?}");
+            let operation = all.get(id).expect("missing shared action");
+            if !matches!(id, MANAGE | RECOVER | RESTORE | VISIBILITY) {
+                assert_eq!(filtered.resolve(id.as_str()), Some(id));
+            } else {
+                assert!(filtered.resolve(id.as_str()).is_none());
+            }
+            let source = [
+                Source::App,
+                Source::ClipboardText(4),
+                Source::ClipboardImage(5),
+            ]
+            .into_iter()
+            .find(|&s| operation.is_available(s))
+            .expect("tray command has no applicable source");
+            let first = inflight.begin(id, source).unwrap();
+            assert!(inflight.begin(id, source).is_none());
+            assert_eq!(inflight.cancel(), Some(first));
+            let second = inflight.begin(id, source).unwrap();
+            assert!(!inflight.finish(first));
+            assert_eq!(inflight.pending(), Some(second));
+            assert!(inflight.finish(second));
+            assert!(!inflight.finish(second));
+        }
+    }
+
+    #[test]
     fn recovery_feedback_requires_at_least_one_success_and_one_failure() {
         use super::{Msg, recovery_error};
         for (before, after) in [(0, 0), (1, 1), (3, 3), (3, 0), (1, 2)] {
