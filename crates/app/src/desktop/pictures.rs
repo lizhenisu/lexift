@@ -69,6 +69,7 @@ struct Popup {
     owner: u64,
     handle: Handle,
     foreground: Option<Foreground>,
+    reservation: lexift_picture::recognition::Ticket,
 }
 #[derive(Clone, Copy)]
 struct Manager {
@@ -136,10 +137,9 @@ impl Hub {
 }
 #[derive(Clone, Copy, Default)]
 pub(super) struct CopyGuard {
-    #[cfg(not(feature = "native-tests"))]
     foreground: Option<Foreground>,
-    #[cfg(not(feature = "native-tests"))]
     version: Option<u32>,
+    copy_pin: bool,
 }
 
 #[derive(Clone, Copy)]

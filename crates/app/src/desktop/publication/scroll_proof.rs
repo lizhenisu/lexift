@@ -12,6 +12,7 @@ use std::{
 pub(in crate::desktop) enum Stage {
     Copy,
     Window,
+    Editor,
 }
 
 fn marker(scope: &Scope, path: &Path, stage: Stage) -> Result<bool> {
@@ -29,6 +30,7 @@ fn marker(scope: &Scope, path: &Path, stage: Stage) -> Result<bool> {
         == match stage {
             Stage::Copy => b"hold".as_slice(),
             Stage::Window => b"picture".as_slice(),
+            Stage::Editor => b"editor".as_slice(),
         })
 }
 

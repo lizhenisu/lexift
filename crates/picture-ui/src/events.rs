@@ -133,12 +133,19 @@ impl PictureEditor {
         cx.emit(PictureEvent::Output(request));
         true
     }
-    /// The separately hosted menu has already dispatched the user's copy
-    /// intent. Return the request ID to that handler without posting a second
-    /// event that would resample the desktop after the menu closes.
-    pub fn begin_menu_copy(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+    /// Menu commands already carry the version captured on the original
+    /// click. Resolve them without dispatching a second output event.
+    pub fn begin_menu_output(
+        &mut self,
+        kind: OutputKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Output> {
         self.pin?;
-        self.prepare_output(OutputKind::Copy, cx).map(|job| job.id)
+        if kind != OutputKind::Copy && !self.settle_recognition_input(kind, window, cx) {
+            return None;
+        }
+        self.prepare_output(kind, cx)
     }
     fn prepare_output(&mut self, kind: OutputKind, cx: &mut Context<Self>) -> Option<Output> {
         if self.live.is_some()

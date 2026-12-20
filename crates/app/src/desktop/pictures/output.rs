@@ -66,7 +66,7 @@ impl Desktop {
             return Ok(());
         }
         if job.kind.recognizes() {
-            return self.recognize_picture(id, job, cx).await;
+            return self.recognize_picture(id, job, guard, cx).await;
         }
         if self.pictures.output {
             entry.handle.update(cx, |_, window, cx| {
@@ -91,7 +91,9 @@ impl Desktop {
         } else {
             self.studio.images.begin(entry.source.origin)
         };
-        let work = self.publish_picture(entry.source, job.clone(), cx).await;
+        let work = self
+            .publish_picture(entry.source, job.clone(), guard, cx)
+            .await;
         let mut receipt = None;
         let result = match work {
             Ok(Delivery(outcome, image, notice)) => {
@@ -185,6 +187,7 @@ impl Desktop {
         &mut self,
         source: Identity,
         job: Output,
+        guard: CopyGuard,
         cx: &mut AsyncApp,
     ) -> Result<Delivery, Error> {
         if job.kind == OutputKind::Folder
@@ -215,9 +218,11 @@ impl Desktop {
         // A retained long-image history entry or an ordinary pin has its own
         // output semantics. Only a live long-capture editor opt-in applies.
         let long_editor = job.snapshot.origin() == Origin::LongCapture;
-        let pin_copy =
-            (job.kind == OutputKind::Pin && long_editor && self.profile.capture.pin_copy)
-                .then(|| Target::still(&self.profile, &self.automatic));
+        let pin_copy = (job.kind == OutputKind::Pin
+            && long_editor
+            && guard.copy_pin
+            && self.profile.capture.pin_copy)
+            .then(|| Target::with_version(&self.profile, &self.automatic, guard.version));
         let render = job.clone();
         let image = Arc::new(cx.background_spawn(async move { render.render() }).await?);
         if job.cancelled() {
@@ -226,15 +231,24 @@ impl Desktop {
         match job.kind {
             OutputKind::Pin => {
                 let document = job.snapshot.reopen(Origin::Pin)?;
-                self.mount_picture(document, true, !job.include_annotations, source, cx)
-                    .await
-                    .map_err(|e| e.downcast::<Error>().unwrap_or(Error::Render))?;
+                let owner = guard.foreground.ok_or(Error::Stale)?;
+                let transfer = display::Transfer::new(owner, job.cancel.clone());
+                self.mount_bound_picture(
+                    document,
+                    true,
+                    !job.include_annotations,
+                    source,
+                    Some(transfer),
+                    cx,
+                )
+                .await
+                .map_err(|e| e.downcast::<Error>().unwrap_or(Error::Render))?;
                 if let Some(target) = pin_copy {
                     let frame = image.clone();
                     let stop = job.cancel;
                     receipt = cx
                         .background_spawn(async move {
-                            Self::copy_pinned_result(&target, &frame, active, &stop)
+                            Self::copy_pinned_result(&target, &frame, guard.foreground, &stop)
                         })
                         .await;
                 }
@@ -249,7 +263,7 @@ impl Desktop {
             }
             OutputKind::Quick => {
                 let frame = image.clone();
-                let target = Target::still(&self.profile, &self.automatic);
+                let target = Target::with_version(&self.profile, &self.automatic, None);
                 receipt = Some(Msg::SaveSucceeded);
                 let cancel = job.cancel;
                 cx.background_spawn(async move {

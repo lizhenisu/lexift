@@ -40,36 +40,67 @@ struct Work {
 }
 
 impl CopyGuard {
-    // The menu owns the foreground while the user chooses Copy. The owner
-    // to recheck at publication is the target from just before it opened.
-    #[cfg(not(feature = "native-tests"))]
+    pub(in crate::desktop::pictures) fn version() -> Option<u32> {
+        #[cfg(not(feature = "native-tests"))]
+        {
+            lexift_platform::clipboard::version()
+        }
+        #[cfg(feature = "native-tests")]
+        {
+            None
+        }
+    }
+
+    /// The foreground while choosing a command is the menu. Its prior
+    /// target is the foreground that must still own the result.
     pub(in crate::desktop::pictures) fn menu(
         event: PinMenuEvent,
         target: Option<Foreground>,
         focused: bool,
         version: impl FnOnce() -> Option<u32>,
     ) -> Self {
-        if focused && event == PinMenuEvent::Choose(ui::PinCommand::Output(OutputKind::Copy)) {
-            Self {
-                foreground: target,
-                version: version(),
-            }
+        if let PinMenuEvent::Choose(ui::PinCommand::Output(kind)) = event
+            && focused
+        {
+            Self::input(kind, false, || target, version)
         } else {
             Self::default()
         }
     }
 
-    // Snapshot the clipboard version and foreground in the input callback.
-    // A delayed dispatcher must not adopt a more recent clipboard version.
-    pub(in crate::desktop::pictures) fn capture(_kind: OutputKind) -> Self {
-        #[cfg(not(feature = "native-tests"))]
-        if _kind == OutputKind::Copy {
-            return Self {
-                foreground: Foreground::capture(),
-                version: lexift_platform::clipboard::version(),
-            };
+    pub(in crate::desktop::pictures) fn capture(job: &Output, cx: &App) -> Self {
+        let copy_pin = job.kind == OutputKind::Pin
+            && job.snapshot.origin() == Origin::LongCapture
+            && cx
+                .global::<lexift_capture_settings::CaptureStatus>()
+                .saved
+                .pin_copy;
+        Self::input(job.kind, copy_pin, Foreground::capture, Self::version)
+    }
+
+    fn input(
+        kind: OutputKind,
+        copy_pin: bool,
+        owner: impl FnOnce() -> Option<Foreground>,
+        version: impl FnOnce() -> Option<u32>,
+    ) -> Self {
+        if !matches!(
+            kind,
+            OutputKind::Copy | OutputKind::Ocr | OutputKind::ViewText | OutputKind::Pin
+        ) {
+            return Self::default();
         }
-        Self::default()
+        let copy_pin = kind == OutputKind::Pin && copy_pin;
+        let writes = matches!(kind, OutputKind::Copy | OutputKind::Ocr) || copy_pin;
+        Self {
+            foreground: owner(),
+            version: if writes {
+                version().filter(|&n| n != 0)
+            } else {
+                None
+            },
+            copy_pin,
+        }
     }
 }
 
@@ -196,7 +227,7 @@ impl Desktop {
         let history = self.studio.images.begin(entry.source.origin);
         let automatic = (job.snapshot.origin() == Origin::LongCapture
             && self.profile.capture.auto_save)
-            .then(|| Target::still(&self.profile, &self.automatic));
+            .then(|| Target::with_version(&self.profile, &self.automatic, None));
         let work = Work {
             job,
             history: history.map(|_| entry.source.kind),

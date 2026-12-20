@@ -264,10 +264,14 @@ impl PictureEditor {
     pub fn can_change_pin_visibility(&self) -> bool {
         self.pin.is_some() && !self.editing && !self.busy() && self.gesture.is_none()
     }
-    pub fn recognizing(&self) -> bool {
+    fn recognition_request(&self) -> Option<u64> {
         self.pending
             .as_ref()
-            .is_some_and(|job| job.kind.recognizes())
+            .filter(|job| job.kind.recognizes())
+            .map(|job| job.id)
+    }
+    pub fn recognizing(&self) -> bool {
+        self.recognition_request().is_some()
     }
     fn reading_pan(&self) -> bool {
         matches!(self.gesture, Some(Gesture::Pan { reading: true, .. }))
@@ -300,6 +304,14 @@ impl PictureEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.settle_recognition_input(kind, window, cx) && self.output(kind, cx)
+    }
+    fn settle_recognition_input(
+        &mut self,
+        kind: OutputKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !kind.recognizes() || !self.output_enabled(kind) || self.recognition_blocked(cx) {
             return false;
         }
@@ -310,13 +322,8 @@ impl PictureEditor {
             }
             self.focus.focus(window, cx);
         }
-        if !self
-            .toolbar
+        self.toolbar
             .update(cx, |bar, cx| bar.commit_for_recording(window, cx))
-        {
-            return false;
-        }
-        self.output(kind, cx)
     }
     pub fn ready(&self) -> bool {
         self.installed.is_some() || self.live.is_some()

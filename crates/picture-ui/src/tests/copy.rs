@@ -134,15 +134,15 @@ fn pin_menu_copy_uses_one_request_without_an_extra_output_event(cx: &mut TestApp
     init(cx);
     let f = Fixture::open(400., true, cx);
     f.modify(cx, |e, w, cx| {
-        let first = e.begin_menu_copy(cx).unwrap();
+        let first = e.begin_menu_output(OutputKind::Copy, w, cx).unwrap().id;
         let job = e.pending_output(first).unwrap();
         assert_eq!(job.kind, OutputKind::Copy);
-        assert!(e.begin_menu_copy(cx).is_none());
+        assert!(e.begin_menu_output(OutputKind::Copy, w, cx).is_none());
         assert!(!e.output(OutputKind::Copy, cx));
         e.menu_action(PinCommand::CancelCopy(first), w, cx);
         assert!(job.cancelled());
         assert!(e.pending_output(first).is_none());
-        let next = e.begin_menu_copy(cx).unwrap();
+        let next = e.begin_menu_output(OutputKind::Copy, w, cx).unwrap().id;
         assert_ne!(first, next);
         e.menu_action(PinCommand::CloseCopy(first), w, cx);
         assert!(e.pending_output(next).is_some());
@@ -157,7 +157,9 @@ fn pin_menu_copy_uses_one_request_without_an_extra_output_event(cx: &mut TestApp
             .any(|v| matches!(v, PictureEvent::Output(_)))
     );
     let editor = Fixture::open(780., false, cx);
-    editor.modify(cx, |e, _, cx| assert!(e.begin_menu_copy(cx).is_none()));
+    editor.modify(cx, |e, w, cx| {
+        assert!(e.begin_menu_output(OutputKind::Copy, w, cx).is_none())
+    });
     editor.press("ctrl-c", cx);
     assert_eq!(editor.last_output().kind, OutputKind::Copy);
 }
@@ -194,43 +196,49 @@ fn bulk_visibility_rejects_drag_edit_ocr_save_and_copy_without_queuing(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn choosing_cancel_or_close_revokes_the_copy_before_desktop_dispatch(cx: &mut TestAppContext) {
+fn pin_cancel_and_close_revoke_pending_writes_before_desktop_dispatch(cx: &mut TestAppContext) {
     init(cx);
-    for close in [false, true] {
-        let f = Fixture::open(400., true, cx);
-        f.modify(cx, |view, _, cx| assert!(view.output(OutputKind::Copy, cx)));
-        let job = f.last_output();
-        // Intentionally install no subscriber on PinMenuEvent. A delayed
-        // or saturated desktop receiver cannot be required for safety.
-        let menu: AnyWindowHandle = cx
-            .open_window(size(px(272.), px(84.)), |w, cx| {
-                let menu = cx.new(|cx| PinMenu::new(f.owner.clone(), w, cx));
-                menu.focus_handle(cx).focus(w, cx);
-                w.activate_window();
-                Root::new(menu, w, cx)
+    for (kind, control) in [
+        (OutputKind::Copy, "picture-menu-cancel-copy"),
+        (OutputKind::Ocr, "picture-menu-cancel-ocr"),
+        (OutputKind::ViewText, "picture-menu-cancel-ocr"),
+    ] {
+        for close in [false, true] {
+            let f = Fixture::open(400., true, cx);
+            f.modify(cx, |view, _, cx| assert!(view.output(kind, cx)));
+            let job = f.last_output();
+            // Intentionally install no subscriber on PinMenuEvent. A delayed
+            // or saturated desktop receiver cannot be required for safety.
+            let menu: AnyWindowHandle = cx
+                .open_window(size(px(272.), px(260.)), |w, cx| {
+                    let menu = cx.new(|cx| PinMenu::new(f.owner.clone(), w, cx));
+                    menu.focus_handle(cx).focus(w, cx);
+                    w.activate_window();
+                    Root::new(menu, w, cx)
+                })
+                .into();
+            cx.run_until_parked();
+            cx.update_window(menu, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.try_find(control).is_some());
+                if close {
+                    w.press("end", cx);
+                }
+                w.press("enter", cx);
             })
-            .into();
-        cx.run_until_parked();
-        cx.update_window(menu, |_, w, cx| {
-            w.render_frame(cx);
-            assert!(w.try_find("picture-menu-cancel-copy").is_some());
-            if close {
-                w.press("end", cx);
-            }
-            w.press("enter", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert!(job.cancelled());
-        assert!(
-            f.events
-                .borrow()
-                .iter()
-                .any(|v| { matches!(v, PictureEvent::CancelOutput(id) if *id == job.id) })
-        );
-        f.modify(cx, |editor, w, cx| {
-            assert!(!editor.busy());
-            assert!(!editor.finish_output(job.id, Outcome::Done, w, cx));
-        });
+            .unwrap();
+            cx.run_until_parked();
+            assert!(job.cancelled());
+            assert!(
+                f.events
+                    .borrow()
+                    .iter()
+                    .any(|v| { matches!(v, PictureEvent::CancelOutput(id) if *id == job.id) })
+            );
+            f.modify(cx, |editor, w, cx| {
+                assert!(!editor.busy());
+                assert!(!editor.finish_output(job.id, Outcome::Done, w, cx));
+            });
+        }
     }
 }

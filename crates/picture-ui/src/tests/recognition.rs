@@ -172,7 +172,7 @@ fn picture_recognition_passive_pin_keeps_browser_actions_and_cancels_when_closed
         assert!(!events.iter().any(|e| matches!(e, PictureEvent::BeginEdit)));
     }
     f.modify(cx, |e, w, cx| {
-        e.menu_action(PinCommand::CancelRecognition, w, cx);
+        e.menu_action(PinCommand::CancelRecognition(first.id), w, cx);
         assert!(first.cancelled());
         assert!(e.request_recognition(OutputKind::Ocr, w, cx));
     });
@@ -188,5 +188,38 @@ fn picture_recognition_passive_pin_keeps_browser_actions_and_cancels_when_closed
             .borrow()
             .iter()
             .any(|e| matches!(e, PictureEvent::Close))
+    );
+}
+
+#[gpui_kit::test]
+fn menu_recognition_has_one_request_and_keeps_newer_work_and_drafts(cx: &mut TestAppContext) {
+    init(cx);
+    let f = Fixture::open(420., true, cx);
+    f.modify(cx, |e, w, cx| {
+        let first = e.begin_menu_output(OutputKind::Ocr, w, cx).unwrap();
+        assert!(e.begin_menu_output(OutputKind::ViewText, w, cx).is_none());
+        assert!(!first.include_annotations);
+        e.menu_action(PinCommand::CancelRecognition(first.id), w, cx);
+        assert!(first.cancelled());
+
+        let next = e.begin_menu_output(OutputKind::ViewText, w, cx).unwrap();
+        e.menu_action(PinCommand::CancelRecognition(first.id), w, cx);
+        e.menu_action(PinCommand::CloseRecognition(first.id), w, cx);
+        assert_eq!(e.recognition_request(), Some(next.id));
+        assert!(!next.cancelled());
+        assert!(!e.finish_output(first.id, Outcome::Done, w, cx));
+        assert!(e.finish_output(next.id, Outcome::Cancelled, w, cx));
+
+        e.set_editing(true, w, cx);
+        e.start_crop(cx);
+        assert!(e.draft.is_some());
+        assert!(e.begin_menu_output(OutputKind::Ocr, w, cx).is_none());
+        assert!(e.draft.is_some());
+    });
+    assert!(
+        !f.events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, PictureEvent::Output(_) | PictureEvent::Close))
     );
 }

@@ -52,7 +52,8 @@ pub fn menu_placement(anchor: Point, area: Rect, dpi_scale: f32, logical_height:
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PinCommand {
     Freeze,
-    CancelRecognition,
+    CancelRecognition(u64),
+    CloseRecognition(u64),
     CancelCopy(u64),
     CloseCopy(u64),
     BeginEdit,
@@ -147,6 +148,12 @@ impl PictureEditor {
             self.request_close(window, cx);
             return;
         }
+        if let C::CloseRecognition(request) = command {
+            if self.pin.is_some() && self.next_output == request {
+                self.request_close(window, cx);
+            }
+            return;
+        }
         if let C::CloseCopy(request) = command {
             if self.passive_state().is_some() && self.next_output == request {
                 self.request_close(window, cx);
@@ -162,7 +169,7 @@ impl PictureEditor {
         }
         if self.recognizing() {
             match command {
-                C::CancelRecognition => {
+                C::CancelRecognition(id) if self.recognition_request() == Some(id) => {
                     self.stop_output(cx);
                     cx.notify();
                 }
@@ -258,12 +265,14 @@ impl PictureEditor {
             rows.push(item("close", L::Close, I::X, C::CloseCopy(request)));
             return rows;
         }
-        if self.recognizing() && page == Page::Root {
+        if let Some(request) = self.recognition_request()
+            && page == Page::Root
+        {
             rows.push(item(
                 "cancel-ocr",
                 L::StopOcr,
                 I::Square,
-                C::CancelRecognition,
+                C::CancelRecognition(request),
             ));
             if self.pin.is_some() {
                 if !self.editing {
@@ -271,7 +280,7 @@ impl PictureEditor {
                 }
                 rows.push(sub("window", Page::Window, I::PanelTop));
             }
-            rows.push(item("close", L::Close, I::X, C::Close));
+            rows.push(item("close", L::Close, I::X, C::CloseRecognition(request)));
             return rows;
         }
         if self.live.is_some() && page == Page::Root {
@@ -569,6 +578,7 @@ pub(super) fn popup(
 /// each submenu so it still fits adjacent to a small pin at a monitor edge.
 pub struct PinMenu {
     copy_request: Option<u64>,
+    reading_request: Option<u64>,
     owner: WeakEntity<PictureEditor>,
     focus: FocusHandle,
     page: Page,
@@ -608,12 +618,12 @@ impl PinMenu {
         let mut subscriptions = vec![blur, lost, appearance];
         // The first row changes from Cancel to Edit. A completion or
         // preference change must never reinterpret a stationary pointer.
-        let reading = owner.read(cx).recognizing();
+        let reading = owner.read(cx).recognition_request();
         let copying = owner.read(cx).passive_copy();
         let available = owner.read(cx).output_enabled(OutputKind::Ocr);
         subscriptions.push(cx.observe(&owner, move |this, view, cx| {
             let editor = view.read(cx);
-            if editor.recognizing() != reading
+            if editor.recognition_request() != reading
                 || editor.passive_copy() != copying
                 || editor.output_enabled(OutputKind::Ocr) != available
             {
@@ -623,6 +633,7 @@ impl PinMenu {
         let mut result = Self {
             owner: owner.downgrade(),
             copy_request: copying,
+            reading_request: reading,
             focus: cx.focus_handle(),
             page: Page::Root,
             stack: Vec::with_capacity(3),
@@ -651,13 +662,24 @@ impl PinMenu {
             // An overloaded desktop inbox can delay or reject the command.
             // Revoke publication on this input turn. The regular menu event
             // still restores focus and closes the pin when requested.
-            if let PinMenuEvent::Choose(PinCommand::CancelCopy(id) | PinCommand::CloseCopy(id)) =
-                action
-                && self.copy_request == Some(id)
-                && let Some(owner) = self.owner.upgrade()
-            {
+            let (request, reading) =
+                match action {
+                    PinMenuEvent::Choose(
+                        PinCommand::CancelCopy(id) | PinCommand::CloseCopy(id),
+                    ) if self.copy_request == Some(id) => (id, false),
+                    PinMenuEvent::Choose(
+                        PinCommand::CancelRecognition(id) | PinCommand::CloseRecognition(id),
+                    ) if self.reading_request == Some(id) => (id, true),
+                    _ => return,
+                };
+            if let Some(owner) = self.owner.upgrade() {
                 owner.update(cx, |editor, cx| {
-                    if editor.passive_copy() == Some(id) {
+                    let active = if reading {
+                        editor.recognition_request()
+                    } else {
+                        editor.passive_copy()
+                    };
+                    if active == Some(request) {
                         editor.stop_output(cx);
                         cx.notify();
                     }
@@ -669,11 +691,10 @@ impl PinMenu {
         if self.ended {
             return;
         }
-        if self
-            .owner
-            .upgrade()
-            .is_none_or(|owner| owner.read(cx).passive_copy() != self.copy_request)
-        {
+        if self.owner.upgrade().is_none_or(|owner| {
+            let e = owner.read(cx);
+            e.passive_copy() != self.copy_request || e.recognition_request() != self.reading_request
+        }) {
             self.end(PinMenuEvent::Dismiss, cx);
             return;
         }

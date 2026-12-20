@@ -12,6 +12,22 @@ pub(super) struct Reading {
     running: Option<Flight>,
 }
 impl Reading {
+    /// A menu selection can wait behind an older result in the desktop
+    /// inbox. Revoke that result when the new command is accepted. Only
+    /// the original menu retains a strong reference to this reservation.
+    pub(super) fn menu_choice(&self, owner: u64, menu: u64) -> (Ticket, impl Fn() + use<>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        let weak = Arc::downgrade(&flag);
+        let latest = self.latest.clone();
+        let posted = std::cell::Cell::new(false);
+        (Ticket::new(owner, menu, flag), move || {
+            if !posted.replace(true)
+                && let Some(pending) = weak.upgrade()
+            {
+                latest.posted(&pending);
+            }
+        })
+    }
     pub(super) fn cancel(&mut self, window: u64, request: Option<u64>) {
         self.queue.cancel(window, request);
     }
@@ -31,7 +47,7 @@ struct Work {
     scope: save::destination::Scope,
 }
 enum Destination {
-    Copy(Box<Target>),
+    Copy(Box<Target>, Option<Foreground>),
     View(Option<Foreground>),
 }
 struct Flight {
@@ -230,10 +246,38 @@ impl Desktop {
         self.refresh_capture_status(cx);
     }
 
+    /// Keep the initiating foreground, or its own temporary pin menu.
+    /// A sibling's menu or an unrelated window cannot inherit the write.
+    fn recognition_writer(
+        &self,
+        id: u64,
+        expected: Option<Foreground>,
+        cx: &mut AsyncApp,
+    ) -> Option<Foreground> {
+        let owner = expected?;
+        let current = Foreground::capture()?;
+        if current == owner {
+            return Some(owner);
+        }
+        let menu = self
+            .pictures
+            .menu
+            .as_ref()
+            .filter(|m| m.owner == id && m.foreground == Some(owner))?;
+        let focused = menu
+            .handle
+            .update(cx, |_, w, _| {
+                NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground())
+            })
+            .ok()?;
+        (focused && Foreground::capture() == Some(current)).then_some(current)
+    }
+
     pub(super) async fn recognize_picture(
         &mut self,
         id: u64,
         job: Output,
+        guard: CopyGuard,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let ticket = Ticket::new(id, job.id, job.cancel.clone());
@@ -255,9 +299,16 @@ impl Desktop {
             return Ok(());
         }
         let destination = if job.kind == OutputKind::ViewText {
-            Destination::View(Foreground::capture())
+            Destination::View(guard.foreground)
         } else {
-            Destination::Copy(Box::new(Target::still(&self.profile, &self.automatic)))
+            Destination::Copy(
+                Box::new(Target::with_version(
+                    &self.profile,
+                    &self.automatic,
+                    guard.version,
+                )),
+                guard.foreground,
+            )
         };
         let work = Work {
             job,
@@ -320,19 +371,28 @@ impl Desktop {
                 (Ok(text), Destination::View(foreground)) => {
                     display = foreground.map(|owner| (owner, text));
                 }
-                (Ok(text), Destination::Copy(target)) => {
-                    let active = ticket.clone();
-                    let latest = self.pictures.reading.latest.clone();
-                    let copied = cx
-                        .background_spawn(async move {
-                            target.copy_text(&text, || latest.allows(&active)).is_ok()
-                        })
-                        .await;
-                    feedback = Some(if copied {
-                        Msg::CopySucceeded
-                    } else {
-                        Msg::CopyFailed
-                    });
+                (Ok(text), Destination::Copy(target, expected)) => {
+                    if let Some(owner) = self.recognition_writer(id, expected, cx) {
+                        let active = ticket.clone();
+                        let latest = self.pictures.reading.latest.clone();
+                        let copied = cx
+                            .background_spawn(async move {
+                                target
+                                    .copy_text(&text, || {
+                                        latest.allows(&active)
+                                            && Foreground::capture() == Some(owner)
+                                    })
+                                    .is_ok()
+                            })
+                            .await;
+                        if copied || Foreground::capture() == Some(owner) {
+                            feedback = Some(if copied {
+                                Msg::CopySucceeded
+                            } else {
+                                Msg::CopyFailed
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -378,6 +438,30 @@ impl Desktop {
 mod tests {
     use super::{Msg, notice, unavailable};
     use lexift_ocr::{Error, Pack};
+
+    #[test]
+    fn an_accepted_menu_reserves_ocr_once_and_an_expired_menu_cannot_replace_it() {
+        use super::{Arc, AtomicBool, Reading, Ticket};
+        let reading = Reading::default();
+        let first = Arc::new(AtomicBool::new(false));
+        let prior = Ticket::new(6, 2, first.clone());
+        reading.latest.posted(&first);
+        let (gone, stale) = reading.menu_choice(7, 13);
+        drop(gone);
+        stale();
+        assert!(reading.latest.allows(&prior));
+        let (menu, post) = reading.menu_choice(9, 21);
+        assert!(reading.latest.allows(&prior));
+        post();
+        assert!(!reading.latest.allows(&prior));
+        assert!(reading.latest.allows(&menu));
+        let fresh = Arc::new(AtomicBool::new(false));
+        let next = Ticket::new(9, 3, fresh.clone());
+        reading.latest.posted(&fresh);
+        post();
+        assert!(!reading.latest.allows(&menu));
+        assert!(reading.latest.allows(&next));
+    }
 
     #[test]
     fn picture_recognition_checks_resource_and_publication_ownership_before_start() {

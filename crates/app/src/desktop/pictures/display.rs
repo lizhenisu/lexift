@@ -40,6 +40,10 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
+    pub(super) fn new(owner: Foreground, stop: Arc<AtomicBool>) -> Self {
+        Self { owner, stop }
+    }
+
     fn check(&self) -> Result<(), Error> {
         if self.stop.load(Ordering::Acquire) {
             Err(Error::Cancelled)
@@ -74,8 +78,7 @@ impl Desktop {
             return Err(Error::InvalidSource.into());
         }
         let source = Identity::new(origin, document.origin());
-        let transfer = Transfer { owner, stop };
-        transfer.check()?;
+        let transfer = Transfer::new(owner, stop);
         self.mount_bound_picture(document, pin, false, source, Some(transfer), cx)
             .await
     }
@@ -92,7 +95,7 @@ impl Desktop {
             .await
     }
 
-    async fn mount_bound_picture(
+    pub(super) async fn mount_bound_picture(
         &mut self,
         document: Document,
         pin: bool,
@@ -101,6 +104,9 @@ impl Desktop {
         transfer: Option<Transfer>,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        if let Some(delivery) = &transfer {
+            delivery.check()?;
+        }
         let monitor = screen(Monitor::at_cursor()?);
         if !pin
             && let Some(entry) = self
@@ -163,6 +169,14 @@ impl Desktop {
             hidden,
             transfer,
         } = opening;
+        #[cfg(feature = "native-tests")]
+        let source_view = match (source.kind, document.origin()) {
+            (Kind::LongImage, Origin::LongCapture) => {
+                Some(publication::scroll_proof::Stage::Window)
+            }
+            (Kind::LongImage, Origin::Pin) => Some(publication::scroll_proof::Stage::Editor),
+            _ => None,
+        };
         let id = self.pictures.next()?;
         let dispatch = self.dispatch.clone();
         let language = cx.update(|cx| cx.global::<Appearance>().language());
@@ -251,7 +265,7 @@ impl Desktop {
                             )
                         }
                         PictureEvent::Output(ref job) => {
-                            Input::Output(id, job.id, CopyGuard::capture(job.kind))
+                            Input::Output(id, job.id, CopyGuard::capture(job, cx))
                         }
                         PictureEvent::CancelOutput(request) => Input::CancelOutput(id, request),
                         PictureEvent::Close => Input::Close(id),
@@ -285,12 +299,14 @@ impl Desktop {
             wait.recv().await??;
             if let Some(delivery) = &transfer {
                 #[cfg(feature = "native-tests")]
-                if let Some(root) = self.profile.evidence.clone() {
-                    use crate::desktop::publication::scroll_proof::{self, Stage};
+                if let Some(stage) = source_view
+                    && let Some(root) = self.profile.evidence.clone()
+                {
+                    use crate::desktop::publication::scroll_proof;
                     let pending = delivery.clone();
                     let allowed = cx
                         .background_spawn(async move {
-                            scroll_proof::hold(&root, Stage::Window, &pending.stop, || {
+                            scroll_proof::hold(&root, stage, &pending.stop, || {
                                 Foreground::capture() == Some(pending.owner)
                             })
                             .is_ok()

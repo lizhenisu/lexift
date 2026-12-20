@@ -355,6 +355,7 @@ impl Desktop {
         ));
         let serial = self.pictures.next()?;
         let dispatch = self.dispatch.clone();
+        let (reservation, reserve) = self.pictures.reading.menu_choice(id, serial);
         let title = cx.update(|cx| {
             cx.global::<Appearance>()
                 .language()
@@ -387,15 +388,9 @@ impl Desktop {
                             }
                             return;
                         }
-                        #[cfg(feature = "native-tests")]
-                        let guard = CopyGuard::default();
-                        #[cfg(not(feature = "native-tests"))]
-                        let guard = CopyGuard::menu(
-                            *event,
-                            foreground,
-                            NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground()),
-                            lexift_platform::clipboard::version,
-                        );
+                        let focused = NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground());
+                        let guard =
+                            CopyGuard::menu(*event, foreground, focused, CopyGuard::version);
                         let action = ActionRequest::Pictures(Input::Popup(serial, *event, guard));
                         if matches!(
                             event,
@@ -404,7 +399,8 @@ impl Desktop {
                                     ui::PinCommand::Close
                                         | ui::PinCommand::CloseCopy(_)
                                         | ui::PinCommand::CancelCopy(_)
-                                        | ui::PinCommand::CancelRecognition
+                                        | ui::PinCommand::CancelRecognition(_)
+                                        | ui::PinCommand::CloseRecognition(_)
                                 )
                         ) {
                             dispatch.post(crate::desktop::Transition::PinMenuEnd(serial), action);
@@ -415,6 +411,11 @@ impl Desktop {
                                 let _ = before.restore_if_owned(&native);
                             }
                             w.remove_window();
+                        } else if guard.foreground.is_some()
+                            && let PinMenuEvent::Choose(ui::PinCommand::Output(kind)) = *event
+                            && kind.recognizes()
+                        {
+                            reserve();
                         }
                     })
                     .detach();
@@ -427,6 +428,7 @@ impl Desktop {
             owner: id,
             handle,
             foreground,
+            reservation,
         });
         Ok(())
     }
@@ -454,16 +456,30 @@ impl Desktop {
         };
         let owner_id = menu.owner;
         let entry = self.pictures.entries.get(&owner_id).copied();
+        let stale = matches!(event,
+            PinMenuEvent::Choose(ui::PinCommand::Output(kind)) if kind.recognizes()
+        ) && !self.pictures.reading.latest.allows(&menu.reservation);
         self.dismiss_picture_menu(true, cx);
+        if stale {
+            return Ok(None);
+        }
         if let Some(entry) = entry
             && let PinMenuEvent::Choose(command) = event
             && let Some(owner) = view(entry.handle, cx)
         {
-            if command == ui::PinCommand::Output(OutputKind::Copy) {
-                let request = entry.handle.update(cx, |_, _, cx| {
-                    owner.update(cx, |view, cx| view.begin_menu_copy(cx))
+            if let ui::PinCommand::Output(kind) = command
+                && (kind == OutputKind::Copy || kind.recognizes())
+            {
+                let job = entry.handle.update(cx, |_, w, cx| {
+                    owner.update(cx, |view, cx| view.begin_menu_output(kind, w, cx))
                 })?;
-                return Ok(request.map(|request| (owner_id, request)));
+                if let Some(job) = job {
+                    if job.kind.recognizes() {
+                        self.pictures.reading.latest.posted(&job.cancel);
+                    }
+                    return Ok(Some((owner_id, job.id)));
+                }
+                return Ok(None);
             }
             entry.handle.update(cx, |_, w, cx| {
                 owner.update(cx, |view, cx| view.menu_action(command, w, cx))
