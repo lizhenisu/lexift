@@ -61,7 +61,8 @@ struct Record {
     document: Document,
     prepared: Option<Result<images::Prepared, images::Error>>,
     warning: Option<Msg>,
-    pin_copy: Option<(publication::Target, Arc<Image>, Foreground)>,
+    owner: Foreground,
+    pin_copy: Option<(publication::Target, Arc<Image>)>,
 }
 
 fn failure(error: publication::Error) -> Notice {
@@ -165,13 +166,11 @@ impl Plan {
                     &stop,
                 )
             });
-            let pin_copy = (kind == Output::Pin && self.target.prefs.pin_copy).then_some((
-                self.target,
-                source,
-                self.owner,
-            ));
+            let pin_copy = (kind == Output::Pin && self.target.prefs.pin_copy)
+                .then_some((self.target, source));
             Ok(Outcome::Image(Box::new(Record {
                 kind,
+                owner: self.owner,
                 document,
                 prepared,
                 warning,
@@ -183,7 +182,12 @@ impl Plan {
 }
 
 impl Desktop {
-    pub(super) fn plan_scroll(&mut self, action: Action, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) fn plan_scroll(
+        &mut self,
+        action: Action,
+        version: Option<u32>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         let Some(owner) = Foreground::capture() else {
             return Ok(());
         };
@@ -210,7 +214,7 @@ impl Desktop {
             s.sync(cx);
             return Ok(());
         }
-        let target = publication::Target::scroll(&self.profile, &self.automatic);
+        let target = publication::Target::scroll(&self.profile, &self.automatic, version);
         let first_save = kind == Some(Output::Quick) && target.prefs.directory.is_none();
         let after_folder = if first_save {
             AfterFolder::QuickSave
@@ -264,6 +268,17 @@ impl Desktop {
             s.sync(cx);
             return;
         }
+        let Some(request) = s.serial.checked_add(1) else {
+            s.controls.notice = Notice::Limit;
+            s.sync(cx);
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        if !s.windows.gate.watch(&stop) {
+            s.controls.notice = Notice::Failed;
+            s.sync(cx);
+            return;
+        }
         if matches!(plan.kind, None | Some(Output::Save)) && s.windows.hide(cx).is_err() {
             let _ = s.windows.show(cx);
             s.controls.notice = Notice::Failed;
@@ -271,14 +286,18 @@ impl Desktop {
             return;
         }
         let id = s.id;
-        s.serial = s.serial.wrapping_add(1);
-        let request = s.serial;
+        s.serial = request;
+        let gate = s.windows.gate.clone();
+        let preview_request = stop.clone();
         let opened = Rc::new(Cell::new(false));
         let handoff = opened.clone();
         let send = self.dispatch.clone();
         let picker = Picker::new(&self.profile)
             .last_size(last_size)
             .on_opened(move |_, _| {
+                if !gate.transfer(&preview_request) {
+                    return;
+                }
                 handoff.set(true);
                 let event = ActionRequest::Scroll(Input::Preview(id, request));
                 send.post(Transition::ScrollPreview, event);
@@ -287,7 +306,6 @@ impl Desktop {
         let directory = Scope::new(&self.profile);
         let dispatch = self.dispatch.clone();
         let (sender, done) = async_channel::bounded(1);
-        let stop = Arc::new(AtomicBool::new(false));
         let cancel = stop.clone();
         let task = cx.spawn(async move |cx| {
             let answer = plan.run(packet.image, picker, directory, cancel, cx).await;
@@ -368,10 +386,14 @@ impl Desktop {
                     };
                     self.capture_saved(None, cx);
                 }
+                if job.stop.load(Ordering::Acquire) {
+                    self.leave_scroll(cx);
+                    return Ok(());
+                }
                 self.resume_scroll(note, cx);
                 match after_folder {
                     AfterFolder::QuickSave if note == Notice::SavedFolder => {
-                        return self.plan_scroll(Action::Finish(Output::Quick), cx);
+                        return self.plan_scroll(Action::Finish(Output::Quick), None, cx);
                     }
                     AfterFolder::Resume => {
                         if let Some(s) = self.scrolling.session.as_mut() {
@@ -387,6 +409,7 @@ impl Desktop {
                 let origin = self.studio.images.origin();
                 let Record {
                     kind,
+                    owner,
                     document,
                     prepared,
                     warning: warn,
@@ -395,24 +418,42 @@ impl Desktop {
                 warning = warn;
                 if matches!(kind, Output::Edit | Output::Pin) {
                     let as_pin = kind == Output::Pin;
+                    let Some(source) = origin else {
+                        self.resume_scroll(Notice::Failed, cx);
+                        return Ok(());
+                    };
                     if !self
                         .scrolling
                         .session
                         .as_ref()
                         .is_some_and(|s| s.windows.active(cx))
                         || self
-                            .show_picture(document, as_pin, origin, cx)
+                            .show_scroll_window(
+                                document,
+                                as_pin,
+                                source,
+                                owner,
+                                job.stop.clone(),
+                                cx,
+                            )
                             .await
                             .is_err()
                     {
-                        self.resume_scroll(Notice::Failed, cx);
+                        if job.stop.load(Ordering::Acquire) {
+                            self.leave_scroll(cx);
+                        } else {
+                            self.resume_scroll(Notice::Failed, cx);
+                        }
                         return Ok(());
+                    }
+                    if let Some(s) = self.scrolling.session.as_mut() {
+                        s.windows.gate.transfer(&job.stop);
                     }
                     if as_pin {
                         pin = origin;
                     }
                 }
-                if let Some((target, frame, owner)) = pin_copy {
+                if let Some((target, frame)) = pin_copy {
                     let stop = job.stop.clone();
                     warning = cx
                         .background_spawn(async move {

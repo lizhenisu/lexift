@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod automatic;
 pub(super) use automatic::Automatic;
+#[cfg(feature = "native-tests")]
+pub(super) mod scroll_proof;
 #[cfg(test)]
 mod tests;
 
@@ -48,11 +50,11 @@ fn file_name(settings: &Preferences) -> String {
 }
 
 impl Target {
-    pub(super) fn scroll(profile: &Profile, automatic: &Automatic) -> Self {
+    pub(super) fn scroll(profile: &Profile, automatic: &Automatic, version: Option<u32>) -> Self {
         Self {
             #[cfg(feature = "native-tests")]
             kind: "scroll",
-            ..Self::still(profile, automatic)
+            ..Self::with_version(profile, automatic, version)
         }
     }
     pub(super) fn still(profile: &Profile, automatic: &Automatic) -> Self {
@@ -160,11 +162,15 @@ impl Target {
         }
         #[cfg(feature = "native-tests")]
         {
-            let path = self.proof()?.join(format!("{}-copy.png", self.kind));
+            let root = self.proof()?;
+            let path = root.join(format!("{}-copy.png", self.kind));
             let commit = SaveTarget::confirmed(path, ImageFormat::Png, cancel)
                 .map_err(|_| Error::File)?
                 .prepare(image, cancel)
                 .map_err(|_| Error::File)?;
+            if self.kind == "scroll" {
+                scroll_proof::hold(root, scroll_proof::Stage::Copy, cancel, &live)?;
+            }
             if !live() {
                 return Err(Error::Stale);
             }

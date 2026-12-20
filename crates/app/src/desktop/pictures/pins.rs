@@ -320,6 +320,7 @@ impl Desktop {
             source,
             monitor,
             hidden: candidate.state().marks_hidden,
+            transfer: None,
         };
         let id = self.display_picture(opening, cx).await?;
         if let Err(error) = self.pictures.pins.commit_restore(candidate) {

@@ -6,6 +6,7 @@ use lexift_platform::{NativeWindow, Rect, WindowRole};
 pub(super) type Handle = WindowHandle<Root>;
 
 pub(super) struct Windows {
+    pub gate: guard::Gate,
     pub toolbar: Handle,
     pub preview: Handle,
     pub control: WindowToken,
@@ -121,19 +122,17 @@ pub(super) fn remove(handle: Handle, cx: &mut AsyncApp) {
 
 impl Windows {
     pub async fn open(
-        id: u64,
         bounds: Region,
         state: State,
-        dispatch: Dispatch,
+        gate: guard::Gate,
         #[cfg(feature = "native-tests")] reject_exclusion: bool,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<Self> {
         let mut created = Vec::new();
         let result = Self::prepare(
-            id,
             bounds,
             state,
-            dispatch,
+            gate,
             &mut created,
             #[cfg(feature = "native-tests")]
             reject_exclusion,
@@ -149,10 +148,9 @@ impl Windows {
     }
 
     async fn prepare(
-        id: u64,
         bounds: Region,
         state: State,
-        dispatch: Dispatch,
+        gate: guard::Gate,
         created: &mut Vec<Handle>,
         #[cfg(feature = "native-tests")] reject_exclusion: bool,
         cx: &mut AsyncApp,
@@ -202,6 +200,7 @@ impl Windows {
         excluded.push(exclude(preview, cx)?);
         let miniature = child::<ui::Miniature>(preview, cx)?.downgrade();
         let proxy = guides.clone();
+        let input = gate.clone();
         let toolbar = surface::prepare(
             cx,
             WindowRole::Overlay,
@@ -211,16 +210,16 @@ impl Windows {
             move |w, cx| {
                 windows::sync_appearance(w, cx);
                 let view = cx.new(|cx| ui::Controls::new(state, w, cx));
-                let close = dispatch.clone();
+                let close = input.clone();
                 w.on_window_should_close(cx, move |_, _| {
-                    close.post(
-                        Transition::ScrollExit,
-                        ActionRequest::Scroll(Input::View(id, Action::Exit)),
-                    );
+                    close.emit(Action::Exit);
                     false
                 });
                 let anchor = std::rc::Rc::new(std::cell::Cell::new(bounds));
                 w.subscribe(&view, cx, move |_, action: &Action, w, cx| {
+                    if !input.accepts() {
+                        return;
+                    }
                     match *action {
                         Action::ShiftBar { dx, dy } => {
                             if let Ok(current) =
@@ -269,12 +268,7 @@ impl Windows {
                         }
                         _ => {}
                     }
-                    let event = ActionRequest::Scroll(Input::View(id, *action));
-                    if matches!(*action, Action::Exit) {
-                        dispatch.post(Transition::ScrollExit, event);
-                    } else {
-                        let _ = dispatch.try_send(event);
-                    }
+                    input.emit(*action);
                 })
                 .detach();
                 view
@@ -291,6 +285,7 @@ impl Windows {
         let controls = child::<ui::Controls>(toolbar, cx)?.downgrade();
         let side = display.position(174, 510, 0.5);
         let mut windows = Self {
+            gate,
             toolbar,
             preview,
             control,
@@ -460,6 +455,7 @@ impl Windows {
         if std::mem::replace(&mut self.retired, true) {
             return;
         }
+        self.gate.retire();
         self.forget_source();
         self.shown = false;
         remove(self.toolbar, cx);

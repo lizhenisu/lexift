@@ -31,21 +31,74 @@ pub(super) fn editor_bounds(size: [u32; 2], screen: Screen) -> Rect {
     )
 }
 
+/// The producer and the destination have distinct native windows. Until
+/// the prepared first frame is shown the producer still owns cancellation.
+#[derive(Clone)]
+pub(super) struct Transfer {
+    owner: Foreground,
+    stop: Arc<AtomicBool>,
+}
+
+impl Transfer {
+    fn check(&self) -> Result<(), Error> {
+        if self.stop.load(Ordering::Acquire) {
+            Err(Error::Cancelled)
+        } else if Foreground::capture() != Some(self.owner) {
+            Err(Error::Stale)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub(super) struct Opening {
     pub document: Document,
     pub pin: Option<(PinId, PinState)>,
     pub source: Identity,
     pub monitor: Screen,
     pub hidden: bool,
+    pub transfer: Option<Transfer>,
 }
 
 impl Desktop {
+    pub(in crate::desktop) async fn show_scroll_window(
+        &mut self,
+        document: Document,
+        pin: bool,
+        origin: images::Origin,
+        owner: Foreground,
+        stop: Arc<AtomicBool>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        if document.origin() != Origin::LongCapture {
+            return Err(Error::InvalidSource.into());
+        }
+        let source = Identity::new(origin, document.origin());
+        let transfer = Transfer { owner, stop };
+        transfer.check()?;
+        self.mount_bound_picture(document, pin, false, source, Some(transfer), cx)
+            .await
+    }
+
     pub(super) async fn mount_picture(
         &mut self,
         document: Document,
         pin: bool,
         hidden: bool,
         source: Identity,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        self.mount_bound_picture(document, pin, hidden, source, None, cx)
+            .await
+    }
+
+    async fn mount_bound_picture(
+        &mut self,
+        document: Document,
+        pin: bool,
+        hidden: bool,
+        source: Identity,
+        transfer: Option<Transfer>,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let monitor = screen(Monitor::at_cursor()?);
@@ -70,6 +123,7 @@ impl Desktop {
             source,
             monitor,
             hidden,
+            transfer,
         };
         if pin {
             let placement = Placement::fit(opening.document.pin_size(), monitor)?;
@@ -107,6 +161,7 @@ impl Desktop {
             source,
             monitor,
             hidden,
+            transfer,
         } = opening;
         let id = self.pictures.next()?;
         let dispatch = self.dispatch.clone();
@@ -228,7 +283,26 @@ impl Desktop {
         .await?;
         let shown = async {
             wait.recv().await??;
-            if pin.is_none() && foreground != Foreground::capture() {
+            if let Some(delivery) = &transfer {
+                #[cfg(feature = "native-tests")]
+                if let Some(root) = self.profile.evidence.clone() {
+                    use crate::desktop::publication::scroll_proof::{self, Stage};
+                    let pending = delivery.clone();
+                    let allowed = cx
+                        .background_spawn(async move {
+                            scroll_proof::hold(&root, Stage::Window, &pending.stop, || {
+                                Foreground::capture() == Some(pending.owner)
+                            })
+                            .is_ok()
+                        })
+                        .await;
+                    if !allowed {
+                        delivery.check()?;
+                        return Err(Error::Stale.into());
+                    }
+                }
+                delivery.check()?;
+            } else if pin.is_none() && foreground != Foreground::capture() {
                 return Err(Error::Cancelled.into());
             }
             handle.update(cx, |_, window, _| {

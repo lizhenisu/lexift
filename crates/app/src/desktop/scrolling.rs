@@ -1,6 +1,7 @@
 //! The originating screenshot stays recoverable until the first fresh,
 //! validated viewport arrives. Only a disposable worker owns the stitcher.
 mod display;
+mod guard;
 mod output;
 #[cfg(all(windows, feature = "recording-images"))]
 mod proof;
@@ -36,7 +37,7 @@ impl Hub {
 
 #[derive(Clone, Copy)]
 pub(super) enum Input {
-    View(u64, Action),
+    View(u64, Action, Option<u32>),
     Frame(u64),
     SourceReturned(u64),
     Preview(u64, u64),
@@ -138,10 +139,9 @@ impl Desktop {
         )
         .await;
         let mut windows = display::Windows::open(
-            id,
             bounds,
             state,
-            self.dispatch.clone(),
+            guard::Gate::new(id, prefs.pin_copy, self.dispatch.clone()),
             #[cfg(feature = "native-tests")]
             reject_exclusion,
             cx,
@@ -214,7 +214,7 @@ impl Desktop {
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let id = match input {
-            Input::View(id, _)
+            Input::View(id, _, _)
             | Input::Frame(id)
             | Input::SourceReturned(id)
             | Input::Preview(id, _)
@@ -223,14 +223,24 @@ impl Desktop {
         let Some(s) = self.scrolling.session.as_mut().filter(|s| s.id == id) else {
             return Ok(());
         };
+        // A queued frame or completion can get here before the terminal
+        // dispatch. The signal from the originating toolbar is authoritative.
+        if s.windows.gate.exiting() {
+            self.leave_scroll(cx);
+            return Ok(());
+        }
+        if !s.windows.gate.accepts() && !matches!(input, Input::Preview(..) | Input::Delivered(..))
+        {
+            return Ok(());
+        }
         match input {
-            Input::View(_, Action::Exit) => self.leave_scroll(cx),
+            Input::View(_, Action::Exit, _) => self.leave_scroll(cx),
             Input::SourceReturned(_) => {
                 if !s.busy() && s.windows.source_returned() {
                     s.windows.reassert(cx);
                 }
             }
-            Input::View(_, Action::LostFocus) => {
+            Input::View(_, Action::LostFocus, _) => {
                 if !s.busy() && !s.windows.hidden() {
                     s.windows.reassert(cx);
                 }
@@ -260,7 +270,7 @@ impl Desktop {
                 }
                 self.start_scroll_output(packet, cx);
             }
-            Input::View(_, action) => {
+            Input::View(_, action, version) => {
                 if s.busy() || !s.controls.permits(action) || !s.windows.active(cx) {
                     return Ok(());
                 }
@@ -304,7 +314,7 @@ impl Desktop {
                         return Ok(());
                     }
                     Action::Directory | Action::Finish(_) => {
-                        return self.plan_scroll(action, cx);
+                        return self.plan_scroll(action, version, cx);
                     }
                     _ => {}
                 }
