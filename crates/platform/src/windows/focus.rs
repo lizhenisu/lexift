@@ -53,6 +53,11 @@ impl Foreground {
         })
     }
 
+    /// Obtain a comparable identity for an owned window without taking focus.
+    pub fn of_window(window: &NativeWindow<'_>) -> Option<Self> {
+        Self::read(window.hwnd)
+    }
+
     /// Use on keyboard dismissal, before destroying the current window.
     /// Returns false if another app has focus or the original target retired.
     pub fn restore_if_owned(self, current: &NativeWindow<'_>) -> Result<bool> {

@@ -37,6 +37,7 @@ pub(super) struct Hub {
     discard_at_exit: Option<u64>,
     clipboard: Option<Handle>,
     images: Option<Handle>,
+    images_previous: Option<Foreground>,
     images_raised: bool,
     return_to_ink: Option<(u64, Foreground)>,
     output: Option<image::Output>,
@@ -47,6 +48,10 @@ pub(super) struct Hub {
 }
 
 impl Hub {
+    pub(super) fn capture_window(&self) -> Option<studio::CaptureWindow> {
+        Some((self.images?, self.images_previous))
+    }
+
     pub(super) fn new(profile: &Profile, dispatch: Dispatch, cx: &mut App) -> Self {
         cx.set_global(ClipboardStatus {
             preferences: profile.clipboard,
@@ -61,6 +66,7 @@ impl Hub {
             discard_at_exit: None,
             clipboard: None,
             images: None,
+            images_previous: None,
             images_raised: false,
             return_to_ink: None,
             output: None,
@@ -130,6 +136,7 @@ impl Desktop {
             .is_some_and(|window| !owns(Some(window), window.into(), cx))
         {
             self.history.images = None;
+            self.history.images_previous = None;
             self.history.return_to_ink = None;
             if std::mem::take(&mut self.history.images_raised) {
                 self.restore_ink_order(cx);

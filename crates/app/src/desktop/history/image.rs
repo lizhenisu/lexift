@@ -286,6 +286,7 @@ impl Desktop {
         self.history.return_to_ink = None;
         self.cancel_history_output(cx);
         if let Some(handle) = self.history.images.take() {
+            self.history.images_previous = None;
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             if std::mem::take(&mut self.history.images_raised) {
                 self.restore_ink_order(cx);
@@ -381,6 +382,7 @@ impl Desktop {
                 },
             )
             .await?;
+        self.history.images_previous = Foreground::capture();
         self.history.images = Some(handle);
         self.history_images_changed(cx);
         if self.history.images != Some(handle) {

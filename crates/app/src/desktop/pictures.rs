@@ -70,6 +70,12 @@ struct Popup {
     handle: Handle,
     foreground: Option<Foreground>,
 }
+#[derive(Clone, Copy)]
+struct Manager {
+    id: u64,
+    handle: Handle,
+    previous: Option<Foreground>,
+}
 #[derive(Default)]
 pub(super) struct Hub {
     serial: u64,
@@ -79,7 +85,7 @@ pub(super) struct Hub {
     text: BTreeMap<u64, text::Entry>,
     last: Option<Identity>,
     menu: Option<Popup>,
-    manager: Option<(u64, Handle)>,
+    manager: Option<Manager>,
     locator: Option<(Handle, Task<()>)>,
     saving: Option<save::Pending>,
     copying: output::Copies,
@@ -87,6 +93,13 @@ pub(super) struct Hub {
     output: bool,
 }
 impl Hub {
+    pub(super) fn capture_windows(&self) -> [Option<studio::CaptureWindow>; 2] {
+        [
+            self.menu.as_ref().map(|m| (m.handle, m.foreground)),
+            self.manager.map(|m| (m.handle, m.previous)),
+        ]
+    }
+
     pub(super) fn window_count(&self) -> usize {
         self.entries.len()
     }

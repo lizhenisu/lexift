@@ -33,7 +33,7 @@ impl Desktop {
         rows
     }
     pub(super) fn refresh_manager(&mut self, cx: &mut AsyncApp) {
-        let Some((_, handle)) = self.pictures.manager else {
+        let Some(Manager { handle, .. }) = self.pictures.manager else {
             return;
         };
         let rows = self.manager_rows(cx);
@@ -55,7 +55,7 @@ impl Desktop {
     }
     pub(super) fn hide_manager(&mut self, cx: &mut AsyncApp) {
         self.remove_locator(cx);
-        if let Some((_, handle)) = self.pictures.manager.take() {
+        if let Some(Manager { handle, .. }) = self.pictures.manager.take() {
             remove(handle, cx);
         }
     }
@@ -65,10 +65,11 @@ impl Desktop {
     ) -> anyhow::Result<()> {
         self.dismiss_picture_menu(true, cx);
         self.refresh_manager(cx);
-        if let Some((_, handle)) = self.pictures.manager {
+        if let Some(Manager { handle, .. }) = self.pictures.manager {
             handle.update(cx, |_, w, _| NativeWindow::from_window(w)?.show())??;
             return Ok(());
         }
+        let previous = Foreground::capture();
         let rows = self.manager_rows(cx);
         let area =
             Monitor::at_cursor()?.position(448, PinManager::preferred_height(rows.len()), 0.35);
@@ -103,7 +104,11 @@ impl Desktop {
             },
         )
         .await?;
-        self.pictures.manager = Some((id, handle));
+        self.pictures.manager = Some(Manager {
+            id,
+            handle,
+            previous,
+        });
         Ok(())
     }
     pub(super) async fn manage_action(
@@ -112,7 +117,10 @@ impl Desktop {
         command: Manage,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
-        let Some((_, manager)) = self.pictures.manager.filter(|(id, _)| *id == token) else {
+        let Some(Manager {
+            handle: manager, ..
+        }) = self.pictures.manager.filter(|m| m.id == token)
+        else {
             return Ok(());
         };
         let id = match command {

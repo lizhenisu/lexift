@@ -205,6 +205,9 @@ impl SourceFocus {
 }
 
 impl Foreground {
+    pub fn of_window(_: &NativeWindow<'_>) -> Option<Self> {
+        None
+    }
     pub fn capture() -> Option<Self> {
         None
     }

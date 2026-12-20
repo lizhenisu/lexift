@@ -3,6 +3,7 @@
 mod batch;
 mod custom;
 mod display;
+mod focus;
 mod folder;
 mod frames;
 mod library;
@@ -19,6 +20,7 @@ use lexift_studio_ui::{Action, Board, Event, SampleOptions, Viewport};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Handle = WindowHandle<Root>;
+pub(super) type CaptureWindow = (Handle, Option<Foreground>);
 static FREEZING: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
@@ -280,8 +282,6 @@ impl Desktop {
         } else {
             invocation
         };
-        self.close_image_history(cx);
-        self.close_unpinned_history(cx);
         self.translation.cancel_lookup();
         self.close_bar(cx);
         let mut invocation = self.replace_ocr(invocation, cx);
@@ -295,13 +295,17 @@ impl Desktop {
         let Some(permit) = context::Permit::acquire(&FREEZING, 1) else {
             return self.receipt(Msg::CaptureFailed, cx).await;
         };
-        if invocation.source() != Foreground::capture() {
+        let Ok(previous) = self.capture_source(invocation.source(), cx) else {
+            return Ok(());
+        };
+        self.close_image_history(cx);
+        self.close_unpinned_history(cx);
+        if previous != Foreground::capture() {
             return Ok(());
         }
         self.pause_annotation(cx)?;
         let marks = self.desktop_marks();
         let id = self.studio.next();
-        let previous = Foreground::capture();
         let (x, y) = invocation
             .cursor()
             .ok_or_else(|| anyhow::anyhow!("pointer missing"))?;
