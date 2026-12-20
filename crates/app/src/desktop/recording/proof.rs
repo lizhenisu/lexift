@@ -1,7 +1,7 @@
-//! Dedicated recording-images build only. These GPU readbacks are limited
-//! to the chrome excluded by WDA. No desktop, video, annotation or arbitrary
-//! HWND content can be requested. State diagnostics are never persisted by
-//! ordinary builds or by the native capture matrix.
+//! Dedicated recording-images build only. Images are limited to the chrome
+//! excluded by WDA. A separately authorized synthetic ink test reports
+//! only coverage counts. No desktop, video or arbitrary HWND readback.
+mod ink;
 use super::*;
 use std::{collections::BTreeMap, fs::OpenOptions, io::BufWriter, path::Path};
 

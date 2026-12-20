@@ -341,6 +341,23 @@ impl Job {
         let finalize = finalize_started.elapsed();
         #[cfg(feature = "native-tests")]
         let sealed_qpc = qpc_100ns().ok();
+        #[cfg(feature = "native-tests")]
+        if interrupted.is_none()
+            && let Some(sealed) = sealed_qpc
+        {
+            guarded::ink_tail(
+                &self.workspace,
+                &self.request,
+                guarded::InkTail {
+                    slot: &self.pending,
+                    frames: self.frames,
+                    pts,
+                    fresh: self.fresh,
+                    source: self.source_time,
+                    sealed,
+                },
+            );
+        }
         let audio_samples = self.audio.written;
         self.audio = audio::Sources::default();
         self.phase = Phase::Sealed;

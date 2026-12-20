@@ -16,6 +16,40 @@ pub(super) struct Overlay {
     demand: Rc<Cell<Option<u64>>>,
 }
 impl Overlay {
+    // An isolated recording-images test may count opaque pixels only for
+    // this known document. Reject source-derived effects and pending drafts.
+    #[cfg(all(windows, feature = "recording-images"))]
+    pub(super) fn fixture_text(&self, cx: &AsyncApp) -> Option<bool> {
+        use lexift_annotation::{Extra, Kind};
+        if self.drawing {
+            return None;
+        }
+        cx.update(|cx| {
+            let canvas = self.canvas.read(cx);
+            let editor = canvas.editor();
+            let session = editor.session();
+            if editor.has_draft()
+                || canvas.text_editing()
+                || session.watermark.is_some()
+                || session.image_cursor.is_some()
+                || session.objects.len() > 3
+            {
+                return None;
+            }
+            let mut strokes = 0;
+            let mut text = false;
+            for object in &session.objects {
+                match (&object.kind, &object.extra) {
+                    (Kind::Pencil, Extra::None) if strokes < 2 && !text => strokes += 1,
+                    (Kind::Text, Extra::Text(t)) if !text && t.content == "LX 42 受控" => {
+                        text = true
+                    }
+                    _ => return None,
+                }
+            }
+            (strokes > 0).then_some(text)
+        })
+    }
     pub fn close(self, cx: &mut AsyncApp) {
         for window in [self.tools, self.plane, self.ink] {
             remove(Some(window), cx);

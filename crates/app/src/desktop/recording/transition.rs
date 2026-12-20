@@ -227,6 +227,8 @@ impl Session {
                     next = self.apply(Event::Interrupted(Interruption::CaptureUnavailable));
                     continue;
                 }
+                #[cfg(all(windows, feature = "recording-images"))]
+                self.measure_ink(&host.profile, action, cx);
             }
             match action {
                 Action::PrepareBackend => self.prepare(id, cx)?,

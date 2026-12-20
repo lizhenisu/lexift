@@ -203,3 +203,82 @@ pub(super) fn timing(
         let _ = writeln!(file, "{pid} {session} {fps} {high} {first} {sealed}");
     }
 }
+
+/// Last admitted NV12 slot for the guarded 640 x 360 color card only.
+/// Store the fixture ID and timing, never source bytes or endpoint IDs.
+pub(super) struct InkTail<'a> {
+    pub slot: &'a [u8],
+    pub frames: u64,
+    pub pts: i64,
+    pub fresh: i64,
+    pub source: i64,
+    pub sealed: i64,
+}
+
+pub(super) fn ink_tail(workspace: &std::path::Path, request: &crate::Prepare, tail: InkTail<'_>) {
+    use std::io::Write;
+    let r = request.bounds;
+    let area = request.monitor_bounds;
+    if request.identity.session != 1
+        || request.identity.operation != 1
+        || r.width() != 640
+        || r.height() != 360
+        || r.left != area.left + 8
+        || r.top != area.top + 4
+    {
+        return;
+    }
+    let Some(folder) = diagnostic_folder(workspace, request, "record-ink") else {
+        return;
+    };
+    let Some(marker) = card_marker(tail.slot) else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::File::create_new(folder.join("timing.txt")) {
+        let _ = writeln!(
+            file,
+            "{} {} {} {} {} {} {} {} {}",
+            std::process::id(),
+            request.identity.request,
+            request.video.frame_rate.get(),
+            tail.frames,
+            tail.pts,
+            tail.fresh,
+            tail.source,
+            tail.sealed,
+            marker
+        );
+    }
+}
+
+fn card_marker(slot: &[u8]) -> Option<u32> {
+    if slot.len() != 640 * 360 * 3 / 2 {
+        return None;
+    }
+    let mut mark = 0;
+    for i in 0..18 {
+        let upper = slot[640 * 23 + 16 + i * 32];
+        let lower = slot[640 * 214 + 106 + i * 24];
+        match (upper, lower) {
+            (16, 16) => {}
+            (235, 235) => mark |= 1 << i,
+            _ => return None,
+        }
+    }
+    (mark < 262142).then_some(mark)
+}
+
+#[test]
+fn both_markers_must_match_at_the_sealed_ink_tail() {
+    let mut slot = vec![16; 640 * 360 * 3 / 2];
+    assert_eq!(card_marker(&slot[..640]), None);
+    assert_eq!(card_marker(&slot), Some(0));
+    slot[640 * 23 + 16 + 32] = 235;
+    assert_eq!(card_marker(&slot), None);
+    slot[640 * 214 + 106 + 24] = 235;
+    assert_eq!(card_marker(&slot), Some(2));
+    slot.fill(125);
+    assert_eq!(card_marker(&slot), None);
+    slot.fill(235);
+    assert_eq!(card_marker(&slot), None);
+}
