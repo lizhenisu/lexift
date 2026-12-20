@@ -2,6 +2,7 @@
 //! Queued messages carry IDs and input guards. Pixel buffers stay with their owners.
 mod dimensions;
 mod display;
+mod import;
 mod live;
 mod manager;
 mod output;
@@ -13,6 +14,7 @@ mod text;
 mod timing;
 use super::*;
 use gpui_kit::component::TitleBar;
+pub(super) use import::import_failure;
 use lexift_capture::{Image, Rect as Region};
 use lexift_history::images::{self, Kind};
 use lexift_picture::{
@@ -318,57 +320,6 @@ impl Desktop {
             Err(error) if error.downcast_ref::<Error>() == Some(&Error::Cancelled) => Ok(()),
             result => result,
         }
-    }
-    pub(super) async fn pin_clipboard_image(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
-        if self.pictures_busy()
-            || self.recording_busy()
-            || self.scrolling.active()
-            || self.studio.active()
-        {
-            return Err(Error::Busy.into());
-        }
-        #[cfg(not(feature = "native-tests"))]
-        let version = lexift_platform::clipboard::version().ok_or(Error::InvalidSource)?;
-        #[cfg(feature = "native-tests")]
-        let path = self
-            .profile
-            .evidence
-            .as_ref()
-            .ok_or(Error::InvalidSource)?
-            .join("fixture.png");
-        let doc = cx
-            .background_spawn(async move {
-                #[cfg(feature = "native-tests")]
-                {
-                    Document::open(&path, &AtomicBool::new(false))
-                        .map(|d| d.fork(Origin::Clipboard))
-                }
-                #[cfg(not(feature = "native-tests"))]
-                {
-                    use lexift_platform::clipboard;
-                    let Some(image) =
-                        clipboard::image_for_pin(version).map_err(|error| match error {
-                            clipboard::Error::Changed => Error::Conflict,
-                            clipboard::Error::Invalid => Error::Corrupt,
-                            clipboard::Error::TooLarge => Error::TooLarge,
-                            clipboard::Error::Busy => Error::Busy,
-                            _ => Error::Read,
-                        })?
-                    else {
-                        return Err(Error::Unsupported);
-                    };
-                    let bounds = Region::new(0, 0, image.width as i32, image.height as i32);
-                    if clipboard::version() != Some(version) {
-                        return Err(Error::Conflict);
-                    }
-                    Document::from_image(
-                        Image::new(bounds, image.rgba).map_err(|_| Error::Corrupt)?,
-                        Origin::Clipboard,
-                    )
-                }
-            })
-            .await?;
-        self.show_picture(doc, true, None, cx).await
     }
     pub(super) async fn edit_history(
         &mut self,

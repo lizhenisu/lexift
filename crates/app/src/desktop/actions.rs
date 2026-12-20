@@ -213,10 +213,13 @@ impl Desktop {
         if !self.active.finish(request) {
             return Ok(());
         }
-        if result.is_err() {
-            let feedback = recovering.map_or(Msg::ActionFailed, |before| {
-                recovery_error(before, self.pictures.passthrough_count())
-            });
+        if let Err(error) = result {
+            let feedback = match id {
+                OPEN | PIN => pictures::import_failure(&error),
+                _ => recovering.map_or(Msg::ActionFailed, |before| {
+                    recovery_error(before, self.pictures.passthrough_count())
+                }),
+            };
             return self.receipt(feedback, cx).await;
         }
         if id == OPEN && self.pictures.window_count() <= count {

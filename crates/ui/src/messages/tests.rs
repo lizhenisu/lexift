@@ -15,6 +15,9 @@ fn image_feedback_distinguishes_partial_success_from_a_completed_action() {
         Msg::SettingsSaveFailed,
         Msg::SaveFailed,
         Msg::ClipboardUnavailable,
+        Msg::ClipboardNoImage,
+        Msg::ImageOpenFailed,
+        Msg::ImageBusy,
         Msg::PictureNoText,
         Msg::PictureOcrResources,
     ]) {
