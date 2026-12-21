@@ -522,6 +522,39 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_display_language_preserves_the_recognition_choice() {
+        let initial = Language::English;
+        for code in [
+            "auto",
+            "interface",
+            "zh-CN",
+            "zh-TW",
+            "en-US",
+            "en-GB",
+            "ja",
+            "ko",
+            "de",
+            "fr",
+            "es",
+            "it",
+            "pt-PT",
+            "pt-BR",
+        ] {
+            let choice = (code != "interface").then_some(code);
+            let mut prefs = Settings::defaults(initial)
+                .changed(Change::OcrLanguage(choice), initial)
+                .unwrap();
+            for display in [Language::SimplifiedChinese, Language::English] {
+                prefs = prefs.changed(Change::Language(display), initial).unwrap();
+                let file = toml::to_string(&prefs.0).unwrap();
+                prefs = Settings::decode(file.as_bytes()).unwrap();
+                assert_eq!(prefs.language(), display);
+                assert_eq!(prefs.ocr_language(), choice);
+            }
+        }
+    }
+
+    #[test]
     fn ocr_distinguishes_new_auto_and_explicit_interface_and_rejects_unknown_locales() {
         let system = Language::SimplifiedChinese;
         let defaults = Settings::defaults(system);

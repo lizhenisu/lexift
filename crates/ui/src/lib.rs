@@ -216,10 +216,18 @@ mod tests {
 
     #[test]
     fn localized_system_defaults() {
+        assert_eq!(Language::ALL.map(Language::tag), ["zh-CN", "en"]);
+        assert_eq!(
+            Language::ALL.map(|lang| lang.label(Msg::LanguageName)),
+            ["简体中文", "English"]
+        );
         for tag in ["zh-Hans-CN", "ZH_cn", "zh-SG", "zh"] {
             assert_eq!(Language::from_locale(tag), Language::SimplifiedChinese);
         }
-        for tag in ["en-US", "zh-Hant", "de", "zh-hansx", ""] {
+        for tag in [
+            "en-US", "zh-Hant", "zh-TW", "en-GB", "ja", "ko", "de", "fr", "es", "it", "pt-PT",
+            "pt-BR", "zh-hansx", "",
+        ] {
             assert_eq!(Language::from_locale(tag), Language::English);
         }
     }

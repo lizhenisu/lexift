@@ -21,3 +21,14 @@ foreach ($case in 'gallery','startup','resources','drafts','privacy','panel') {
 - [托盘](../tray/README.md)、[外观与输入法](../appearance/README.md) 分开执行。正式发行构建不启用 `native-tests`。
 
 证据位于 `target/preferences/<UTC 时间>/`。保留失败记录和原始图像，重新运行生成独立目录。收集程序异常时仅记录退出码、Rust 文件名位置和是否检测到借用异常。UIA 状态和截图只取本次测试副本。无障碍信息和结果截图用于互相校验。测试完成后复查有无剩余进程、热键及本轮登记项。
+
+## 界面与内容语言
+
+界面长期仅提供简体中文和英语。[双语检查](bilingual.ps1)要求 96 和 120 DPI，使用同一独立配置。先将翻译目标设为繁体中文、OCR 设为韩语，并保留快捷键草稿。来回切换显示语言时，检查设置窗口身份、可访问名称、翻译配置摘要和识别偏好。重启时验证持久化。只改测试配置，不发送翻译或模型请求。
+
+```powershell
+$fixture = 'target/m4/lexift-next-native.exe'
+$sha = (Get-FileHash -LiteralPath $fixture).Hash
+pwsh -NoProfile -File scripts/preferences/bilingual.ps1 -Binary $fixture -Sha256 $sha -Check
+pwsh -NoProfile -File scripts/preferences/bilingual.ps1 -Binary $fixture -Sha256 $sha
+```
