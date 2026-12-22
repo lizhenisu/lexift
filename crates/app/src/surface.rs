@@ -30,8 +30,18 @@ pub(crate) async fn open<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> anyhow::Result<WindowHandle<Root>> {
     let handle = prepare(cx, role, title, bounds, base, build).await?;
+    reveal(cx, handle, false)
+}
+
+// Use the same one-shot reveal for auxiliary controls created while
+// recording. Never present an unprotected first frame on an API failure.
+pub(crate) fn reveal(
+    cx: &mut AsyncApp,
+    handle: WindowHandle<Root>,
+    exclude_from_capture: bool,
+) -> anyhow::Result<WindowHandle<Root>> {
     handle.update(cx, |_, window, _| {
-        let result = NativeWindow::from_window(window).and_then(|native| native.show());
+        let result = show(window, exclude_from_capture);
         if result.is_err() {
             window.remove_window();
         }
@@ -39,6 +49,22 @@ pub(crate) async fn open<V: Render>(
         result
     })??;
     Ok(handle)
+}
+
+pub(crate) fn show(window: &Window, exclude_from_capture: bool) -> std::io::Result<()> {
+    let native = NativeWindow::from_window(window)?;
+    if exclude_from_capture {
+        protect(&native)?;
+    }
+    native.show()
+}
+
+pub(crate) fn protect(native: &NativeWindow<'_>) -> std::io::Result<()> {
+    native.set_capture_exclusion(true)?;
+    if !native.excluded_from_capture() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
 }
 
 /// Multi-monitor clients must be prepared and rendered as one group before

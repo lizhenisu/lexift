@@ -49,6 +49,18 @@ fn hint_bounds(width: i32, height: i32) -> std::io::Result<Rect> {
 }
 
 impl Desktop {
+    pub(in crate::desktop) async fn transient<V: Render>(
+        &self,
+        cx: &mut AsyncApp,
+        role: WindowRole,
+        bounds: Rect,
+        options: WindowOptions,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    ) -> anyhow::Result<WindowHandle<Root>> {
+        let handle = surface::prepare(cx, role, "Lexift Next", bounds, options, build).await?;
+        surface::reveal(cx, handle, self.recording_screen())
+    }
+
     pub(super) fn update_recents(&self, cx: &mut AsyncApp) {
         if let Some(handle) = self.panel {
             let _ = handle.update(cx, |root, _, cx| {
@@ -93,7 +105,7 @@ impl Desktop {
         page: Option<Page>,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
-        if show_existing(self.settings, cx)? {
+        if show_existing(self.settings, false, cx)? {
             if let (Some(handle), Some(page)) = (self.settings, page) {
                 handle.update(cx, |root, window, cx| {
                     if let Ok(view) = root.view().clone().downcast::<Settings>() {
@@ -238,13 +250,8 @@ impl Desktop {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
-        let handle = surface::open(
-            cx,
-            WindowRole::Hint,
-            "Lexift Next",
-            bounds,
-            options,
-            move |window, cx| {
+        let handle = self
+            .transient(cx, WindowRole::Hint, bounds, options, move |window, cx| {
                 sync_appearance(window, cx);
                 cx.new(|_| {
                     Tip::new(
@@ -253,9 +260,8 @@ impl Desktop {
                         status.hotkey_error() == Some(ShortcutError::Conflict),
                     )
                 })
-            },
-        )
-        .await?;
+            })
+            .await?;
         self.tip = Some((
             handle,
             cx.spawn(async move |cx| {
@@ -281,18 +287,12 @@ impl Desktop {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
-        let handle = surface::open(
-            cx,
-            WindowRole::Hint,
-            "Lexift Next",
-            bounds,
-            options,
-            move |window, cx| {
+        let handle = self
+            .transient(cx, WindowRole::Hint, bounds, options, move |window, cx| {
                 sync_appearance(window, cx);
                 cx.new(|_| receipt)
-            },
-        )
-        .await?;
+            })
+            .await?;
         self.tip = Some((
             handle,
             cx.spawn(async move |cx| {
@@ -323,7 +323,7 @@ impl Desktop {
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let invocation = self.replace_ocr(invocation, cx);
-        if show_existing(self.panel, cx)? {
+        if show_existing(self.panel, self.recording_screen(), cx)? {
             return Ok(());
         }
         #[cfg(feature = "native-tests")]
@@ -354,68 +354,61 @@ impl Desktop {
         #[cfg(feature = "native-tests")]
         let prepared_us = started.elapsed().as_micros();
         self.panel = Some(
-            surface::open(
-                cx,
-                WindowRole::Panel,
-                "Lexift Next",
-                bounds,
-                options,
-                move |window, cx| {
-                    sync_appearance(window, cx);
-                    let view = cx.new(|cx| {
-                        cx.observe_window_activation(window, |panel: &mut Panel, window, _| {
-                            if !panel.keep_on_blur()
-                                && !window.is_window_active()
-                                && NativeWindow::from_window(window)
-                                    .is_ok_and(|w| !w.is_foreground())
-                            {
-                                window.remove_window();
+            self.transient(cx, WindowRole::Panel, bounds, options, move |window, cx| {
+                sync_appearance(window, cx);
+                let view = cx.new(|cx| {
+                    cx.observe_window_activation(window, |panel: &mut Panel, window, _| {
+                        if !panel.keep_on_blur()
+                            && !window.is_window_active()
+                            && NativeWindow::from_window(window).is_ok_and(|w| !w.is_foreground())
+                        {
+                            window.remove_window();
+                        }
+                    })
+                    .detach();
+                    let mut panel = Panel::new(catalog, window, cx);
+                    panel.set_max_height(available as f32 * 96. / monitor.dpi() as f32);
+                    panel.set_recents(recents, cx);
+                    panel
+                });
+                if let Some(backend) = backend {
+                    context::Session::attach(&view, backend, dispatch.clone(), window, cx);
+                }
+                window
+                    .subscribe(
+                        &view,
+                        cx,
+                        move |view, event: &PanelEvent, window, cx| match *event {
+                            PanelEvent::Context(_) => {}
+                            PanelEvent::Dismiss => {
+                                context::Dismissal(source).request(&view, window, cx);
                             }
-                        })
-                        .detach();
-                        let mut panel = Panel::new(catalog, window, cx);
-                        panel.set_max_height(available as f32 * 96. / monitor.dpi() as f32);
-                        panel.set_recents(recents, cx);
-                        panel
-                    });
-                    if let Some(backend) = backend {
-                        context::Session::attach(&view, backend, dispatch.clone(), window, cx);
-                    }
-                    window
-                        .subscribe(&view, cx, move |view, event: &PanelEvent, window, cx| {
-                            match *event {
-                                PanelEvent::Context(_) => {}
-                                PanelEvent::Dismiss => {
-                                    context::Dismissal(source).request(&view, window, cx);
-                                }
-                                PanelEvent::Run(id) => {
-                                    let _ = dispatch.try_send(ActionRequest::Command(
-                                        Some(window.window_handle()),
-                                        id,
-                                    ));
-                                }
+                            PanelEvent::Run(id) => {
+                                let _ = dispatch.try_send(ActionRequest::Command(
+                                    Some(window.window_handle()),
+                                    id,
+                                ));
                             }
-                        })
-                        .detach();
-                    window
-                        .observe(&view, cx, move |panel, window, cx| {
-                            let Ok(native) = NativeWindow::from_window(window) else {
-                                return;
-                            };
-                            let Ok(current) = native.bounds() else { return };
-                            let height = (panel.read(cx).preferred_height() * window.scale_factor())
-                                .round() as i32;
-                            let height = height.clamp(1, available);
-                            if current.height() != height {
-                                let rect =
-                                    Rect::new(current.x(), current.y(), current.width(), height);
-                                let _ = surface::place(window, cx, rect);
-                            }
-                        })
-                        .detach();
-                    view
-                },
-            )
+                        },
+                    )
+                    .detach();
+                window
+                    .observe(&view, cx, move |panel, window, cx| {
+                        let Ok(native) = NativeWindow::from_window(window) else {
+                            return;
+                        };
+                        let Ok(current) = native.bounds() else { return };
+                        let height = (panel.read(cx).preferred_height() * window.scale_factor())
+                            .round() as i32;
+                        let height = height.clamp(1, available);
+                        if current.height() != height {
+                            let rect = Rect::new(current.x(), current.y(), current.width(), height);
+                            let _ = surface::place(window, cx, rect);
+                        }
+                    })
+                    .detach();
+                view
+            })
             .await?,
         );
         #[cfg(feature = "native-tests")]
@@ -453,10 +446,13 @@ pub(super) fn sync_appearance(window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-fn show_existing(handle: Option<WindowHandle<Root>>, cx: &mut AsyncApp) -> std::io::Result<bool> {
+fn show_existing(
+    handle: Option<WindowHandle<Root>>,
+    exclude: bool,
+    cx: &mut AsyncApp,
+) -> std::io::Result<bool> {
     if let Some(handle) = handle
-        && let Ok(result) =
-            handle.update(cx, |_, window, _| NativeWindow::from_window(window)?.show())
+        && let Ok(result) = handle.update(cx, |_, window, _| surface::show(window, exclude))
     {
         result?;
         return Ok(true);

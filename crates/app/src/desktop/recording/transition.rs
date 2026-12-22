@@ -8,6 +8,14 @@ impl Desktop {
     pub(in crate::desktop) fn recording_busy(&self) -> bool {
         self.recording.current.is_some()
     }
+    /// Pausing keeps the source available for the final sample. Once
+    /// sealed, preview and export no longer read the screen.
+    pub(in crate::desktop) fn recording_screen(&self) -> bool {
+        self.recording
+            .current
+            .as_ref()
+            .is_some_and(|s| s.artifact.is_none())
+    }
     pub(in crate::desktop) async fn begin_recording(
         &mut self,
         bounds: Region,
@@ -36,7 +44,19 @@ impl Desktop {
             cx,
         )?;
         anyhow::ensure!(self.hide_studio_for_recording(cx), "screenshot lost");
+        // Remove transient surfaces created before this session. Later
+        // requests will create protected ones before their first reveal.
+        self.hide_tip(cx);
+        self.close_bar(cx);
+        self.dismiss_tray(cx);
         let started = async {
+            // A panel may still be finishing a save. Preserve the task and
+            // refuse to begin capture unless its live HWND is protected.
+            if let Some(panel) = self.panel {
+                panel.update(cx, |_, window, _| {
+                    crate::surface::protect(&lexift_platform::NativeWindow::from_window(window)?)
+                })??;
+            }
             session.mount_overlay(frozen, marks, cx).await?;
             session.mount_toolbar(cx).await?;
             session.advance(Event::ViewReady, self, cx).await

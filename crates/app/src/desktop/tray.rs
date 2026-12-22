@@ -92,7 +92,9 @@ impl Desktop {
             return Ok(());
         }
         self.dismiss_tray(cx);
-        if self.present_tray(request, &native, cx).await.is_err() && native.menu_is_current(request)
+        if self.present_tray(request, &native, cx).await.is_err()
+            && native.menu_is_current(request)
+            && !self.recording_screen()
         {
             // Keep settings and quit reachable if the graphics device cannot resume.
             native.fallback_menu(request).await?;
@@ -161,7 +163,7 @@ impl Desktop {
             if !native.menu_is_current(request) || Foreground::capture() != source {
                 return Ok(false);
             }
-            NativeWindow::from_window(w)?.show()?;
+            surface::show(w, self.recording_screen())?;
             w.refresh();
             Ok(true)
         })?;
