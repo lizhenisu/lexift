@@ -119,6 +119,19 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("unknown-wide.dll", result["unclassified"])
         self.assertTrue(result["issues"])
 
+    def test_reject_desktop_proof_markers_in_either_string_encoding(self):
+        probes = (
+            "record-ink", "stroke_bins", "reject-ink-confirmation", "ink-denied.json",
+            "ink-interrupted.txt", "adapter-settings.json", "adapter-both.json", "adapter-panel.json",
+            "panel-recovery.json", "panel-initial.json", "lexift-scroll-copy-timeout",
+        )
+        for codec in ("utf8", "utf-16le"):
+            with self.subTest(codec=codec):
+                test_image = self.image + "\0".join(probes).encode(codec)
+                report = analyze(test_image, self.version, self.app_version)
+                self.assertTrue(set(probes).issubset(report["diagnostic_markers"]))
+                self.assertTrue(report["issues"])
+
     def test_optional_ocr_catalog_names_are_never_direct_imports(self):
         catalog = load_ocr_dependencies()
         self.assertEqual({entry["name"] for entry in catalog["runtime"]}, OCR_FILES)
