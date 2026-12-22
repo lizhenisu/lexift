@@ -33,7 +33,11 @@ impl Plane {
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let blur = cx.observe_window_activation(w, |this, w, cx| {
-            if !w.is_window_active() && this.document.read(cx).dragging() {
+            if w.is_window_active() && this.active {
+                // Windows raises the activated topmost input surface above
+                // its siblings. Restore the tools without taking key focus.
+                let _ = this.send.try_send(Message::PlaneActivated);
+            } else if !w.is_window_active() && this.document.read(cx).dragging() {
                 this.document.update(cx, |doc, cx| doc.cancel(cx));
             }
         });

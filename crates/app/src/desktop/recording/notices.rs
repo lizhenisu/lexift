@@ -209,6 +209,12 @@ impl Session {
         }
         let event = match message {
             Message::Native(notice) => return self.native(notice, host, cx).await,
+            Message::PlaneActivated if self.state.can_annotate() => {
+                if let (Some(group), Some(toolbar)) = (&self.overlay, self.toolbar) {
+                    group.keep_tools_reachable(toolbar, cx)?;
+                }
+                return Ok(());
+            }
             Message::Toolbar(bar::ToolbarEvent::Drawing(value)) if self.state.can_annotate() => {
                 if let Some(group) = &mut self.overlay
                     && (!group.drawing || group.commit(cx))

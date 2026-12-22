@@ -45,6 +45,7 @@ enum Message {
     DelayRetired(Identity),
     FenceTimeout(Identity),
     Content(u64, bool),
+    PlaneActivated,
     Saved(Identity, Result<(), Error>),
     Lost,
     Abort,

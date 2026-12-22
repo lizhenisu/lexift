@@ -205,6 +205,24 @@ impl Overlay {
         }
         Ok(())
     }
+    pub(super) fn keep_tools_reachable(
+        &self,
+        toolbar: Handle,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        if self.drawing
+            && self.plane.update(cx, |_, w, _| {
+                NativeWindow::from_window(w).is_ok_and(|n| n.is_foreground())
+            })?
+        {
+            for handle in [self.tools, toolbar] {
+                handle.update(cx, |_, w, _| {
+                    NativeWindow::from_window(w)?.set_topmost(true)
+                })??;
+            }
+        }
+        Ok(())
+    }
     fn adjust(
         monitor: Monitor,
         event: ToolEvent,
