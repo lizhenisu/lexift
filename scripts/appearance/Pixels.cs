@@ -21,6 +21,16 @@ namespace Lexift.Appearance
 
         public int Count(string rgb, int tolerance) => CountRegion(rgb, tolerance, 0, 0, Width, Height);
 
+        public int ChangedPixels(Pixels other)
+        {
+            if (Width != other.Width || Height != other.Height)
+                throw new InvalidOperationException("client extent changed");
+            int count = 0;
+            for (int i = 0; i < pixels.Length; i++)
+                if (((pixels[i] ^ other.pixels[i]) & 0xffffff) != 0) count++;
+            return count;
+        }
+
         public int CountRegion(string rgb, int tolerance, int x, int y, int width, int height)
         {
             if (x < 0 || y < 0 || x + width > Width || y + height > Height || width <= 0 || height <= 0)

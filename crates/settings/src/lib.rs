@@ -3,6 +3,7 @@ mod appearance;
 mod operations;
 mod pages;
 pub mod panel_preferences;
+mod reading_position;
 pub use operations::{Operation, Resource, SystemState};
 use panel_preferences::{PanelEvent, PanelPreferences, PanelStatus};
 pub mod shortcuts;
@@ -86,6 +87,7 @@ pub enum SettingsEvent {
 
 pub struct Settings {
     page: Page,
+    reading: reading_position::ReadingPosition,
     resetting: bool,
     focus: FocusHandle,
     shortcuts: Entity<Shortcuts>,
@@ -238,6 +240,7 @@ impl Settings {
         ]);
         Self {
             page,
+            reading: Default::default(),
             resetting: false,
             shortcuts,
             feature_shortcuts,
@@ -295,6 +298,7 @@ impl Settings {
             {
                 services.update(cx, |editor, cx| editor.left_page(window, cx));
             }
+            self.reading = Default::default();
             self.page = page;
             cx.notify();
         }
@@ -603,7 +607,13 @@ impl Render for Settings {
                                 ) {
                                     body.into_any_element()
                                 } else {
-                                    body.overflow_y_scrollbar().into_any_element()
+                                    self.reading.before_layout(window);
+                                    let scroll = &self.reading.handle;
+                                    body.id("settings-page")
+                                        .track_scroll(scroll)
+                                        .overflow_y_scroll()
+                                        .vertical_scrollbar(scroll)
+                                        .into_any_element()
                                 }
                             }),
                     ),
