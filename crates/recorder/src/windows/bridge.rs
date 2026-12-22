@@ -299,7 +299,7 @@ pub fn serve() -> io::Result<()> {
     let clock = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
     write(&mut stdout, [READY, 0, clock])?;
     let mut authority = Authority::Prepared(clock);
-    let mut active = None;
+    let mut active: Option<capture::Capture<'_>> = None;
     let ready = events.clone();
     thread::Builder::new()
         .name("lexift-source-ack".into())
@@ -340,11 +340,22 @@ pub fn serve() -> io::Result<()> {
             Ok(Wake::Authorize(op, time)) => {
                 let now = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
                 authority = authority.grant(op, time, now)?;
-                // A refresh or final grant abandons the previous shared slot.
-                // Retire its pool and callback before opening a fresh session
-                // on the same device, source and immutable physical region.
-                drop(active.take());
+                // The parent abandons any outstanding slot before granting.
+                // Drop every queued surface on refresh without tearing down
+                // the active session. A failed reset terminates this producer.
                 owned = true;
+                if op == REFRESH {
+                    let Some(stream) = active.as_mut() else {
+                        return denied();
+                    };
+                    if stream.authorize(time).is_err() {
+                        return write(&mut stdout, [ERROR, 0, 0]);
+                    }
+                    write(&mut stdout, [GRANTED, time, stream.texture_bytes() as i64])?;
+                    continue;
+                }
+                // Finishing still requires an independent final session.
+                drop(active.take());
                 let notify = ready.clone();
                 let notice = Notice::new(move || {
                     let _ = notify.try_send(Wake::Arrived);

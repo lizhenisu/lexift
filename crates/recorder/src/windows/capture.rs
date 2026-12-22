@@ -219,14 +219,7 @@ impl Device {
             session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: 0 })?;
         }
         let subscription = Subscription::new(&pool, &item, &notice)?;
-        let opened = qpc_100ns()?;
-        if opened < grant {
-            return Err(Error::from_hresult(
-                windows::Win32::Foundation::E_ACCESSDENIED,
-            ));
-        }
-        session.StartCapture()?;
-        Ok(Capture {
+        let mut stream = Capture {
             prepared: self,
             closed: false,
             subscription: Some(subscription),
@@ -234,12 +227,51 @@ impl Device {
             session,
             pool,
             size,
-            opened,
-        })
+            opened: 0,
+        };
+        stream.authorize(grant)?;
+        Ok(stream)
     }
 }
 
 impl Capture<'_> {
+    /// The first grant starts the session. A later grant for the same
+    /// immutable item replaces the pool's backing surfaces in place.
+    /// No checked-out frame may span this method: read and refresh run
+    /// serially on the single producer, and read always closes its frame.
+    pub fn authorize(&mut self, grant: i64) -> Result<()> {
+        if self.closed || !self._notice.consume() {
+            return Err(Error::from_hresult(windows::Win32::Foundation::RO_E_CLOSED));
+        }
+        let denied = || Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED);
+        let now = qpc_100ns()?;
+        if grant <= self.opened || grant > now {
+            return Err(denied());
+        }
+        if self.opened == 0 {
+            self.session.StartCapture()?;
+            self.opened = now;
+        } else {
+            #[cfg(feature = "native-tests")]
+            super::guarded::window(self.monitor_rect)?;
+            // Recreate discards all queued frames. Keep the same source,
+            // cursor policy and one subscription. Also reject arrivals
+            // timestamped before the replacement actually completed.
+            self.pool.Recreate(
+                &self.winrt,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                self.size,
+            )?;
+            let after = qpc_100ns()?;
+            if after < now {
+                return Err(denied());
+            }
+            self.opened = after;
+        }
+        Ok(())
+    }
+
     pub fn texture_bytes(&self) -> u64 {
         ((self.size.Width as u64 * self.size.Height as u64) * 2
             + (self.roi.right - self.roi.left) as u64 * (self.roi.bottom - self.roi.top) as u64)
