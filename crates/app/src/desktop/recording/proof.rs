@@ -1,7 +1,7 @@
 //! Dedicated recording-images build only. Images are limited to the chrome
 //! excluded by WDA. A separately authorized synthetic ink test reports
 //! only coverage counts. No desktop, video or arbitrary HWND readback.
-mod ink;
+pub(super) mod ink;
 use super::*;
 use std::{collections::BTreeMap, fs::OpenOptions, io::BufWriter, path::Path};
 

@@ -79,10 +79,124 @@ fn exclusions(request: &Prepare) -> Result<()> {
     Ok(())
 }
 
+/// Changes to layered-window styles can reset the capture affinity. An
+/// in-flight check may therefore observe a transient failure. A persistent
+/// failure is fatal. Neither path admits an uncertain frame, even if the
+/// UI completes the entire change during a single native read.
+fn protected_sample<T>(
+    ticket: impl Fn() -> Result<Option<u64>>,
+    verify: impl FnOnce() -> Result<()>,
+    read: impl FnOnce(u64) -> windows::core::Result<Option<T>>,
+) -> windows::core::Result<Option<T>> {
+    let denied = |_| windows::core::Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED);
+    let Some(epoch) = ticket().map_err(denied)? else {
+        return Ok(None);
+    };
+    let valid = verify();
+    if ticket().map_err(denied)? != Some(epoch) {
+        return Ok(None);
+    }
+    valid.map_err(denied)?;
+    let sample = read(epoch)?;
+    if ticket().map_err(denied)? != Some(epoch) {
+        return Ok(None);
+    }
+    Ok(sample)
+}
+
 fn err(e: windows::core::Error) -> Error {
     if e.code() == windows::Win32::Foundation::E_ACCESSDENIED {
         Error::PermissionDenied
     } else {
         Error::SourceLost
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn validation_cannot_accept_frames_from_either_side_of_a_style_race() {
+        let ticket = Cell::new(None);
+        let read = || Ok(ticket.get());
+        let rejected = || Err(Error::PermissionDenied);
+        let unreachable =
+            |_| -> windows::core::Result<Option<u32>> { panic!("unexpected frame read") };
+        assert_eq!(
+            protected_sample(read, || panic!("no WDA query during change"), unreachable).unwrap(),
+            None
+        );
+
+        ticket.set(Some(1));
+        assert!(protected_sample(read, rejected, unreachable).is_err());
+        assert_eq!(
+            protected_sample(
+                read,
+                || {
+                    ticket.set(None);
+                    rejected()
+                },
+                unreachable
+            )
+            .unwrap(),
+            None
+        );
+
+        ticket.set(Some(2));
+        let held = protected_sample(
+            read,
+            || Ok(()),
+            |_| {
+                ticket.set(Some(3));
+                Ok(Some(127))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            held, None,
+            "a previously cached frame crossed a completed transition"
+        );
+        let accepted = protected_sample(
+            read,
+            || Ok(()),
+            |epoch| {
+                assert_eq!(epoch, 3);
+                Ok(Some(128))
+            },
+        )
+        .unwrap();
+        assert_eq!(accepted, Some(128));
+    }
+
+    #[test]
+    fn failed_revalidation_or_lost_generation_discards_an_inflight_frame() {
+        let state = Cell::new(0);
+        let ticket = || match state.get() {
+            0 => Ok(Some(6)),
+            1 => Err(Error::PermissionDenied),
+            _ => Ok(None),
+        };
+        let result = protected_sample(
+            ticket,
+            || Ok(()),
+            |_| {
+                state.set(1);
+                Ok(Some(44))
+            },
+        );
+        assert!(result.is_err());
+        state.set(0);
+        let result = protected_sample(
+            ticket,
+            || Ok(()),
+            |_| {
+                state.set(2);
+                Ok(Some(45))
+            },
+        )
+        .unwrap();
+        assert_eq!(result, None);
     }
 }

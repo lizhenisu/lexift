@@ -178,6 +178,7 @@ const GRANTED: i64 = 5;
 const BEGIN: u8 = 2;
 const FINAL: u8 = 3;
 const PAUSED_FINAL: u8 = 4;
+const REFRESH: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Authority {
@@ -192,6 +193,7 @@ impl Authority {
         }
         match (self, command) {
             (Self::Prepared(at), BEGIN) if timestamp >= at => Ok(Self::Streaming(timestamp)),
+            (Self::Streaming(last), REFRESH) if timestamp > last => Ok(Self::Streaming(timestamp)),
             (Self::Streaming(last), FINAL) if timestamp > last => Ok(Self::Final),
             (Self::Prepared(at), PAUSED_FINAL) if timestamp >= at => Ok(Self::Final),
             _ => denied(),
@@ -307,7 +309,7 @@ pub fn serve() -> io::Result<()> {
                 let mut command = [0];
                 let event = match input.read_exact(&mut command).map(|()| command[0]) {
                     Ok(1) => Wake::Release,
-                    Ok(op @ (BEGIN | FINAL | PAUSED_FINAL)) => {
+                    Ok(op @ (BEGIN | FINAL | PAUSED_FINAL | REFRESH)) => {
                         let mut bytes = [0; 8];
                         if input.read_exact(&mut bytes).is_err() {
                             let _ = events.send(Wake::Exit);
@@ -338,9 +340,9 @@ pub fn serve() -> io::Result<()> {
             Ok(Wake::Authorize(op, time)) => {
                 let now = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
                 authority = authority.grant(op, time, now)?;
-                // Granting the final sample releases any outstanding frame.
-                // Retire the old pool and callback before opening a fresh
-                // session. A process has at most one producer at a time.
+                // A refresh or final grant abandons the previous shared slot.
+                // Retire its pool and callback before opening a fresh session
+                // on the same device, source and immutable physical region.
                 drop(active.take());
                 owned = true;
                 let notify = ready.clone();
@@ -535,7 +537,6 @@ impl Capture {
         Ok(source)
     }
     pub fn authorize(&mut self, finishing: bool) -> windows::core::Result<i64> {
-        let time = capture::qpc_100ns()?;
         let command = if finishing {
             if self.texture == 0 {
                 PAUSED_FINAL
@@ -545,6 +546,16 @@ impl Capture {
         } else {
             BEGIN
         };
+        self.grant(command)
+    }
+    pub fn refresh(&mut self) -> windows::core::Result<i64> {
+        if self.texture == 0 {
+            return Err(windows::core::Error::from_hresult(E_FAIL));
+        }
+        self.grant(REFRESH)
+    }
+    fn grant(&mut self, command: u8) -> windows::core::Result<i64> {
+        let time = capture::qpc_100ns()?;
         let mut grant = [command; 9];
         grant[1..].copy_from_slice(&time.to_le_bytes());
         let reject = || windows::core::Error::from_hresult(E_FAIL);
@@ -561,7 +572,7 @@ impl Capture {
                 .recv_timeout(end.saturating_duration_since(Instant::now()))
                 .map_err(|_| reject())?;
             match reply {
-                [FRAME, _, _] if finishing => continue,
+                [FRAME, _, _] if matches!(command, REFRESH | FINAL) => continue,
                 [GRANTED, stamp, texture] if stamp == time && texture > 0 => {
                     self.texture = texture as u64;
                     return Ok(time);
@@ -634,12 +645,21 @@ mod tests {
             assert!(start.grant(command, stamp, 10).is_err())
         }
         let live = start.grant(BEGIN, 10, 11).unwrap();
+        assert!(start.grant(REFRESH, 10, 11).is_err());
+        assert!(live.grant(REFRESH, 10, 11).is_err());
+        assert!(live.grant(REFRESH, 12, 11).is_err());
+        let refreshed = live.grant(REFRESH, 12, 12).unwrap();
+        assert!(refreshed.grant(FINAL, 11, 13).is_err());
+        assert!(refreshed.grant(REFRESH, 12, 13).is_err());
+        let again = refreshed.grant(REFRESH, 13, 14).unwrap();
+        assert_eq!(again.grant(FINAL, 15, 16).unwrap(), Authority::Final);
         assert!(live.grant(BEGIN, 11, 11).is_err());
         assert!(live.grant(PAUSED_FINAL, 11, 11).is_err());
         assert!(live.grant(FINAL, 10, 11).is_err());
         let done = live.grant(FINAL, 11, 12).unwrap();
         assert_eq!(done, Authority::Final);
         assert!(done.grant(BEGIN, 12, 12).is_err());
+        assert!(done.grant(REFRESH, 12, 12).is_err());
         assert!(done.grant(FINAL, 12, 12).is_err());
         assert_eq!(start.grant(PAUSED_FINAL, 10, 11).unwrap(), Authority::Final);
     }

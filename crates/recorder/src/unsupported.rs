@@ -9,6 +9,13 @@ impl Recorder {
     pub fn prepare(&self, _: Prepare, _: Listener) -> Result<()> {
         match self.0 {}
     }
+    pub async fn update_exclusions<E: From<Error>>(
+        &self,
+        _: Identity,
+        _: impl Future<Output = std::result::Result<(), E>>,
+    ) -> std::result::Result<(), E> {
+        match self.0 {}
+    }
     pub fn control(&self, _: Identity, _: Control) -> Result<()> {
         match self.0 {}
     }

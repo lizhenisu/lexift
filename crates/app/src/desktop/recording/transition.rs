@@ -158,20 +158,24 @@ impl Session {
         self.latest = Some(id);
         Ok(())
     }
-    fn freeze_tools(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    async fn freeze_tools(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         if let Some(group) = &mut self.overlay
             && group.drawing
         {
             self.restore_tools = true;
-            group.set_drawing(false, cx)?;
+            group
+                .set_drawing(false, &self.recorder, self.latest, cx)
+                .await?;
         }
         Ok(())
     }
-    pub(super) fn restore_drawing(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) async fn restore_drawing(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         if std::mem::take(&mut self.restore_tools)
             && let Some(group) = &mut self.overlay
         {
-            group.set_drawing(true, cx)?;
+            group
+                .set_drawing(true, &self.recorder, self.latest, cx)
+                .await?;
         }
         Ok(())
     }
@@ -203,7 +207,16 @@ impl Session {
                     | Action::Resume
                     | Action::PresentFinalContent
             ) {
-                self.freeze_tools(cx)?;
+                if self.freeze_tools(cx).await.is_err() {
+                    next = self.apply(
+                        if matches!(action, Action::Resume | Action::PresentFinalContent) {
+                            Event::Interrupted(Interruption::CaptureUnavailable)
+                        } else {
+                            Event::Fatal
+                        },
+                    );
+                    continue;
+                }
                 if action == Action::PresentFinalContent {
                     self.disarm(host, cx).await;
                 }
@@ -255,7 +268,7 @@ impl Session {
                     self.control(id, control)?;
                 }
                 Action::PrepareCountdown(seconds) => {
-                    self.freeze_tools(cx)?;
+                    self.freeze_tools(cx).await?;
                     let event = match self.prepare_delay(seconds, cx).await {
                         Ok(deadline) => Event::CountdownPrepared(deadline),
                         Err(_) => Event::CountdownFailed,
@@ -272,7 +285,7 @@ impl Session {
                 }
                 Action::RestoreReady => {
                     self.retire_delay(cx).await?;
-                    self.restore_drawing(cx)?;
+                    self.restore_drawing(cx).await?;
                     next = self.apply(Event::ReadyRestored);
                 }
                 Action::Save(artifact) => {

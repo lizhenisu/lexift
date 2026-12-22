@@ -29,6 +29,7 @@ struct Job {
     clock: Option<Clock>,
     origin: Instant,
     fresh: i64,
+    window_epoch: u64,
     frames: u64,
     audio_target: u64,
     audio_wait_failed: bool,
@@ -63,6 +64,7 @@ impl Job {
             clock: None,
             origin: Instant::now(),
             fresh: 0,
+            window_epoch: 0,
             frames: 0,
             audio_target: 0,
             audio_wait_failed: false,
@@ -171,7 +173,7 @@ impl Job {
             self.progress_at = Instant::now();
         }
     }
-    fn control(&mut self, id: Identity, action: Control) -> Result<()> {
+    fn control(&mut self, id: Identity, action: Control, window_epoch: u64) -> Result<()> {
         if id.session != self.request.identity.session
             || id.operation != self.request.identity.operation
             || id.request < self.request.identity.request
@@ -240,6 +242,7 @@ impl Job {
                 }
             }
             (Phase::Ready, Control::Start) => {
+                self.window_epoch = window_epoch;
                 self.diagnostics.started = Some(Instant::now());
                 if self.audio_configuration.is_some() {
                     return Err(Error::new("Recording audio preparation is pending"));
@@ -282,6 +285,7 @@ impl Job {
                 self.phase = Phase::Pausing;
             }
             (Phase::Paused, Control::Resume) => {
+                self.window_epoch = window_epoch;
                 self.audio.clear_segment();
                 self.authorize(false)?;
                 self.audio.start();
@@ -298,6 +302,7 @@ impl Job {
                 }
                 // The final presentation fence precedes this command. Waiting
                 // for a fresh WGC tail must not extend the recorded duration.
+                self.window_epoch = window_epoch;
                 self.clock.as_mut().unwrap().stop(self.origin.elapsed());
                 self.audio.stop();
                 if self.authorize(true).is_err() {
@@ -342,9 +347,7 @@ impl Job {
         #[cfg(feature = "native-tests")]
         let sealed_qpc = qpc_100ns().ok();
         #[cfg(feature = "native-tests")]
-        if interrupted.is_none()
-            && let Some(sealed) = sealed_qpc
-        {
+        if let Some(sealed) = sealed_qpc {
             guarded::ink_tail(
                 &self.workspace,
                 &self.request,
@@ -355,6 +358,7 @@ impl Job {
                     fresh: self.fresh,
                     source: self.source_time,
                     sealed,
+                    interrupted,
                 },
             );
         }
@@ -395,7 +399,7 @@ impl Job {
         });
         Ok(())
     }
-    fn tick(&mut self) -> Result<()> {
+    fn tick(&mut self, gate: &Mutex<Gate>) -> Result<()> {
         if let Some((mode, identity, since)) = self.audio_configuration {
             let result = self.audio.prepared(mode).and_then(|ready| {
                 if ready {
@@ -523,11 +527,24 @@ impl Job {
             .capture
             .as_mut()
             .ok_or_else(|| Error::new("Recording capture is unavailable"))?;
-        let result = exclusions(&self.request)
-            .map_err(|_| {
-                windows::core::Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED)
-            })
-            .and_then(|_| capture.read(&mut self.next, self.fresh));
+        let result = protected_sample(
+            || gate.lock().unwrap().window_ticket(self.request.identity),
+            || exclusions(&self.request),
+            |epoch| {
+                if epoch != self.window_epoch {
+                    if self.phase != Phase::Recording {
+                        return Err(windows::core::Error::from_hresult(
+                            windows::Win32::Foundation::E_ACCESSDENIED,
+                        ));
+                    }
+                    // Reuse the device, but never the previous WGC frame pool.
+                    // The encoder and both media clocks stay in the same segment.
+                    self.fresh = capture.refresh()?;
+                    self.window_epoch = epoch;
+                }
+                capture.read(&mut self.next, self.fresh)
+            },
+        );
         #[cfg(feature = "native-tests")]
         let result = if guarded::active(guarded::Fault::SourceClosed) {
             Err(windows::core::Error::from_hresult(
@@ -916,10 +933,10 @@ pub(crate) fn run(
                 }
                 job = Some(next)
             }
-            Ok(Message::Control(id, action)) => {
+            Ok(Message::Control(id, action, epoch)) => {
                 if !cancelled
                     && let Some(current) = &mut job
-                    && let Err(e) = current.control(id, action)
+                    && let Err(e) = current.control(id, action, epoch)
                 {
                     current.fail(e);
                 }
@@ -941,7 +958,7 @@ pub(crate) fn run(
             gate.lock().unwrap().latest = None;
             listener(Notice::Retired(id));
         } else if let Some(current) = job.as_mut()
-            && let Err(error) = current.tick()
+            && let Err(error) = current.tick(&gate)
         {
             if std::mem::take(&mut current.audio_wait_failed) {
                 if let Err(e) = current.audio_interrupted(error) {

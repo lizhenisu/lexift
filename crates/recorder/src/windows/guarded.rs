@@ -213,6 +213,7 @@ pub(super) struct InkTail<'a> {
     pub fresh: i64,
     pub source: i64,
     pub sealed: i64,
+    pub interrupted: Option<crate::Interruption>,
 }
 
 pub(super) fn ink_tail(workspace: &std::path::Path, request: &crate::Prepare, tail: InkTail<'_>) {
@@ -234,7 +235,22 @@ pub(super) fn ink_tail(workspace: &std::path::Path, request: &crate::Prepare, ta
     let Some(marker) = card_marker(tail.slot) else {
         return;
     };
-    if let Ok(mut file) = std::fs::File::create_new(folder.join("timing.txt")) {
+    let file_name = match tail.interrupted {
+        None => "timing.txt",
+        Some(crate::Interruption::CaptureUnavailable)
+            if {
+                use std::os::windows::fs::MetadataExt;
+                folder
+                    .join("reject-ink-confirmation")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == 0 && m.file_attributes() & 0x400 == 0)
+            } =>
+        {
+            "ink-interrupted.txt"
+        }
+        _ => return,
+    };
+    if let Ok(mut file) = std::fs::File::create_new(folder.join(file_name)) {
         let _ = writeln!(
             file,
             "{} {} {} {} {} {} {} {} {}",

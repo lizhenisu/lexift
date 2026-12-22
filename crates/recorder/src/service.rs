@@ -12,7 +12,7 @@ use std::{
 
 pub(super) enum Message {
     Prepare(Prepare, Listener),
-    Control(Identity, Control),
+    Control(Identity, Control, u64),
     Wake,
 }
 #[derive(Default)]
@@ -22,6 +22,15 @@ pub(super) struct Gate {
     pub closed: bool,
     pub shutdown: Option<Box<dyn FnOnce() + Send>>,
     allowed: Allowed,
+    window_epoch: u64,
+    windows: Windows,
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Windows {
+    #[default]
+    Stable,
+    Changing,
+    Failed,
 }
 #[derive(Default, Clone, Copy)]
 enum Allowed {
@@ -50,6 +59,18 @@ impl Allowed {
     }
 }
 impl Gate {
+    /// A frame may cross from the private WGC slot into the encoder only
+    /// while the same request owns an uninterrupted exclusion interval.
+    pub(super) fn window_ticket(&self, id: Identity) -> Result<Option<u64>> {
+        if self.cancelling || self.closed || self.latest != Some(id) {
+            return Ok(None);
+        }
+        match self.windows {
+            Windows::Stable => Ok(Some(self.window_epoch)),
+            Windows::Changing => Ok(None),
+            Windows::Failed => Err(Error::PermissionDenied),
+        }
+    }
     fn owns(&self, id: Identity) -> bool {
         self.latest.is_some_and(|previous| {
             previous.session == id.session
@@ -80,6 +101,42 @@ impl Gate {
 pub struct Recorder {
     sender: SyncSender<Message>,
     gate: Arc<Mutex<Gate>>,
+}
+
+struct WindowChange<'a> {
+    recorder: &'a Recorder,
+    owner: Identity,
+    epoch: u64,
+}
+impl WindowChange<'_> {
+    fn finish(&self, success: bool) -> Result<()> {
+        let mut gate = self.recorder.gate.lock().unwrap();
+        if gate.closed
+            || gate.cancelling
+            || gate.latest != Some(self.owner)
+            || gate.window_epoch != self.epoch
+            || gate.windows != Windows::Changing
+        {
+            return Err(Error::Stale);
+        }
+        gate.windows = if success {
+            Windows::Stable
+        } else {
+            Windows::Failed
+        };
+        drop(gate);
+        // A full mailbox already guarantees a wake. Never wait for the
+        // native thread while dispatching an input or window callback.
+        let _ = self.recorder.sender.try_send(Message::Wake);
+        Ok(())
+    }
+}
+impl Drop for WindowChange<'_> {
+    fn drop(&mut self) {
+        // Cancellation of the async update is also a failed transition.
+        // The stable/epoch checks make drop after completion a no-op.
+        let _ = self.finish(false);
+    }
 }
 impl Recorder {
     /// One lazy capture owner. The scratch directory is created only when
@@ -123,11 +180,48 @@ impl Recorder {
             drop(gate);
             listener(notice)
         });
+        let epoch = gate.window_epoch.checked_add(1).ok_or(Error::Unavailable)?;
         self.send(Message::Prepare(request, observed))?;
+        gate.window_epoch = epoch;
+        gate.windows = Windows::Stable;
         gate.latest = Some(id);
         gate.allowed = Allowed::Waiting;
         gate.cancelling = false;
         Ok(())
+    }
+    /// Pause frame admission before the first HWND style change. The caller
+    /// completes the future only after presentation and affinity validation.
+    /// No service lock is held during a native call or across an await.
+    pub async fn update_exclusions<E: From<Error>>(
+        &self,
+        id: Identity,
+        update: impl Future<Output = std::result::Result<(), E>>,
+    ) -> std::result::Result<(), E> {
+        let change = self.begin_window_change(id)?;
+        update.await?;
+        change.finish(true)?;
+        Ok(())
+    }
+    fn begin_window_change(&self, id: Identity) -> Result<WindowChange<'_>> {
+        let mut gate = self.gate.lock().unwrap();
+        if gate.closed || gate.cancelling || gate.latest != Some(id) {
+            return Err(Error::Stale);
+        }
+        if gate.windows != Windows::Stable
+            || !matches!(
+                gate.allowed,
+                Allowed::Ready | Allowed::Recording | Allowed::Paused
+            )
+        {
+            return Err(Error::Busy);
+        }
+        gate.window_epoch = gate.window_epoch.checked_add(1).ok_or(Error::Unavailable)?;
+        gate.windows = Windows::Changing;
+        Ok(WindowChange {
+            recorder: self,
+            owner: id,
+            epoch: gate.window_epoch,
+        })
     }
     pub fn control(&self, id: Identity, control: Control) -> Result<()> {
         if control == Control::Cancel {
@@ -137,10 +231,12 @@ impl Recorder {
         if gate.shutdown.is_some() || gate.cancelling || !gate.owns(id) || gate.latest == Some(id) {
             return Err(Error::Stale);
         }
-        if !gate.allowed.accepts(control) {
+        if !gate.allowed.accepts(control)
+            || (gate.windows != Windows::Stable && !matches!(control, Control::Interrupt(_)))
+        {
             return Err(Error::Busy);
         }
-        self.send(Message::Control(id, control))?;
+        self.send(Message::Control(id, control, gate.window_epoch))?;
         gate.allowed = Allowed::Waiting;
         gate.latest = Some(id);
         Ok(())
@@ -176,6 +272,138 @@ impl Drop for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::task::{Context, Poll, Waker};
+
+    fn recording() -> (Recorder, std::sync::mpsc::Receiver<Message>, Identity) {
+        let (sender, rx) = sync_channel(4);
+        let owner = Identity {
+            session: 17,
+            operation: 36,
+            request: 45,
+        };
+        let gate = Arc::new(Mutex::new(Gate {
+            latest: Some(owner),
+            allowed: Allowed::Recording,
+            ..Gate::default()
+        }));
+        (Recorder { sender, gate }, rx, owner)
+    }
+
+    #[test]
+    fn changing_windows_excludes_pause_finish_and_stale_change_requests() {
+        for command in [Control::Pause, Control::Finish] {
+            let (service, rx, id) = recording();
+            let next = Identity {
+                request: id.request + 1,
+                ..id
+            };
+            assert!(matches!(
+                service.begin_window_change(next),
+                Err(Error::Stale)
+            ));
+            assert!(matches!(
+                service.begin_window_change(Identity { operation: 9, ..id }),
+                Err(Error::Stale)
+            ));
+            let guard = service.begin_window_change(id).unwrap();
+            assert_eq!(service.gate.lock().unwrap().window_ticket(id), Ok(None));
+            assert!(matches!(service.begin_window_change(id), Err(Error::Busy)));
+            assert_eq!(service.control(next, command), Err(Error::Busy));
+            guard.finish(true).unwrap();
+            drop(guard);
+            assert_eq!(service.gate.lock().unwrap().window_ticket(id), Ok(Some(1)));
+            service.control(next, command).unwrap();
+            assert_eq!(service.gate.lock().unwrap().window_ticket(id), Ok(None));
+            assert!(matches!(
+                service.begin_window_change(next),
+                Err(Error::Busy)
+            ));
+            assert!(matches!(rx.try_recv(), Ok(Message::Wake)));
+            assert!(
+                matches!(rx.try_recv(),Ok(Message::Control(owner,c,1)) if owner==next&&c==command)
+            );
+        }
+    }
+
+    #[test]
+    fn cancelled_or_rejected_composition_cannot_reopen_the_capture_pool() {
+        for cancel in [true, false] {
+            let (service, _rx, id) = recording();
+            let mut cx = Context::from_waker(Waker::noop());
+            if cancel {
+                let mut change =
+                    Box::pin(service.update_exclusions(id, std::future::pending::<Result<()>>()));
+                assert!(change.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(service.gate.lock().unwrap().window_ticket(id), Ok(None));
+                drop(change);
+            } else {
+                let mut change = std::pin::pin!(
+                    service.update_exclusions(id, std::future::ready(Err(Error::PermissionDenied)))
+                );
+                assert_eq!(
+                    change.as_mut().poll(&mut cx),
+                    Poll::Ready(Err(Error::PermissionDenied))
+                );
+            }
+            assert_eq!(
+                service.gate.lock().unwrap().window_ticket(id),
+                Err(Error::PermissionDenied)
+            );
+            let next = Identity {
+                request: id.request + 1,
+                ..id
+            };
+            assert_eq!(service.control(next, Control::Finish), Err(Error::Busy));
+            assert!(matches!(service.begin_window_change(id), Err(Error::Busy)));
+            service
+                .control(
+                    next,
+                    Control::Interrupt(crate::Interruption::CaptureUnavailable),
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn shutdown_or_replacement_during_composition_invalidates_the_old_guard() {
+        let (service, _rx, id) = recording();
+        let guard = service.begin_window_change(id).unwrap();
+        service.shutdown(Box::new(|| {})).unwrap();
+        assert_eq!(guard.finish(true), Err(Error::Stale));
+        assert_eq!(service.gate.lock().unwrap().window_ticket(id), Ok(None));
+
+        let (recorder, _rx, id) = recording();
+        let old = recorder.begin_window_change(id).unwrap();
+        recorder.release(id).unwrap();
+        assert_eq!(old.finish(true), Err(Error::Stale));
+        // Simulate the worker's retirement followed by a newly issued
+        // Prepare. Even reuse of the same identity cannot revive an old lock.
+        recorder.gate.lock().unwrap().latest = None;
+        let region = lexift_capture::Rect::new(0, 0, 640, 360);
+        recorder
+            .prepare(
+                Prepare {
+                    identity: id,
+                    bounds: region,
+                    monitor_bounds: region,
+                    excluded_windows: Vec::new(),
+                    video: Default::default(),
+                },
+                Arc::new(|_| {}),
+            )
+            .unwrap();
+        recorder
+            .gate
+            .lock()
+            .unwrap()
+            .observed(&Notice::Prepared(id));
+        let new = recorder.begin_window_change(id).unwrap();
+        drop(old);
+        assert_eq!(recorder.gate.lock().unwrap().window_ticket(id), Ok(None));
+        new.finish(true).unwrap();
+        assert_eq!(recorder.gate.lock().unwrap().window_ticket(id), Ok(Some(3)));
+    }
+
     #[test]
     fn bounded_queue_rejects_stale_controls_but_never_loses_cancel() {
         let (sender, _rx) = sync_channel(1);

@@ -13,6 +13,33 @@ fn folder(profile: &Profile) -> Option<PathBuf> {
     safe_ancestors(&folder).then_some(folder)
 }
 
+pub(in crate::desktop::recording) struct Rejection {
+    folder: PathBuf,
+    request: u64,
+}
+impl Rejection {
+    pub(in crate::desktop::recording) async fn confirm(
+        self,
+        switches: [u64; 3],
+        cx: &mut AsyncApp,
+    ) {
+        cx.background_spawn(async move {
+            let dir = self.folder;
+            if dir
+                .parent()
+                .is_some_and(|base| approved(base) && safe_ancestors(base))
+                && safe_ancestors(&dir)
+                && let Ok(file) = File::create_new(dir.join("ink-denied.json"))
+            {
+                let receipt = serde_json::json!({"pid":std::process::id(),"request":self.request,
+                    "switches":switches});
+                let _ = serde_json::to_writer(file, &receipt);
+            }
+        })
+        .await;
+    }
+}
+
 #[derive(Default)]
 struct Coverage {
     bins: [u32; 4],
@@ -47,6 +74,33 @@ fn measure(frame: &image::RgbaImage) -> Coverage {
 }
 
 impl Session {
+    pub(in crate::desktop::recording) fn arm_ink_rejection(
+        &mut self,
+        profile: &Profile,
+        cx: &AsyncApp,
+    ) {
+        use std::os::windows::fs::MetadataExt;
+        if self.id() != 1 || !self.proof.jobs.contains_key("resume.json") {
+            return;
+        }
+        let (Some(dir), Some(layer)) = (folder(profile), &mut self.overlay) else {
+            return;
+        };
+        if layer.drawing
+            && layer.switches[0] == 3
+            && layer.fixture_text(cx) == Some(true)
+            && lexift_recorder::recording_fixture_for_test(placement::region(self.monitor.bounds()))
+            && dir
+                .join("reject-ink-confirmation")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == 0 && m.file_attributes() & 0x400 == 0)
+        {
+            layer.rejection = Some(Rejection {
+                folder: dir,
+                request: self.state.identity.request,
+            });
+        }
+    }
     pub(in crate::desktop::recording) fn measure_ink(
         &mut self,
         profile: &Profile,
@@ -73,7 +127,7 @@ impl Session {
         let (Some(dir), Some(layer)) = (folder(profile), &self.overlay) else {
             return;
         };
-        if !lexift_recorder::recording_fixture_for_test(screen) {
+        if layer.drawing || !lexift_recorder::recording_fixture_for_test(screen) {
             return;
         }
         let Some(has_text) = layer.fixture_text(cx) else {
@@ -98,11 +152,12 @@ impl Session {
         }
         let request = self.state.identity.request;
         let dpi = self.monitor.dpi();
+        let switches = layer.switches;
         let job = cx.background_spawn(async move {
             let stats = measure(&frame);
             let summary = serde_json::json!({
                 "pid": std::process::id(), "session": 1, "request": request,
-                "revision": revision, "dpi": dpi, "text": has_text,
+                "revision": revision, "dpi": dpi, "text": has_text, "switches": switches,
                 "stroke_bins": stats.bins, "text_pixels": stats.text,
                 "text_span": stats.span, "outside": stats.outside
             });

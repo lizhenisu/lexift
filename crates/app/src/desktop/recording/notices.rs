@@ -117,7 +117,15 @@ impl Session {
                 }
             }
             Notice::Started(_) => {
-                self.restore_drawing(cx)?;
+                if self.restore_drawing(cx).await.is_err() {
+                    return self
+                        .advance(
+                            Event::Interrupted(Interruption::CaptureUnavailable),
+                            host,
+                            cx,
+                        )
+                        .await;
+                }
                 match (self.shortcuts.0.is_some(), self.shortcuts.1.is_some()) {
                     (false, true) => {
                         self.report("暂停快捷键不可用", "Pause shortcut unavailable", cx)
@@ -134,7 +142,7 @@ impl Session {
             }
             Notice::StartRejected { .. } => {
                 self.disarm(host, cx).await;
-                self.restore_drawing(cx)?;
+                self.restore_drawing(cx).await?;
                 self.report(
                     "录制未能开始，请检查音源和存储空间",
                     "Couldn’t start. Check audio and available space.",
@@ -144,7 +152,15 @@ impl Session {
             }
             Notice::Paused(_) => Event::Paused,
             Notice::Resumed(_) => {
-                self.restore_drawing(cx)?;
+                if self.restore_drawing(cx).await.is_err() {
+                    return self
+                        .advance(
+                            Event::Interrupted(Interruption::CaptureUnavailable),
+                            host,
+                            cx,
+                        )
+                        .await;
+                }
                 Event::Resumed
             }
             Notice::Interrupted { reason, .. } => Event::Interrupted(reason),
@@ -197,7 +213,19 @@ impl Session {
                 if let Some(group) = &mut self.overlay
                     && (!group.drawing || group.commit(cx))
                 {
-                    group.set_drawing(value, cx)?;
+                    if group
+                        .set_drawing(value, &self.recorder, self.latest, cx)
+                        .await
+                        .is_err()
+                    {
+                        return self
+                            .advance(
+                                Event::Interrupted(Interruption::CaptureUnavailable),
+                                host,
+                                cx,
+                            )
+                            .await;
+                    }
                     if let Some(bar) = self.toolbar {
                         bar.update(cx, |_, w, _| {
                             NativeWindow::from_window(w)?.set_topmost(true)
@@ -241,6 +269,10 @@ impl Session {
                 ) && self.overlay.as_ref().is_none_or(|o| !o.commit(cx))
                 {
                     return Ok(());
+                }
+                #[cfg(all(windows, feature = "recording-images"))]
+                if phase == Phase::Paused && matches!(e, Event::Finish) {
+                    self.arm_ink_rejection(&host.profile, cx);
                 }
                 e
             }

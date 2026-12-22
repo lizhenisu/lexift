@@ -14,6 +14,10 @@ pub(super) struct Overlay {
     plane: Handle,
     tools: Handle,
     demand: Rc<Cell<Option<u64>>>,
+    #[cfg(all(windows, feature = "recording-images"))]
+    pub(super) switches: [u64; 3],
+    #[cfg(all(windows, feature = "recording-images"))]
+    pub(super) rejection: Option<proof::ink::Rejection>,
 }
 impl Overlay {
     // An isolated recording-images test may count opaque pixels only for
@@ -21,9 +25,6 @@ impl Overlay {
     #[cfg(all(windows, feature = "recording-images"))]
     pub(super) fn fixture_text(&self, cx: &AsyncApp) -> Option<bool> {
         use lexift_annotation::{Extra, Kind};
-        if self.drawing {
-            return None;
-        }
         cx.update(|cx| {
             let canvas = self.canvas.read(cx);
             let editor = canvas.editor();
@@ -132,10 +133,44 @@ impl Overlay {
             !doc.editor().has_draft()
         })
     }
-    pub fn set_drawing(&mut self, value: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub async fn set_drawing(
+        &mut self,
+        value: bool,
+        recorder: &Recorder,
+        owner: Option<Identity>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         if self.drawing == value {
             return Ok(());
         }
+        recorder
+            .update_exclusions(owner.ok_or(Error::Stale)?, async {
+                self.apply_drawing(value, cx)?;
+                // Changing WS_EX_LAYERED or hiding a tool can reset WDA. Frame
+                // admission stays closed through both the style change and the
+                // compositor fence. A failed recheck never reopens the old pool.
+                controls::present(self.plane, cx).await?;
+                for handle in [self.plane, self.tools] {
+                    anyhow::ensure!(
+                        handle.update(cx, |_, w, _| NativeWindow::from_window(w)
+                            .is_ok_and(|n| n.excluded_from_capture()))?,
+                        "recording overlay capture exclusion lost"
+                    );
+                }
+                #[cfg(all(windows, feature = "recording-images"))]
+                if !value && let Some(rejection) = self.rejection.take() {
+                    // Real WDA stays enabled. Inject denial only after both
+                    // HWNDs have passed the real compositor and native checks.
+                    rejection.confirm(self.switches, cx).await;
+                    return Err(Error::PermissionDenied.into());
+                }
+                Ok::<(), anyhow::Error>(())
+            })
+            .await?;
+        self.drawing = value;
+        Ok(())
+    }
+    fn apply_drawing(&mut self, value: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let plane = child::<Plane>(self.plane, cx)?;
         plane.update(cx, |p, cx| {
             p.active = value;
@@ -145,9 +180,20 @@ impl Overlay {
         self.plane.update(cx, |_, w, _| {
             let native = NativeWindow::from_window(w)?;
             native.set_passthrough(!value)?;
+            #[cfg(all(windows, feature = "recording-images"))]
+            {
+                self.switches[0] += 1;
+                self.switches[1] += u64::from(!native.excluded_from_capture());
+            }
             native.set_capture_exclusion(true)
         })??;
         visible(self.tools, value, cx)?;
+        #[cfg(all(windows, feature = "recording-images"))]
+        {
+            self.switches[2] += self.tools.update(cx, |_, w, _| {
+                u64::from(!NativeWindow::from_window(w).is_ok_and(|n| n.excluded_from_capture()))
+            })?;
+        }
         // Windows can clear WDA_EXCLUDEFROMCAPTURE when hiding a layered
         // HWND. Reassert it across both transitions. The backend still
         // verifies every exclusion before authorizing a new WGC segment.
@@ -157,7 +203,6 @@ impl Overlay {
                 NativeWindow::from_window(w)?.set_topmost(true)
             })??;
         }
-        self.drawing = value;
         Ok(())
     }
     fn adjust(
@@ -317,6 +362,10 @@ impl Session {
             visible(plane, true, cx)?;
             Ok::<Overlay, anyhow::Error>(Overlay {
                 drawing: false,
+                #[cfg(all(windows, feature = "recording-images"))]
+                switches: [0; 3],
+                #[cfg(all(windows, feature = "recording-images"))]
+                rejection: None,
                 canvas,
                 ink,
                 plane,
