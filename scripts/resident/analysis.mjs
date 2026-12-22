@@ -116,8 +116,16 @@ function sampleReader(samples) {
       valid(row && row.phase===phase && row.round===round, 'Missing or out-of-order '+phase+' sample at '+round);
       count(row.visible_windows,'visible_windows');
       valid(row.visible_windows===visible, 'Unexpected visible windows at '+phase);
-      for (const key of fields) count(row[key],key);
-      for (const key of ['threads','handles','working_set_bytes','private_bytes','gpu_memory_instances']) count(row[key],key,1);
+      // A device-free background process has no PDH instance before its first UI.
+      // Preserve null as absent rather than claiming a measured zero allocation.
+      const deviceFree = phase==='startup' && row.gpu_memory_instances===0;
+      if (deviceFree) valid(row.gpu_engine_instances===0,'Startup GPU instances disagree');
+      for (const key of fields) {
+        if (deviceFree && key.startsWith('gpu_')) valid(row[key]===null,'Unexpected startup GPU bytes');
+        else count(row[key],key);
+      }
+      count(row.gpu_memory_instances,'GPU memory instances',deviceFree?0:1);
+      for (const key of ['threads','handles','working_set_bytes','private_bytes']) count(row[key],key,1);
       duration(row.elapsed_ms,'elapsed_ms');
       valid(Number.isFinite(row.cpu_ms) && row.cpu_ms>=0 &&
             (!prev || (prev.elapsed_ms<row.elapsed_ms && (phase==='startup' || row.cpu_ms>=prev.cpu_ms))), 'Nonmonotonic sample clocks');
@@ -319,8 +327,9 @@ function analyzeResident(s,series=false) {
   for (const [i,t] of first.entries()) {
     valid(t.kind==='first','First-open record missing');
     checkTimings(t,residentTimes,monitors[i%2],dpi);
-    take.take(i+1,'startup',0);
-    take.take(i+1,'first-open',1);
+    const background=take.take(i+1,'startup',0);
+    const firstOpen=take.take(i+1,'first-open',1);
+    if (!background.gpu_memory_instances) valid(firstOpen.gpu_committed_bytes>0,'No first UI allocation');
     take.take(i+1,'first-retired',0);
     const q=s.quit[i];
     valid(q.kind==='quit' && q.round===(i<launches-1 ? i+1 : 0),'Invalid quit record');
@@ -517,6 +526,15 @@ function seriesControls(data) {
     ['stale marker',s=>{s.recoveries[1].headless_stamp=s.recoveries[0].headless_stamp;}],
     ['absent release',s=>{s.recoveries.at(-1).idle_pages_offered=false;}],
     ['missing launch',s=>s.startup.pop()],
+    ['zero PDH instances with bytes',s=>{s.samples[0].gpu_memory_instances=0;s.samples[0].gpu_committed_bytes=0;}],
+    ['startup engines without memory',s=>{s.samples[0].gpu_memory_instances=0;s.samples[0].gpu_engine_instances=1;}],
+    ['missing startup counter',s=>{delete s.samples[0].gpu_shared_bytes;}],
+    ['no allocation on first UI',s=>{
+      Object.assign(s.samples[0], {gpu_memory_instances:0, gpu_engine_instances:0, gpu_busiest_engine_pct:null,
+        gpu_committed_bytes:null, gpu_dedicated_bytes:null, gpu_shared_bytes:null});
+      s.samples[1].gpu_committed_bytes=0;
+    }],
+    ['absent counter with UI',s=>{s.samples[1].gpu_memory_instances=0;}],
     ['wrong monitor',s=>{s.trials.at(-1).dpi=105;}],
     ['missing transition',s=>s.idle.pop()],
     ['truncated recovery',s=>s.trials.pop()],
