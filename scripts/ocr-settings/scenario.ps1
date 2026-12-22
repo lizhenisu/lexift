@@ -154,3 +154,55 @@ function Test-OcrRetirement {
     Assert-OcrPackages
     Write-Record 'checks.jsonl' @{test='closed'; language=$locale; dpi=$requestedDpi; staging_removed=$true}
 }
+
+# Exercise application shutdown with an acquisition in progress. The
+# transfer pause belongs to the local archives fixture only.
+function Test-OcrQuitActive {
+    $script:stage='quit-prepare'
+    Assert-OcrPackages
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    Confirm-Ocr 'ocr-base-download'
+    [void](Wait-OcrControls @('ocr-base-cancel'))
+    $script:stage='quit-staging'
+    do {
+        Assert-OcrProfile
+        if ([IO.Directory]::Exists($ocrRoot) -and [IO.Directory]::GetDirectories($ocrRoot,'.incoming-*').Length -eq 1) {break}
+        if ($timer.ElapsedMilliseconds -gt 2200) {throw 'local transfer did not stage'}
+        [Threading.Thread]::Sleep(15)
+    } while ($true)
+    $panel=Open-HotPanel 32 $window
+    [Desktop]::Unicode($app.Id,$panel,'quit')
+    [void](Wait-Controls $panel @('app.quit'))
+    $app.Refresh()
+    $workers=$app.Threads.Count
+    $handles=$app.HandleCount
+    $processId=$app.Id
+    if ($workers -lt 1 -or $handles -lt 1 -or ![Desktop]::Owned($processId,$window) -or
+        [IO.Directory]::GetDirectories($ocrRoot,'.incoming-*').Length -ne 1) {
+        throw 'not an active settings transfer'
+    }
+    Write-Record 'checks.jsonl' @{test='quit-staging';threads=$workers;handles=$handles;
+        before_ms=$timer.ElapsedMilliseconds;staging=1;settings_open=$true}
+    $script:stage='quit-exit'
+    $timer.Restart()
+    Send-Key $panel 13
+    Confirm-Exit
+    $duration=$timer.ElapsedMilliseconds
+    Wait-KeyState 32 $true
+    if ([Desktop]::Alive($processId,$panel) -or [Desktop]::Alive($processId,$window)) {throw 'owned window remained'}
+    $script:stage='quit-retirement'
+    $staging=if ([IO.Directory]::Exists($ocrRoot)) {
+        [IO.Directory]::GetDirectories($ocrRoot,'.incoming-*').Length
+    } else { 0 }
+    Write-Record 'checks.jsonl' @{test='quit-exit';elapsed_ms=$duration;exit_code=0;staging=$staging;
+        windows=0;hotkey_released=$true}
+    Assert-OcrPackages
+    # Use the same profile for a new process to check exclusivity and recovery.
+    $script:stage='quit-reopen'
+    Start-OcrSettings
+    [void](Wait-OcrIdle @('ocr-base-download'))
+    Assert-OcrPackages
+    Close-PreferenceProcess $window
+    Assert-OcrPackages
+    Write-Record 'checks.jsonl' @{test='quit-restart';reopened=$true;released=$true}
+}

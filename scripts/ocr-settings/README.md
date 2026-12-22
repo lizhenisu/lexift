@@ -43,3 +43,7 @@ pwsh -NoProfile -File scripts/ocr-settings/result.ps1 -Binary target/release/lex
 - `target/m9/ocr-result/20261214T161024.8969073Z` 的长文初始高度停留在 380 DIP。隐藏阶段的预排版早于窗口可见，宿主错判用户已调整大小。现改为下一帧核对修订号与宽度，在原生窗口就绪后重新测量。长文恢复到 720 DIP，手动缩放仍保留。
 
 复测使用 `target/m9/lexift-next-round4.exe`，SHA256 为 `1B8EF756AE3EB7565C8EDAF460FEECC8457D5B573E305B11B1534DD66A653814`。中英、明暗主题、100% 与 125% 两屏全部通过。资源设置四组在 `target/m9/ocr-settings/20261214T161643.4140803Z`，结果窗 16 组在 `target/m9/ocr-result/20261214T161601.2786485Z`。查看了安装成功、受损反馈、短文选区、失败重试与长文滚动到底部等原生渲染图。范围限本页列出的窗口和受控输入。
+
+## 下载中退出
+
+给 `run.ps1` 加上 `-QuitActive`，继续使用同一组本地归档参数。该场景在基础包仍位于暂存目录时从面板退出，检查进程、窗口、热键、暂存项和已安装包，然后用相同测试配置重启，确认空闲状态和再次退出。原有正常安装、取消、修复和关闭场景另外运行。见[实测记录](../../.agents/work/system-results.md)。

@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Archives,
     [ValidateSet('en','zh')][string[]]$Languages=@('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi=@(96,120),
+    [switch]$QuitActive,
     [switch]$Check
 )
 
@@ -45,7 +46,7 @@ try {
     $evidence=$folder
     Write-Host "Evidence target/m9/ocr-settings/$stamp"
     Write-Record 'session.json' @{
-        release_sha256=$hash; locales=$Languages; dpi=$Dpi; isolated=$true
+        release_sha256=$hash; locales=$Languages; dpi=$Dpi; isolated=$true; quit_active=[bool]$QuitActive
         source='verified local ZIP'; test_pause_ms=1200; base_sha256=$catalogs['base'].sha256
         korean_sha256=$catalogs['korean'].sha256
     }
@@ -69,11 +70,15 @@ try {
             $ocrRoot=Join-Path $directory 'ocr'
             if ((Get-FileHash -LiteralPath $executable).Hash -cne $hash) { throw 'binary changed' }
             Start-OcrSettings
-            Test-OcrInitial
-            Test-OcrCancellation
-            Test-OcrInstall
-            Test-OcrRepair
-            Test-OcrRetirement
+            if ($QuitActive) {
+                Test-OcrQuitActive
+            } else {
+                Test-OcrInitial
+                Test-OcrCancellation
+                Test-OcrInstall
+                Test-OcrRepair
+                Test-OcrRetirement
+            }
             if ($null -ne $app) { throw 'process still active' }
             ++$profiles
             Write-Host "Passed $locale $requestedDpi DPI"
