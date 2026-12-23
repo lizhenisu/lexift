@@ -555,3 +555,10 @@ R63 `z232` 中文 120 DPI 复测，八次历史及管理器操作原生通过并
 
 - 初次复现 `target/m8/watch258/target/before-watch-wait.log`。测试来源故意阻塞，原先关闭等待超过 650 ms。首次改动的构建日志 `pump-v1-production.log` 报废弃警告，修订后 `pump-v4-*` 通过。修复和限制见[接收顺序与退出确认](../notes/implemented/architecture/2026-12-19-history-writer-shutdown.md)。
 - 主树集成 `target/integration/mix264b-watch.log`、`mix264b-live.log`，默认和全特性各 47 项 Release 单线程执行通过。12 轮真实 HWND_MESSAGE 启动、接收自有 WM_APP 和同步销毁，另有暂停后重开、两代阻塞上限、延迟注册、拒绝注册、首个停止通知故障、重试槽清理、意外 WM_QUIT 和服务重建。前述阻塞及拒绝由受控来源注入，内核事件和消息等待使用 Windows 原生实现。未订阅或读取用户剪贴板。全工作区严格检查 `mix264b-safety` 和 `mix264b-native` 通过。
+
+## 2026-12-23 · S-20 原生读回与 H-02、07、13 隔离回归
+
+- [遮挡夹具](../../scripts/capture-style/occlusion.ps1)的首次 `LayerPair` 在写入空报告时失败，保留 `target/integration/layer303-layers.log`。补记进程退出码后 `layer304` 为 0xC0000139。默认公共控件库没有夹具直接导入的 GetWindowSubclass。明确使用 v6 并将清单注册为重链接输入。`target/m10/style/occlusion/a17ce587302b42d3bd9a5756024dd49f` 对自建父窗、8 个子窗和已知图案做两次独立读回。96 和 120 DPI 各 110,400 个像素，WGC 逐点相同，GDI 各错 16,008 个，恰为半透明层。综合检查按预期保留为实际失败。未读取用户桌面，不推断独立顶层、实际显示器或完整多窗口产品合成质量。
+- H-02。写入线程被受控阻塞时，已有 Capture 令牌会接收停用命令之后的结果。`target/m8/pause292/target/evidence/old-1.log` 旧实现保留 3 条，应为 1 条。修复为停用入队时同步停止接纳，保留已接收样本的有效代次，重开才换代。独立目标重建后 7 项内存队列通过，严格 Clippy 通过。
+- H-07。旧逻辑在构造输入数组前完成最终检查，交接处的写入没有被识别。`target/m8/paste291/target/evidence/old-1.log` 返回成功。首轮切换源目录后共用 Cargo 缓存的 `trans-1` 仍为原二进制，结果弃用。独立重建的 `trans-2` 重新核对取消、焦点与剪贴板版本，5 项模拟传输通过。没有实调用户剪贴板或按键注入。
+- H-13。`image-1.log` 4 项合成图像验证，覆盖 62 和 63 个片段、负原点、两屏 DPI、未使用的 10,432 个间隙像素全零和原缓冲释放。Clippy 首败为定长通道切片，改为显式拆分并确认无尾字节。合入后 `r73c-history.log` 12 项通过。前一次 `r73b-history.log` 漏传测试参数分隔符，未运行测试。

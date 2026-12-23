@@ -99,3 +99,8 @@
 | 自动 | 22802364 | `6545D8B3F8BA8B0FCDFC7D48018B7A17C8289CC2438B3E603C842F50ADCD8C04` |
 | 简体中文 | 22802434 | `CE31C36E8180269546401CCA5913A58D3C079D9C9BFE28BDD11C9BBF1492C60C` |
 | 英语 | 22802416 | `270151B1987B08F404CDD30508038EC22D89EA41948F4397B8BD8ED647581AA9` |
+
+## 2026-12-23 · 部署助手版本
+
+- 上轮三个 NSIS 安装程序和主程序有版本，部署助手未嵌入 Windows 版本信息。助手构建改用工作区统一的 winresource，读取 Cargo 包版本。PE 审计同时要求两份程序的文件名、产品名、说明、数值版本与字符串版本匹配，调试位关闭。新增错用主程序身份、元数据缺失和版本不一致等负例。
+- `target/m7/packaging/20261223T135813.3147857Z/current` 的部署助手实测 OriginalFilename 为 `lexift-deploy.exe`，ProductVersion 为 `0.1.0-alpha.1`。对应 R73 功能的静态构建 `prepack11.log`、`prepack11-audit-tests.log` 共 17 项审计与 4 项清单检查通过。`target/integration/package314.json` 重新验证自动、简体中文和英语三套实际包内文件。测试包 SHA256 分别为 `7542C84DAF4EC4C8C130C638A126E68DEBA55FFF2FF074CE3E638BA13726BB69`、`6477FA919907606E7A6FA83FB1298007DCFFA7CFC1A0D53759E435DCCD589A6F`、`753FBD946A2EEE9D55D039742EE51B42CCAD0EF816B9B58032F804FD94FAFCB4`。仅在 target，非发行候选。未执行安装、升级或卸载。

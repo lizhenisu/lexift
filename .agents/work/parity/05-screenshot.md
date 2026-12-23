@@ -35,7 +35,7 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| S-20 | 多窗口按冻结时可见部分点选，也可拖框包含桌面 | 保留可见像素和遮挡可靠性检查 | 叠放不透明、半透明、完全遮挡窗口、附近与远处浮层。点击排除被挡部分，拖框保留实际覆盖像素。前后快照矛盾时拒绝不可靠合成。负坐标与屏间空隙按透明通道检验 | `domain/screenshot_windows.rs` `releases/screenshot-multi-window.md` | [自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md)、[环境未覆盖](../style-save-results.md)、待验 |
+| S-20 | 多窗口按冻结时可见部分点选，也可拖框包含桌面 | 保留可见像素和遮挡可靠性检查 | 叠放不透明、半透明、完全遮挡窗口、附近与远处浮层。点击排除被挡部分，拖框保留实际覆盖像素。前后快照矛盾时拒绝不可靠合成。负坐标与屏间空隙按透明通道检验 | `domain/screenshot_windows.rs` `releases/screenshot-multi-window.md` | [实际失败](../style-save-results.md)、[自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md)、[环境未覆盖](../style-save-results.md)、待验 |
 | S-21 | 多边形单击顶点、双击末点、Enter 或右键闭合 | 保留非零环绕与可调折线圆角 | 未满三点、重复点、双击补末点、蝶形和星形测试。两点后预览，角半径 0 至 10 px 默认 5。核对星心、斜边抗锯齿及孔洞，改设置下次生效，未确认不得改变成品 | `domain/screenshot_polygon.rs` `domain/screenshot_area_raster.rs` `releases/screenshot-polygon.md` | [原生通过](../m10-results.md)、待验 |
 | S-22 | 自由手绘按住描边、自动闭合、隐藏后可重绘 | 保留连续笔迹与外接矩形回退 | 交叉、重复绕行、快速采样和超限输入。右键中断可重画，松手确认。外接框外点击收起轮廓。重画前输出用外接矩形且不保留原孔洞。与多边形框外点击保留原状分别断言 | `domain/screenshot_freehand.rs` `releases/screenshot-freehand.md` `releases/screenshot-interaction-rework.md` | [原生通过](../m10-results.md)、待验 |
 | S-23 | 加选、减选、预览、取消和重新框选 | 保留同一透明遮罩 | 多个不连通区域、嵌套孔洞、屏幕间隙、细边、连续加减，核对实际有效范围。落笔前取消、手绘中取消、折线不足三点、有效折线闭合、进入标注后调整分别回归。控制条和尺寸在调整时收起，恢复时不污染底图或已有标注 | `domain/screenshot_combine.rs` `domain/screenshot_outline.rs` `annotation/screenshot_mask_adjust.rs` `releases/screenshot-selection-combine.md` | [原生通过](../m10-results.md)、待验 |
