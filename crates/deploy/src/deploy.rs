@@ -33,6 +33,8 @@ pub(super) enum Failure {
     Link,
     Invalid,
     Data,
+    /// Registration committed, but some private backups could not be retired.
+    Cleanup = 19,
 }
 
 pub(super) type Result<T> = std::result::Result<T, Failure>;
@@ -115,7 +117,7 @@ fn update_link(
         };
     if desired && let Some(executable) = target {
         return changes.stage(path, old.filter(|_| exists), |out| {
-            shell::link(executable, out)
+            shell::link(executable, out.path)
         });
     }
     if exists && let Some(old) = old {
@@ -124,11 +126,11 @@ fn update_link(
     Ok(String::new())
 }
 
-struct NewFolder(Option<PathBuf>);
+struct NewFolder(Option<files::Directory>);
 impl Drop for NewFolder {
     fn drop(&mut self) {
         if let Some(dir) = self.0.take() {
-            let _ = fs::remove_dir(dir);
+            let _ = dir.remove_if_empty();
         }
     }
 }
@@ -158,7 +160,7 @@ fn install(root: &Path, desktop: &str, source: &Path, folders: &Folders) -> Resu
             }
         } else {
             fs::create_dir(root)?;
-            created.0 = Some(root.to_owned());
+            created.0 = Some(files::Directory::claim(root)?);
         }
     }
     let _payload = files::pin(source)?;
@@ -231,12 +233,14 @@ fn install(root: &Path, desktop: &str, source: &Path, folders: &Folders) -> Resu
         key.number("NoRepair", 1)?;
         key.number("EstimatedSize", size.div_ceil(1024) as u32)?;
     }
-    changes.commit(|| tx.commit())?;
-    created.0 = None;
-    if !same && let Some(old) = prior {
-        let _ = fs::remove_dir(old);
+    let result = changes.commit(|| tx.commit());
+    if matches!(result, Ok(()) | Err(Failure::Cleanup)) {
+        created.0 = None;
+        if !same && let Some(old) = prior {
+            let _ = fs::remove_dir(old);
+        }
     }
-    Ok(())
+    result
 }
 
 fn remove(root: &Path, purge: bool, folders: &Folders) -> Result<()> {

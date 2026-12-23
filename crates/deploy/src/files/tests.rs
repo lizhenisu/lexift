@@ -1,8 +1,27 @@
 use super::*;
 
+mod recovery;
+
 fn put(path: &Path, bytes: &[u8]) -> Result<()> {
     File::create_new(path)?.write_all(bytes)?;
     Ok(())
+}
+
+fn write(staged: &Staging<'_>, bytes: &[u8]) -> Result<()> {
+    staged.writer()?.write_all(bytes)?;
+    Ok(())
+}
+
+fn fixture() -> Result<tempfile::TempDir> {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .ok_or(Failure::Location)?
+        .join("target");
+    let _pins = pin(&target)?;
+    Ok(tempfile::Builder::new()
+        .prefix("deploy-case-")
+        .tempdir_in(target)?)
 }
 
 #[test]
@@ -32,8 +51,8 @@ fn registry_failure_rolls_back_removal_and_multiple_replacements() -> Result<()>
     put(&app, b"prior")?;
     put(&shortcut, b"previous link")?;
     let mut changes = Changes::default();
-    changes.stage(&app, Some(digest(&app)?), |p| put(p, b"new"))?;
-    changes.stage(&newer, None, |p| put(p, b"extra"))?;
+    changes.stage(&app, Some(digest(&app)?), |p| write(p, b"new"))?;
+    changes.stage(&newer, None, |p| write(p, b"extra"))?;
     changes.retire(&shortcut, digest(&shortcut)?)?;
     assert_eq!(
         changes.commit(|| {
@@ -57,8 +76,10 @@ fn replacement_does_not_clobber_changes_since_preflight() -> Result<()> {
     let existing = folder.path().join("other.txt");
     put(&existing, b"user")?;
     let mut changes = Changes::default();
-    changes.stage(&app, None, |p| put(p, b"new"))?;
-    changes.stage(&existing, Some(digest(&existing)?), |p| put(p, b"upgraded"))?;
+    changes.stage(&app, None, |p| write(p, b"new"))?;
+    changes.stage(&existing, Some(digest(&existing)?), |p| {
+        write(p, b"upgraded")
+    })?;
     fs::write(&existing, b"changed after last check")?;
     assert_eq!(
         changes.commit(|| panic!("must not register")),
@@ -75,7 +96,7 @@ fn simultaneous_file_creation_preserves_newer_owner() -> Result<()> {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("first.lnk");
     let mut changes = Changes::default();
-    changes.stage(&path, None, |p| put(p, b"intended"))?;
+    changes.stage(&path, None, |p| write(p, b"intended"))?;
     put(&path, b"intervening owner")?;
     assert!(
         changes
@@ -93,13 +114,13 @@ fn locked_upgrade_keeps_the_installed_program_usable() -> Result<()> {
     let app = dir.path().join("program.exe");
     put(&app, b"prior")?;
     let mut changes = Changes::default();
-    changes.stage(&app, Some(digest(&app)?), |p| put(p, b"attempt"))?;
+    changes.stage(&app, Some(digest(&app)?), |p| write(p, b"attempt"))?;
     let held = open(&app)?;
     assert!(changes.commit(|| panic!("locked")).is_err());
     drop(held);
     assert_eq!(fs::read(&app)?, b"prior");
     let mut changes = Changes::default();
-    changes.stage(&app, Some(digest(&app)?), |p| put(p, b"upgrade"))?;
+    changes.stage(&app, Some(digest(&app)?), |p| write(p, b"upgrade"))?;
     changes.commit(|| Ok(()))?;
     assert_eq!(fs::read(&app)?, b"upgrade");
     assert_eq!(fs::read_dir(dir.path())?.count(), 1);

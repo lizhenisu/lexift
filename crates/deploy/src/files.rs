@@ -1,10 +1,11 @@
 //! Replace only inventoried, immutable program files and owned shortcuts.
 //! Every temporary path stays on its destination volume. Moves are no-clobber.
 use crate::deploy::{Failure, Result};
+use owned::{Owned, Staging};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Read, Write},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf, Prefix},
 };
@@ -67,8 +68,15 @@ fn open(path: &Path) -> Result<File> {
 }
 
 pub(super) fn digest(path: &Path) -> Result<String> {
+    fingerprint(open(path)?)
+}
+
+fn fingerprint(file: impl Read) -> Result<String> {
+    const LIMIT: u64 = 512 * 1024 * 1024;
     let mut hash = Sha256::new();
-    io::copy(&mut open(path)?, &mut hash)?;
+    if io::copy(&mut file.take(LIMIT + 1), &mut hash)? > LIMIT {
+        return Err(Failure::Foreign);
+    }
     Ok(format!("{:X}", hash.finalize()))
 }
 
@@ -83,9 +91,9 @@ pub(super) fn exists(path: &Path) -> Result<bool> {
     }
 }
 
-pub(super) fn copy(source: &Path, staged: &Path) -> Result<()> {
+pub(super) fn copy(source: &Path, staged: &Staging<'_>) -> Result<()> {
     let mut from = open(source)?;
-    let mut to = File::create_new(staged)?;
+    let mut to = staged.writer()?;
     io::copy(&mut from, &mut to)?;
     to.flush()?;
     to.sync_all()?;
@@ -113,12 +121,11 @@ struct Entry {
     live: PathBuf,
     staged: PathBuf,
     saved: PathBuf,
-    scratch: PathBuf,
-    original: Option<String>,
-    incoming: Option<String>,
+    scratch: Option<Directory>,
+    original: Option<Owned>,
+    incoming: Option<Owned>,
     published: bool,
     retired: bool,
-    _pins: Vec<File>,
 }
 
 impl Changes {
@@ -126,101 +133,138 @@ impl Changes {
         &mut self,
         live: &Path,
         original: Option<String>,
-        create: impl FnOnce(&Path) -> Result<()>,
+        create: impl FnOnce(&Staging<'_>) -> Result<()>,
     ) -> Result<String> {
-        let entry = self.reserve(live, original)?;
-        create(&entry.staged)?;
-        let hash = digest(&entry.staged)?;
-        entry.incoming = Some(hash.clone());
+        let mut entry = Self::reserve(live, original)?;
+        let file = Owned::create(&entry.staged, create)?;
+        let hash = file.digest.clone();
+        entry.incoming = Some(file);
+        self.entries.push(entry);
         Ok(hash)
     }
 
     pub(super) fn retire(&mut self, live: &Path, original: String) -> Result<()> {
-        self.reserve(live, Some(original))?;
+        self.entries.push(Self::reserve(live, Some(original))?);
         Ok(())
     }
 
-    fn reserve(&mut self, live: &Path, original: Option<String>) -> Result<&mut Entry> {
+    fn reserve(live: &Path, original: Option<String>) -> Result<Entry> {
         let dir = live.parent().ok_or(Failure::Location)?;
-        let pins = pin(dir)?;
-        if exists(live)? != original.is_some()
-            || original
-                .as_ref()
-                .is_some_and(|old| digest(live).as_ref().ok() != Some(old))
-        {
+        let _pins = pin(dir)?;
+        if exists(live)? != original.is_some() {
             return Err(Failure::Foreign);
         }
+        let original = original
+            .map(|hash| Owned::existing(live, hash))
+            .transpose()?;
         let scratch = tempfile::Builder::new()
             .prefix(".lexift-next-")
             .rand_bytes(16)
             .tempdir_in(dir)?
             .keep();
         let staged = scratch.join(live.file_name().ok_or(Failure::Location)?);
-        self.entries.push(Entry {
+        Ok(Entry {
             live: live.to_owned(),
             saved: scratch.join("original"),
             staged,
-            scratch,
+            scratch: Some(Directory::claim(&scratch)?),
             original,
             incoming: None,
             published: false,
             retired: false,
-            _pins: pins,
-        });
-        self.entries.last_mut().ok_or(Failure::Write)
+        })
     }
 
-    pub(super) fn commit(mut self, registry: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(super) fn commit(self, registry: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.commit_with(registry, profile::dispose)
+    }
+
+    fn commit_with(
+        mut self,
+        registry: impl FnOnce() -> Result<()>,
+        mut dispose: impl FnMut(&File) -> Result<()>,
+    ) -> Result<()> {
+        let mut retired = Vec::new();
+        let mut published = Vec::new();
         for entry in &mut self.entries {
-            if let Some(expected) = &entry.original {
-                if digest(&entry.live)? != *expected {
-                    return Err(Failure::Foreign);
-                }
+            if let Some(original) = &entry.original {
+                original.verify(&entry.live)?;
                 relocate(&entry.live, &entry.saved)?;
                 entry.retired = true;
-                if digest(&entry.saved)? != *expected {
-                    return Err(Failure::Foreign);
-                }
+                retired.push(original.lock(&entry.saved, true)?);
             }
-            if let Some(expected) = &entry.incoming {
-                if digest(&entry.staged)? != *expected {
-                    return Err(Failure::Write);
-                }
+            if let Some(incoming) = &entry.incoming {
+                incoming.verify(&entry.staged)?;
                 relocate(&entry.staged, &entry.live)?;
                 entry.published = true;
+                published.push(incoming.lock(&entry.live, false)?);
             }
         }
         registry()?;
+        // After registration succeeds, neither files nor credentials can be
+        // rolled back. Attempt every cleanup and report incomplete disposal.
         self.committed = true;
-        Ok(())
+        drop(published);
+        let mut result = Ok(());
+        for file in retired {
+            if dispose(&file).is_err() {
+                result = Err(Failure::Cleanup);
+            }
+        }
+        for entry in &mut self.entries {
+            if entry.close().is_err() {
+                result = Err(Failure::Cleanup);
+            }
+        }
+        result
     }
 }
 
 impl Drop for Changes {
     fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
         for entry in self.entries.iter_mut().rev() {
-            if self.committed {
-                if entry.retired && digest(&entry.saved).ok() == entry.original {
-                    let _ = fs::remove_file(&entry.saved);
-                }
-            } else {
-                if entry.published && digest(&entry.live).ok() == entry.incoming {
-                    let _ = relocate(&entry.live, &entry.staged);
-                }
-                if entry.retired {
-                    // If a third party has filled the name, preserve both.
-                    let _ = relocate(&entry.saved, &entry.live);
-                }
+            if entry.published
+                && let Some(incoming) = &entry.incoming
+                && incoming.verify(&entry.live).is_ok()
+                && relocate(&entry.live, &entry.staged).is_ok()
+            {
+                entry.published = false;
             }
-            if entry.incoming.is_some() && digest(&entry.staged).ok() == entry.incoming {
-                let _ = fs::remove_file(&entry.staged);
+            if entry.retired {
+                // If a third party has filled the name, preserve both.
+                let _ = relocate(&entry.saved, &entry.live);
             }
-            // Only an empty, private staging directory can be removed.
-            let _ = fs::remove_dir(&entry.scratch);
         }
     }
 }
 
+impl Entry {
+    fn close(&mut self) -> Result<()> {
+        // Release file-ID witnesses before retiring the empty directory.
+        self.original = None;
+        self.incoming = None;
+        self.scratch
+            .take()
+            .map_or(Ok(()), Directory::remove_if_empty)
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        if !self.published
+            && let Some(incoming) = &self.incoming
+            && let Ok(staged) = incoming.lock(&self.staged, true)
+        {
+            let _ = profile::dispose(&staged);
+        }
+        let _ = self.close();
+    }
+}
+
+mod owned;
 mod profile;
 pub(super) use profile::{Directory, inspected};
 

@@ -14,13 +14,42 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
 };
 
-fn info(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION> {
+pub(super) fn info(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION> {
     let mut value = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: live file and full writable output buffer.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut value) } == 0 {
         return Err(io::Error::last_os_error().into());
     }
     Ok(value)
+}
+
+pub(super) fn same(
+    before: &BY_HANDLE_FILE_INFORMATION,
+    after: &BY_HANDLE_FILE_INFORMATION,
+) -> bool {
+    before.dwVolumeSerialNumber == after.dwVolumeSerialNumber
+        && before.nFileIndexHigh == after.nFileIndexHigh
+        && before.nFileIndexLow == after.nFileIndexLow
+        && before.ftCreationTime.dwHighDateTime == after.ftCreationTime.dwHighDateTime
+        && before.ftCreationTime.dwLowDateTime == after.ftCreationTime.dwLowDateTime
+}
+
+pub(super) fn dispose(file: &File) -> Result<()> {
+    let delete = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: The caller acquired DELETE on the verified file or empty
+    // directory. Windows rejects non-empty directories. No traversal.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const delete).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
 }
 
 /// Validate the header and calculate the revision using the same handle. In
@@ -74,28 +103,10 @@ impl Directory {
         let after = info(&leaf)?;
         if after.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
             != FILE_ATTRIBUTE_DIRECTORY
-            || before.dwVolumeSerialNumber != after.dwVolumeSerialNumber
-            || before.nFileIndexHigh != after.nFileIndexHigh
-            || before.nFileIndexLow != after.nFileIndexLow
-            || before.ftCreationTime.dwHighDateTime != after.ftCreationTime.dwHighDateTime
-            || before.ftCreationTime.dwLowDateTime != after.ftCreationTime.dwLowDateTime
+            || !same(&before, &after)
         {
             return Err(Failure::Foreign);
         }
-        let delete = FILE_DISPOSITION_INFO { DeleteFile: true };
-        // SAFETY: complete input record, live handle to the verified directory.
-        // Windows refuses non-empty directories. Never enumerate their contents.
-        if unsafe {
-            SetFileInformationByHandle(
-                leaf.as_raw_handle(),
-                FileDispositionInfo,
-                (&raw const delete).cast(),
-                size_of::<FILE_DISPOSITION_INFO>() as u32,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error().into());
-        }
-        Ok(())
+        dispose(&leaf)
     }
 }
