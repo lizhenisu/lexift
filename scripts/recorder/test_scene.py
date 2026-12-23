@@ -68,6 +68,28 @@ class SceneTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             review(rows[1:])
 
+    def test_new_ink_is_excluded_in_every_borrowed_phase_and_never_mixed_with_legacy(self):
+        self.setup["ink_affinity"] = self.events[1]["ink"] = 17
+        for row in self.scene:
+            if row["state"] == "Borrowed":
+                row["ink_affinity"] = 17
+        self.assertTrue(self.check()[3])
+        for row, key in ((self.setup, "ink_affinity"), (self.events[1], "ink"),
+                         *[(r, "ink_affinity") for r in self.scene if r["state"] == "Borrowed"]):
+            row[key] = 0
+            with self.assertRaises(AssertionError):
+                self.check()
+            del row[key]
+            with self.assertRaises(AssertionError):
+                self.check()
+            row[key] = 17
+        rows = [[cell, f"{i:032x}", len(required_phases(cell[2])), True]
+                for i, cell in enumerate(CELLS)]
+        self.assertEqual(review(rows)["ink_affinity"], 17)
+        rows[0][3] = False
+        with self.assertRaises(AssertionError):
+            review(rows)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,11 @@ function Start-RecordCards {
     }
     if ($SaveMinimum -or $TinyRecord){$start.ArgumentList.Add('-Minimum')}
     if ($FineLines){$start.ArgumentList.Add('-FineLines')}
+    if ($DynamicInk){
+        $start.ArgumentList.Add('-Effects')
+        $start.ArgumentList.Add('-CardHash')
+        $start.ArgumentList.Add($effectCardHash)
+    }
     if (-not $child.Start()) {throw 'card launch'}
     $script:cards=$child
     $header=$child.StandardOutput.ReadLineAsync()
@@ -36,7 +41,8 @@ function Start-RecordCards {
         Argument=(@($child.Id)+@($handles|ForEach-Object{[long]$_})) -join ','}
 }
 
-function Set-CardBand([ValidateSet('show','behind','idle')][string]$Band){
+function Set-CardBand([ValidateSet('show','behind','idle','mask-open','mask-ready','lens-open','lens-ready','tail')][string]$Band){
+    if ($Band -notin 'show','behind','idle' -and !$DynamicInk){throw 'effect card command without its source'}
     if ($cards.HasExited -or -not [Desktop]::Owned($cards.Id,$desktopSource.Foreground)){throw 'source exited'}
     $launch=[IntPtr]::Zero
     try{

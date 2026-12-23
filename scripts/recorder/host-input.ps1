@@ -139,6 +139,27 @@ function Test-PreviewChrome([IntPtr]$Preview) {
         width_delta=($after.Width-$moved.Width);same_edit=$true}
 }
 
+# Classify the exact 11 physical points used by Desktop.DragWithCheck,
+# including negative deltas. Never inspect another process's UI or pixels.
+function Confirm-DrawingPath([string]$When,[int]$X,[int]$Y,[int]$Dx,[int]$Dy) {
+    $panel=[Desktop]::Client($app.Id,$tools)
+    $focused=[Desktop]::GetForegroundWindow() -eq $plane
+    $status=@{when=$When;plane_focus=$focused;tools_height=$panel.Height;tools_bottom=$panel.Bottom-$box.Top;
+        tool=$stage;dpi=$Dpi}
+    for($n=0;$n -le 10;$n++){
+        $px=$box.Left+$X+[int][Math]::Truncate($Dx*$n/10)
+        $py=$box.Top+$Y+[int][Math]::Truncate($Dy*$n/10)
+        $role=[Lexift.Recording.Host]::Target($app.Id,$tools,$plane,$Toolbar,$px,$py)
+        if ($role -cne 'plane' -or ($When -ceq 'activated' -and !$focused)){
+            $status.point=$n
+            $status.target=$role
+            Write-Record 'drawing-target.json' $status
+            throw 'pointer target changed'
+        }
+    }
+    Write-Record 'drawing-paths.jsonl' $status
+}
+
 # Draw and type only in recording-owned windows. No paste, injected
 # application commands or access to a global text selection.
 function Test-DrawingShortcutGuard([IntPtr]$Toolbar) {
@@ -147,11 +168,16 @@ function Test-DrawingShortcutGuard([IntPtr]$Toolbar) {
     Wait-RecordControl $Toolbar 'record-drawing' '操作鼠标|Use pointer'|Out-Null
     $tools=Find-InkHost 'anno-pencil'
     $plane=Find-InkHost 'record-boundary'
+    $content=Confirm-RecordingLayers $Toolbar $plane $tools
     $box=[Desktop]::Client($app.Id,$plane)
     Invoke-RecordControl $tools 'anno-pencil'
-    [Desktop]::Click($app.Id,$plane,($box.Left+102),($box.Top+204))
+    Confirm-DrawingPath 'before' 120 184 260 -4
+    [Desktop]::Click($app.Id,$plane,($box.Left+120),($box.Top+184))
     [Threading.Thread]::Sleep(140)
-    [Desktop]::DragWithCheck($app.Id,$plane,($box.Left+120),($box.Top+110),260,118,[Action]{
+    Confirm-DrawingPath 'activated' 120 184 260 -4
+    # The expanded tools cover the top of this selection. Stay below
+    # them and above the inner clock, even with a 12-DIP pencil at 125%.
+    [Desktop]::DragWithCheck($app.Id,$plane,($box.Left+120),($box.Top+184),260,-4,[Action]{
         foreach ($f10 in [bool]$SwapHotkeys,(-not $SwapHotkeys)){
             [Lexift.Recording.Host]::Shortcut($app.Id,$plane,$f10)
             [Threading.Thread]::Sleep(125)
@@ -170,7 +196,7 @@ function Test-DrawingShortcutGuard([IntPtr]$Toolbar) {
                 Invoke-RecordControl $Toolbar 'record-drawing'
                 $pattern=if ($enter){'操作鼠标|Use pointer'}else{'绘制标注|Draw'}
                 Wait-RecordControl $Toolbar 'record-drawing' $pattern|Out-Null
-                foreach ($surface in $Toolbar,$plane,$tools) {
+                foreach ($surface in $Toolbar,$plane,$tools,$content) {
                     if (![Desktop]::Alive($app.Id,$surface) -or [Lexift.Recording.Host]::Affinity($app.Id,$surface) -ne 17) {
                         throw 'lost owned recording surface or affinity'
                     }

@@ -1,6 +1,7 @@
 """Independent synthetic WGC review. Never opens a real device or desktop."""
 from fractions import Fraction
 import concurrent.futures
+import io
 import json
 import math
 from pathlib import Path
@@ -21,18 +22,30 @@ def require(ok, reason):
         raise AssertionError(reason)
 
 
+def decoder_input(path):
+    # The read-only, seekable handle stays pinned through independent
+    # decoding. Ordinary published artifacts retain their original path mode.
+    if isinstance(path, io.FileIO):
+        require(path.readable() and not path.writable() and path.seekable(), "invalid fixture handle")
+        path.seek(0)
+        return "fd:", path
+    return str(path), subprocess.DEVNULL
+
+
 def probe(path, *flags):
-    run = subprocess.run(["ffprobe", "-v", "error", "-threads", "2", *flags, "-of", "json", str(path)],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    source, read_from = decoder_input(path)
+    run = subprocess.run(["ffprobe", "-v", "error", "-threads", "2", *flags, "-of", "json", source],
+                         stdin=read_from, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, creationflags=FLAGS, timeout=300)
     require(run.returncode == 0 and not run.stderr, "probe")
     return json.loads(run.stdout)
 
 
 def stream(path, frame_bytes, block, *flags):
+    source, read_from = decoder_input(path)
     args = ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-threads", "3",
-            "-i", str(path), *flags, "-"]
-    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            "-i", source, *flags, "-"]
+    with subprocess.Popen(args, stdin=read_from, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, creationflags=FLAGS) as p:
         try:
             while data := p.stdout.read(frame_bytes * block):

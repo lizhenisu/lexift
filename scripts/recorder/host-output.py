@@ -17,6 +17,7 @@ import visible
 import tone_segments
 from option_checks import check_options
 from ink_checks import check_ink
+from ink_pixels import InkPixels
 from quit_checks import check_bindings, check_quit
 from shape_checks import check_shape, check_frame
 
@@ -726,7 +727,13 @@ def review(stamp, audit=False):
     seen = 0
     chart = []
     flashes = []
+    ink_pixels = None
+    if setup.get("ink_probe", "None") != "None" and (
+            setup.get("ink_affinity") == 17 or (folder / "drawing-paths.jsonl").is_file()):
+        ink_pixels = InkPixels()
     for ix, image in enumerate(pixels(src, w, h)):
+        if ink_pixels is not None:
+            ink_pixels.read(image)
         if setup.get("shaped"):
             check_frame(image)
         pts = rows[ix]["pts"] * base
@@ -834,6 +841,8 @@ def review(stamp, audit=False):
         report["minimum_crop"] = crop_hits(folder, capture_loss)
     if setup.get("ink_probe", "None") != "None":
         report["ink"] = check_ink(setup, events, ids, last, rows[-1]["pts"], base)
+        if ink_pixels is not None:
+            report["encoded_ink"] = ink_pixels.finish(setup, events)
     exits = folder / "quit.jsonl"
     if setup.get("quit_during", "None") != "None":
         require(0 < exits.stat().st_size <= 64*1024, "quit receipt size")
@@ -863,6 +872,7 @@ def review(stamp, audit=False):
         require(not report["visible"]["review"], "independent visible presentation thresholds")
     if "quit" in report:
         require(report["quit"]["protected"] is not False, "active recording quit surfaces were not excluded")
+    return report
 
 
 if __name__ == "__main__":

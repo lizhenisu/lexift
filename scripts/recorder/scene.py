@@ -41,20 +41,24 @@ def check_case(setup, result, scene, events, decisions, sha):
     require(setup["language"] == lang and setup["dpi"] == dpi and setup["sha256"] == sha and
             re.fullmatch(r"[0-9a-f]{32}", setup["profile"]) and setup["audio"] is False,
             "different run configuration")
+    compositor = "ink_affinity" in setup
+    require(not compositor or same(setup["ink_affinity"], 17), "incorrect ink capture affinity")
     require(same(scene, [
-        dict(phase=phase, state=state, inactive=True, user_hidden=True, original_band=True, owners=4)
+        dict(phase=phase, state=state, inactive=True, user_hidden=True, original_band=True, owners=4,
+             **({"ink_affinity": 17} if compositor and state == "Borrowed" else {}))
         for phase, state in required_phases(ending)
     ]), "missing or incorrect owner, visibility or z-order observation")
     require(same(events, [
         dict(step="ready", dpi=dpi, controls=CONTROLS),
-        dict(step="draw", plane=17, tools=17, bar=17, tools_hidden=True, undo=True),
+        dict(step="draw", plane=17, tools=17, bar=17, tools_hidden=True, undo=True,
+             **({"ink": 17} if compositor else {})),
         dict(step="pointer", click=1, drag=2, wheel=4),
         dict(step="discard", separate_ink=True, source_unchanged=True, via="Button"),
         dict(step="cancelled countdown", passive=True, writer=False, keys=False),
     ]), "missing input, separation or countdown evidence")
     require(len(decisions) == 1 and decisions[0]["id"] == "video-discard" and
             decisions[0]["focused"] is True, "missing focused discard")
-    return cell, setup["profile"], len(scene)
+    return cell, setup["profile"], len(scene), compositor
 
 
 def inspect(stamp, sha):
@@ -77,8 +81,11 @@ def inspect(stamp, sha):
 def review(rows):
     require(len(rows) == len(CELLS) and {r[0] for r in rows} == CELLS and
             len({r[1] for r in rows}) == len(rows), "incomplete coverage or shared profile")
+    policies = {r[3] if len(r) == 4 else False for r in rows}
+    require(len(policies) == 1, "mixed recording layer contracts")
     return {"runs": len(rows), "observations": sum(r[2] for r in rows),
-            "scope": "native window policy and input only", "monitor_composition": "not covered"}
+            "scope": "native window policy and input only", "monitor_composition": "not covered",
+            "ink_affinity": 17 if policies.pop() else "legacy"}
 
 
 def main():

@@ -167,10 +167,11 @@ function Assert-ScenePins([string]$Phase,[ValidateSet('Original','Hidden','Borro
     if ($State -eq 'Borrowed') {
         $plane=Find-InkHost 'record-boundary'
         $windows=@([Lexift.Recording.Host]::Windows($app.Id,$inkTitle))
-        $ink=@($windows|Where-Object {[Lexift.Recording.Host]::Affinity($app.Id,$_) -eq 0})
+        $ink=@($windows|Where-Object {$_ -ne $plane})
         if (![Desktop]::Owned($app.Id,$Toolbar) -or $windows.Count -ne 2 -or $ink.Count -ne 1 -or
             [Lexift.Recording.Host]::Affinity($app.Id,$Toolbar) -ne 17 -or
-            [Lexift.Recording.Host]::Affinity($app.Id,$plane) -ne 17 -or ![Pin]::Transparent($app.Id,$ink[0])){
+            [Lexift.Recording.Host]::Affinity($app.Id,$plane) -ne 17 -or
+            [Lexift.Recording.Host]::Affinity($app.Id,$ink[0]) -ne 17 -or ![Pin]::Transparent($app.Id,$ink[0])){
             throw 'recording controls and content were not separated'
         }
         $bounds=[Desktop]::Client($app.Id,$ink[0])
@@ -178,7 +179,9 @@ function Assert-ScenePins([string]$Phase,[ValidateSet('Original','Hidden','Borro
             $bounds.Left -ne $desktopSource.Current.X+8 -or $bounds.Top -ne $desktopSource.Current.Y+4 -or
             $bounds.Width -ne 640 -or $bounds.Height -ne 360){throw 'recording ink escaped the selected area'}
     }
-    Write-Record 'scene.jsonl' @{phase=$Phase;state=$State;user_hidden=$true;owners=4;inactive=$true;original_band=$true}
+    $record=@{phase=$Phase;state=$State;user_hidden=$true;owners=4;inactive=$true;original_band=$true}
+    if ($State -eq 'Borrowed'){$record.ink_affinity=17}
+    Write-Record 'scene.jsonl' $record
 }
 
 function Test-ScenePreparation($Capture) {

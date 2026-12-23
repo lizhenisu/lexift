@@ -80,6 +80,7 @@ param(
     [switch]$HistoryProof,
     [switch]$ShellProof,
     [switch]$ReadOnlyScene,
+    [switch]$DynamicInk,
     [ValidateSet('Finish','PreviewRetry','SourceClosed')][string]$SceneEnd='Finish',
     [switch]$SceneProof
 )
@@ -92,7 +93,7 @@ if ($AudioProof -and (!$Audio -or !$SceneProof -or $SyntheticInput -ne 'Mixed' -
     throw 'Audio proof requires its own mixed-source recording with -Audio and -SceneProof'
 }
 if (!$ReadOnlyScene -and 'SceneEnd' -in $hostOptionNames){throw 'SceneEnd requires the dedicated read-only scene'}
-if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$ShellProof -and !$ReadOnlyScene) {
+if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$ShellProof -and !$ReadOnlyScene -and !$DynamicInk) {
     throw 'busy bindings require a dedicated recording, rollback or shell test'
 }
 # Without -Desktop this only checks script loading and the two C# fixtures.
@@ -110,6 +111,12 @@ if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$Shel
 . (Join-Path $PSScriptRoot 'host-publication.ps1')
 . (Join-Path $PSScriptRoot 'host-input.ps1')
 . (Join-Path $PSScriptRoot 'host-ink.ps1')
+if ($DynamicInk) {
+    if (@($hostOptionNames | Where-Object {
+        $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','BusyBindings','DynamicInk','FrameRate','FinishPaused'
+    }).Count){throw 'use a dedicated silent effect trial with a generated source'}
+    . (Join-Path $PSScriptRoot 'host-effects.ps1')
+}
 if ($ReadOnlyScene) {
     if (@($hostOptionNames | Where-Object {
         $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','BusyBindings','ReadOnlyScene','SceneEnd'
@@ -265,7 +272,7 @@ foreach($path in $directory,$exports,$evidence){
 }
 $timingFolder=Join-Path $directory 'record-timing'
 if ($TimingMatrix){New-OwnedRoot $timingFolder}
-if ($InkProbe -ne 'None'){New-OwnedRoot (Join-Path $directory 'record-ink')}
+if ($InkProbe -ne 'None' -or $DynamicInk){New-OwnedRoot (Join-Path $directory 'record-ink')}
 if ($RejectSwitch){
     [IO.File]::Open((Join-Path $directory 'record-ink/reject-ink-confirmation'),
         [IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None).Dispose()
@@ -275,6 +282,7 @@ if ($AudioProof){New-OwnedRoot (Join-Path $directory 'record-audio-proof')}
 if ($VisibleSeconds){New-OwnedRoot (Join-Path $directory "observe-$VisibleSeconds")}
 $executableHash=(Get-FileHash -LiteralPath $executable).Hash
 if ($ReadOnlyScene) {Confirm-SceneBinary}
+if ($DynamicInk) {Confirm-EffectBinary}
 $configuration=Join-Path $directory 'config.toml'
 $tag=if($Language -ceq 'zh'){'zh-CN'}else{'en'}
 $mode=if($Theme){$Theme.ToLowerInvariant()}elseif($Language -ceq 'zh'){'light'}else{'dark'}
@@ -309,7 +317,7 @@ prefix = 'Record'
 "@)
 $contextMode=if ($ReadOnlyScene){'text'}else{'empty'}
 [IO.File]::WriteAllText((Join-Path $directory 'context'),$contextMode)
-if ($ReadOnlyScene) {[IO.File]::AppendAllText((Join-Path $directory 'capture.toml'),[Environment]::NewLine+'pin_copy = false')}
+if ($ReadOnlyScene -or $DynamicInk) {[IO.File]::AppendAllText((Join-Path $directory 'capture.toml'),[Environment]::NewLine+'pin_copy = false')}
 if ($ShapedSelection){
     # A sharp right triangle has a known 640 x 360 physical bounding box.
     [IO.File]::AppendAllText((Join-Path $directory 'capture.toml'),[Environment]::NewLine+'polygon_radius = 0')
@@ -348,7 +356,7 @@ try{
         $leases.Add($shellWatch)
         Test-ProductShell 'before-record' 'absent'
     }
-    Write-Record 'setup.json' @{sha256=$executableHash;language=$Language;theme=$mode;accent=$Accent;dpi=$Dpi;profile=$identity;
+    $setup=@{sha256=$executableHash;language=$Language;theme=$mode;accent=$Accent;dpi=$Dpi;profile=$identity;
         busy_bindings=[bool]$BusyBindings;external_keys=$externalBindings;host_keys=$recordingHostKeys;
         source='guarded synthetic rear HWND';fixture_version=2;audio=[bool]$Audio;audio_proof=[bool]$AudioProof;countdown=[bool]$Delay;delay_seconds=$DelaySeconds;edited=[bool]$Edited;gif=[bool]$Gif;keys=[bool]$Hotkeys;conflict=$Conflict;
         shell=[bool]$ShellProof;history=[bool]$HistoryProof;quit_during=$QuitDuring;drawing=[bool]$Drawing;cancel_with=$CancelWith;check_locks=$true;pointer_probe=[bool]$PointerProbe;scene_proof=[bool]$SceneProof;cycles=$Cycles;fps=$FrameRate;
@@ -367,10 +375,19 @@ try{
         visible_passes=$VisiblePasses;visible_seconds=$VisibleSeconds;options_probe=[bool]$OptionsProbe;option_keys=[bool]$OptionKeys;
         clock_sha256=$ClockSha256;missing_media=[bool]$MissingMedia;media_modules=$MediaModules;ink_probe=$InkProbe;
         switch_proof=[bool]$SwitchProof;repeat_drawing=[bool]$RepeatDrawing;reject_switch=[bool]$RejectSwitch}
+    if ($ReadOnlyScene -or $InkProbe -ne 'None'){$setup.ink_affinity=17}
+    if ($DynamicInk){
+        $setup.fixture_version=3
+        $setup.dynamic_ink=$true
+        $setup.card_sha256=$effectCardHash
+        $setup.ink_affinity=17
+    }
+    Write-Record 'setup.json' $setup
     if ($MediaModules -ne 'None'){Write-MediaPresence 'startup'}
     if ($AbortHost -ne 'None'){Test-HostTermination}
     if ($Cycles){Test-RecordCycles $Cycles}
     if ($ReadOnlyScene) {Invoke-ReadOnlyRecordingScene;return}
+    if ($DynamicInk) {Invoke-DynamicInk;return}
     $controls=Open-RecordToolbar
     if ($OptionsProbe){Test-RecordingOptions $controls}
     if ($Drawing){$controls=Test-InkCancel $controls}
@@ -429,7 +446,9 @@ try{
         sites=@($_.ScriptStackTrace -split [Environment]::NewLine |ForEach-Object{if($_ -match '([a-zA-Z0-9_-]+\.ps1): line (\d+)'){"$($Matches[1])@$($Matches[2])"}})}
     $detail=$_.Exception.GetBaseException().Message
     if ($detail -cin 'operator input active','pointer target changed','app window closed',
-        'native input rejected','pointer unavailable','pointer movement failed','external shortcut changed'){
+        'native input rejected','pointer unavailable','pointer movement failed','external shortcut changed',
+        'lost drag owner','lost drag origin','lost drag focus','lost drag after motion','invalid hotkey focus',
+        'modifier already held','could not invoke shortcut'){
         # Persist only allowlisted reasons. Never include a raw UIA or path error.
         $row.input=$detail
         Write-Host $detail
@@ -453,7 +472,7 @@ try{
         if ($null -ne $cursor){[Desktop]::Move($cursor.X,$cursor.Y)}
         if ($null -ne $previous){[Desktop]::RestoreCoordinates($previous)}
         foreach ($image in Get-ChildItem -LiteralPath $directory -Filter 'record-*.png' -File){
-            if (!$ReadOnlyScene -and $image.Name -cmatch '^record-[12]-(?:ready|pause|active|countdown|menu-[1-4]|audio-denied|audio-timeout|audio-preview)\.png$' -and
+            if (!$ReadOnlyScene -and !$DynamicInk -and $image.Name -cmatch '^record-[12]-(?:ready|pause|active|countdown|menu-[1-4]|audio-denied|audio-timeout|audio-preview)\.png$' -and
                -not ($image.Attributes -band [IO.FileAttributes]::ReparsePoint)){
                 Copy-Item -LiteralPath $image.FullName -Destination (Join-Path $evidence $image.Name)
             }

@@ -59,6 +59,23 @@ function Find-InkHost([string]$Id){
     throw 'annotation window timeout'
 }
 
+# Do not identify the content surface by zero affinity. The input plane,
+# tools, control bar and displayed ink are all excluded from the clean feed.
+function Confirm-RecordingLayers([IntPtr]$Toolbar,[IntPtr]$Plane,[IntPtr]$Tools) {
+    $windows=@([Lexift.Recording.Host]::Windows($app.Id,$inkTitle))
+    $content=@($windows|Where-Object {$_ -ne $Plane -and $_ -ne $Tools})
+    if ($content.Count -ne 1 -or $Plane -notin $windows -or $Toolbar -in $windows -or
+        $Toolbar -eq $Tools -or $Tools -eq $Plane -or ![Desktop]::Owned($app.Id,$Toolbar) -or
+        ![Desktop]::Alive($app.Id,$Tools) -or
+        !( [Desktop]::Client($app.Id,$content[0]).Equals([Desktop]::Client($app.Id,$Plane)) )){
+        throw 'unexpected recording layer ownership'
+    }
+    foreach ($surface in $content[0],$Plane,$Tools,$Toolbar) {
+        if ([Lexift.Recording.Host]::Affinity($app.Id,$surface) -ne 17) {throw 'recording layer exclusion absent'}
+    }
+    return $content[0]
+}
+
 function Test-RecordPointer([IntPtr]$Boundary) {
     $script:stage='ink-pointer'
     $card=$desktopSource.Current
@@ -133,9 +150,14 @@ function Test-InkCancel([IntPtr]$Toolbar){
     $script:stage='ink-commit'
     Wait-RecordControl $Toolbar 'record-drawing' '绘制标注|Draw' |Out-Null
     if ([Desktop]::Owned($app.Id,$tools)){throw 'tools stayed visible'}
-    Write-Record 'review.jsonl' @{step='draw';undo=$true;tools_hidden=$true;
+    $draw=@{step='draw';undo=$true;tools_hidden=$true;
         plane=[Lexift.Recording.Host]::Affinity($app.Id,$plane);tools=[Lexift.Recording.Host]::Affinity($app.Id,$tools);
         bar=[Lexift.Recording.Host]::Affinity($app.Id,$Toolbar)}
+    if ($ReadOnlyScene) {
+        $content=Confirm-RecordingLayers $Toolbar $plane $tools
+        $draw.ink=[Lexift.Recording.Host]::Affinity($app.Id,$content)
+    }
+    Write-Record 'review.jsonl' $draw
     foreach($h in $plane,$tools,$Toolbar){
         if([Lexift.Recording.Host]::Affinity($app.Id,$h) -ne 17){throw 'recording controls lost capture exclusion'}
     }
