@@ -6,9 +6,25 @@ function Get-TextDigest([string]$Value) {
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Value)))
 }
 
+function Read-PeerLedger([string]$Path) {
+    # The loopback peer can hold its append handle while a response is
+    # pending. Share that writer and count only complete newline records.
+    $file=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+    try {
+        $length=$file.Length
+        if ($length -gt 1MB) {throw 'unexpectedly large test ledger'}
+        $data=[byte[]]::new([int]$length)
+        $file.ReadExactly($data,0,$data.Length)
+        $end=[Array]::LastIndexOf($data,[byte]10)
+        if ($end -lt 0) {return ,([string[]]@())}
+        $raw=[Text.UTF8Encoding]::new($false,$true).GetString($data,0,$end)
+        return ,([string[]]($raw.TrimEnd([char]13) -split '\r?\n'))
+    } finally {$file.Dispose()}
+}
+
 function Get-RequestCount {
     if (-not [IO.File]::Exists($requests)) { return 0 }
-    return [IO.File]::ReadAllLines($requests).Length
+    return (Read-PeerLedger $requests).Length
 }
 
 function Assert-Request {
@@ -18,7 +34,7 @@ function Assert-Request {
         [Threading.Thread]::Sleep(12)
     }
     if ((Get-RequestCount) -ne $Count) { throw 'wrong number of requests' }
-    $row = [IO.File]::ReadAllLines($requests)[-1] | ConvertFrom-Json
+    $row = (Read-PeerLedger $requests)[-1] | ConvertFrom-Json
     if ($row.input -ne (Get-TextDigest $InputText) -or $row.status -ne $Status -or $row.source -ne $From -or $row.target -ne $Target) {
         throw 'request identity differs'
     }

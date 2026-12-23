@@ -127,6 +127,7 @@ class DistributionTests(unittest.TestCase):
             "pointer-proof-arm-", "pointer-proof-ready", "pointer-proof-clip.mp4", "pointer-proof-complete.json",
             "save-focus-delay", "save-focus-ready", "save-focus-cancelled", "save-focus-release",
             "save-focus-released", "save-focus-timeout",
+            "compoundhandoff-", "ime-handoff-",
             "exit-waiting-for-settings", "exitwrite-", "save-attempt-", "hold-save",
             "release-save", "scroll-loss-probe", "scroll-loss-selection",
             "scroll-loss-elsewhere", "scroll-loss-unverified", "scroll-loss-read",

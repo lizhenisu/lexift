@@ -8,21 +8,25 @@ using namespace System.Windows.Automation
     F-08, F-12 and F-15 application-level tests on an isolated native-tests build.
 .DESCRIPTION
     Run exclusively on an unlocked dual-DPI desktop. Guide uses the real
-    shortcut host and test-owned conflicts. Ime requires an already active
-    Chinese IME and sends synthetic text to a private numeric loopback peer.
+    shortcut host and test-owned conflicts. Ime and Handoff require an already active
+    Chinese IME and send synthetic text to a private numeric loopback peer.
     Draft uses separate disposable profiles for Translation, OCR and Capture.
-    Dpi selects the initial test screen (the translator in Ime). Settings use
-    the opposite display in Ime. No keyboard layout or conversion mode is set.
+    Handoff combines the controlled EDIT selection, two pinned translators
+    and a retired document. It also requires Alt+X to be free.
+    Dpi selects the translation screen in Ime and Handoff. Settings use the
+    opposite display. No keyboard layout or conversion mode is set.
 .EXAMPLE
     ./scripts/preferences/compound.ps1 -Binary $exe -Sha256 $hash -Suite Guide -Dpi 120 -Language zh
 .EXAMPLE
     ./scripts/preferences/compound.ps1 -Binary $exe -Sha256 $hash -Suite Draft -Page Translation
+.EXAMPLE
+    ./scripts/preferences/compound.ps1 -Binary $exe -Sha256 $hash -Suite Handoff -Dpi 120 -Language en
 #>
 [CmdletBinding(DefaultParameterSetName='Desktop')]
 param(
     [Parameter(Mandatory,ParameterSetName='Desktop')][string]$Binary,
     [Parameter(Mandatory,ParameterSetName='Desktop')][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$Sha256,
-    [Parameter(ParameterSetName='Desktop')][ValidateSet('Guide','Ime','Draft','All')][string]$Suite='All',
+    [Parameter(ParameterSetName='Desktop')][ValidateSet('Guide','Ime','Handoff','Draft','All')][string]$Suite='All',
     [Parameter(ParameterSetName='Desktop')][ValidateSet('Translation','Ocr','Capture')][string]$Page,
     [Parameter(ParameterSetName='Desktop')][ValidateSet('en','zh')][string]$Language='en',
     [Parameter(ParameterSetName='Desktop')][ValidateSet(96,120)][int]$Dpi=96,
@@ -30,12 +34,20 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-foreach ($file in 'compound.ps1','compound-guide.ps1','compound-ime.ps1','compound-draft.ps1') {
+foreach ($file in 'compound.ps1','compound-guide.ps1','compound-ime.ps1','compound-draft.ps1',
+        'compound-handoff.ps1','handoff-receipts.ps1','ime-placement.ps1') {
     $syntax=$null
     [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $file),[ref]$null,[ref]$syntax)
     if ($syntax.Count) {throw "invalid fixture $file at line $($syntax[0].Extent.StartLineNumber)"}
 }
-if ($Check) {Write-Output 'Parsed compound fixtures only. Desktop not exercised.';return}
+. (Join-Path $PSScriptRoot 'ime-placement.ps1')
+if ($Check) {
+    Test-CompoundClampControls
+    . (Join-Path $PSScriptRoot 'handoff-receipts.ps1')
+    Test-HandoffContracts
+    Write-Output 'Parsed fixtures and checked synthetic receipt controls. Desktop not exercised.'
+    return
+}
 if ($Page -and $Suite -ne 'Draft') {throw '-Page requires -Suite Draft'}
 $workspace=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $program=[IO.Path]::GetFullPath($Binary,$workspace)
@@ -52,12 +64,17 @@ if (!$program.StartsWith((Join-Path $workspace 'target/'),[StringComparison]::Or
 . (Join-Path $PSScriptRoot '../translator/checks.ps1')
 . (Join-Path $PSScriptRoot 'compound-guide.ps1')
 . (Join-Path $PSScriptRoot 'compound-draft.ps1')
-if ($Suite -in 'Ime','All') {
+if ($Suite -in 'Ime','Handoff','All') {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -Path (Join-Path $PSScriptRoot '../native/ShellProbe.cs')
     . (Join-Path $PSScriptRoot '../appearance/edit.ps1')
     . (Join-Path $PSScriptRoot '../translator/input.ps1')
     . (Join-Path $PSScriptRoot 'compound-ime.ps1')
+}
+if ($Suite -in 'Handoff','All') {
+    . (Join-Path $PSScriptRoot '../context/selection.ps1')
+    . (Join-Path $PSScriptRoot 'handoff-receipts.ps1')
+    . (Join-Path $PSScriptRoot 'compound-handoff.ps1')
 }
 $serviceCache=New-Cache
 foreach ($prop in [AutomationElement]::HelpTextProperty,[AutomationElement]::ItemStatusProperty,
@@ -113,10 +130,17 @@ function Assert-CompoundValue([IntPtr]$Window,[string]$Id,[string]$Expected) {
     throw "unexpected controlled input $Id"
 }
 
-function Start-CompoundHost([switch]$RealKeys,[switch]$Translator) {
+function Start-CompoundHost([switch]$RealKeys,[switch]$Translator,[int]$SelectionOwner=0) {
     $script:stage="start/$compoundCase"
     $options=@("--$locale",'--settings')
     if ($RealKeys) {$options+=@('--test-selection-source',[string]$PID)}
+    if ($SelectionOwner) {
+        if ($RealKeys -or !$Translator -or $compoundCase -cne 'handoff' -or
+            $SelectionOwner -ne $child.Id -or $child.HasExited -or ![Desktop]::Owned($child.Id,$guardedEdit)) {
+            throw 'unguarded selection source'
+        }
+        $options+=@('--test-selection-source',[string]$SelectionOwner)
+    }
     if ($Translator) {$options+=@('--test-translation-port',[string]$port)}
     Set-TestFocus
     $script:app=New-Launch $options
@@ -173,6 +197,7 @@ function Invoke-CompoundScenario {
     switch ($compoundCase) {
         'guide' {Test-CompoundGuide}
         'ime' {Test-CompoundIme}
+        'handoff' {Test-CompoundHandoff}
         default {Test-CompoundDraft $compoundCase}
     }
 }
@@ -180,6 +205,7 @@ function Invoke-CompoundScenario {
 $cases=@(
     if ($Suite -in 'Guide','All') {'guide'}
     if ($Suite -in 'Ime','All') {'ime'}
+    if ($Suite -in 'Handoff','All') {'handoff'}
     if ($Suite -in 'Draft','All') {
         if ($Page) {$Page.ToLowerInvariant()} else {'translation';'ocr';'capture'}
     }
@@ -187,6 +213,8 @@ $cases=@(
 foreach ($compoundCase in $cases) {
     Write-Host "Running $compoundCase $Language $Dpi"
     Invoke-PreferenceSuite "compound$compoundCase" $program ${function:Invoke-CompoundScenario} {
-        if ($null -ne $server) {Stop-CompoundPeer}
+        # Handoff checks the peer exit code on success before reporting the
+        # total. Preserve the first failure if cleanup interrupts its gates.
+        if ($null -ne $server) {Stop-CompoundPeer -Aborted:($compoundCase -ceq 'handoff')}
     }
 }

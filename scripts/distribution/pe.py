@@ -33,6 +33,7 @@ TEST_STRINGS = (
     "picture-copy-delay", "picture-copy-cancelled", "picture-copy-timeout",
     "save-focus-delay", "save-focus-ready", "save-focus-cancelled", "save-focus-release",
     "save-focus-released", "save-focus-timeout",
+    "compoundhandoff-", "ime-handoff-",
     "exit-waiting-for-settings", "exitwrite-", "save-attempt-", "hold-save",
     "release-save", "scroll-loss-probe", "scroll-loss-selection",
     "scroll-loss-elsewhere", "scroll-loss-unverified", "scroll-loss-read",

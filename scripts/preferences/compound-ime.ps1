@@ -1,11 +1,13 @@
 using namespace Lexift.Appearance
 using namespace System.Windows.Forms
 
-function Start-CompoundPeer {
+function Start-CompoundPeer([switch]$Handoff) {
     $process=[Diagnostics.Process]::new()
     $info=$process.StartInfo
     $info.FileName=(Get-Command python -CommandType Application | Select-Object -First 1).Source
-    foreach ($arg in '-I','-B',(Join-Path $PSScriptRoot '../translator/fixture.py')) {$info.ArgumentList.Add($arg)}
+    $peerFile=if ($Handoff) {'handoff_peer.py'} else {'../translator/fixture.py'}
+    foreach ($arg in '-I','-B',(Join-Path $PSScriptRoot $peerFile)) {$info.ArgumentList.Add($arg)}
+    if ($Handoff) {$info.ArgumentList.Add('--handoff')}
     $info.WorkingDirectory=$evidence
     $info.UseShellExecute=$false
     $info.CreateNoWindow=$true
@@ -22,13 +24,13 @@ function Start-CompoundPeer {
     $script:requests=Join-Path $evidence 'requests.jsonl'
 }
 
-function Stop-CompoundPeer {
+function Stop-CompoundPeer([switch]$Aborted) {
     try {
         if (!$server.HasExited) {
             $server.StandardInput.Close()
             if (!$server.WaitForExit(3200)) {throw 'local peer did not stop'}
         }
-        if ($server.ExitCode) {throw 'local peer failed'}
+        if ($server.ExitCode -and !$Aborted) {throw 'local peer failed'}
     } finally {
         if (!$server.HasExited) {$server.Kill();[void]$server.WaitForExit(2000)}
         $server.Dispose()
@@ -38,7 +40,7 @@ function Stop-CompoundPeer {
 
 # The blur behavior of preedit is IME-dependent. Use an owned native EDIT
 # and a second form on the other screen, without touching system preferences.
-function Get-CompoundReference([ValidateSet('blur','ctrl-enter')][string]$Gesture) {
+function Get-CompoundReference([ValidateSet('blur','ctrl-enter')][string]$Gesture,[switch]$RightEdge) {
     $script:stage="reference/$Gesture"
     $editor=[Form]::new()
     $otherWindow=[Form]::new()
@@ -61,6 +63,10 @@ function Get-CompoundReference([ValidateSet('blur','ctrl-enter')][string]$Gestur
             [Desktop]::Place($PID,$otherWindow.Handle,$other,360,130)
             $editor.Show()
             [Desktop]::Place($PID,$editor.Handle,$origin,460,140)
+            if ($RightEdge) {
+                $editor.Left=$origin.Work.Right-$editor.Width-$origin.Scale(12)
+                Wait-Edit 100
+            }
             $editor.Activate()
             [void]$field.Focus()
             $field.Select($field.Text.Length,0)
@@ -77,6 +83,15 @@ function Get-CompoundReference([ValidateSet('blur','ctrl-enter')][string]$Gestur
         $candidate=Find-Candidate $before
         if ($null -eq $candidate) {throw 'no native reference candidate'}
         $provider=[ShellProbe]::ClassName($candidate)
+        $reference=$null
+        if ($RightEdge) {
+            $box=[ShellProbe]::Rect($candidate)
+            $area=[Desktop]::Client($PID,$editor.Handle)
+            $reference=@{dpi=$scale;width=($box.Right-$box.Left);height=($box.Bottom-$box.Top)
+                room=($origin.Work.Right-$box.Right);inside=$origin.Work.Contains($area)
+                left_overhang=($area.Left-$box.Left);client_width=$area.Width}
+            Write-Record 'reference-edge.jsonl' $reference
+        }
         if ($Gesture -eq 'blur') {
             $otherWindow.Activate()
             Wait-Edit 340
@@ -100,7 +115,7 @@ function Get-CompoundReference([ValidateSet('blur','ctrl-enter')][string]$Gestur
             $value -cnotmatch '^Seed-(?:shezhi|设置)?\n?\z') {throw 'reference produced an unexpected sample'}
         Write-Record 'native-edit.jsonl' @{dpi=$scale; action=$Gesture; candidate=$true; retained=$kept
             dismissed=$true; value_sha256=(Get-TextDigest $value)}
-        return @{value=$value; provider=$provider; retained=$kept}
+        return @{value=$value; provider=$provider; retained=$kept; edge=$reference}
     } finally {
         $editor.Close()
         $otherWindow.Close()
@@ -110,7 +125,7 @@ function Get-CompoundReference([ValidateSet('blur','ctrl-enter')][string]$Gestur
     }
 }
 
-function Start-CompoundPreedit([IntPtr]$Window,[string]$Provider,[object]$Display) {
+function Start-CompoundPreedit([IntPtr]$Window,[string]$Provider,[object]$Display,$EdgeReference=$null) {
     if ([ShellProbe]::Language($Window) -ne 0x804) {throw 'Chinese IME unavailable on target'}
     $before=[ShellProbe]::Visible()
     foreach ($key in 'SHEZHI'.ToCharArray()) {
@@ -124,7 +139,19 @@ function Start-CompoundPreedit([IntPtr]$Window,[string]$Provider,[object]$Displa
     }
     $box=[ShellProbe]::Rect($candidate)
     $client=[Desktop]::Client($app.Id,$Window)
-    if ($box.Left -lt $client.Left -or $box.Left -ge $client.Right -or $box.Top -lt $client.Top -or
+    # Only relative geometry. The candidate belongs to the input method,
+    # so neither its content nor its screen coordinates enter the evidence.
+    $placement=@{stage=$stage;dpi=[Desktop]::GetDpiForWindow($Window)
+        expected=$Display.Dpi;inside=$Display.Work.Contains($client)
+        size=@($client.Width,$client.Height);anchor=@(($box.Left-$client.Left),($box.Top-$client.Top))
+        span=@(($box.Right-$box.Left),($box.Bottom-$box.Top))
+        room=@(($Display.Work.Right-$box.Right),($Display.Work.Bottom-$box.Bottom))}
+    $clamped=Test-CompoundClamp $placement $EdgeReference
+    $placement.native_clamp=$clamped
+    Write-Record 'candidate.jsonl' $placement
+    if ((!$clamped -and $box.Left -lt $client.Left) -or $box.Left -ge $client.Right -or $box.Top -lt $client.Top -or
+        $box.Left -lt $Display.Work.Left -or $box.Top -lt $Display.Work.Top -or
+        [Desktop]::GetDpiForWindow($Window) -ne $Display.Dpi -or
         $box.Top -ge $client.Bottom -or $box.Right -gt $Display.Work.Right -or $box.Bottom -gt $Display.Work.Bottom) {
         throw 'candidate outside active editor display'
     }

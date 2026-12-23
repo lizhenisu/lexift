@@ -3,6 +3,9 @@ use lexift_platform::Speech;
 use lexift_service_settings::TranslationServices;
 use std::sync::Mutex;
 
+#[cfg(feature = "native-tests")]
+mod handoff;
+
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static COPYING: AtomicUsize = AtomicUsize::new(0);
 
@@ -212,6 +215,8 @@ impl Controller {
                 }
             }
         });
+        #[cfg(feature = "native-tests")]
+        let mut receipt = handoff::Receipt::begin(&self.services, view.read(cx).revision(), cx);
         let finish = cx.spawn_in(window, async move |_, cx| {
             let (outcome, refreshed) = cx
                 .background_spawn(async move {
@@ -244,9 +249,18 @@ impl Controller {
                     (answer, refreshed)
                 })
                 .await;
+            #[cfg(feature = "native-tests")]
+            if let Some(receipt) = &mut receipt {
+                receipt.resumed = true;
+            }
             let _ = cx.update(|window, cx| {
                 let _ = weak.update(cx, |view, cx| {
-                    if view.complete(ticket, refreshed, outcome, window, cx)
+                    let accepted = view.complete(ticket, refreshed, outcome, window, cx);
+                    #[cfg(feature = "native-tests")]
+                    if let Some(receipt) = &mut receipt {
+                        receipt.callback = Some(accepted);
+                    }
+                    if accepted
                         && dispatch
                             .try_send(ActionRequest::Translation(Input::Success(
                                 window.window_handle(),

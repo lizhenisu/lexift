@@ -143,7 +143,10 @@ function Invoke-PreferenceSuite {
                 $location = if ($panic -match '([a-z_0-9]+\.rs:\d+:\d+)') { $Matches[1] } else { 'unknown' }
                 Write-Record 'exit.json' @{code=$app.ExitCode; panic_location=$location; borrowed=($panic -match 'borrow|lease|already being|already mutably')}
             }
-            if ($null -ne $app -and -not $app.HasExited) {
+            # An IME popup may still be active. Retain the stage and counts
+            # only, without capturing the desktop or a pending composition.
+            if ($Name -ceq 'compoundhandoff') { $script:lastTree = @{} }
+            elseif ($null -ne $app -and -not $app.HasExited) {
                 try {
                     $window = [Desktop]::GetForegroundWindow()
                     if ([Desktop]::Owned($app.Id,$window)) {

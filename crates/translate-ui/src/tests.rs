@@ -7,6 +7,8 @@ use lexift_translation::{Config, Error, Provider, SourceLanguage, Translation};
 use lexift_ui::Appearance;
 use std::{cell::RefCell, rc::Rc};
 
+mod handoff;
+
 struct Fixture {
     view: Entity<Translator>,
     window: AnyWindowHandle,
