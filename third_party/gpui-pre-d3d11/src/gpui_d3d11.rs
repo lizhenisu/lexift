@@ -66,6 +66,7 @@ impl D3D11Session {
             self.invalidate_devices.clone(),
         )
         .context("Creating DirectX renderer")?;
+        renderer.panel = self.devices.panel_only();
         renderer.device_lease = Some(devices);
         Ok(renderer)
     }
@@ -74,6 +75,7 @@ impl D3D11Session {
     pub fn recover_renderer(&self, renderer: &mut D3D11Renderer) -> Result<()> {
         let (active, _) = self.devices.snapshot();
         renderer.handle_device_lost(&active)?;
+        renderer.panel = false;
         renderer.device_lease = Some(active);
         Ok(())
     }

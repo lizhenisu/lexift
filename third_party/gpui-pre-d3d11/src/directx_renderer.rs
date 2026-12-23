@@ -75,6 +75,7 @@ const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 pub struct D3D11Renderer {
     // Modified by Lexift Next. The session monitor must retain access to
     // the panel device for as long as an old renderer still uses it.
+    pub(crate) panel: bool,
     pub(crate) device_lease: Option<Arc<DirectXDevices>>,
     hwnd: HWND,
     atlas: Arc<DirectXAtlas>,
@@ -116,6 +117,8 @@ struct DirectXResources {
     depth_stencil_texture: ID3D11Texture2D,
     depth_stencil_view: Option<ID3D11DepthStencilView>,
 
+    // Physical size can exceed the visible area of a filtered panel.
+    capacity: [u32; 2],
     // Cached viewport
     viewport: D3D11_VIEWPORT,
 }
@@ -235,6 +238,7 @@ impl D3D11Renderer {
             direct_composition,
             font_rendering_params,
             invalidate_devices,
+            panel: false,
             device_lease: None,
             width: 1,
             height: 1,
@@ -545,8 +549,13 @@ impl D3D11Renderer {
         // A CPU-readable copy of the render target.
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { render_target.GetDesc(&mut desc) };
-        let width = desc.Width;
-        let height = desc.Height;
+        // Copy the whole texture, read only the visible viewport.
+        let width = self.width;
+        let height = self.height;
+        anyhow::ensure!(
+            width <= desc.Width && height <= desc.Height,
+            "invalid source area"
+        );
         let staging_desc = D3D11_TEXTURE2D_DESC {
             Usage: D3D11_USAGE_STAGING,
             BindFlags: 0,
@@ -639,8 +648,20 @@ impl D3D11Renderer {
         self.width = width;
         self.height = height;
 
-        // Clear the render target before resizing
         let devices = self.devices.as_ref().context("devices missing")?;
+        // Modified by Lexift Next. A transparent panel is anchored at (0,0).
+        // DComp stretches a reduced DXGI source to fill the buffer, so leave
+        // that source unchanged. Render at the real physical viewport and
+        // clear the entire target, including pixels outside the smaller HWND.
+        if self.panel && self.direct_composition.is_some() {
+            let resources = self.resources.as_mut().context("resources missing")?;
+            if lexift_rendering::reuse_height(resources.capacity, [width, height]) {
+                resources.viewport =
+                    set_viewport(&devices.device_context, width as f32, height as f32);
+                return Ok(());
+            }
+        }
+        // Clear the render target before resizing
         unsafe { devices.device_context.OMSetRenderTargets(None, None) };
         let resources = self.resources.as_mut().context("resources missing")?;
         resources.render_target.take();
@@ -982,6 +1003,7 @@ impl DirectXResources {
 
         Ok(Self {
             swap_chain,
+            capacity: [width, height],
             render_target: Some(render_target),
             render_target_view,
             depth_stencil_texture,
@@ -1004,6 +1026,7 @@ impl DirectXResources {
             depth_stencil_view,
             viewport,
         ) = create_resources(devices, &self.swap_chain, width, height)?;
+        self.capacity = [width, height];
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
         self.depth_stencil_texture = depth_stencil_texture;

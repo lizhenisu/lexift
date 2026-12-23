@@ -141,6 +141,14 @@ impl<T> DeviceSet<T> {
             .clone()
     }
 
+    /// Only the initial software panel may keep its current back buffer
+    /// while filtering rows. No other window inherits this allowance.
+    pub fn panel_only(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|p| p.0.load(Ordering::Acquire) == PANEL)
+    }
+
     pub fn snapshot(&self) -> (Arc<T>, Option<Arc<T>>) {
         let guard = self.devices.lock().unwrap_or_else(|e| e.into_inner());
         (guard.current.clone(), guard.previous.upgrade())
@@ -162,6 +170,17 @@ impl<T> DeviceSet<T> {
     }
 }
 
+/// Restrict reuse to height changes on small panels. Larger surfaces or
+/// a new physical width (typically a DPI transition) use normal resizing.
+pub fn reuse_height(buffer: [u32; 2], requested: [u32; 2]) -> bool {
+    let [w, h] = requested;
+    w != 0
+        && h != 0
+        && w == buffer[0]
+        && h <= buffer[1]
+        && w.saturating_mul(buffer[1]) <= 2 * 1024 * 1024
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +192,25 @@ mod tests {
             DeviceSet::new(1)
         });
         (devices, ticket.unwrap())
+    }
+
+    #[test]
+    fn reuse_is_bounded_by_the_current_panel_device_and_buffer() {
+        let (set, panel) = panel();
+        assert!(set.panel_only());
+        assert!(reuse_height([710, 700], [710, 220]));
+        assert!(reuse_height([710, 700], [710, 700]));
+        for req in [[710, 701], [0, 10], [710, 0], [568, 200]] {
+            assert!(!reuse_height([710, 700], req));
+        }
+        assert!(!reuse_height([u32::MAX, 2], [u32::MAX, 1]));
+        assert!(!reuse_height([3840, 2160], [3840, 900]));
+        panel.prefer_standard();
+        assert!(!set.panel_only());
+        let _ = set.acquire(|| None);
+        assert!(!set.panel_only());
+        assert!(!set.recovered(2).panel_only());
+        assert!(!DeviceSet::new(3).panel_only());
     }
 
     #[test]

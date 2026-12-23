@@ -29,9 +29,9 @@ OVERRIDES = {
     },
     "gpui-pre-d3d11-0.3.16": {
         "archive_sha256": "12b6dcd2d72f51b62968b5824ffd44bc14ad6de8ee5c4dcf24e35f2d8c72942c",
-        "tree_sha256": "37a0903c587bb9e2dce4e1ed04e2d9ec3dfd983bc96db27a33804ed485a32010",
+        "tree_sha256": "a6cc1c115e6268b8cf16f76b239bcda2227f4be13fd58ac19ab2f390be725526",
         "revision": "344bcda06a42124147911e689684d48a8853ef6b",
-        "change": "Lexift Next selects the cold panel adapter and tracks active renderers across device transitions.",
+        "change": "Lexift Next selects a cold panel adapter, reuses bounded panel surfaces, and tracks active renderers across device transitions.",
     },
     "gpui-pre-windows-0.3.16": {
         "archive_sha256": "04e1ede9f667cf0963cd268c308f547e66a23b66f756ef55bf638c097b516504",
