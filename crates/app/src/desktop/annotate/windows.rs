@@ -304,7 +304,7 @@ impl Session {
         }
         Ok(())
     }
-    pub(super) fn input(&self, drawing: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) fn plane_input(&self, drawing: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
         for (h, _) in &self.planes {
             h.update(cx, |_, w, _| {
                 let n = NativeWindow::from_window(w)?;
@@ -312,6 +312,10 @@ impl Session {
                 n.set_capture_exclusion(true)
             })??;
         }
+        Ok(())
+    }
+    pub(super) fn input(&self, drawing: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        self.plane_input(drawing, cx)?;
         if !drawing {
             // Restoring an already topmost source can lift it above every
             // annotation HWND. Restack passively after that handoff.

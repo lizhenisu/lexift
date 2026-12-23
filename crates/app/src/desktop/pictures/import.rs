@@ -123,12 +123,22 @@ impl Desktop {
         let source = clipboard::version().ok_or(clipboard::Error::Unavailable)?;
         #[cfg(feature = "native-tests")]
         let source = save::destination::Scope::new(&self.profile);
+        let owner = self.import_owner(cx);
         let document = cx
             .background_spawn(async move { read_clipboard(source) })
-            .await?;
+            .await;
+        if owner != self.import_owner(cx) {
+            return Ok(());
+        }
+        let document = document?;
         let origin = self.studio.images.origin().ok_or(Error::Limit)?;
         let snapshot = document.snapshot();
-        self.show_picture(document, true, Some(origin), cx).await?;
+        if let Err(error) = self.show_picture(document, true, Some(origin), cx).await {
+            if error.downcast_ref::<Error>() == Some(&Error::Cancelled) {
+                return Ok(());
+            }
+            return Err(error);
+        }
         let warning = if let Some(ticket) = self.studio.images.begin(origin) {
             let prepared = cx
                 .background_spawn(async move { initial_asset(snapshot, &AtomicBool::new(false)) })

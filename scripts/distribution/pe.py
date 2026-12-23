@@ -31,7 +31,7 @@ TEST_STRINGS = (
     "lexift.invalid/part-", "recording-images", "--ocr-window-source",
     "LexiftFixtureAbsentMedia.dll", "record-missing-media", "picture-copy-ready",
     "picture-copy-delay", "picture-copy-cancelled", "picture-copy-timeout",
-    "picture-fault", "empty-clipboard", "record-ink", "stroke_bins",
+    "picture-fault", "empty-clipboard", "lexift-pin-reveal", "record-ink", "stroke_bins",
     "reject-ink-confirmation", "ink-denied.json", "ink-interrupted.txt",
     "adapter-settings.json", "adapter-both.json", "adapter-panel.json",
     "panel-recovery.json", "panel-initial.json",

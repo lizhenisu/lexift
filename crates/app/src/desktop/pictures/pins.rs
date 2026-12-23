@@ -214,9 +214,23 @@ impl Desktop {
         if active {
             self.pictures.pins.begin_edit(pin)?;
         }
-        let applied = apply(entry, state, active, cx);
+        let mut previous = None;
+        let applied = (|| {
+            if active {
+                previous = self.pause_for_picture(cx)?;
+            }
+            apply(entry, state, active, cx)
+        })();
         if active != applied.is_ok() {
             self.pictures.pins.end_edit(pin);
+        }
+        if applied.is_ok() {
+            if let Some(current) = self.pictures.entries.get_mut(&id) {
+                current.previous = previous;
+            }
+            if !active {
+                entry.return_focus(state.topmost && state.visible(), cx);
+            }
         }
         self.history_images_changed(cx);
         applied
@@ -320,6 +334,7 @@ impl Desktop {
             source,
             monitor,
             hidden: candidate.state().marks_hidden,
+            clipboard_pin: false,
             transfer: None,
         };
         let id = self.display_picture(opening, cx).await?;

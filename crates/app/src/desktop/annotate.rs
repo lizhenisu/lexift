@@ -1,6 +1,8 @@
 //! A single live desktop document owns its toolbar, per-display viewports,
 //! effect source and still-output request. Static captures keep their own editor.
 mod output;
+mod picture;
+use picture::Pause;
 #[cfg(all(windows, feature = "recording-images"))]
 mod proof;
 mod windows;
@@ -67,7 +69,7 @@ struct Session {
     canvas: Entity<Canvas>,
     tools: Option<Handle>,
     planes: Vec<(Handle, Entity<DesktopPlane>)>,
-    paused: Option<Marks>,
+    paused: Option<Pause>,
     reading: Option<output::Reading>,
     saving: Option<output::Saving>,
     failed: bool,
@@ -162,7 +164,11 @@ impl Session {
             !doc.editor().has_draft()
         })
     }
-    fn pause(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    fn pause(
+        &mut self,
+        cx: &mut AsyncApp,
+        suspend: impl FnOnce(&Canvas) -> Pause,
+    ) -> anyhow::Result<()> {
         if self.paused.is_some() {
             return Ok(());
         }
@@ -171,9 +177,9 @@ impl Session {
             "finish the current edit first"
         );
         let document = self.canvas.update(cx, |c, cx| {
-            let snapshot = c.snapshot();
+            let owner = suspend(c);
             c.set_tool(Tool::Select, cx);
-            Arc::new(snapshot)
+            owner
         });
         self.paused = Some(document);
         self.stop_effects(cx);
@@ -244,6 +250,20 @@ impl Desktop {
         }
     }
     pub(super) fn resume_annotation(&mut self, cx: &mut AsyncApp) {
+        let Some(session) = self
+            .annotation
+            .session
+            .as_mut()
+            .filter(|s| s.paused.is_some())
+        else {
+            return;
+        };
+        if self.pictures.editing() {
+            // A scroll result can open an editor while the original desktop
+            // is still suspended by capture. Do not reuse that snapshot later.
+            session.paused = Some(Pause::Picture);
+            return;
+        }
         if self.studio.active() || self.scrolling.active() || self.recording_busy() {
             return;
         }
@@ -255,6 +275,8 @@ impl Desktop {
         {
             self.close_annotation(cx);
             notify(cx, Msg::CaptureChanged);
+        } else {
+            let _ = self.sync_image_layer(cx);
         }
     }
     pub(super) fn annotation_closed(&mut self, cx: &mut AsyncApp) {
@@ -269,7 +291,7 @@ impl Desktop {
     }
     pub(super) fn pause_annotation(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         if let Some(s) = &mut self.annotation.session {
-            s.pause(cx)?;
+            s.pause(cx, |canvas| Pause::Capture(Arc::new(canvas.snapshot())))?;
         }
         Ok(())
     }
@@ -277,9 +299,12 @@ impl Desktop {
         self.annotation
             .session
             .as_ref()
-            .and_then(|s| s.paused.clone())
+            .and_then(|s| s.paused.as_ref()?.marks())
     }
     pub(super) async fn toggle_annotation(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        if self.pictures.editing() {
+            return self.receipt(Msg::ImageBusy, cx).await;
+        }
         if self.standalone
             || self.studio.active()
             || self.scrolling.active()
@@ -418,8 +443,8 @@ impl Desktop {
                 if !s.settle(cx) {
                     return Ok(());
                 }
-                s.canvas.update(cx, |c, cx| c.set_tool(Tool::Select, cx));
-                s.input(false, cx)?;
+                // Missing data or a cancelled picker must not change tools.
+                // The prepared window performs the actual handoff.
                 return self
                     .window_command(
                         None,

@@ -222,7 +222,7 @@ impl Desktop {
             };
             return self.receipt(feedback, cx).await;
         }
-        if id == OPEN && self.pictures.window_count() <= count {
+        if matches!(id, OPEN | PIN) && self.pictures.window_count() <= count {
             return Ok(());
         }
         if self.profile.record(id, cx).await.is_err() {

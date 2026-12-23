@@ -63,6 +63,21 @@ struct Entry {
     handle: Handle,
     source: Identity,
     pin: Option<PinId>,
+    previous: Option<Foreground>,
+}
+impl Entry {
+    fn return_focus(self, raise: bool, cx: &mut AsyncApp) {
+        let Some(target) = self.previous else {
+            return;
+        };
+        let _ = self.handle.update(cx, |_, window, _| {
+            let native = NativeWindow::from_window(window)?;
+            if target.restore_if_owned(&native)? && raise {
+                native.set_topmost(true)?;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+    }
 }
 struct Popup {
     id: u64,
@@ -101,6 +116,9 @@ impl Hub {
         ]
     }
 
+    pub(super) fn editing(&self) -> bool {
+        self.pins.editing().is_some() || self.entries.values().any(|entry| entry.pin.is_none())
+    }
     pub(super) fn window_count(&self) -> usize {
         self.entries.len()
     }
@@ -176,13 +194,7 @@ impl Input {
 }
 impl Desktop {
     pub(super) fn pictures_busy(&self) -> bool {
-        self.pictures.output
-            || self.pictures.pins.editing().is_some()
-            || self
-                .pictures
-                .entries
-                .values()
-                .any(|entry| entry.pin.is_none())
+        self.pictures.output || self.pictures.editing()
     }
     pub(super) fn pictures_closed(&mut self, cx: &mut AsyncApp) {
         self.pictures
@@ -236,6 +248,7 @@ impl Desktop {
             {
                 self.pictures.last = Some(entry.source);
             }
+            entry.return_focus(false, cx);
             remove(entry.handle, cx);
             self.history_images_changed(cx);
         }
@@ -322,14 +335,14 @@ impl Desktop {
             };
             path
         };
-        let original = Foreground::capture();
+        let original = self.import_owner(cx);
         let doc = cx
             .background_spawn(async move { Document::open(&path, &AtomicBool::new(false)) })
-            .await?;
-        if original != Foreground::capture() {
+            .await;
+        if original != self.import_owner(cx) {
             return Ok(());
         }
-        match self.show_picture(doc, false, None, cx).await {
+        match self.show_picture(doc?, false, None, cx).await {
             Err(error) if error.downcast_ref::<Error>() == Some(&Error::Cancelled) => Ok(()),
             result => result,
         }

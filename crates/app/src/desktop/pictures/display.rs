@@ -61,6 +61,7 @@ pub(super) struct Opening {
     pub source: Identity,
     pub monitor: Screen,
     pub hidden: bool,
+    pub clipboard_pin: bool,
     pub transfer: Option<Transfer>,
 }
 
@@ -124,6 +125,8 @@ impl Desktop {
             return Err(Error::Busy.into());
         }
         let mut opening = Opening {
+            // Pins::insert binds the document to Origin::Pin.
+            clipboard_pin: pin && document.origin() == Origin::Clipboard,
             document,
             pin: None,
             source,
@@ -167,6 +170,7 @@ impl Desktop {
             source,
             monitor,
             hidden,
+            clipboard_pin,
             transfer,
         } = opening;
         #[cfg(feature = "native-tests")]
@@ -200,7 +204,7 @@ impl Desktop {
                 },
             ),
         };
-        let foreground = Foreground::capture();
+        let foreground = self.import_owner(cx);
         let (ready, wait) = async_channel::bounded::<Result<(), Error>>(1);
         let ocr = self.profile.saved.ocr_enabled();
         let latest = self.pictures.reading.latest.clone();
@@ -295,8 +299,17 @@ impl Desktop {
             owner
         })
         .await?;
+        let mut previous = None;
         let shown = async {
             wait.recv().await??;
+            #[cfg(feature = "native-tests")]
+            let refuse = clipboard_pin
+                && inject_fault(
+                    save::destination::Scope::new(&self.profile),
+                    "lexift-pin-reveal",
+                    cx,
+                )
+                .await;
             if let Some(delivery) = &transfer {
                 #[cfg(feature = "native-tests")]
                 if let Some(stage) = source_view
@@ -318,28 +331,41 @@ impl Desktop {
                     }
                 }
                 delivery.check()?;
-            } else if pin.is_none() && foreground != Foreground::capture() {
+            } else if (pin.is_none() || clipboard_pin) && foreground != self.import_owner(cx) {
                 return Err(Error::Cancelled.into());
             }
-            handle.update(cx, |_, window, _| {
-                let native = NativeWindow::from_window(window)?;
-                if let Some((_, state)) = pin {
-                    lexift_platform::pictures::apply(
-                        &native,
-                        bounds,
-                        state.topmost,
-                        state.policy.passthrough,
-                        false,
-                        true,
-                        state.shadow,
-                    )?;
-                } else {
-                    native.show()?;
+            let reveal = |cx: &mut AsyncApp| -> anyhow::Result<()> {
+                #[cfg(feature = "native-tests")]
+                if refuse {
+                    return Err(Error::Read.into());
                 }
-                window.refresh();
-                Ok::<(), std::io::Error>(())
-            })??;
-            Ok::<(), anyhow::Error>(())
+                handle.update(cx, |_, window, _| {
+                    let native = NativeWindow::from_window(window)?;
+                    if let Some((_, state)) = pin {
+                        lexift_platform::pictures::apply(
+                            &native,
+                            bounds,
+                            state.topmost,
+                            state.policy.passthrough,
+                            false,
+                            true,
+                            state.shadow,
+                        )?;
+                    } else {
+                        native.show()?;
+                    }
+                    window.refresh();
+                    Ok::<(), std::io::Error>(())
+                })??;
+                Ok::<(), anyhow::Error>(())
+            };
+            if clipboard_pin {
+                return self.reveal_clipboard_pin(cx, reveal);
+            }
+            if pin.is_none() {
+                previous = self.pause_for_picture(cx)?;
+            }
+            reveal(cx)
         }
         .await;
         if let Err(error) = shown {
@@ -352,8 +378,12 @@ impl Desktop {
                 handle,
                 source,
                 pin: pin.map(|p| p.0),
+                previous,
             },
         );
+        if clipboard_pin {
+            self.raise_exported_pin(source.origin, cx);
+        }
         self.history_images_changed(cx);
         self.refresh_manager(cx);
         Ok(id)

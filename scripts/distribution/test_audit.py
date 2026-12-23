@@ -121,7 +121,7 @@ class DistributionTests(unittest.TestCase):
 
     def test_reject_desktop_proof_markers_in_either_string_encoding(self):
         probes = (
-            "record-ink", "stroke_bins", "reject-ink-confirmation", "ink-denied.json",
+            "record-ink", "stroke_bins", "reject-ink-confirmation", "ink-denied.json", "lexift-pin-reveal",
             "ink-interrupted.txt", "adapter-settings.json", "adapter-both.json", "adapter-panel.json",
             "panel-recovery.json", "panel-initial.json", "lexift-scroll-copy-timeout",
         )
