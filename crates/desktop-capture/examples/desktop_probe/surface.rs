@@ -1,4 +1,5 @@
 //! Dedicated, opaque source windows, one per monitor. No ambient hooks.
+mod hosted;
 mod pointer;
 
 use super::{ACTIVATE_OTHER, Check, DOCUMENT, HORIZONTAL, VERTICAL, document, require};
@@ -83,6 +84,9 @@ unsafe extern "system" fn handle(
     // SAFETY: This application handles only its dedicated synthetic controls.
     // The test commands cannot identify an arbitrary external target.
     unsafe {
+        let Some(lp) = hosted::filter(hwnd, msg, wp, lp) else {
+            return 0;
+        };
         match msg {
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEMOVE => {
                 pointer::observe(hwnd, msg, wp, lp);
@@ -111,6 +115,7 @@ unsafe extern "system" fn handle(
                     DeleteObject(brush);
                 }
                 document::paint(dc, slot);
+                hosted::paint(hwnd, dc, &paint.rcPaint);
                 EndPaint(hwnd, &paint);
                 return 0;
             }
@@ -137,6 +142,7 @@ unsafe extern "system" fn handle(
                 return 0;
             }
             WM_NCDESTROY => {
+                hosted::retire(hwnd);
                 pointer::retire(hwnd);
                 ROOTS[slot].store(0, Ordering::Release);
                 RemoveWindowSubclass(hwnd, Some(handle), id);
@@ -256,6 +262,7 @@ fn instruction(line: &str) -> Option<(usize, isize)> {
     };
     let value = match cmd {
         "activate" => 0,
+        "hosted" => hosted::parse(pieces.next()?)?,
         "pointer" => match pieces.next()? {
             "begin" => pointer::BEGIN,
             "finish" => pointer::FINISH,
@@ -279,7 +286,16 @@ fn instruction(line: &str) -> Option<(usize, isize)> {
     pieces.next().is_none().then_some((dpi, value))
 }
 
-pub fn run() -> Check<()> {
+pub fn run(allow_hosted: bool) -> Check<()> {
+    if allow_hosted {
+        use std::io::IsTerminal;
+        require(
+            std::env::var("LEXIFT_DESKTOP_FIXTURE").as_deref() == Ok("1")
+                && !io::stdin().is_terminal()
+                && !io::stdout().is_terminal(),
+            "private hosted pipe",
+        )?;
+    }
     let displays = Monitor::all().map_err(|_| "monitors")?;
     require(
         displays.len() == 2
@@ -295,6 +311,9 @@ pub fn run() -> Check<()> {
         .collect::<Check<Vec<_>>>()?;
     // SAFETY: The thread already owns both windows and its message queue.
     let id = unsafe { GetCurrentThreadId() };
+    // A posted thread message alone must never authorize the hosted key.
+    // Pair it with an in-process receipt from this child's input pipe.
+    let (send, issued) = std::sync::mpsc::sync_channel(1);
     thread::Builder::new()
         .name("lexift-fixture".into())
         .spawn(move || {
@@ -305,6 +324,11 @@ pub fn run() -> Check<()> {
                     Ok(1..) => instruction(&text).unwrap_or_default(),
                     _ => (0, 0),
                 };
+                if allow_hosted && hosted::action(value) && send.try_send((dpi, value)).is_err() {
+                    // SAFETY: Terminate this source's own queue on pipelining.
+                    unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+                    return;
+                }
                 // SAFETY: Wake this same test process only.
                 if unsafe { PostThreadMessageW(id, COMMAND, dpi, value) } == 0 || dpi == 0 {
                     return;
@@ -339,11 +363,20 @@ pub fn run() -> Check<()> {
                     .find(|s| s.dpi == msg.wParam as u32)
                     .ok_or("target")?
                     .window;
+                if hosted::action(msg.lParam) {
+                    require(
+                        allow_hosted && issued.try_recv().ok() == Some((msg.wParam, msg.lParam)),
+                        "unconfirmed hosted command",
+                    )?;
+                    hosted::command(target, msg.lParam)?;
+                    continue;
+                }
                 if matches!(msg.lParam, pointer::BEGIN | pointer::FINISH) {
                     pointer::command(target, msg.lParam)?;
                     continue;
                 }
                 if msg.lParam < 0 {
+                    require(!allow_hosted, "mixed letter modes")?;
                     letter_probe(target, msg.lParam)?;
                     continue;
                 }
@@ -373,6 +406,9 @@ pub fn run() -> Check<()> {
                     target as usize
                 ))?;
             } else {
+                if allow_hosted && hosted::translate(&msg) {
+                    TranslateMessage(&msg);
+                }
                 DispatchMessageW(&msg);
             }
         }
@@ -420,5 +456,26 @@ mod tests {
         }
         assert_eq!(instruction("activate 120"), Some((120, 0)));
         assert_eq!(instruction("document 96 10240"), Some((96, 10241)));
+    }
+
+    #[test]
+    fn hosted_control_has_no_window_key_or_text_parameter() {
+        for dpi in [96, 120] {
+            for verb in ["begin", "press", "state", "cancel", "finish"] {
+                let (target, code) = instruction(&format!("hosted {dpi} {verb}")).unwrap();
+                assert_eq!(target, dpi);
+                assert!(super::hosted::action(code));
+            }
+        }
+        for invalid in [
+            "hosted 144 begin",
+            "hosted 120 press L",
+            "hosted 120 select",
+            "hosted 96",
+            "hosted 120 state 4321",
+            "letter 96 hosted",
+        ] {
+            assert_eq!(instruction(invalid), None);
+        }
     }
 }

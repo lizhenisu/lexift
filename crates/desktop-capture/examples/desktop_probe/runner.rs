@@ -22,7 +22,8 @@ pub fn run() -> Check<()> {
     lexift_platform::enable_per_monitor_dpi().map_err(|_| "dpi")?;
     match env::args().nth(1).as_deref() {
         Some("--warm") => Ok(()),
-        Some("--surface") => surface::run(),
+        Some("--surface") => surface::run(false),
+        Some("--surface-hosted") if env::args().len() == 2 => surface::run(true),
         Some("--verify") => verify::run(),
         _ => Err("arguments"),
     }

@@ -68,13 +68,34 @@ OCR 使用 `-Cases Ocr -Archives` 和 M9 在 `target/m9` 内已核对的资源�
 
 `InputCovered` 仅使用脚本自建的 100 × 64 无激活色块，模拟来自第三个进程的遮挡。它不在主程序的排除列表。测试需确认该色块处于顶层，未改变来源前台，遮挡期间重新启动采集仍保护暂停，清除后可继续并解码完整输出。声音、按键内容、输入法候选词及外部窗口内容均不读取。组合事件只说明源窗口正处于输入法流程，不能据此放过任何覆盖窗口。
 
-所有 `Input*` 用例只在新建的合成配置中放置空的 `scroll-loss-probe`。测试版在已开始采集的会话发生保护暂停时，通过同一帧的结果标记故障类别。成功场景在 `checks.jsonl`、失败场景在 `result.json` 记录 `sample_loss`。正式程序不包含这项诊断。标记不会改变等待、遮挡判定或验收结果。
+所有 `Input*` 用例只在新建的合成配置中放置空的 `scroll-loss-probe`。测试版在已开始采集的会话发生保护暂停时，通过同一帧的结果标记故障类别。成功场景在 `checks.jsonl`、失败场景在 `result.json` 记录 `sample_loss`。正式程序不包含这项诊断。原有输入用例的等待、遮挡和验收不变。独立的 `InputHosted` 另要求从未记下故障，且有连续拼接和完整输出的正面证据。
 
 | 类别 | 可据此判定的事实 |
 | --- | --- |
 | `selection` / `elsewhere` | 首个被确认可见的未获准覆盖窗口，与当前合成屏交叠的部分分别触及或未触及取景区。两种情况都拒绝该帧。后者不能证明取景区没有其它遮挡，也不能证明窗口属于输入法 |
 | `unverified` / `read` / `stitch` | 分别表示其它访问拒绝、其它读帧错误、已经读帧但拼接失效 |
 | `not-reported` / `multiple` / `invalid` | 分别表示未取得标记、同场出现多个类别、标记或配置身份异常。不能据此断言故障原因 |
+
+### 自绘组字对照 InputHosted
+
+这个对照仅使用 [desktop_probe 的专用窗口](../../crates/desktop-capture/examples/desktop_probe/surface/hosted.rs)。单独传 `-Cases InputHosted`，禁止与自然输入及遮挡用例合并。保留当前输入法、用户偏好和全部遮挡检查。不切换键盘布局，不调用输入法候选查询，不读取用户输入。即使输入法自行打开了选区之外的窗口，也不得把它加入排除列表。
+
+先用 `pwsh -NoProfile -File scripts/desktop-capture/run.ps1` 构建专用合成源。用 `pwsh -NoProfile -File scripts/scrolling/run.ps1 -Check` 检查回执。实机前确保两块模拟文档对应 96 和 120 DPI，由测试独占前台，当前输入法支持组字。将 `$binary` 指定为已验证的 `native-tests` 主程序相对路径。每组独立运行以保留首次失败。
+
+```powershell
+foreach ($language in 'zh','en') {
+    foreach ($dpi in 96,120) {
+        foreach ($axis in 'Vertical','Horizontal') {
+            pwsh -NoProfile -File scripts/scrolling/run.ps1 -Binary $binary -Language $language -Dpi $dpi -Axes $axis -Cases InputHosted
+        }
+    }
+}
+```
+
+1. 仅在受控客户端收到两次按放、拖动、正负 40 的轴向滚轮和对应的实际增长后，源程序当前线程核对自己的前台、焦点、指针落点、空闲修饰键与管道命令。通过 [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) 一次发送固定的 L 按放。核对 [KEYBDINPUT 的附加标记](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-keybdinput) 及 [GetMessageExtraInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessageextrainfo)。若 IME 将按下事件改为 `VK_PROCESSKEY`，必须在消息翻译前用 [ImmGetVirtualKey](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetvirtualkey) 验证原键。标记丢失、重复、外来输入和失焦均拒绝。
+2. [WM_IME_SETCONTEXT](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-setcontext) 只在本次目标 HWND 上清除默认组合及候选窗口的显示位，继续转发其余设置。程序自行处理 [WM_IME_COMPOSITION](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-composition) 与 [候选显示通知](https://learn.microsoft.com/en-us/windows/win32/intl/imn-opencandidate)。使用 [ImmGetCompositionStringW](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetcompositionstringw) 的空缓冲区只查所需字节数。必须实际收到组字开始与更新，且待编辑文本恰为一个 UTF-16 单元。文档之外的 L 和下划线来自固定测试图形。
+3. 保持组字时新增 55 像素。只对仍聚焦、已核对的原输入上下文请求 [ImmNotifyIME 的 CPS_CANCEL](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immnotifyime)。收到 [WM_IME_ENDCOMPOSITION](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-endcomposition) 后验证内容清空、标记重画，再新增 55 像素。全程不得暂停或调用继续，所有阶段均核对前台和遮挡保护。原独立解码器验证纵向 450 × 530 或横向 600 × 380 的全部像素。
+4. 保留 `hosted.jsonl` 的固定布尔回执、一次按键计数、故障码和夹具摘要，连同 `frames.jsonl`、`checks.jsonl`、`result.json` 复核。输入法未进入组合态或未提供可验证消息时不能计为通过。此对照的结果只适用于自绘客户端，严格自然 `Input` 仍独立验收。
 
 核对时保留原有自然输入法 `Input` 和 `InputSource` 两条流程。用 `InputCovered` 在选区内的已知遮挡对照 `selection`，用 `InputEscape` 与 `InputRaw` 对照无拒绝记录。出现不一致时单列为诊断未证实，不以旁证覆盖原始结果。
 

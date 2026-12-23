@@ -47,14 +47,15 @@ function Set-CaptureDocument {
 }
 
 function Start-CaptureSource {
-    param([ValidateSet(96,120)][int]$Dpi=120)
+    param([ValidateSet(96,120)][int]$Dpi=120,[switch]$Hosted)
     $binary=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../target/platform-check/release/examples/desktop_probe.exe'))
     if (-not [IO.File]::Exists($binary)) {throw 'build scripts/desktop-capture/run.ps1 first'}
     if (-not ('Lexift.Appearance.Desktop' -as [type])) {
         Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs')
     }
     $child=New-DesktopProbe -Binary $binary
-    $child.StartInfo.ArgumentList.Add('--surface')
+    if ($Hosted){$child.StartInfo.ArgumentList.Add('--surface-hosted')}
+    else {$child.StartInfo.ArgumentList.Add('--surface')}
     if (-not $child.Start()) {$child.Dispose(); throw 'could not start desktop source'}
     $source=[pscustomobject]@{
         Process=$child

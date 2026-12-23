@@ -398,6 +398,7 @@ function Wait-WheelTicks([int]$AtLeast) {
 
 function Test-ScrollBranch {
     switch ($case) {
+        'InputHosted' { Test-HostedInput }
         {$_ -in 'FixedChange','Transient','Periodic'} { Test-UnstableDocument }
         {$_ -in 'AutoFocus','AutoSwap','AutoReturn','AutoPause','AutoPrior','AutoMismatch','AutoTimeout'} { Test-AutoOwnership }
         {$_ -in 'AutoCut','AutoTail','AutoClear','AutoFinish','AutoStop'} { Test-AutoCompletion }

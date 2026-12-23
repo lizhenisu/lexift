@@ -105,6 +105,7 @@ pub(super) fn command(target: HWND, code: isize) -> Check<()> {
     require(code == FINISH, "pointer probe action")?;
     let (owner, r) = ACTIVE.take().ok_or("no pointer probe")?;
     require(owner == target, "pointer probe target")?;
+    super::hosted::pointer(target, r.complete());
     answer(&format!(
         concat!(
             r#"{{"Ok":true,"Sequence":{},"Downs":{},"Ups":{},"DragMoves":{},"#,

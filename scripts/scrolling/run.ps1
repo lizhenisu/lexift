@@ -12,13 +12,17 @@ param(
     [ValidateSet('Vertical','Horizontal')][string[]]$Axes=@('Vertical','Horizontal'),
     [ValidateSet('Bidirectional','Auto','Session','Move','Input','Quick','Save','Editor','Pin','Keys','Loop','Ocr','OcrEditor','FirstQuick','Across','Reject','Control','Lost','Uncertain','Clip','Remember','SaveCancel','EditorQuick','AxisLimit','BufferLimit','SaveOnCopy','SaveOnEditor','SaveOnPin','SaveOnEditorPin','InkAccept','InkReject','InkAbort','InkExclude','SaveFault','InputEscape','InputRaw','InputImeRecover','InputImeSettle','InputSource','InputCovered','AutoFocus','AutoSwap','AutoReturn','AutoPause','AutoPrior','AutoMismatch','AutoTimeout','AutoCut','AutoTail','AutoClear','AutoFinish','AutoStop','FixedChange','Transient','Periodic','ShapeStart','ShapeAbort','ShapeReject','FreeStart','FreeAbort','FreeReject','FreePin','LostTrim','CoveredTrim','CoveredReview','ResetCycles','CancelPending','PublishCancel','PublishFocus',
         'MountEditCancel','MountPinCancel','MountEditFocus','MountPinFocus',
-        'FromEditorCancel','FromEditorFocus','FromEditorClose','ControlNarrow')][string[]]$Cases=@('Bidirectional','Auto','Session','Move','InputSource','InputRaw','InputEscape','Quick','Save','Editor','Pin','Keys'),
+        'FromEditorCancel','FromEditorFocus','FromEditorClose','ControlNarrow','InputHosted')][string[]]$Cases=@('Bidirectional','Auto','Session','Move','InputSource','InputRaw','InputEscape','Quick','Save','Editor','Pin','Keys'),
     [ValidateRange(1,100)][int]$Cycles=10,
     [switch]$Settle,
     [switch]$Check
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+$hostedTrial='InputHosted' -in $Cases
+if ($hostedTrial -and ($Cases.Count -ne 1 -or $Cases[0] -cne 'InputHosted')) {
+    throw 'run InputHosted alone with its dedicated source'
+}
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
 . (Join-Path $PSScriptRoot '../ocr-settings/integrity.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot '../picture-ui/Pin.cs')
@@ -33,6 +37,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'Wheel.cs')
 . (Join-Path $PSScriptRoot '../picture-ui/large.ps1')
 . (Join-Path $PSScriptRoot 'workflow.ps1')
 . (Join-Path $PSScriptRoot 'interaction.ps1')
+. (Join-Path $PSScriptRoot 'hosted.ps1')
 . (Join-Path $PSScriptRoot 'automatic.ps1')
 . (Join-Path $PSScriptRoot 'unstable.ps1')
 . (Join-Path $PSScriptRoot 'marked.ps1')
@@ -47,6 +52,7 @@ $catalogs=@{}
 $needsModels=('Ocr' -in $Cases -or 'OcrEditor' -in $Cases)
 if ($needsModels -and !$Archives){throw 'verified M9 archive folder required for OCR'}
 if ($Check) {
+    Test-HostedControls
     if ((Resolve-ScrollLoss -Names @()) -cne 'not-reported' -or
         (Resolve-ScrollLoss -Names @('selection')) -cne 'selection' -or
         (Resolve-ScrollLoss -Names @('elsewhere','selection')) -cne 'multiple' -or
@@ -94,7 +100,7 @@ try {
     if($displays.Count -ne 2 -or 96 -notin $displays.Dpi -or 120 -notin $displays.Dpi){throw 'two controlled displays required'}
     foreach($hotkey in 32,83,87){if(![Lexift.Background.Source]::Free(1,$hotkey)){throw 'required key unavailable'}}
     $source=[Lexift.Background.Source]::new()
-    $desktopSource=Start-CaptureSource -Dpi $Dpi[0]
+    $desktopSource=Start-CaptureSource -Dpi $Dpi[0] -Hosted:$hostedTrial
     foreach($screen in $desktopSource.Displays) {
         $rect=[Lexift.Appearance.Desktop]::Client($desktopSource.Pid,[IntPtr]$screen.Hwnd)
         Add-Member -InputObject $screen -NotePropertyMembers @{X=$rect.Left;Y=$rect.Top;Width=$rect.Width;Height=$rect.Height}
@@ -106,7 +112,7 @@ try {
             foreach($case in $Cases){
                 $lossToken=$null
                 if($desktopSource.Closed){
-                    $desktopSource=Start-CaptureSource -Dpi $scale
+                    $desktopSource=Start-CaptureSource -Dpi $scale -Hosted:$hostedTrial
                     foreach($screen in $desktopSource.Displays){
                         $rect=[Lexift.Appearance.Desktop]::Client($desktopSource.Pid,[IntPtr]$screen.Hwnd)
                         Add-Member -InputObject $screen -NotePropertyMembers @{X=$rect.Left;Y=$rect.Top;Width=$rect.Width;Height=$rect.Height}
@@ -180,7 +186,9 @@ shortcuts=$keys
                     Test-Scrolling
                 }
                 if ($lossToken) {
-                    Write-Record 'checks.jsonl' @{stage="$tag/diagnostic";sample_loss=(Read-ScrollLoss $lossToken)}
+                    $diagnostic=Read-ScrollLoss $lossToken
+                    Write-Record 'checks.jsonl' @{stage="$tag/diagnostic";sample_loss=$diagnostic}
+                    if ($hostedTrial -and $diagnostic -cne 'not-reported') {throw 'hosted sampling lost'}
                 }
                 if($case -eq 'Loop' -and $Settle) {
                     [Threading.Thread]::Sleep(5700)
@@ -203,6 +211,10 @@ shortcuts=$keys
     })
     $report=@{status='failed';stage=$stage;sites=$sites;line=$_.InvocationInfo.ScriptLineNumber;kind=$_.Exception.GetBaseException().GetType().Name}
     $reason=$_.Exception.GetBaseException().Message
+    if ($hostedTrial -and $reason -cin 'hosted sampling lost','unexpected hosted source',
+        'hosted input not armed','invalid hosted receipt','hosted source rejected input',
+        'hosted composition incomplete','hosted cancellation refused','hosted start lost focus',
+        'hosted key blocked','hosted source changed'){ $report.cause=$reason }
     if ($reason -cin 'invalid scroll test root','existing scroll loss marker','missing scroll loss marker'){$report.cause=$reason}
     if($reason -ceq 'retired scroll controls returned'){$report.cause=$reason}
     if($reason -cin 'cutout changed','unexpected cutout coverage','pin shape was not preserved',
