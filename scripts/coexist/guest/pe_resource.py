@@ -1,6 +1,7 @@
 """Bounded PE resource reader. Never load a module or call an installer."""
 from __future__ import annotations
 
+import hashlib
 import struct
 import xml.etree.ElementTree as ET
 
@@ -65,8 +66,24 @@ def version_strings(data: bytes) -> list[dict[str, str]]:
     return tables
 
 
-def inspect_pe(data: bytes, *, setup: bool, product: str, version: str, description: str,
-               filename: str | None = None) -> dict:
+def read_manifest(manifest: bytes) -> dict:
+    """Read the resource bytes as embedded. Keep their digest independent of XML normalization."""
+    require(b"<!DOCTYPE" not in manifest.replace(b"\0", b""), "unsupported XML entity declaration")
+    parsed = ET.fromstring(manifest.rstrip(b"\0"))
+    levels = [item for item in parsed.iter() if item.tag.endswith("}requestedExecutionLevel")]
+    require(len(levels) == 1 and levels[0].attrib.get("level") == "asInvoker" and
+            levels[0].attrib.get("uiAccess") == "false", "nonstandard elevation request")
+    asm = "{urn:schemas-microsoft-com:asm.v3}"
+    windows = "{http://schemas.microsoft.com/SMI/2016/WindowsSettings}"
+    settings = f"{asm}application/{asm}windowsSettings/{windows}"
+    return dict(
+        manifest_sha256=hashlib.sha256(manifest).hexdigest(),
+        per_monitor_v2=[n.text for n in parsed.findall(settings + "dpiAwareness")] == ["PerMonitorV2"],
+        long_paths=[n.text for n in parsed.findall(settings + "longPathAware")] == ["true"],
+    )
+
+
+def pe_layout(data: bytes, setup: bool) -> tuple[list[tuple[int, int, int]], int, int]:
     require(data[:2] == b"MZ", "invalid DOS header")
     pe = numbers(data, 60, 1)[0]
     require(data[pe:pe+4] == b"PE\0\0", "missing PE signature")
@@ -86,6 +103,13 @@ def inspect_pe(data: bytes, *, setup: bool, product: str, version: str, descript
         addr, length, raw = numbers(data, opt + size + 40 * i + 12, 3)
         require(raw + length <= len(data), "invalid section bounds")
         sections.append((addr, raw, length))
+    resource_rva, resource_size = numbers(data, opt + directory + 16, 2)
+    return sections, resource_rva, resource_size
+
+
+def inspect_pe(data: bytes, *, setup: bool, product: str, version: str, description: str,
+               filename: str | None = None) -> dict:
+    sections, resource_rva, resource_size = pe_layout(data, setup)
 
     def offset(rva: int, length: int) -> int:
         for address, start, total in sections:
@@ -93,9 +117,8 @@ def inspect_pe(data: bytes, *, setup: bool, product: str, version: str, descript
                 return start + rva - address
         raise ValueError("unmapped PE resource")
 
-    resource_rva, resource_size = numbers(data, opt + directory + 16, 2)
-    base = offset(resource_rva, resource_size)
     require(16 <= resource_size <= 32 * 1024**2, "resource size outside bounds")
+    base = offset(resource_rva, resource_size)
 
     def entries(relative: int) -> list[tuple[int, int]]:
         require(0 <= relative <= resource_size - 16, "resource directory outside PE")
@@ -109,15 +132,15 @@ def inspect_pe(data: bytes, *, setup: bool, product: str, version: str, descript
         roots = [p for tag, p in entries(0) if tag == kind]
         require(len(roots) == 1 and roots[0] & 0x80000000, "missing required PE resource")
         total = 0
-        for _, child in entries(roots[0] & 0x7fffffff):
+        for name, child in entries(roots[0] & 0x7fffffff):
             require(child & 0x80000000, "resource tree depth")
-            for _, leaf in entries(child & 0x7fffffff):
+            for language, leaf in entries(child & 0x7fffffff):
                 total += 1
                 require(total <= 16 and leaf <= resource_size - 16, "invalid leaf resource")
                 rva, length = numbers(data, base + leaf, 2)
                 require(0 < length <= 1024**2, "unexpected leaf size")
                 pos = offset(rva, length)
-                yield data[pos:pos + length]
+                yield name, language, data[pos:pos + length]
 
     expected_fields = dict(ProductName=product, FileVersion=version, ProductVersion=version,
                            FileDescription=description)
@@ -125,14 +148,25 @@ def inspect_pe(data: bytes, *, setup: bool, product: str, version: str, descript
         expected_fields["OriginalFilename"] = filename
     if filename == "lexift-next.exe":
         expected_fields["InternalName"] = "LexiftNext"
-    for block in resources(16):
+    helper = filename == "lexift-deploy.exe"
+    if helper:
+        expected_fields["InternalName"] = "LexiftDeploy"
+    for _, _, block in resources(16):
         for table in version_strings(block):
             require(all(table.get(k) == v for k, v in expected_fields.items()), "PE identity mismatch")
-    for manifest in resources(24):
-        require(b"<!DOCTYPE" not in manifest, "unsupported XML entity declaration")
-        parsed = ET.fromstring(manifest.rstrip(b"\0"))
-        levels = [item for item in parsed.iter() if item.tag.endswith("}requestedExecutionLevel")]
-        require(len(levels) == 1 and levels[0].attrib.get("level") == "asInvoker" and
-                levels[0].attrib.get("uiAccess") == "false", "nonstandard elevation request")
-    return {"product": product, "version": version, "machine": "x86" if setup else "x64",
-            "execution_level": "asInvoker", **({"filename": filename} if filename else {})}
+    result = {"product": product, "version": version, "machine": "x86" if setup else "x64"}
+    if filename:
+        result["filename"] = filename
+    # The temporary helper's build.rs declares version information only. A
+    # linker-provided manifest, if present, must not request elevation. A
+    # missing helper manifest must never be reported as verified asInvoker.
+    if helper and not any(tag == 24 for tag, _ in entries(0)):
+        return {**result, "execution_level": "manifest absent"}
+    manifests = list(resources(24))
+    if filename == "lexift-next.exe":
+        require(len(manifests) == 1, "ambiguous application manifest")
+    for name, language, manifest in manifests:
+        details = read_manifest(manifest)
+        if filename == "lexift-next.exe":
+            result.update(details, manifest_slot=[name, language])
+    return {**result, "execution_level": "asInvoker"}

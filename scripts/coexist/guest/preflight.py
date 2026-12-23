@@ -13,7 +13,7 @@ import sys
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pe_resource import inspect_pe, numbers, require
+from pe_resource import inspect_pe, numbers, pe_layout, require
 
 TAG = "v0.0.1-rc.18"
 TAG_OBJECT = "bd6cc05123ccfec7a5655e8cbd9ed8c6e1175b7e"
@@ -27,17 +27,50 @@ PORTABLE_SHA = "04611f26165e8b0e2b2daf4bcc9c54579b7e5d995e8789e52b2d0f9d3fe6061c
 UNINSTALL = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
 MAX_FILE = 96 * 1024**2
 MAX_UNPACKED = 192 * 1024**2
+PAYLOAD_FIELDS = ("binary_sha256", "deploy_sha256", "license_sha256", "notices_sha256")
+COMPOSITION = ("cargo_binary_sha256", "application_manifest_sha256", "mt_sha256")
+# Exact combinations from the original M7 package record and the installation
+# guard. Later builds with the same semver must carry the composed manifest.
+M7 = {
+    ("current", "0.1.0-alpha.1", "80809D4BF290A880B99B90854A24CCDCFB6701742D34DF157E5BDD521A8A455D",
+     "A3CA77AA387AEEC06FE2D6A1A052E549D629FCD249A4D8CAB62ED0C49694B87F"):
+        "F3AA070C605090A48105288D7F73136E66B24B3FBFC4FBD93FC1C42836B875D9",
+    ("previous", "0.1.0-alpha.0", "8E2E06E801A54EDBDA883F5D224EC8B9E5EFE60A9C728351E373E41691A27D8A",
+     "5867DD16716302913AB835E169867492173781D3F0EFE23DEDE13ECE62962124"):
+        "AA7FF3AEF274A39B603BE5975308577D993D4F623DF1757DAA5444326E6FF1E0",
+}
+LICENSE_LF_SHA = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def drive_target(drive: str) -> str:
+    """Resolve the DOS device name locally before any access to the medium."""
+    import ctypes
+    from ctypes import wintypes
+    query = ctypes.WinDLL("kernel32", use_last_error=True).QueryDosDeviceW
+    query.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    query.restype = wintypes.DWORD
+    value = ctypes.create_unicode_buffer(4096)
+    require(query(drive, value, len(value)), "unrecognized drive mapping")
+    return value.value
+
+
+def validate_path(path: Path) -> None:
+    require(path.is_absolute() and re.fullmatch("[a-zA-Z]:", path.drive) and
+            all(part not in (".", "..") and not part.endswith((" ", ".")) and
+                not re.search(r'[<>:"|?*\x00-\x1f]', part) and
+                not re.fullmatch(r"CON|AUX|PRN|NUL|(?:COM|LPT)[1-9¹²³]", part.split(".")[0].strip(), re.I)
+                for part in path.parts[1:]), "supply absolute paths on local Windows media")
+    require(re.fullmatch(r"\\Device\\(?:HarddiskVolume|CdRom)[0-9]+", drive_target(path.drive), re.I),
+            "mapped drive or unknown volume")
+
+
 def read(path: Path, limit: int = MAX_FILE) -> bytes:
     """Refuse device/UNC, alternate streams and links. No recursive scans."""
-    require(path.is_absolute() and re.fullmatch("[a-zA-Z]:", path.drive) and
-            all(part != ".." and ":" not in part for part in path.parts[1:]),
-            "supply absolute paths on local Windows media")
+    validate_path(path)
     for part in [*reversed(path.parents), path]:
         metadata = part.lstat()
         require(not metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT, "linked path")
@@ -46,6 +79,9 @@ def read(path: Path, limit: int = MAX_FILE) -> bytes:
         require(os.path.samestat(metadata, os.fstat(stream.fileno())), "input identity changed")
         data = stream.read(metadata.st_size + 1)
         require(len(data) == metadata.st_size, "input changed")
+        for after in (os.fstat(stream.fileno()), path.lstat()):
+            require(os.path.samestat(metadata, after) and after.st_size == len(data)
+                    and after.st_mtime_ns == metadata.st_mtime_ns, "input changed during read")
     return data
 
 
@@ -114,8 +150,10 @@ def legacy_info(path: Path) -> dict:
 
 
 def version_key(value: str) -> tuple[int, ...]:
-    match = re.fullmatch(r"(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-(alpha|beta|rc)\.(\d{1,5}))?", value)
+    match = re.fullmatch(r"(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-(alpha|beta|rc)\.(\d{1,5}))?", value, re.ASCII)
     require(match is not None, "invalid Next version")
+    require(all(str(int(n)) == n and int(n) <= 65535 for n in (*match.groups()[:3], match[5] or "0")),
+            "noncanonical Next version")
     return (*[int(n) for n in match.groups()[:3]], ("alpha", "beta", "rc", None).index(match[4]),
             int(match[5] or 0))
 
@@ -126,54 +164,127 @@ def unique_fields(pairs: list[tuple[str, object]]) -> dict:
     return obj
 
 
-def next_info(path: Path, trusted_sha: str, role: str) -> dict:
+def check_manifest(spec: dict, digest: str, role: str) -> bool:
+    """Distinguish the two archived pre-composition records from rebuilds."""
+    version = spec["version"]
+    version_key(version)
+    require(spec["setup_sha256"] == digest.upper() and spec["payload"] == role
+            and spec["product"] == "com.lexift.next" and spec["install_mode"] == "current-user"
+            and spec["target"] == "x86_64-pc-windows-msvc", "unexpected Next package manifest")
+    key = role, version, spec["setup_sha256"], spec["binary_sha256"]
+    archived = key in M7
+    if archived:
+        require(spec["deploy_sha256"] == M7[key], "unexpected M7 helper digest")
+    if not archived or "signing" in spec:
+        require(spec.get("signing") == "NotSigned", "unsupported signing claim")
+    fields = [*PAYLOAD_FIELDS]
+    if not archived or "nsis_sha256" in spec:
+        fields.append("nsis_sha256")
+    if not archived or any(key in spec for key in COMPOSITION):
+        fields.extend(COMPOSITION)
+    for key in fields:
+        require(isinstance(spec.get(key), str) and re.fullmatch("[A-F0-9]{64}", spec[key]),
+                "invalid or missing package digest")
+    require(len({spec[key] for key in PAYLOAD_FIELDS}) == len(PAYLOAD_FIELDS),
+            "different payload roles share one digest")
+    return archived
+
+
+def check_helper(spec: dict, data: bytes) -> dict:
+    key = spec["payload"], spec["version"], spec["setup_sha256"], spec["binary_sha256"]
+    if key in M7:
+        # These two immutable archives predate deployment version resources.
+        # The pinned NSIS, application and helper identities must all agree.
+        require(sha(data).upper() == M7[key] == spec["deploy_sha256"], "unexpected M7 helper digest")
+        _, rva, size = pe_layout(data, False)
+        require(rva == size == 0, "unexpected archived helper resources")
+        return {"machine": "x64", "version": None, "execution_level": "manifest absent",
+                "identity": "pinned M7 helper digest", "version_resource": False}
+    return inspect_pe(data, setup=False, product="Lexift Next", version=spec["version"],
+                      description="Lexift Next Deployment Helper", filename="lexift-deploy.exe")
+
+
+def check_contents(spec: dict, blocks: list[bytes], archived: bool) -> tuple[dict, dict]:
+    version = spec["version"]
+    product = payload(blocks, spec["binary_sha256"])
+    app = inspect_pe(product, setup=False, product="Lexift Next", version=version,
+                     description="Lexift Next", filename="lexift-next.exe")
+    if not archived or "application_manifest_sha256" in spec:
+        require(app["manifest_sha256"] == spec["application_manifest_sha256"].lower()
+                and app["manifest_slot"] == [1, 1033] and app["per_monitor_v2"] and app["long_paths"],
+                "staged application manifest mismatch")
+    require(all(token not in product for token in (b"missing test profile", b"--test-fail-host",
+                                                   b"LEXIFT_TEST_CLIPBOARD_NONCE")),
+            "unexpected test build")
+    deploy = check_helper(spec, payload(blocks, spec["deploy_sha256"]))
+    license_data = payload(blocks, spec["license_sha256"])
+    require(sha(license_data.replace(b"\r\n", b"\n")) == LICENSE_LF_SHA, "wrong product license")
+    notices = payload(blocks, spec["notices_sha256"])
+    require(b"Lexift Next" in notices[:160] and b"Third-party notices" in notices[:160]
+            and b"NSIS installer engine and zlib compression" in notices, "wrong third-party notices")
+    if not archived and spec["payload"] == "current":
+        require(f"Windows x64 release of Lexift Next {version}.".encode() in notices[:1024]
+                and b"Installer helper / " in notices, "wrong notices version or missing helper")
+    return app, deploy
+
+
+def next_info(path: Path, trusted_sha: str, role: str, trusted_record: str | None = None) -> dict:
     require(re.fullmatch("[a-fA-F0-9]{64}", trusted_sha), "missing trusted Next setup hash")
     require(re.fullmatch(r"Lexift-Next-[a-z0-9.-]+-windows-x86_64-setup\.exe", path.name),
             "expected release NSIS setup, not a proof binary")
     setup = read(path)
     digest = sha(setup)
     require(digest == trusted_sha.lower(), "Next setup differs from trusted build record")
-    receipt = read(path.with_suffix(".exe.sha256"), 4096).decode("ascii").splitlines()
-    require(receipt == [f"{digest.upper()}  {path.name}"], "unexpected Next SHA256 receipt")
-    spec = json.loads(read(path.with_suffix(".exe.json"), 65536), object_pairs_hook=unique_fields)
+    receipt = read(path.with_suffix(".exe.sha256"), 4096)
+    require(receipt.decode("ascii").splitlines() == [f"{digest.upper()}  {path.name}"],
+            "unexpected Next SHA256 receipt")
+    record = read(path.with_suffix(".exe.json"), 65536)
+    if trusted_record is not None:
+        require(sha(record) == trusted_record.lower(), "Next build record differs from trusted digest")
+    spec = json.loads(record, object_pairs_hook=unique_fields)
+    archived = check_manifest(spec, digest, role)
     version = spec["version"]
-    version_key(version)
-    require(path.name == f"Lexift-Next-{version}-windows-x86_64-setup.exe"
-            and spec["setup_sha256"].lower() == digest and spec["payload"] == role
-            and spec["product"] == "com.lexift.next" and spec["install_mode"] == "current-user"
-            and spec["target"] == "x86_64-pc-windows-msvc", "unexpected Next package manifest")
+    require(path.name == f"Lexift-Next-{version}-windows-x86_64-setup.exe", "invalid Next filename")
     stub = inspect_pe(setup, setup=True, product="Lexift Next", version=version,
                       description="Lexift Next Setup")
     header, blocks = unpack(setup, legacy=False)
     require(all(has(header, key) for key in ("com.lexift.next", "InstallId", UNINSTALL + "LexiftNext",
                                              "lexift-next.exe", version)) and not has(header, "com.lexift.app"),
             "unexpected Next NSIS identity")
-    product = payload(blocks, spec["binary_sha256"])
-    app = inspect_pe(product, setup=False, product="Lexift Next", version=version,
-                     description="Lexift Next", filename="lexift-next.exe")
-    require(all(token not in product for token in (b"missing test profile", b"--test-fail-host",
-                                                   b"LEXIFT_TEST_CLIPBOARD_NONCE")),
-            "unexpected test build")
-    for key in ("deploy_sha256", "license_sha256", "notices_sha256"):
-        payload(blocks, spec[key])
-    return {"product": spec["product"], "role": role, "setup": stub, "app": app,
-            "setup_sha256": digest, "binary_sha256": sha(product), "deployment_files_match": True}
+    app, deploy = check_contents(spec, blocks, archived)
+    return {"product": spec["product"], "role": role, "setup": stub, "app": app, "deploy": deploy,
+            "setup_sha256": digest, "receipt_sha256": sha(receipt), "record_sha256": sha(record),
+            "record_digest_checked": trusted_record is not None, "archived_m7": archived,
+            "manifest_digest_checked": "application_manifest_sha256" in spec,
+            **{key: spec[key].lower() for key in PAYLOAD_FIELDS}, "deployment_files_match": True}
+
+
+class Options(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # argparse would normally echo unrecognized arguments, including paths.
+        raise ValueError("invalid package options")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Options(description=__doc__, allow_abbrev=False)
     parser.add_argument("--old", type=Path, required=True)
     parser.add_argument("--next", type=Path, required=True)
     parser.add_argument("--next-sha256", required=True)
+    parser.add_argument("--next-record-sha256")
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--previous-sha256")
+    parser.add_argument("--previous-record-sha256")
     args = parser.parse_args()
     require(bool(args.previous) == bool(args.previous_sha256), "incomplete upgrade pair")
+    require(args.previous is not None or args.previous_record_sha256 is None, "unexpected previous record")
+    if args.previous:
+        require((args.previous_record_sha256 is None) == (args.next_record_sha256 is None),
+                "incomplete trusted build record pair")
     old = legacy_info(args.old)
-    current = next_info(args.next, args.next_sha256, "current")
+    current = next_info(args.next, args.next_sha256, "current", args.next_record_sha256)
     previous = None
     if args.previous:
-        previous = next_info(args.previous, args.previous_sha256, "previous")
+        previous = next_info(args.previous, args.previous_sha256, "previous", args.previous_record_sha256)
         require(version_key(previous["app"]["version"]) < version_key(current["app"]["version"]),
                 "invalid upgrade order")
     print(json.dumps({"scope": "read-only artifacts", "expected_payloads": True,
