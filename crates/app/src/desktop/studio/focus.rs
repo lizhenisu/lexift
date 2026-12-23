@@ -13,9 +13,9 @@ struct Link<W, T> {
     previous: Option<T>,
 }
 
-// At most one menu, a manager and the image browser. A menu may have been
-// opened while another one of these windows was active. Skip intermediates
-// without raising them and abort if the recorded chain loops or was lost.
+// A menu, manager or image browser may be on top of an annotation toolbar
+// or input plane. Skip intermediates without raising them and abort if the
+// recorded chain loops or was lost. The live ink session caps its displays.
 fn route<W: Copy, T: Copy + Eq>(
     invoked: Option<T>,
     now: Option<T>,
@@ -53,22 +53,26 @@ fn return_target<W: Copy, T: Copy + Eq>(
 }
 
 impl Desktop {
-    fn capture_links(&self, cx: &mut AsyncApp) -> [Option<Link<Handle, Foreground>>; 3] {
+    fn capture_links(&self, cx: &mut AsyncApp) -> Vec<Option<Link<Handle, Foreground>>> {
         let [menu, manager] = self.pictures.capture_windows();
         let images = self.history.capture_window();
-        [menu, manager, images].map(|item| {
-            let (window, previous) = item?;
-            let owner = window
-                .update(cx, |_, window, _| {
-                    Foreground::of_window(&NativeWindow::from_window(window).ok()?)
+        [menu, manager, images]
+            .into_iter()
+            .flatten()
+            .chain(self.ink_capture_windows())
+            .map(|(window, previous)| {
+                let owner = window
+                    .update(cx, |_, window, _| {
+                        Foreground::of_window(&NativeWindow::from_window(window).ok()?)
+                    })
+                    .ok()??;
+                Some(Link {
+                    window,
+                    owner,
+                    previous,
                 })
-                .ok()??;
-            Some(Link {
-                window,
-                owner,
-                previous,
             })
-        })
+            .collect()
     }
 
     pub(in crate::desktop) fn auxiliary_source(&self, cx: &mut AsyncApp) -> Option<Foreground> {
@@ -117,6 +121,19 @@ mod tests {
         assert_eq!(route(Some(8), Some(8), &links), Ok(None));
         assert_eq!(route(Some(7), Some(7), &links), Ok(Some((1, 8))));
         assert_eq!(route(Some(3), Some(3), &links), Ok(Some((3, 9))));
+    }
+
+    #[test]
+    fn capture_hands_control_back_before_hiding_the_focused_ink_window() {
+        let links = [
+            link(1, 8, Some(9)),
+            link(2, 9, Some(10)),
+            link(3, 7, Some(10)),
+        ];
+        assert_eq!(route(Some(9), Some(9), &links), Ok(Some((2, 10))));
+        assert_eq!(route(Some(8), Some(8), &links), Ok(Some((1, 10))));
+        assert_eq!(route(Some(7), Some(7), &links), Ok(Some((3, 10))));
+        assert_eq!(route(Some(7), Some(11), &links), Err(Interrupted));
     }
 
     #[test]

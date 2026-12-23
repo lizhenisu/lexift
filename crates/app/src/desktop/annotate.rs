@@ -222,6 +222,15 @@ impl Session {
 }
 
 impl Desktop {
+    /// Freezing hides every ink surface. Resolve those HWNDs to the
+    /// borrowed source while their window and session identities are live.
+    pub(super) fn ink_capture_windows(&self) -> impl Iterator<Item = studio::CaptureWindow> + '_ {
+        self.annotation
+            .session
+            .iter()
+            .filter(|session| session.paused.is_none())
+            .flat_map(|session| session.handles().map(|h| (h, session.previous)))
+    }
     pub(super) fn annotation_publishing(&self) -> bool {
         self.annotation
             .session

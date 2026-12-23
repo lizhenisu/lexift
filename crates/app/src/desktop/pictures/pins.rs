@@ -458,6 +458,14 @@ impl Desktop {
                 }
                 window.remove_window();
             });
+            if restore && menu.foreground.is_some() && menu.foreground == Foreground::capture() {
+                // Reactivating a pinned source can raise it above the ink
+                // toolbar. Reassert the passive layers without moving focus.
+                self.restore_ink_order(cx);
+                if let Some(entry) = self.pictures.entries.get(&menu.owner) {
+                    self.raise_exported_pin(entry.source.origin, cx);
+                }
+            }
         }
     }
     pub(super) fn picture_choice(
