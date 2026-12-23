@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["third_party/accesskit_windows", "third_party/gpui-pre-windows"]
+exclude = ["third_party/accesskit_windows", "third_party/gpui-pre-windows", "third_party/gpui-pre-d3d11"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -12,6 +12,7 @@ license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+lexift-rendering = { path = "crates/rendering" }
 lexift-commands = { path = "crates/commands" }
 lexift-panel = { path = "crates/panel" }
 lexift-settings = { path = "crates/settings" }
@@ -51,6 +52,7 @@ serde_json = "1"
 unsafe_op_in_unsafe_fn = "deny"
 
 [patch.crates-io]
+gpui-pre-d3d11 = { path = "third_party/gpui-pre-d3d11" }
 accesskit_windows = { path = "third_party/accesskit_windows" }
 gpui-pre-windows = { path = "third_party/gpui-pre-windows" }
 

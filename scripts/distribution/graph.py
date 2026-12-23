@@ -27,6 +27,12 @@ OVERRIDES = {
         "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8",
         "change": "Local modifications to UI Automation provider retirement.",
     },
+    "gpui-pre-d3d11-0.3.16": {
+        "archive_sha256": "12b6dcd2d72f51b62968b5824ffd44bc14ad6de8ee5c4dcf24e35f2d8c72942c",
+        "tree_sha256": "37a0903c587bb9e2dce4e1ed04e2d9ec3dfd983bc96db27a33804ed485a32010",
+        "revision": "344bcda06a42124147911e689684d48a8853ef6b",
+        "change": "Lexift Next selects the cold panel adapter and tracks active renderers across device transitions.",
+    },
     "gpui-pre-windows-0.3.16": {
         "archive_sha256": "04e1ede9f667cf0963cd268c308f547e66a23b66f756ef55bf638c097b516504",
         "tree_sha256": "6e3c5b15ad5a03e67a08356f11d87323094a19032be1c6c8b75998b976c96a0c",

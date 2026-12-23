@@ -27,6 +27,7 @@ name = "lexift-next-probe"
 path = "src/verify.rs"
 
 [dependencies]
+lexift-rendering.workspace = true
 gpui-kit.workspace = true
 lexift-platform.workspace = true
 lexift-ui.workspace = true

@@ -100,6 +100,48 @@ impl Desktop {
         result.is_ok()
     }
 
+    #[cfg(feature = "native-tests")]
+    fn is_software(handle: Option<WindowHandle<Root>>, cx: &mut AsyncApp) -> Option<bool> {
+        handle?
+            .update(cx, |_, w, _| {
+                w.gpu_specs().map(|gpu| gpu.is_software_emulated)
+            })
+            .ok()
+            .flatten()
+    }
+
+    #[cfg(feature = "native-tests")]
+    async fn record_adapter(&self, event: &'static str, cx: &mut AsyncApp) {
+        let Some(root) = self.profile.evidence.as_ref().filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("adapter-"))
+        }) else {
+            return;
+        };
+        let panel = Self::is_software(self.panel, cx);
+        let settings = Self::is_software(self.settings, cx);
+        let name = if event == "settings" {
+            "adapter-settings.json"
+        } else if settings.is_some() {
+            "adapter-both.json"
+        } else {
+            "adapter-panel.json"
+        };
+        let file = root.join(name);
+        cx.background_spawn(async move {
+            let pending = file.with_extension("pending");
+            if let Ok(f) = std::fs::File::create_new(&pending)
+                && serde_json::to_writer(f, &serde_json::json!({"panel":panel,"settings":settings}))
+                    .is_ok()
+                && !file.exists()
+            {
+                let _ = std::fs::rename(pending, file);
+            }
+        })
+        .await;
+    }
+
     pub(super) async fn open_settings(
         &mut self,
         page: Option<Page>,
@@ -234,6 +276,8 @@ impl Desktop {
             )
             .await?,
         );
+        #[cfg(feature = "native-tests")]
+        self.record_adapter("settings", cx).await;
         if self.profile.read_error.is_some() {
             notify(cx, Msg::SettingsReadFailed);
         }
@@ -330,7 +374,7 @@ impl Desktop {
         let started = std::time::Instant::now();
         let restoring = cx.update(|cx| cx.graphical_environment().is_none());
         if restoring {
-            surface::set_rendering(cx, true).await?;
+            surface::resume_panel(cx).await?;
         }
         #[cfg(feature = "native-tests")]
         let device_us = started.elapsed().as_micros();
@@ -412,6 +456,8 @@ impl Desktop {
             .await?,
         );
         #[cfg(feature = "native-tests")]
+        self.record_adapter("panel", cx).await;
+        #[cfg(feature = "native-tests")]
         if restoring
             && let Some(root) = self.profile.evidence.clone()
             && root
@@ -420,15 +466,17 @@ impl Desktop {
                 .is_some_and(|name| name.starts_with("perf-"))
         {
             let shown_us = started.elapsed().as_micros();
+            let panel_adapter = Self::is_software(self.panel, cx);
             cx.background_spawn(async move {
                 use std::io::Write as _;
-                if let Ok(mut output) = std::fs::File::create_new(root.join("panel-recovery.json"))
+                let record=if root.join("headless").is_file(){"panel-recovery.json"}else{"panel-initial.json"};
+                if let Ok(mut output) = std::fs::File::create_new(root.join(record))
                 {
                     let _ = writeln!(
                         output,
                         "{}",
                         serde_json::json!({
-                            "device_us": device_us, "prepared_us": prepared_us, "shown_us": shown_us
+                            "device_us": device_us, "prepared_us": prepared_us, "shown_us": shown_us, "panel_adapter":panel_adapter
                         })
                     );
                 }

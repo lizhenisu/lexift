@@ -57,8 +57,15 @@ fn main() -> anyhow::Result<()> {
     } else {
         QuitMode::LastWindowClosed
     };
-    gpui_kit::application()
-        .with_assets(LexiftAssets)
+    let app = gpui_kit::application();
+    #[cfg(windows)]
+    let app =
+        if matches!(launch.target, entry::Target::Background) && profile.saved.first_tip_shown() {
+            app.with_windowing(gpui_kit::WindowingRequest::Headless)
+        } else {
+            app
+        };
+    app.with_assets(LexiftAssets)
         .with_quit_mode(mode)
         .run(move |cx| {
             gpui_kit::init(cx);

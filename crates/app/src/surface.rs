@@ -2,22 +2,49 @@
 use gpui_kit::{base::Root, *};
 use lexift_platform::{NativeWindow, Rect, WindowRole};
 
-/// The Windows backend owns D3D and vsync for the entire event loop. Switch
-/// only when no window is alive. Repeated requests are idempotent.
+/// Does not own graphics. Only new renderers consult this session request.
+struct PanelGraphics(Option<lexift_rendering::Panel>);
+impl Global for PanelGraphics {}
+
 pub(crate) async fn set_rendering(cx: &mut AsyncApp, enabled: bool) -> anyhow::Result<()> {
-    let change = cx.update(|cx| {
-        if cx.graphical_environment().is_some() == enabled {
-            return None;
+    rendering(cx, enabled, false).await
+}
+
+pub(crate) async fn resume_panel(cx: &mut AsyncApp) -> anyhow::Result<()> {
+    rendering(cx, true, true).await
+}
+
+async fn rendering(cx: &mut AsyncApp, enabled: bool, panel: bool) -> anyhow::Result<()> {
+    let current = cx.update(|cx| cx.graphical_environment().is_some());
+    if current && enabled {
+        if !panel {
+            cx.update(|cx| {
+                if let Some(session) = cx.try_global::<PanelGraphics>().and_then(|g| g.0.as_ref()) {
+                    session.prefer_standard();
+                }
+            });
         }
-        Some(cx.request_windowing(if enabled {
-            WindowingRequest::Windowed(GraphicalEnvironment::detect())
-        } else {
-            WindowingRequest::Headless
-        }))
-    });
-    if let Some(task) = change {
-        task.await?;
+        return Ok(());
     }
+    if !enabled {
+        if current {
+            cx.update(|cx| cx.request_windowing(WindowingRequest::Headless))
+                .await?;
+            cx.update(|cx| cx.set_global(PanelGraphics(None)));
+        }
+        return Ok(());
+    }
+    let (task, ticket) = cx.update(|cx| {
+        let attach =
+            || cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+        if panel && cfg!(windows) {
+            lexift_rendering::transient(attach)
+        } else {
+            (attach(), None)
+        }
+    });
+    task.await?;
+    cx.update(|cx| cx.set_global(PanelGraphics(ticket)));
     Ok(())
 }
 
@@ -77,7 +104,11 @@ pub(crate) async fn prepare<V: Render>(
     base: WindowOptions,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> anyhow::Result<WindowHandle<Root>> {
-    set_rendering(cx, true).await?;
+    if role == WindowRole::Panel {
+        resume_panel(cx).await?;
+    } else {
+        set_rendering(cx, true).await?;
+    }
     let auxiliary = !role.taskbar();
     let clear = role == WindowRole::Overlay
         || base.window_background == WindowBackgroundAppearance::Transparent;
