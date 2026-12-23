@@ -128,8 +128,12 @@ impl Editor {
             .relative()
             .flex_none()
             .h(if short { rems(2.6) } else { rems(4.) })
-            .cursor_ew_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::track_down))
+            .when(self.preview_error.is_none(), |track| {
+                track
+                    .cursor_ew_resize()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::track_down))
+            })
+            .when(self.preview_error.is_some(), |track| track.opacity(0.42))
             .child(
                 canvas(
                     |_, _, _| (),

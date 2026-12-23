@@ -15,6 +15,7 @@ use interaction::time;
 use lexift_media::{ExportStage, Speed};
 use lexift_ui::Language;
 mod graphics;
+mod recovery;
 
 fn icon(symbol: I) -> Icon {
     Icon::default().path(symbol.path()).size_4()
@@ -465,15 +466,22 @@ impl Render for Editor {
             .id("video-stage")
             .test_support()
             .accessibility_id("video-stage")
-            .role(Role::Image)
+            .role(if self.preview_error.is_some() {
+                Role::Group
+            } else {
+                Role::Image
+            })
             .aria_label(label)
             .relative()
             .w_full()
             .flex_1()
             .min_h_0()
             .bg(cx.theme().muted)
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::stage_down))
+            .when(self.preview_error.is_none(), |stage| {
+                stage
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::stage_down))
+            })
             .child(self.screen(cx))
             .when(
                 self.picture.is_none() && self.preview_error.is_none(),
@@ -481,55 +489,7 @@ impl Render for Editor {
             )
             .when(
                 self.preview_error.is_some() || self.save_error.is_some(),
-                |r| {
-                    let retry_preview =
-                        self.preview_error.is_some() && self.saving == SaveState::Idle;
-                    // A failed preview still permits saving the sealed source.
-                    // If that save fails too, surface the newer, actionable error.
-                    let issue = match self.save_error {
-                        Some(Error::Exists | Error::Stale) => l.text(
-                            "保存位置或文件已改变，请重新确认",
-                            "Destination changed. Choose the file again.",
-                        ),
-                        Some(_) => l.text(
-                            "保存失败，请更换位置后重试",
-                            "Couldn’t save. Try another location.",
-                        ),
-                        None => l.text(
-                            "预览失败，仍可保存录制",
-                            "Preview unavailable. You can still save.",
-                        ),
-                    };
-                    let retry = l.text("重试预览", "Retry preview");
-                    r.child(
-                        h_flex()
-                            .absolute()
-                            .top_2()
-                            .left_2()
-                            .py_1()
-                            .px_3()
-                            .gap_2()
-                            .bg(cx.theme().popover)
-                            .rounded(cx.theme().radius)
-                            .text_sm()
-                            .child(
-                                div()
-                                    .id("video-issue")
-                                    .test_support()
-                                    .accessibility_id("video-issue")
-                                    .role(Role::Alert)
-                                    .aria_label(issue)
-                                    .child(issue),
-                            )
-                            .when(retry_preview, |row| {
-                                row.child(
-                                    action("video-retry", retry, I::RefreshCw)
-                                        .label(retry)
-                                        .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-                                )
-                            }),
-                    )
-                },
+                |r| r.child(self.recovery(l, short, cx)),
             );
         let controls = if self.saving != SaveState::Idle {
             h_flex()

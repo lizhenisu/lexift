@@ -689,6 +689,54 @@ class HostEvidence(unittest.TestCase):
                 check_gain(rms, levels[::-1], "System", half)
             check_gain(np.full(2, amplitude/2), np.full((2, 2), amplitude/4), "Mixed", half)
 
+    def test_recovery_tracks_real_cross_screen_controls_and_retry_order(self):
+        check = review["recovery_layout"]
+        options = dict(preview_lock="Direct", dpi=96, export_lock=True, keyboard_probe=False)
+        first = dict(sample="preview", dpi=96, localized=True, contained=True, focusable=True, save=True)
+        compact = dict(first, sample="compact", dpi=120)
+        export = dict(compact, sample="export")
+        check([first, compact, export], options)
+        for rows in [[], [first], [first, compact], [first, export, compact],
+                     [first, dict(compact, dpi=96), export], [first, compact, export, export]]:
+            with self.assertRaises(AssertionError):
+                check(rows, options)
+        for key in ("localized", "contained", "focusable", "save"):
+            with self.assertRaises(AssertionError):
+                check([dict(first, **{key:1}), compact, export], options)
+        check([first, compact], dict(options, export_lock=False))
+        retry = dict(options, preview_lock="Retry", keyboard_probe=True)
+        keyboard = dict(sample="keyboard", tabs=1, enter=True)
+        check([first, keyboard], retry)
+        check([first], dict(retry, keyboard_probe=False))
+        for broken in (dict(enter=False), dict(tabs=True), dict(tabs=17), dict(tabs=-1)):
+            with self.assertRaises(AssertionError):
+                check([first, dict(keyboard, **broken)], retry)
+
+    def test_decode_failure_checks_live_action_and_inactive_timeline_separately(self):
+        for source, scale in [(96, 1.25), (120, 1.)]:
+            setup = dict(theme="light", preview_lock="Direct", dpi=source)
+            h, w = round(360*scale), round(640*scale)
+            canvas = np.full((h, w, 3), [252,252,254], dtype=np.uint8)
+            primary = [113,84,191]
+            # Misleading accent ink on the wrong side of the control strip.
+            canvas[-round(123*scale):-round(94*scale), 16:110] = primary
+            with self.assertRaisesRegex(AssertionError, "save action accent"):
+                theme_pixels(canvas, setup, recovery=True)
+            button = canvas[-round(123*scale):-round(94*scale), -round(89*scale):-round(18*scale)]
+            button[:] = primary
+            theme_pixels(canvas, setup, recovery=True)
+            with self.assertRaisesRegex(AssertionError, "missing restored timeline"):
+                theme_pixels(canvas, dict(setup, preview_lock="Retry"), recovery=True)
+            canvas[-round(77*scale):-round(45*scale), 16:50] = primary
+            with self.assertRaisesRegex(AssertionError, "enabled timeline"):
+                theme_pixels(canvas, setup, recovery=True)
+            theme_pixels(canvas, dict(setup, preview_lock="Retry"), recovery=True)
+            with self.assertRaisesRegex(AssertionError, "compact recovery geometry"):
+                theme_pixels(canvas, dict(setup, dpi=216-source), recovery=True)
+            button[:] = [188,166,255]
+            with self.assertRaisesRegex(AssertionError, "save action accent"):
+                theme_pixels(canvas, dict(setup, preview_lock="Retry"), recovery=True)
+
     def test_system_levels_must_be_stable_across_the_controlled_view(self):
         setup = {"theme": "system"}
         scene = np.full((110, 320, 3), [252, 252, 254], dtype=np.uint8)

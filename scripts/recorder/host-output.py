@@ -76,7 +76,7 @@ def resolution_chart(image):
     return [*stripes, *borders]
 
 
-def theme_pixels(picture, setup):
+def theme_pixels(picture, setup, *, recovery=False):
     accents = {
         "lavender": ("7154bf", "bca6ff"), "lake": ("1668ac", "82c3ff"),
         "teal": ("00796b", "59d4be"), "amber": ("ae5612", "ffb26c"),
@@ -84,9 +84,9 @@ def theme_pixels(picture, setup):
     }
     # Sample only the app's real footer, outside the test video.
     footer = picture[-105:].astype(np.int16)
-    def pixels_near(hex_code):
+    def pixels_near(hex_code, area=footer):
         target = np.frombuffer(bytes.fromhex(hex_code), np.uint8)
-        matches = np.max(np.abs(footer - target), axis=2) <= 3
+        matches = np.max(np.abs(area - target), axis=2) <= 3
         return int(np.count_nonzero(matches))
 
     themes = {"light": "fcfcfe", "dark": "1c1c25"}
@@ -99,7 +99,49 @@ def theme_pixels(picture, setup):
         require(expected == resolved, "appearance changed across previews")
     require(expected in themes and pixels_near(themes[expected]) >= 1200, "preview theme")
     accent = accents[setup.get("accent", "lavender")][expected == "dark"]
-    require(pixels_near(accent) >= 420, "preview accent")
+    if not recovery:
+        require(pixels_near(accent) >= 420, "preview accent")
+        return
+
+    # Direct and Retry move the compact preview to the other display.
+    # A failed decoder has a disabled timeline. Its handles must not be
+    # mistaken for the live primary save action (outside the last 105
+    # physical rows at 125%). Check both regions independently in DIPs.
+    mode, source = setup["preview_lock"], setup["dpi"]
+    require(mode in ("Direct", "Retry") and source in (96, 120), "recovery identity")
+    scale = (120 if source == 96 else 96) / 96
+    h, w, channels = picture.shape
+    require(channels == 3 and abs(w-640*scale) <= 3 and abs(h-360*scale) <= 3,
+            "compact recovery geometry")
+    strip = picture[-round(127*scale):].astype(np.int16)
+    save = strip[:-round(89*scale), -round(120*scale):-round(12*scale)]
+    track = strip[-round(88*scale):-round(35*scale)]
+    require(pixels_near(accent, save) >= 1200 * scale**2, "save action accent")
+    count = pixels_near(accent, track)
+    if mode == "Direct":
+        require(count == 0, "enabled timeline after decode failure")
+    else:
+        require(count >= 420 and pixels_near(accent) >= 420, "missing restored timeline accent")
+
+
+def recovery_layout(rows, setup):
+    mode, dpi = setup["preview_lock"], setup["dpi"]
+    require(mode in ("Retry","Direct") and dpi in (96,120), "unexpected recovery receipts")
+    other = 216 - dpi
+    def receipt(stage, scale):
+        return dict(sample=stage, dpi=scale, localized=True, contained=True,
+                    focusable=True, save=True)
+    exact = [receipt("preview", dpi)]
+    if mode == "Direct":
+        exact.append(receipt("compact", other))
+        if setup["export_lock"]:
+            exact.append(receipt("export", other))
+    elif setup["keyboard_probe"]:
+        tabs = rows[-1].get("tabs") if rows else None
+        require(type(tabs) is int and 0 <= tabs <= 16, "keyboard recovery count")
+        exact.append(dict(sample="keyboard", tabs=tabs, enter=True))
+    require(json.dumps(rows, sort_keys=True) == json.dumps(exact, sort_keys=True),
+            "invalid recovery sequence")
 
 
 def displayed_frame(folder, box, stem, dual, setup):
@@ -608,7 +650,17 @@ def review(stamp, audit=False):
     size = probe(compact, "-show_streams")["streams"][0]
     compact_frames = list(pixels(compact, size["width"], size["height"]))
     require(len(compact_frames) == 1, "compact preview count")
-    theme_pixels(compact_frames[0], setup)
+    receipts = folder / "recovery.jsonl"
+    # The first run with layout checks pre-dates the setup flag. Older
+    # proofs without either marker retain their original color checks.
+    recovery = receipts.is_file()
+    if "recovery_layout" in setup:
+        require(setup["recovery_layout"] is recovery and recovery == (locked in ("Direct","Retry")),
+                "missing or unexpected recovery checks")
+    if recovery:
+        require(0 < receipts.stat().st_size < 2048, "unbounded recovery receipts")
+        recovery_layout([json.loads(line) for line in receipts.read_text("utf8").splitlines()], setup)
+    theme_pixels(compact_frames[0], setup, recovery=recovery)
     speed = {"1x": 1, "1.5x": Fraction(3, 2), "2x": 2}[setup.get("speed", "1x")]
     sound_mode = setup.get("sound", "Original")
     require(sound_mode in ("Original", "Half", "Remove"), "audio setting")
@@ -876,4 +928,6 @@ def review(stamp, audit=False):
 
 
 if __name__ == "__main__":
-    checked(review, sys.argv[1] if len(sys.argv) >= 2 else "", "--audit" in sys.argv[2:])
+    if len(sys.argv) < 2 or sys.argv[2:] not in ([], ["--audit"]):
+        raise SystemExit("use a run ID with optional --audit")
+    checked(review, sys.argv[1], bool(sys.argv[2:]))

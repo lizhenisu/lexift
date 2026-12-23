@@ -371,7 +371,7 @@ try{
         overwrite=[bool]$OverwriteProbe;replacement_race=($ReplacementRace -or $InPlaceRace);in_place_race=[bool]$InPlaceRace;cancel_gif=$CancelGif;
         close_encoding=[bool]$CloseEncoding;keyboard_probe=[bool]$KeyboardProbe;unicode_name=[bool]$UnicodeName;
         wrong_extension=[bool]$WrongExtension;overlong_gif=[bool]$OverlongGif;
-        preview_lock=$PreviewReadLock;export_lock=[bool]$ExportReadLock;motion=$ContentMotion;
+        recovery_layout=($PreviewReadLock -ne 'None');preview_lock=$PreviewReadLock;export_lock=[bool]$ExportReadLock;motion=$ContentMotion;
         visible_passes=$VisiblePasses;visible_seconds=$VisibleSeconds;options_probe=[bool]$OptionsProbe;option_keys=[bool]$OptionKeys;
         clock_sha256=$ClockSha256;missing_media=[bool]$MissingMedia;media_modules=$MediaModules;ink_probe=$InkProbe;
         switch_proof=[bool]$SwitchProof;repeat_drawing=[bool]$RepeatDrawing;reject_switch=[bool]$RejectSwitch}

@@ -1,4 +1,5 @@
 using namespace Lexift.Appearance
+using namespace System.Windows.Automation
 
 function Start-GuardedHost {
     Set-TestFocus
@@ -114,6 +115,48 @@ function Get-SyntheticSource {
     return $files[0].FullName
 }
 
+function Test-PreviewRetryFocus([IntPtr]$Preview) {
+    if (![Desktop]::Owned($app.Id,$Preview)) {throw 'lost preview owner'}
+    $id=[PropertyCondition]::new([AutomationElement]::AutomationIdProperty,'video-retry')
+    $node=[AutomationElement]::FromHandle($Preview).FindFirst([TreeScope]::Descendants,$id)
+    if (!$node -or $node.Current.ControlType -ne [ControlType]::Button -or !$node.Current.IsKeyboardFocusable) {
+        throw 'retry action is not a focusable button'
+    }
+    return $node.Current.HasKeyboardFocus
+}
+
+function Assert-PreviewRecovery([IntPtr]$Preview,[ValidateSet('preview','compact','export')][string]$Sample) {
+    $tree=Read-RecordControls $Preview
+    $zh=$Language -eq 'zh'
+    $label=if ($zh) {'重试预览'} else {'Retry preview'}
+    $title=if ($zh) {'预览失败'} else {'Preview unavailable'}
+    $help=if ($zh) {'仍可另存这段录制。'} else {'You can still save this recording.'}
+    if ($Sample -eq 'export') {
+        $title=if ($zh) {'保存失败'} else {"Couldn’t save"}
+        $help=if ($zh) {'请更换位置后重试。'} else {'Try another location.'}
+    }
+    $picture=$tree['video-stage']
+    $heading=$tree['video-issue']
+    $detail=$tree['video-recovery-hint']
+    $retry=$tree['video-retry']
+    if (!$picture -or !$heading -or !$detail -or !$retry -or !$tree['video-save'].enabled -or
+        !$retry.enabled -or $retry.name -cne $label -or $heading.name -cne $title -or $detail.name -cne $help) {
+        throw 'missing or incorrect preview recovery'
+    }
+    [void](Test-PreviewRetryFocus $Preview)
+    $bottom=$picture.y
+    foreach ($row in $heading,$detail,$retry) {
+        if ($row.y -lt $bottom -or $row.y+$row.height -ge $picture.y+$picture.height -or
+            $row.x -lt $picture.x -or $row.x+$row.width -gt $picture.x+$picture.width -or
+            [Math]::Abs($row.xcenter-$picture.xcenter) -gt 3) {
+            throw 'clipped or misaligned preview recovery'
+        }
+        $bottom=$row.y+$row.height
+    }
+    Write-Record 'recovery.jsonl' @{sample=$Sample;dpi=[Desktop]::GetDpiForWindow($Preview)
+        localized=$true;contained=$true;focusable=$true;save=$true}
+}
+
 function Test-PreviewReadLock([string]$Candidate) {
     $script:stage='block-preview-header'
     $block=[Lexift.Recording.RecordingReadLock]::new($directory,$Candidate)
@@ -128,13 +171,19 @@ function Test-PreviewReadLock([string]$Candidate) {
             Wait-RecordControl $preview $id -Disabled|Out-Null
         }
         [Threading.Thread]::Sleep(220)
+        Assert-PreviewRecovery $preview 'preview'
         Save-Client $preview 'preview-error'|Out-Null
         if ([IO.Directory]::GetFileSystemEntries($exports).Count){throw 'failed preview published a file'}
     } finally {$block.Dispose()}
     $retry=$PreviewReadLock -eq 'Retry'
     if ($retry){
         $script:stage='retry-preview'
-        Invoke-RecordControl $preview 'video-retry'
+        if ($KeyboardProbe) {
+            for ($n=0;$n -lt 16 -and !(Test-PreviewRetryFocus $preview);$n++) {Send-Key $preview 9}
+            if (!(Test-PreviewRetryFocus $preview)) {throw 'Tab did not reach retry preview'}
+            Send-Key $preview 13
+            Write-Record 'recovery.jsonl' @{sample='keyboard';tabs=$n;enter=$true}
+        } else {Invoke-RecordControl $preview 'video-retry'}
         Wait-RecordControl $preview 'video-play' '播放|Play'|Out-Null
         Wait-RecordControl $preview 'video-position' '^00:00\.000 / '|Out-Null
         if ((Read-RecordControls $preview).ContainsKey('video-issue')){throw 'failure persisted after retry'}
@@ -157,6 +206,7 @@ function Test-DirectSave([IntPtr]$Preview) {
     Wait-RecordControl $Preview 'video-issue' '预览失败|Preview unavailable'|Out-Null
     Wait-RecordControl $Preview 'video-play' -Disabled|Out-Null
     Wait-RecordControl $Preview 'video-save'|Out-Null
+    Assert-PreviewRecovery $Preview 'compact'
     Save-Client $Preview 'compact'|Out-Null
 }
 
@@ -178,6 +228,7 @@ function Test-ExportReadLock([IntPtr]$Preview) {
             throw 'failed export changed destination or edit'
         }
         [Threading.Thread]::Sleep(320)
+        if ($PreviewReadLock -eq 'Direct') {Assert-PreviewRecovery $Preview 'export'}
         Save-Client $Preview 'export-error'|Out-Null
     } finally {$block.Dispose()}
     Write-Record 'review.jsonl' @{step='read-release';phase='export';visible=$true;
