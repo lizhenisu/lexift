@@ -58,13 +58,16 @@ for (const [i, name] of files.entries()) {
       }
     }
     // A nonempty progress entry must point to its report. Several results may coexist.
+    const states = new Set()
     for (const item of state.split('、')) {
       const status = item === '待验' ? item
         : item.match(/^\[(自动化通过|原生通过|实际失败|环境未覆盖|验收通过)\]\([^)]+\)$/)?.[1]
-      if (status) progress.set(status, (progress.get(status) ?? 0) + 1)
-      else errors.push(at + ' status must include an evidence link.')
+      if (status) {
+        states.add(status)
+        progress.set(status, (progress.get(status) ?? 0) + 1)
+      } else errors.push(at + ' status must include an evidence link.')
     }
-    ids.set(id, { at, sources })
+    ids.set(id, { at, sources, states })
   }
   const summary = index.split(/\r?\n/).find(line => line.includes('](' + name + ')'))
   if (!rows || !summary?.includes('| ' + key + ' | ' + rows + ' |')) {
@@ -77,7 +80,8 @@ for (const name of ['README.md', ...files]) {
     if (!local || !existsSync(resolve(here, local))) errors.push(name + ' unresolved link ' + match[1])
   }
 }
-const requested = process.argv.slice(2)
+const args = process.argv.slice(2)
+const requested = args.filter(arg => arg !== '--summary')
 for (const id of requested) {
   const row = ids.get(id)
   if (!row) errors.push('Unknown case ' + id)
@@ -88,5 +92,19 @@ if (errors.length) {
   process.exitCode = 1
 } else {
   console.log(files.length, 'categories,', ids.size, 'cases,', evidence.size, 'unique legacy files')
-  console.log('Reported states:', Object.fromEntries(progress))
+  console.log('Evidence links and pending markers, including repeats:', Object.fromEntries(progress))
+  if (args.includes('--summary')) {
+    const labels = ['自动化通过', '原生通过', '待验', '实际失败', '环境未覆盖', '验收通过']
+    const tally = rows => [rows.length, ...labels.map(label => rows.filter(r => r.states.has(label)).length)]
+    const all = [...ids.values()]
+    const groups = files.map(name => [name, ...tally(all.filter(r => r.at.startsWith(name + ':')))])
+    console.log('每种状态按编号去重。同一编号可能有多种状态，失败记录含历史首败。')
+    console.log(['类别', '总组数', ...labels].join('\t'))
+    for (const values of [...groups, ['总计', ...tally(all)]]) console.log(values.join('\t'))
+    for (const label of ['原生通过', '实际失败', '环境未覆盖']) {
+      const absent = label === '原生通过'
+      const selected = [...ids].filter(([, row]) => row.states.has(label) !== absent)
+      console.log(absent ? '尚无原生通过记录' : '有' + label + '记录', ...selected.map(([id]) => id))
+    }
+  }
 }

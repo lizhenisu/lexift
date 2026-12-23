@@ -29,11 +29,14 @@ for (const pkg of workspace.packages) {
   }
 }
 
-const records = '.agents/work'
-const documents = ['README.md', 'AGENTS.md', ...readdirSync(join(root, records), { recursive: true })
-  .filter(file => file.endsWith('.md')).map(file => join(records, file))]
+const documents = ['README.md', 'AGENTS.md']
+for (const folder of ['.agents/work', '.agents/notes', 'crates', 'scripts', 'third_party']) {
+  documents.push(...readdirSync(join(root, folder), { recursive: true })
+    .filter(file => file.endsWith('.md')).map(file => join(folder, file)))
+}
 for (const file of documents) {
-  const prose = read(file).replace(/```[\s\S]*?```/g, '')
+  // The notes guide contains a literal example path in an inline code span.
+  const prose = read(file).replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g, '')
   for (const [, url] of prose.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
     const path = url.split('#')[0]
     if (!path || /^https?:/.test(path)) continue
