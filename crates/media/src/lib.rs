@@ -122,6 +122,7 @@ pub enum AudioFault {
     UnsupportedFormat,
     Backlog,
     NoSamples,
+    Unresponsive,
     Timing,
 }
 

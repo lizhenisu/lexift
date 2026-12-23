@@ -23,6 +23,7 @@ pub fn audio_failure(failure: AudioFailure, language: Language) -> SharedString 
         AudioFault::UnsupportedFormat => language.text("不支持此格式", "Unsupported format"),
         AudioFault::Backlog => language.text("音频缓冲区已满", "Audio buffer full"),
         AudioFault::NoSamples => language.text("未收到音频数据", "No audio received"),
+        AudioFault::Unresponsive => language.text("设备无响应", "Device not responding"),
         AudioFault::Timing => language.text("音频同步失败", "Audio sync failed"),
     };
     format!("{source} · {reason}").into()
@@ -59,6 +60,7 @@ mod tests {
                     AudioFault::UnsupportedFormat,
                     AudioFault::Backlog,
                     AudioFault::NoSamples,
+                    AudioFault::Unresponsive,
                     AudioFault::Timing,
                 ] {
                     let cause = AudioFailure { source, kind };
@@ -75,6 +77,6 @@ mod tests {
                 assert!(messages.insert(interruption(reason, language).to_string()));
             }
         }
-        assert_eq!(messages.len(), 66);
+        assert_eq!(messages.len(), 72);
     }
 }

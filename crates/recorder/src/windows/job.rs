@@ -46,6 +46,7 @@ struct Job {
     source_time: i64,
     progress_at: Instant,
     start_deadline: Instant,
+    stop_wait: Option<Instant>,
 
     interrupted: Option<Interruption>,
 }
@@ -82,6 +83,7 @@ impl Job {
             source_time: 0,
             progress_at: Instant::now(),
             start_deadline: Instant::now(),
+            stop_wait: None,
 
             interrupted: None,
         }
@@ -332,7 +334,13 @@ impl Job {
         Ok(())
     }
     fn seal(&mut self, interrupted: Option<Interruption>) -> Result<()> {
-        self.capture.take();
+        // End permission first. The child can release D3D and WGC while
+        // the encoder submits our last owned sample. The recording is not
+        // acknowledged until the producer and its pipe reader have retired.
+        let mut closing = self.capture.take();
+        if let Some(producer) = &mut closing {
+            let _ = producer.request_exit();
+        }
         self.audio.stop();
         if self.frames == 0 {
             return Err(Error::new("Recording has no accepted frames"));
@@ -356,6 +364,7 @@ impl Job {
             .ok_or(Error::Unavailable)?
             .finish(interrupted)?;
         let finalize = finalize_started.elapsed();
+        drop(closing);
         #[cfg(feature = "native-tests")]
         let sealed_qpc = qpc_100ns().ok();
         #[cfg(feature = "native-tests")]
@@ -458,7 +467,7 @@ impl Job {
             self.audio.collect()?;
         }
         if matches!(self.phase, Phase::Pausing | Phase::Finishing) {
-            if !self.audio.stopped()? {
+            if !self.audio_stopped(Instant::now())? {
                 return Ok(());
             }
             // Stop publishes tail PCM before its stopped flag. Observe the
@@ -513,7 +522,7 @@ impl Job {
                     self.fresh = capture.refresh()?;
                     self.window_epoch = epoch;
                 }
-                capture.read(&mut self.next, self.fresh)
+                capture.read(&mut self.next, self.fresh, self.phase == Phase::Finishing)
             },
         );
         #[cfg(feature = "native-tests")]
@@ -775,6 +784,17 @@ impl Job {
         }
         Ok(())
     }
+    fn audio_stopped(&mut self, now: Instant) -> Result<bool> {
+        if let Some(input) = self.audio.stopping()? {
+            let waiting = *self.stop_wait.get_or_insert(now);
+            if now.saturating_duration_since(waiting) >= AUDIO_RESPONSE_LIMIT {
+                return Err(failure(input, AudioFault::Unresponsive));
+            }
+            return Ok(false);
+        }
+        self.stop_wait = None;
+        Ok(true)
+    }
     fn audio_started(&self, now: Instant) -> Result<bool> {
         if let Some(input) = self.audio.starting()? {
             if self.phase == Phase::Recording {
@@ -797,6 +817,7 @@ impl Job {
     // Returning a reason means Finish was already requested and must seal
     // immediately. Other phases wait for the host's next request identity.
     fn audio_interrupted(&mut self, cause: AudioFailure) -> Option<Interruption> {
+        self.stop_wait = None;
         self.audio.stop();
         self.audio.retire_sources();
         self.capture.take();

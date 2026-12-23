@@ -13,6 +13,9 @@ use windows::Win32::{
     Foundation::*, Media::Audio::AUDCLNT_E_BUFFER_TOO_LARGE, System::Threading::*,
 };
 
+use super::AUDIO_RESPONSE_LIMIT;
+mod worker;
+
 const PACKET_LIMIT: Duration = Duration::from_millis(500);
 
 // Empty callbacks must not buy another 500 ms. A quiet loopback, however,
@@ -40,13 +43,31 @@ enum Command {
 struct State {
     ready: bool,
     running: bool,
+    retired: bool,
+    last_service: Option<std::time::Instant>,
     error: Option<AudioFault>,
     commands: VecDeque<Command>,
     packets: VecDeque<Packet>,
     frames: usize,
 }
 impl State {
+    fn fault(&self, shared: &Shared) -> Option<AudioFault> {
+        self.error
+            .or_else(|| shared.changed.get().copied())
+            .or_else(|| {
+                // No new polling. A healthy loopback checks the endpoint at
+                // least every 500 ms, including when no sound is playing.
+                (self.running
+                    && self
+                        .last_service
+                        .is_some_and(|at| at.elapsed() >= AUDIO_RESPONSE_LIMIT))
+                .then_some(AudioFault::Unresponsive)
+            })
+    }
     fn push(&mut self, packet: Packet) -> windows::core::Result<()> {
+        if self.retired {
+            return Err(windows::core::Error::from_hresult(E_ABORT));
+        }
         if self.packets.len() >= 1024
             || self.frames.saturating_add(packet.frames.len()) > MAX_QUEUE_FRAMES
         {
@@ -135,45 +156,11 @@ impl Source {
     }
 
     pub fn prepare(system: bool) -> Result<Self> {
-        let mode = source(system);
-        let event = unsafe { CreateEventW(None, false, false, None) }
-            .map_err(|e| failure(mode, classify(e.code(), false)))?;
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State::default()),
-            changed: OnceLock::new(),
-            event: Mutex::new(Some(event.0 as isize)),
-        });
-        let owner = shared.clone();
-        let thread = match thread::Builder::new()
-            .name(
-                if system {
-                    "lexift-loopback"
-                } else {
-                    "lexift-microphone"
-                }
-                .into(),
-            )
-            .spawn(move || run(owner, system))
-        {
-            Ok(thread) => thread,
-            Err(_) => {
-                unsafe {
-                    let _ = CloseHandle(event);
-                }
-                return Err(failure(mode, AudioFault::InitializationFailed));
-            }
-        };
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Ok(Self {
-            token: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            mode,
-            shared,
-            thread: Some(thread),
-        })
+        worker::open(system)
     }
     pub fn status(&self) -> Result<(bool, bool)> {
         let state = self.shared.state.lock().unwrap();
-        if let Some(error) = state.error.or_else(|| self.shared.changed.get().copied()) {
+        if let Some(error) = state.fault(&self.shared) {
             return Err(failure(self.mode, error));
         }
         Ok((state.ready, state.running))
@@ -201,41 +188,25 @@ impl Source {
     }
     pub fn drain(&self) -> Result<Vec<Packet>> {
         let mut state = self.shared.state.lock().unwrap();
-        if let Some(error) = state.error.or_else(|| self.shared.changed.get().copied()) {
+        if let Some(error) = state.fault(&self.shared) {
             return Err(failure(self.mode, error));
         }
         state.frames = 0;
         Ok(state.packets.drain(..).collect())
     }
 }
-impl Drop for Source {
-    fn drop(&mut self) {
-        self.command(Command::Exit);
-        // Only the native encoder owner drops Source; never the UI thread.
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        // A queued device notification may briefly retain Shared after COM
-        // unregisters. It must retain neither PCM nor a usable kernel handle.
-        {
-            let mut state = self.shared.state.lock().unwrap();
-            state.packets = VecDeque::new();
-            state.commands = VecDeque::new();
-            state.frames = 0;
-        }
-        if let Some(event) = self.shared.event.lock().unwrap().take() {
-            unsafe {
-                let _ = CloseHandle(HANDLE(event as *mut _));
-            }
-        }
-    }
-}
 fn run(shared: Arc<Shared>, system: bool) {
     let result = (|| -> windows::core::Result<()> {
+        if shared.state.lock().unwrap().retired {
+            return Ok(());
+        }
         let _apartment = super::Apartment::new()?;
         let _media = lexift_media::codec::Runtime::start()
             .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
         let mut endpoint = Endpoint::prepare(system)?;
+        if shared.state.lock().unwrap().retired {
+            return Ok(());
+        }
         let _priority = AudioPriority::acquire();
         let notification = shared.clone();
         endpoint.watch(Arc::new(move |kind| {
@@ -247,7 +218,13 @@ fn run(shared: Arc<Shared>, system: bool) {
         let events = [HANDLE(command_event as *mut _), endpoint.event()];
         let mut last_packet = std::time::Instant::now();
         loop {
-            let running = shared.state.lock().unwrap().running;
+            let running = {
+                let state = shared.state.lock().unwrap();
+                if state.retired {
+                    return Ok(());
+                }
+                state.running
+            };
             let wait = unsafe {
                 WaitForMultipleObjects(
                     &events,
@@ -258,6 +235,9 @@ fn run(shared: Arc<Shared>, system: bool) {
             if wait == WAIT_FAILED {
                 return Err(windows::core::Error::from_thread());
             }
+            if shared.state.lock().unwrap().retired {
+                return Ok(());
+            }
             if let Some(&kind) = shared.changed.get() {
                 shared.fail(kind);
                 return Ok(());
@@ -266,13 +246,24 @@ fn run(shared: Arc<Shared>, system: bool) {
                 endpoint.check_health()?;
             }
             loop {
-                let command = shared.state.lock().unwrap().commands.pop_front();
+                let command = {
+                    let mut state = shared.state.lock().unwrap();
+                    if state.retired {
+                        return Ok(());
+                    }
+                    state.commands.pop_front()
+                };
                 match command {
                     Some(Command::Exit) => return Ok(()),
                     Some(Command::Start) => {
                         endpoint.start()?;
                         last_packet = std::time::Instant::now();
-                        shared.state.lock().unwrap().running = true;
+                        let mut state = shared.state.lock().unwrap();
+                        if state.retired {
+                            return Ok(());
+                        }
+                        state.running = true;
+                        state.last_service = Some(last_packet);
                     }
                     Some(Command::Stop) => {
                         let tail = endpoint.finish()?;
@@ -285,14 +276,28 @@ fn run(shared: Arc<Shared>, system: bool) {
                     None => break,
                 }
             }
-            if !shared.state.lock().unwrap().running {
-                continue;
-            }
-            while let Some(packet) = endpoint.read()? {
+            loop {
+                {
+                    let mut state = shared.state.lock().unwrap();
+                    if state.retired {
+                        return Ok(());
+                    }
+                    if !state.running || !state.commands.is_empty() {
+                        break;
+                    }
+                    state.last_service = Some(std::time::Instant::now());
+                }
+                let Some(packet) = endpoint.read()? else {
+                    break;
+                };
                 last_packet = std::time::Instant::now();
                 shared.state.lock().unwrap().push(packet)?;
             }
-            if wait_ms(system, true, last_packet.elapsed()) == 0 {
+            let waiting_for_data = {
+                let state = shared.state.lock().unwrap();
+                state.running && state.commands.is_empty() && !state.retired
+            };
+            if waiting_for_data && wait_ms(system, true, last_packet.elapsed()) == 0 {
                 shared.fail(AudioFault::NoSamples);
                 return Ok(());
             }

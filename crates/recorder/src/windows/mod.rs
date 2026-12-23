@@ -19,6 +19,9 @@ mod diagnostics;
 #[cfg(feature = "native-tests")]
 pub(crate) mod guarded;
 mod job;
+
+// Three missed 500 ms endpoint health windows. Also bounds stop acknowledgement.
+const AUDIO_RESPONSE_LIMIT: std::time::Duration = std::time::Duration::from_millis(1_500);
 mod runtime;
 
 use crate::{

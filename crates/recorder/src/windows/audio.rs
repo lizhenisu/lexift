@@ -103,12 +103,19 @@ impl Sources {
     pub fn starting(&self) -> Result<Option<Mode>> {
         self.pending(self.mode, |(_, running)| running)
     }
-    pub fn stopped(&self) -> Result<bool> {
-        let mut stopped = true;
-        for source in [&self.system, &self.microphone].into_iter().flatten() {
-            stopped &= !source.status()?.1;
+    pub fn stopping(&self) -> Result<Option<Mode>> {
+        let mut pending = None;
+        for (mode, input) in [
+            (Mode::System, &self.system),
+            (Mode::Microphone, &self.microphone),
+        ] {
+            if let Some(input) = input
+                && input.status()?.1
+            {
+                pending.get_or_insert(mode);
+            }
         }
-        Ok(stopped)
+        Ok(pending)
     }
     pub fn segment(&mut self, qpc: i64, sample: u64) {
         self.origin = qpc as f64;

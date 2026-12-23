@@ -414,9 +414,7 @@ pub(super) struct Capture {
 }
 impl Drop for Capture {
     fn drop(&mut self) {
-        if let Some(mut input) = self.child.stdin.take() {
-            let _ = input.write_all(&[0]);
-        }
+        let _ = self.request_exit();
         // Graceful producer retirement first; a stuck driver cannot keep
         // the private Job, shared slot or reader thread alive indefinitely.
         if unsafe { WaitForSingleObject(self.child.as_raw_handle(), 700) } != WAIT_OBJECT_0 {
@@ -429,6 +427,14 @@ impl Drop for Capture {
     }
 }
 impl Capture {
+    // Closing stdin also retires the worker if the explicit exit byte
+    // cannot be delivered. Drop still owns the process and joins the pump.
+    pub(super) fn request_exit(&mut self) -> io::Result<()> {
+        if let Some(mut input) = self.child.stdin.take() {
+            input.write_all(&[0])?;
+        }
+        Ok(())
+    }
     pub fn new(roi: Rect, monitor: Rect, notice: Arc<Notice>) -> windows::core::Result<Self> {
         Self::start(roi, monitor, notice).map_err(|_| windows::core::Error::from_hresult(E_FAIL))
     }
@@ -595,7 +601,12 @@ impl Capture {
     pub fn texture_bytes(&self) -> u64 {
         self.texture
     }
-    pub fn read(&mut self, out: &mut [u8], fresh: i64) -> windows::core::Result<Option<Timing>> {
+    pub fn read(
+        &mut self,
+        out: &mut [u8],
+        fresh: i64,
+        finishing: bool,
+    ) -> windows::core::Result<Option<Timing>> {
         self.notice.consume();
         let received = Instant::now();
         let [code, time, ns] = match self.updates.try_recv() {
@@ -625,12 +636,18 @@ impl Capture {
                 )
             }
         }
-        self.child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(&[1])
-            .map_err(|_| windows::core::Error::from_hresult(RO_E_CLOSED))?;
+        // Never ask the producer for another capture after accepting
+        // the final protected frame. A stale slot still needs release.
+        if last_slot(finishing, time, fresh) {
+            self.request_exit()
+        } else {
+            self.child
+                .stdin
+                .as_mut()
+                .ok_or_else(|| io::Error::from(ErrorKind::BrokenPipe))
+                .and_then(|input| input.write_all(&[1]))
+        }
+        .map_err(|_| windows::core::Error::from_hresult(RO_E_CLOSED))?;
         Ok((time >= fresh).then_some(Timing {
             received,
             source_100ns: time,
@@ -639,9 +656,23 @@ impl Capture {
     }
 }
 
+fn last_slot(finishing: bool, timestamp: i64, grant: i64) -> bool {
+    finishing && timestamp >= grant
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fresh_final_slot_closes_the_producer_pipe() {
+        for stamp in [997, 998, 999] {
+            assert!(!last_slot(false, stamp, 998));
+        }
+        assert!(!last_slot(true, 997, 998));
+        assert!(last_slot(true, 998, 998));
+        assert!(last_slot(true, 999, 998));
+    }
     #[test]
     fn admissions_require_a_fresh_unreplayed_grant() {
         let start = Authority::Prepared(8);

@@ -122,3 +122,56 @@ fn tail_failures_preserve_the_accepted_slot_and_seal_only_on_finish() {
         assert!(rx.try_recv().is_err());
     }
 }
+
+#[test]
+fn stalled_stop_times_out_for_pause_and_finish_and_is_not_carried_into_retry() {
+    for phase in [Phase::Pausing, Phase::Finishing] {
+        let (mut task, rx) = job(phase, true, false);
+        let start = Instant::now();
+        let deadline = start + AUDIO_RESPONSE_LIMIT;
+        assert_eq!(task.audio_stopped(start), Ok(false));
+        assert_eq!(
+            task.audio_stopped(deadline - Duration::from_nanos(1)),
+            Ok(false)
+        );
+        let cause = AudioFailure {
+            source: AudioMode::Microphone,
+            kind: AudioFault::Unresponsive,
+        };
+        assert_eq!(
+            task.audio_stopped(deadline),
+            Err(Error::AudioCapture(cause))
+        );
+        let reason = Interruption::Audio(cause);
+        assert_eq!(
+            task.audio_interrupted(cause),
+            (phase == Phase::Finishing).then_some(reason)
+        );
+        if phase == Phase::Pausing {
+            assert!(
+                matches!(rx.try_recv(), Ok(Notice::Interrupted { reason: seen, .. }) if seen == reason)
+            );
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(task.stop_wait.is_none());
+        assert_eq!(task.audio_stopped(deadline), Ok(true));
+        assert_eq!(task.audio.devices(), Default::default());
+    }
+}
+
+#[test]
+fn a_successful_pause_does_not_start_the_next_stop_budget_early() {
+    let (mut task, _) = job(Phase::Pausing, true, false);
+    let start = Instant::now();
+    assert_eq!(task.audio_stopped(start), Ok(false));
+    task.audio.microphone = Some(Source::inert_microphone(false, false));
+    assert_eq!(
+        task.audio_stopped(start + Duration::from_millis(50)),
+        Ok(true)
+    );
+    task.audio.microphone = Some(Source::inert_microphone(true, false));
+    assert_eq!(
+        task.audio_stopped(start + 3 * AUDIO_RESPONSE_LIMIT),
+        Ok(false)
+    );
+}
