@@ -18,13 +18,13 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| T-08 | 默认 DeepL，区分 Free／Pro 端点，显式或自动源，目标地区码 | 保留官方适配 | 回环测试核对端点选择、请求和语言代码、检测结果。覆盖缺少凭证、400、403、413、429、456、5xx、超时、空翻译、畸形 JSON 及迟到结果。实网需独立获授权凭证与额度，测试不输出内容 | `providers/deepl_api.rs` `lexift-translate/src/registry.rs` | [自动化通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
+| T-08 | 默认 DeepL，区分 Free／Pro 端点，显式或自动源，目标地区码 | 保留官方适配 | 回环测试核对端点选择、请求和语言代码、检测结果。覆盖缺少凭证、400、403、413、429、456、5xx、超时、空翻译、畸形 JSON 及迟到结果。实网需独立获授权凭证与额度，测试不输出内容 | `providers/deepl_api.rs` `lexift-translate/src/registry.rs` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
 | T-09 | Ollama 原生模型列表、能力探测和聊天生成 | 保留原生与兼容协议分离 | 检查 tags、show、chat 的实际请求、系统消息与用户内容隔离，文本模型可选，云端或仅嵌入模型不冒充本地文本模型。独立断流、离线及强制思考模型复测 | `providers/llm.rs` `domain/llm.rs` `features/llm-providers.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
 | T-10 | LM Studio 原生模型与聊天，兼容协议模型关联 | 保留精确模型身份，禁用猜测映射 | 核对原生 v1 端点、请求不存储且无会话历史和工具，关联模型 key 或已加载实例 ID。用同显示名不同 ID 及未载入模型测试实际翻译，原生和两种兼容协议独立记录 | `providers/llm.rs` `features/llm-providers.md` | [自动化通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
 | T-11 | DeepSeek 默认 HTTPS，模型、思考和采样依据可用能力 | 保留并跟踪服务版本 | 核对 models 与 chat/completions。旧版思考模式禁用温度、Top-P 仅 0.95 到 1，非思考模式禁用 Top-P。新旧同配置对照实际请求字段。明确不支持时给原因，不泄露推理内容 | `providers/llm.rs` `domain/llm.rs` `features/llm-providers.md` | [自动化通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
-| T-12 | 原生、OpenAI Chat Completions 与 Responses 各有地址、认证与头配置 | 保留兼容网关路径及响应检查 | 切换协议保留各自草稿。部署路径仅追加资源路由，不重复 v1。检查 Bearer 或自定义认证互斥、IPv6、域名、根地址、重定向拒绝和证书失败。只接收完整 assistant 正文，拒绝工具调用、拒答、截断或非法返回 | `domain/llm.rs` `providers/llm.rs` | [自动化通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
+| T-12 | 原生、OpenAI Chat Completions 与 Responses 各有地址、认证与头配置 | 保留兼容网关路径及响应检查 | 切换协议保留各自草稿。部署路径仅追加资源路由，不重复 v1。检查 Bearer 或自定义认证互斥、IPv6、域名、根地址、重定向拒绝和证书失败。只接收完整 assistant 正文，拒绝工具调用、拒答、截断或非法返回 | `domain/llm.rs` `providers/llm.rs` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
 | T-13 | 按模型控制流式，预设开启，完整生成与模型测试另走非流式 | 保留分块解析、合并更新及取消 | Ollama NDJSON、LM Studio 原生 SSE、Chat Completions SSE、Responses SSE 逐字节分割 UTF-8，含空白和推理事件。增量拼接等于最终正文，缺终止状态、断网或非法 UTF-8 不得成功。滚到底才跟随，回看不跳，新任务重置，关闭后旧增量无效 | `providers/llm/stream.rs` `runtime/translator_runtime.rs` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
-| T-14 | 旧版大模型连接／发现／生成有界等待及取消 | 保留无隐式重试，分开报告协议和译文质量 | 旧超时分别为 5、10、120 秒。受控慢响应、并发固定窗、切换服务、关窗再开，确认取消与回退行为。另用可授权真实模型的固定语料检验术语、换行、数字、标点和目标语言，记录首字与总耗时，不留正文 | `providers/llm.rs` `features/llm-providers.md` | [自动化通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
+| T-14 | 旧版大模型连接／发现／生成有界等待及取消 | 保留无隐式重试，分开报告协议和译文质量 | 旧超时分别为 5、10、120 秒。受控慢响应、并发固定窗、切换服务、关窗再开，确认取消与回退行为。另用可授权真实模型的固定语料检验术语、换行、数字、标点和目标语言，记录首字与总耗时，不留正文 | `providers/llm.rs` `features/llm-providers.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
 
 ## 服务与模型设置
 
@@ -36,7 +36,7 @@
 | T-18 | 翻译选项含温度、Top-P、思考、流式及共用提示词 | 保留按服务及模型隔离，提示词可恢复及撤销 | 缺 {target_language}、超限、模型不支持时阻止提交，模型默认值在请求中省略。恢复后撤销仅恢复提示词。取消和 Esc 不保存。应用失败保留草稿，迟到成功不能关闭新弹窗 | `domain/llm.rs` `llm_settings/translation.rs` `features/settings-ergonomics.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md) |
 | T-19 | 单模型检测和已启用模型批量检测 | 保留固定短测试和串行队列，批量先确认 | 冻结草稿地址、头、所选模型和已保存凭证。不得送入用户选区、历史或提示词。空列表、嵌入、部分超时、跳过、继续、取消、离页和重复开始均测试。显示实际耗时及受控错误，不写目录或翻译选择 | `llm_settings/detection.rs` `features/llm-providers.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
 | T-20 | 查看、隐藏、复制、编辑、保存、删除密钥。DeepSeek 另有环境凭证行为 | 保留系统凭证功能，隔离新版引用与明确配置的进程级来源 | 只用隔离假密钥验证。查看或编辑失焦、换服务、取消或关闭即失效。复制带历史排除标记，过期复制不写。删除默认取消、确认只操作当前凭证。不读取旧版 .env，不自动复用旧标识或删除环境值 | `llm_credentials.rs` `features/llm-providers.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
-| T-21 | 自定义请求头值和 API 密钥不入 TOML，配置与凭证回滚 | 保留事务、校验和恢复 | 重名（含大小写差异）、换行、连接管理头、双认证分别拒绝。依次注入多头中途失败、凭证服务不可用、配置写失败与重试。旧引用和旧值可用，草稿与正式值分离，错误、数据库、配置和日志无密钥或原文 | `domain/llm.rs` `llm_credentials.rs` `lexift-config/src/schema.rs` | [自动化通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
+| T-21 | 自定义请求头值和 API 密钥不入 TOML，配置与凭证回滚 | 保留事务、校验和恢复 | 重名（含大小写差异）、换行、连接管理头、双认证分别拒绝。依次注入多头中途失败、凭证服务不可用、配置写失败与重试。旧引用和旧值可用，草稿与正式值分离，错误、数据库、配置和日志无密钥或原文 | `domain/llm.rs` `llm_credentials.rs` `lexift-config/src/schema.rs` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[环境未覆盖](../m8-results.md) |
 
 ## 证据边界
 

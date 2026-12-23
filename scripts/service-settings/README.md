@@ -29,3 +29,7 @@ pwsh -NoProfile -File scripts/service-settings/run.ps1 -Binary target/release/le
 ## 通过设置发起翻译
 
 通过模型与提示词配置的独立 TOML 核验后，脚本使用同一临时配置和凭据，从快捷面板打开翻译。回环服务检查真实模型、温度、目标语言和合成请求头是否到达。先测普通响应，再切换流式模型。受控端分块发出含中文及推理字段的 NDJSON，分别完成、提前断开，检查中间态不可复制、完整输出逐字摘要一致、断流后清空和明确错误。此流程不向远程模型发送文字。
+
+## 固定窗口切换提供商
+
+运行 `pwsh -NoProfile -File scripts/service-settings/switch-provider.ps1 -Check` 检查纯协议对照。真实窗口需 `-Binary <宿主> -Sha256 <宿主摘要> -Language zh -Dpi 120`。语言接受 en 和 zh，DPI 接受 96 和 120，四个组合逐次执行。设置中心在另一块屏幕。合成 Ollama 流阻塞在首个增量，随后切换到合成 DeepL。检查进行中的标题、完成后的重译按钮、重译结果及复制摘要。为本次独立测试文件追加注释制造外部版本变化，确认发送数没有增加。用户重试只新增一次请求。输出在本工作树 `target/preferences/`。该脚本不启动真实模型，不访问系统凭证。
