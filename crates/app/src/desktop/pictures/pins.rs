@@ -562,7 +562,7 @@ impl Desktop {
             && let Some(owner) = view(entry.handle, cx)
         {
             if let ui::PinCommand::Output(kind) = command
-                && (kind == OutputKind::Copy || kind.recognizes())
+                && (kind == OutputKind::Copy || kind.recognizes() || kind.saves())
             {
                 let job = entry.handle.update(cx, |_, w, cx| {
                     owner.update(cx, |view, cx| view.begin_menu_output(kind, w, cx))

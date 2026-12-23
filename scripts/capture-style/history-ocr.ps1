@@ -28,7 +28,7 @@ public static class StyleTestSource {
 '@
 }
 
-function Read-OcrSourcePixels([int]$Width,[int]$Height){
+function Read-OcrSourcePixels([int]$Width,[int]$Height,[switch]$Bytes){
     if ($Width -lt 128 -or $Height -lt 32 -or $Width -gt 620 -or $Height -gt 180){throw 'unexpected label bounds'}
     $bitmap=Read-Frame 'capture-copy.png' $Width $Height
     try {
@@ -49,11 +49,12 @@ function Read-OcrSourcePixels([int]$Width,[int]$Height){
             }
         }
         if ($ink -lt 180 -or $paper -lt $Width*$Height*0.6){throw 'missing captured text or paper'}
+        if ($Bytes){return ,$rgba}
         return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rgba))
     }finally{$bitmap.Dispose()}
 }
 
-function Open-OcrHistory {
+function Open-OcrHistory([string]$FirstSize='360 × 184') {
     Assert-OcrProfile
     Set-TestFocus
     [Desktop]::Move(($card.X+240),($card.Y+160))
@@ -64,7 +65,7 @@ function Open-OcrHistory {
     $rows=@($lastTree.Keys|Where-Object {$_ -match '^images-row-\d+$'})
     $size="$($line.Width) × $($line.Height)"
     if ($rows.Count -ne 2 -or $rows -notcontains 'images-row-1' -or $rows -notcontains 'images-row-2' -or
-        !$lastTree['images-row-2'].name.Contains($size) -or !$lastTree['images-row-1'].name.Contains('360 × 184')){
+        !$lastTree['images-row-2'].name.Contains($size) -or !$lastTree['images-row-1'].name.Contains($FirstSize)){
         throw 'unexpected screenshot history after recognition'
     }
     return @($lastTree['images-row-2'].name,$lastTree['images-row-1'].name)
@@ -99,6 +100,7 @@ function Assert-HistoryEditorState($Expected){
 function Invoke-HistoryRecognition([int]$Index){
     $script:stage="$scale-reopened-recognize-$Index"
     $before=Get-HistoryEditorState
+    $oldProof=[Lexift.Installation.Native]::Inspect($proof,$false)
     if ($before['picture-undo'].enabled -ne ($Index -eq 2) -or $before['picture-redo'].enabled){
         throw 'wrong initial editor state'
     }
@@ -121,10 +123,11 @@ function Invoke-HistoryRecognition([int]$Index){
     $event=$lines[-1]|ConvertFrom-Json
     if (!$event.copied -or $event.rgba -ine $pixels -or $event.width -ne $line.Width -or
         $event.height -ne $line.Height){throw 'recognition used different input pixels'}
-    if ([IO.FileInfo]::new($proof).Length -ne 64 -or
+    if ([Lexift.Installation.Native]::Inspect($proof,$false) -ceq $oldProof -or [IO.FileInfo]::new($proof).Length -ne 64 -or
         [IO.File]::ReadAllText($proof) -ine $expectedText){throw 'unexpected recognition text'}
     if ([IO.Path]::Exists((Join-Path $directory 'history-fixture'))){throw 'unexpected seeded history'}
-    Write-Record 'checks.jsonl' @{test=$stage;copies=$Index;input_pixels=$line.Width*$line.Height;text_match=$true
+    $copies=@($lines|ForEach-Object {$_|ConvertFrom-Json}|Where-Object copied).Count
+    Write-Record 'checks.jsonl' @{test=$stage;copies=$copies;input_pixels=$line.Width*$line.Height;text_match=$true
         annotated=($Index -eq 2);dimensions_preserved=$true;viewport_preserved=$true;ms=$timer.ElapsedMilliseconds}
 }
 
@@ -146,9 +149,22 @@ function Assert-CancelledHistoryRecognition {
     }until([Lexift.Installation.Native]::Inspect($ready,$false) -and [IO.FileInfo]::new($ready).Length -eq 1)
     $busy=Get-HistoryEditorState -Busy
     if (!$busy['picture-zoom-in'].enabled -or $busy['picture-undo'].enabled){throw 'editing or navigation policy incorrect'}
+    # Observe a single gesture. A cached UIA snapshot may still show the
+    # previous scale. OCR must remain active throughout the observations.
+    $watch=[Diagnostics.Stopwatch]::StartNew()
     Invoke-Control $editor 'picture-zoom-in'
-    $active=Get-HistoryEditorState -Busy
-    if ($before['picture-zoom-reset'].name -ceq $active['picture-zoom-reset'].name){throw 'navigation ignored while recognizing'}
+    $reads=0
+    do {
+        $active=Get-HistoryEditorState -Busy
+        $reads++
+        if ($busy['picture-zoom-reset'].name -cne $active['picture-zoom-reset'].name){break}
+        [Threading.Thread]::Sleep(16)
+    } while ($watch.ElapsedMilliseconds -lt 750)
+    $zoomed=$busy['picture-zoom-reset'].name -cne $active['picture-zoom-reset'].name
+    Write-Record 'zoom.jsonl' @{dpi=$scale;busy=$true;changed=$zoomed;reads=$reads;elapsed_ms=$watch.ElapsedMilliseconds}
+    if (!$zoomed -or $before['picture-zoom-reset'].name -cne $busy['picture-zoom-reset'].name) {
+        throw 'navigation ignored while recognizing'
+    }
     $before['picture-zoom-reset'].name=$active['picture-zoom-reset'].name
     Send-Key $editor 27
     Assert-HistoryEditorState $before

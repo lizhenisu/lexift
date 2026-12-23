@@ -15,9 +15,12 @@ param(
     [switch]$ReverseDisplays,
     [switch]$MeasureIdle,
     [switch]$SceneProof,
+    [switch]$BusyBindings,
     [switch]$Check
 )
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
+if ($BusyBindings -and $Suite -notin 'Text','OcrMask') {throw 'alternate fixture shortcut is restricted to OCR'}
+$bindings=New-TestBindings -BusyBindings:$BusyBindings
 . (Join-Path $PSScriptRoot '../ocr/source.ps1')
 . (Join-Path $PSScriptRoot '../ocr-settings/integrity.ps1')
 . (Join-Path $PSScriptRoot '../recognition/session.ps1')
@@ -70,7 +73,7 @@ try {
     $cursor=[Desktop]::Cursor()
     $displays=@([Desktop]::Displays())
     if ($displays.Count -ne 2 -or 96 -notin $displays.Dpi -or 120 -notin $displays.Dpi){throw 'dual display expected'}
-    foreach ($key in 32,49,65,83,84,88) {if (-not [Lexift.Background.Source]::Free(1,$key)) {throw 'required shortcut already occupied'}}
+    Assert-TestBindings $bindings
     $source=[Lexift.Background.Source]::new()
     $uiaCache=New-Cache
     Set-TestProfile "o${Language}96"
@@ -90,6 +93,7 @@ language = "$tag"
 theme = "$mode"
 accent = "lavender"
 hotkey = "Alt+Space"
+annotation_hotkey = "$($bindings.chord)"
 first_tip_shown = true
 show_recent = true
 recent_limit = 5
@@ -120,8 +124,9 @@ prefix = 'Frame'
         if ($app.HasExited -or $timer.ElapsedMilliseconds -gt 7200) {throw 'isolated launch failed'}
         [Threading.Thread]::Sleep(20)
     } until ([IO.File]::Exists($ready) -and [IO.File]::ReadAllText($ready) -ceq [string]$app.Id)
-    foreach($key in 32,49,65,83,84,88){Wait-KeyState $key $false}
-    Write-Record 'setup.json' @{sha=$sha; locale=$Language; clipboard='isolated'; source='generated HWND'; suite=$Suite}
+    foreach($key in $bindings.required){Wait-KeyState $key $false}
+    Assert-ExternalBindings $bindings
+    Write-Record 'setup.json' @{sha=$sha; locale=$Language; clipboard='isolated'; source='generated HWND'; suite=$Suite; ambient_conflict=$BusyBindings.IsPresent}
     $order=if ($ReverseDisplays){96,120}else{120,96}
     foreach($dpi in $order){
         foreach ($case in 'Basic','Seam','Ink','Shapes','Text','Frames','Masks','Cursor','Pin','Quick','Keys','Adjust','Custom','Library','Hold','Batch','Offer','Delay','AllDelays','Folder','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot','Loop'){
@@ -212,7 +217,8 @@ prefix = 'Frame'
     Stop-OcrSource $desktopSource
     $desktopSource=$null
     Quit-FromPanel
-    foreach($key in 32,49,65,83,84,88){Wait-KeyState $key $true}
+    foreach($key in $bindings.required){Wait-KeyState $key $true}
+    Assert-ExternalBindings $bindings
     Write-Record 'result.json' @{status='passed'; outputs=$checks; dpi=@(120,96); suite=$Suite}
 } catch {
     $row=@{stage=$stage; status='failed'; code=$_.Exception.GetBaseException().GetType().Name;

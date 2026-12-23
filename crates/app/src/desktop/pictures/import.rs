@@ -3,6 +3,37 @@
 use super::*;
 use lexift_platform::clipboard;
 
+/// Only active operations conflict. Browsing history, a passive pin and
+/// ordinary desktop drawing can all coexist with a newly imported image.
+struct ImportActivity {
+    capture: bool,
+    editor: bool,
+    picture_output: bool,
+    history_output: bool,
+    desktop_output: bool,
+    recognition: bool,
+}
+
+impl ImportActivity {
+    fn permit(self) -> Result<(), Error> {
+        if self.capture
+            || self.editor
+            || self.picture_output
+            || self.history_output
+            || self.desktop_output
+            || self.recognition
+        {
+            Err(Error::Busy)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(super) fn imported_window(clipboard_pin: bool, origin: Origin) -> bool {
+    clipboard_pin || origin == Origin::File
+}
+
 #[derive(Debug)]
 struct NoClipboardImage;
 
@@ -92,6 +123,18 @@ fn initial_asset(
 }
 
 impl Desktop {
+    pub(super) fn permit_image_import(&self) -> Result<(), Error> {
+        ImportActivity {
+            capture: self.recording_busy() || self.scrolling.active() || self.studio.active(),
+            editor: self.pictures.editing(),
+            picture_output: self.pictures.publishing(),
+            history_output: self.history.publishing_image(),
+            desktop_output: self.annotation_publishing(),
+            recognition: self.screen_ocr_active() || self.pictures.reading.latest.active(),
+        }
+        .permit()
+    }
+
     pub(in crate::desktop) async fn launch_picture(
         &mut self,
         pin: bool,
@@ -112,13 +155,7 @@ impl Desktop {
         &mut self,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
-        if self.pictures_busy()
-            || self.recording_busy()
-            || self.scrolling.active()
-            || self.studio.active()
-        {
-            return Err(Error::Busy.into());
-        }
+        self.permit_image_import()?;
         #[cfg(not(feature = "native-tests"))]
         let source = clipboard::version().ok_or(clipboard::Error::Unavailable)?;
         #[cfg(feature = "native-tests")]
@@ -130,6 +167,7 @@ impl Desktop {
         if owner != self.import_owner(cx) {
             return Ok(());
         }
+        self.permit_image_import()?;
         let document = document?;
         let origin = self.studio.images.origin().ok_or(Error::Limit)?;
         let snapshot = document.snapshot();
@@ -157,9 +195,47 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, AtomicBool, Document, Error, Image, Kind, Msg, NoClipboardImage, Origin, Region,
-        clipboard, clipboard_document, images, import_failure, initial_asset,
+        Arc, AtomicBool, Document, Error, Image, ImportActivity, Kind, Msg, NoClipboardImage,
+        Origin, Region, clipboard, clipboard_document, images, import_failure, imported_window,
+        initial_asset,
     };
+
+    #[test]
+    fn importing_requires_idle_publication_and_recognition_at_each_handoff() {
+        for mask in 0..64 {
+            let state = ImportActivity {
+                capture: mask & 1 != 0,
+                editor: mask & 2 != 0,
+                picture_output: mask & 4 != 0,
+                history_output: mask & 8 != 0,
+                desktop_output: mask & 16 != 0,
+                recognition: mask & 32 != 0,
+            };
+            let check = state.permit();
+            if mask == 0 {
+                assert_eq!(check, Ok(()));
+            } else {
+                assert_eq!(check, Err(Error::Busy));
+                assert_eq!(import_failure(&check.unwrap_err().into()), Msg::ImageBusy);
+            }
+        }
+    }
+
+    #[test]
+    fn first_frame_revalidation_is_limited_to_new_file_and_clipboard_imports() {
+        assert!(imported_window(false, Origin::File));
+        // The clipboard source is rebound to a pin before its first frame.
+        assert!(imported_window(true, Origin::Pin));
+        for origin in [
+            Origin::History,
+            Origin::Screenshot,
+            Origin::LongCapture,
+            Origin::Pin,
+            Origin::LiveFrame,
+        ] {
+            assert!(!imported_window(false, origin));
+        }
+    }
 
     #[test]
     fn empty_clipboard_is_distinct_from_a_failed_or_stale_read() {

@@ -4,13 +4,14 @@ using namespace Lexift.Installation
 using namespace Lexift.TrayTest
 
 function Get-BrowserCommand {
+    param([ValidateSet('history','pin','file')][string]$After='history')
     Confirm-OutputProfile
     $database=Join-Path $directory 'recent.sqlite3'
     if ([Native]::Inspect($probePath,$false) -cne $probeKey -or
         [Native]::Inspect($database,$false) -cne $databaseKey){
         throw 'command or fixture identity changed'
     }
-    $record=python -I -B $dbProbe $identity $app.Id |ConvertFrom-Json
+    $record=python -I -B $dbProbe $identity $app.Id $After |ConvertFrom-Json
     if ($LASTEXITCODE -or !$record -or $record.counter -lt 1 -or $record.stamp -lt 1 -or
         $record.checksum -cnotmatch '^[0-9a-f]{64}$' -or
         [Native]::Inspect($database,$false) -cne $databaseKey){

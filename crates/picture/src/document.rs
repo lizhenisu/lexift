@@ -410,22 +410,31 @@ impl Snapshot {
         self.ticket.clone()
     }
     pub fn render(&self, cancel: &AtomicBool) -> Result<Image> {
-        self.render_visible(true, cancel)
+        self.render_session(&self.session, cancel)
     }
     pub fn ocr(&self, cancel: &AtomicBool) -> Result<Image> {
-        self.render_visible(false, cancel)
+        let mut clean = self.without_marks(cancel)?;
+        // A pin's rounded outline is presentation. Keep the confirmed selection
+        // mask, cursor, edits and any transparency baked into the source itself.
+        clean.image_corner_radius = 0;
+        self.render_session(&clean, cancel)
     }
     pub fn render_visible(&self, ink: bool, cancel: &AtomicBool) -> Result<Image> {
-        check(cancel)?;
-        let mut clean;
-        let session = if ink {
-            self.session.as_ref()
+        if ink {
+            self.render(cancel)
         } else {
-            clean = self.session.restored_image();
-            clean.reset_annotations();
-            clean.screenshot_decoration = None;
-            &clean
-        };
+            self.render_session(&self.without_marks(cancel)?, cancel)
+        }
+    }
+    fn without_marks(&self, cancel: &AtomicBool) -> Result<Session> {
+        check(cancel)?;
+        let mut clean = self.session.restored_image();
+        clean.reset_annotations();
+        clean.screenshot_decoration = None;
+        Ok(clean)
+    }
+    fn render_session(&self, session: &Session, cancel: &AtomicBool) -> Result<Image> {
+        check(cancel)?;
         let rendered = lexift_annotation::render(session, &self.source, self.visible(), cancel);
         check(cancel)?;
         rendered.map_err(|_| Error::Render)

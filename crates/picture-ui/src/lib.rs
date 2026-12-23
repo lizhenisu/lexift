@@ -181,7 +181,14 @@ impl PictureEditor {
                 }
             }
         });
-        let theme = cx.observe_global::<Appearance>(|_, cx| cx.notify());
+        let theme = cx.observe_global_in::<Appearance>(window, |this, window, cx| {
+            if let Some(form) = &this.edit_input {
+                let hint = labels::Label::Text.get(cx);
+                form.field
+                    .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+            }
+            cx.notify();
+        });
         let keys = Self::shortcuts(window, cx);
         let release = cx.on_release(|this, cx| {
             #[cfg(feature = "native-tests")]

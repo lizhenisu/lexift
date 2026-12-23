@@ -48,6 +48,10 @@ pub(super) struct Hub {
 }
 
 impl Hub {
+    pub(super) fn publishing_image(&self) -> bool {
+        self.output.is_some()
+    }
+
     pub(super) fn capture_window(&self) -> Option<studio::CaptureWindow> {
         Some((self.images?, self.images_previous))
     }

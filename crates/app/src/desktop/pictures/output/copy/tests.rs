@@ -129,10 +129,14 @@ fn the_menu_and_editor_read_versions_only_for_requested_writes() {
         for enabled in [false, true] {
             for supplied in [None, Some(0), Some(117)] {
                 let mut read = false;
+                let mut foreground = false;
                 let guard = CopyGuard::input(
                     kind,
                     enabled,
-                    || None,
+                    || {
+                        foreground = true;
+                        None
+                    },
                     || {
                         read = true;
                         supplied
@@ -140,6 +144,10 @@ fn the_menu_and_editor_read_versions_only_for_requested_writes() {
                 );
                 let pin = kind == OutputKind::Pin && enabled;
                 let copies = matches!(kind, OutputKind::Copy | OutputKind::Ocr) || pin;
+                assert_eq!(
+                    foreground,
+                    !matches!(kind, OutputKind::Quick | OutputKind::Folder)
+                );
                 assert_eq!(read, copies);
                 assert_eq!(guard.copy_pin, pin);
                 assert_eq!(guard.version, supplied.filter(|&v| copies && v != 0));

@@ -491,6 +491,18 @@ function Test-PictureRecognitionOwnership {
     if ([Desktop]::Find($app.Id,'Lexift Next') -ne [IntPtr]::Zero) {throw 'OCR retry did not settle'}
     Invoke-PinChoice @('ocr')
     Wait-PictureRecognitionStart 2
+    if ($suite -eq 'ocrFocus') {
+        . (Join-Path $PSScriptRoot 'import-guard.ps1')
+        $script:stage="$tag/recognizing-import"
+        Confirm-PictureFixture
+        [void](Wait-Controls $pin @('picture-pin-reading'))
+        Invoke-ImportConflictPanel $source.Window $zh 'image.open'
+        if ([Desktop]::Find($app.Id,$editorTitle) -ne [IntPtr]::Zero -or
+            (Wait-ImagePin 448 256) -ne $pin) {throw 'OCR owner changed'}
+        [void](Wait-Controls $pin @('picture-pin-reading'))
+        Wait-Window 'Lexift Next' -Closed
+        $script:stage="$tag/retry"
+    }
     Wait-PictureRecognition 2 $baseline 1
     Wait-TestFocus
     $notice=Wait-VisiblePin 'Lexift Next'

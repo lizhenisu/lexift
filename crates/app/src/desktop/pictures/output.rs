@@ -62,11 +62,30 @@ impl Desktop {
             return Ok(());
         };
         self.retire_cancelled_copy(cx);
+        // The UI revokes the old request even when the desktop queue is
+        // saturated. Only a verified replacement from that owner may retire it.
+        self.retire_replaced_save(id, request, cx);
         if self.pictures.copying.owns(id, request) {
             return Ok(());
         }
         if job.kind.recognizes() {
             return self.recognize_picture(id, job, guard, cx).await;
+        }
+        if job.kind.saves() {
+            // An unfocused menu, a retired editor or a new foreground owner
+            // cannot grant a pending save permission to display a preview.
+            let Some(front) = save::active_owner(guard.foreground, Foreground::capture) else {
+                entry.handle.update(cx, |_, window, cx| {
+                    owner.update(cx, |e, cx| {
+                        e.finish_output(request, Outcome::Cancelled, window, cx)
+                    })
+                })?;
+                return Ok(());
+            };
+            if !self.pictures.output {
+                self.begin_picture_save(id, entry, job, front, cx);
+                return Ok(());
+            }
         }
         if self.pictures.output {
             entry.handle.update(cx, |_, window, cx| {
@@ -78,10 +97,6 @@ impl Desktop {
         }
         if job.kind == OutputKind::Copy {
             self.begin_picture_copy(id, entry, job, guard, cx);
-            return Ok(());
-        }
-        if job.kind.saves() {
-            self.begin_picture_save(id, entry, job, cx);
             return Ok(());
         }
         self.pictures.output = true;

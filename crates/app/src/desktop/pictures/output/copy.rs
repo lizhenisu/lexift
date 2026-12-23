@@ -68,14 +68,28 @@ impl CopyGuard {
         }
     }
 
-    pub(in crate::desktop::pictures) fn capture(job: &Output, cx: &App) -> Self {
+    pub(in crate::desktop::pictures) fn capture(job: &Output, window: &Window, cx: &App) -> Self {
         let copy_pin = job.kind == OutputKind::Pin
             && job.snapshot.origin() == Origin::LongCapture
             && cx
                 .global::<lexift_capture_settings::CaptureStatus>()
                 .saved
                 .pin_copy;
-        Self::input(job.kind, copy_pin, Foreground::capture, Self::version)
+        Self::input(
+            job.kind,
+            copy_pin,
+            || {
+                if job.kind.saves() {
+                    // Do not adopt another application's foreground on a late
+                    // editor callback. Passive pins use the menu path above.
+                    let native = NativeWindow::from_window(window).ok()?;
+                    save::active_owner(Foreground::of_window(&native), Foreground::capture)
+                } else {
+                    Foreground::capture()
+                }
+            },
+            Self::version,
+        )
     }
 
     fn input(
@@ -84,10 +98,12 @@ impl CopyGuard {
         owner: impl FnOnce() -> Option<Foreground>,
         version: impl FnOnce() -> Option<u32>,
     ) -> Self {
-        if !matches!(
-            kind,
-            OutputKind::Copy | OutputKind::Ocr | OutputKind::ViewText | OutputKind::Pin
-        ) {
+        if !kind.saves()
+            && !matches!(
+                kind,
+                OutputKind::Copy | OutputKind::Ocr | OutputKind::ViewText | OutputKind::Pin
+            )
+        {
             return Self::default();
         }
         let copy_pin = kind == OutputKind::Pin && copy_pin;

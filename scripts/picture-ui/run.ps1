@@ -9,7 +9,7 @@ param(
     [string]$Archives,
     [ValidateSet('en','zh')][string[]]$Languages=@('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi=@(96,120),
-    [ValidateSet('editor','pin','text','textRetry','textLink','textBlur','textClose','textEdges','large','center','halfOutput','renderCancel','siblings','recoverFault','recoverAll','policy','alpha','through','geometry','across','cycles','reopen','stack','bytes','appearance','gesture','viewport','cropPin','colors','navigation','inkPin','inkScale','inkCustom','inkRetained','dimensions','dimensionPaste','exif','enlarge','glyph','glyphTurn','glyphIme','glyphImeTurn','ocrEditor','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrInput','ocrBlank','ocrFault','ocrMissing','copyExit','copyClose','copyRetry','previewExit','copyConflict','copyCancel','copyTimeout','copyCycles','copyVisibility','historyEnter','historyTab','historyFault','historyClipboard','historyOrigin','importInvalid','importBusy','importEmpty','importFocus','sequence')][string[]]$Cases=@('editor','pin','text'),
+    [ValidateSet('editor','pin','text','textRetry','textLink','textBlur','textClose','textEdges','large','center','halfOutput','renderCancel','siblings','recoverFault','recoverAll','policy','alpha','through','geometry','across','cycles','reopen','stack','bytes','appearance','gesture','viewport','cropPin','colors','navigation','inkPin','inkScale','inkCustom','inkRetained','dimensions','dimensionPaste','exif','enlarge','glyph','glyphTurn','glyphIme','glyphImeTurn','ocrEditor','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrInput','ocrBlank','ocrFault','ocrMissing','copyExit','copyClose','copyRetry','saveFocusEditor','saveFocusPin','saveFocusEdit','saveFocusCancel','previewExit','copyConflict','copyCancel','copyTimeout','copyCycles','copyVisibility','historyEnter','historyTab','historyFault','historyClipboard','historyOrigin','importInvalid','importBusy','importEmpty','importFocus','sequence')][string[]]$Cases=@('editor','pin','text'),
     [ValidateSet('1000x1000','4000x2000','5000x4000','8000x5000','600x16000','600x32768')]
     [string[]]$Sizes=@('1000x1000','4000x2000','5000x4000','8000x5000','600x16000','600x32768'),
     [ValidateRange(1,100)][int]$Cycles=10,
@@ -58,6 +58,7 @@ $oracle=Join-Path $PSScriptRoot 'sequence.py'
 . (Join-Path $PSScriptRoot 'ocr.ps1')
 . (Join-Path $PSScriptRoot 'timing.ps1')
 . (Join-Path $PSScriptRoot 'publication.ps1')
+. (Join-Path $PSScriptRoot 'save-focus.ps1')
 . (Join-Path $PSScriptRoot 'retirement.ps1')
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $leases=[Collections.Generic.List[IO.Stream]]::new()
@@ -212,6 +213,7 @@ try {
                     {$_ -in 'ocrFocus','ocrMenuClose'} { Test-PictureRecognitionOwnership }
                     ocrExit   { Test-PictureRecognitionExit }
                     copyRetry { Test-FreshCopy }
+                    {$_ -in 'saveFocusEditor','saveFocusPin','saveFocusEdit','saveFocusCancel'} { Test-SaveFocus }
                     copyConflict { Test-EditorCopyError }
                     copyCycles { Test-PinCycles }
                     {$_ -in 'copyCancel','copyTimeout'} { Test-PinCopyMenu }
@@ -257,6 +259,9 @@ try {
         'unverified import fixture','stale import failure notice','import action remained pending',
         'import counters unavailable','decode handoff unobserved','import focus fixture changed',
         'import did not respect focus','unexpected import retry state',
+        'save focus fixture changed','save preview took focus','save owner changed',
+        'save preview outlived release','save retry changed state','unexpected save signal',
+        'second save display unavailable',
         'sequence ink dimensions','sequence fixture changed','sequence undo state','sequence output missing',
         'sequence copy changed history','sequence crop changed height','sequence crop missed the edge',
         'sequence transformed hit failed','sequence pixels changed',
@@ -285,7 +290,7 @@ try {
         'orientation changed crop axis','wrong confirmed crop','failure stole focus','failure changed document',
         'Chinese keyboard layout unavailable','unexpected composition','unexpected suffix','layout changed')
     if($reason -cin $known){$safe=$reason}
-    $status=if($safe -cin 'Chinese keyboard layout unavailable','decode handoff unobserved','import counters unavailable'){'environment-uncovered'}else{'failed'}
+    $status=if($safe -cin 'Chinese keyboard layout unavailable','decode handoff unobserved','import counters unavailable','second save display unavailable'){'environment-uncovered'}else{'failed'}
     Write-Record 'result.json' @{status=$status;stage=$stage;sites=$sites;controls=$controls;kind=$_.Exception.GetBaseException().GetType().Name;cause=$safe}
     throw "Picture controls failed at $stage"
 } finally {

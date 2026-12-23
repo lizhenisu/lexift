@@ -193,9 +193,6 @@ impl Input {
     }
 }
 impl Desktop {
-    pub(super) fn pictures_busy(&self) -> bool {
-        self.pictures.output || self.pictures.editing()
-    }
     pub(super) fn pictures_closed(&mut self, cx: &mut AsyncApp) {
         self.pictures
             .text
@@ -315,13 +312,7 @@ impl Desktop {
         Ok(())
     }
     pub(super) async fn open_image(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
-        if self.pictures_busy()
-            || self.recording_busy()
-            || self.scrolling.active()
-            || self.studio.active()
-        {
-            return Err(Error::Busy.into());
-        }
+        self.permit_image_import()?;
         #[cfg(feature = "native-tests")]
         let path = self
             .profile
@@ -332,6 +323,7 @@ impl Desktop {
         #[cfg(not(feature = "native-tests"))]
         let path = {
             surface::set_rendering(cx, true).await?;
+            self.permit_image_import()?;
             let paths = cx
                 .update(|cx| {
                     cx.prompt_for_paths(PathPromptOptions {
@@ -345,6 +337,7 @@ impl Desktop {
             let Some(path) = paths.and_then(|mut list| list.pop()) else {
                 return Ok(());
             };
+            self.permit_image_import()?;
             path
         };
         let original = self.import_owner(cx);
@@ -354,6 +347,7 @@ impl Desktop {
         if original != self.import_owner(cx) {
             return Ok(());
         }
+        self.permit_image_import()?;
         match self.show_picture(doc?, false, None, cx).await {
             Err(error) if error.downcast_ref::<Error>() == Some(&Error::Cancelled) => Ok(()),
             result => result,

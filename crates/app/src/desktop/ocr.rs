@@ -228,8 +228,12 @@ impl Desktop {
         self.refresh_capture_status(cx);
     }
 
+    pub(super) fn screen_ocr_active(&self) -> bool {
+        self.ocr.capture.get()
+    }
+
     fn ocr_busy(&self) -> bool {
-        self.ocr.capture.get() || self.pictures.recognizing() || self.scrolling.recognizing()
+        self.screen_ocr_active() || self.pictures.recognizing() || self.scrolling.recognizing()
     }
 
     // A retiring source must not re-enable model removal while another

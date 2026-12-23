@@ -22,6 +22,25 @@ type Dialog = Rc<Cell<Option<Handle>>>;
 type Opened = Box<dyn FnOnce(&mut Window, &mut App)>;
 type Saved = Result<(SaveTarget, Arc<Image>), Error>;
 
+/// A queued editor or pin action always needs a positively identified owner.
+/// Missing identities never match, even during a foreground transition.
+pub(super) fn active_owner<T: Copy + Eq>(
+    origin: Option<T>,
+    read: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    origin.filter(|owner| read() == Some(*owner))
+}
+
+fn can_reveal<T: Copy + Eq>(
+    origin: Option<T>,
+    stop: &AtomicBool,
+    read: impl FnOnce() -> Option<T>,
+) -> bool {
+    // A capture may intentionally hide its own plane before publication.
+    // Such callers specify only a return target, never a visible owner.
+    !stop.load(Ordering::Acquire) && (origin.is_none() || active_owner(origin, read).is_some())
+}
+
 /// The configured prefix belongs to quick save and automatic export.
 /// Manual exports retain the standard suggestion even when it changes.
 #[cfg(any(test, not(feature = "native-tests")))]
@@ -74,10 +93,7 @@ impl Picker {
     }
 
     fn can_show(&self, stop: &AtomicBool) -> bool {
-        !stop.load(Ordering::Acquire)
-            && self
-                .origin
-                .is_none_or(|owner| Foreground::capture() == Some(owner))
+        can_reveal(self.origin, stop, Foreground::capture)
     }
 
     /// Attach one prompt to this preview only, after the native handoff.
@@ -274,11 +290,17 @@ impl Picker {
         stop: Arc<AtomicBool>,
         cx: &mut AsyncApp,
     ) -> Result<SaveTarget, Error> {
+        if !self.can_show(&stop) {
+            return Err(Error::Cancelled);
+        }
         let target = target.filter(|p| !self.png_only || p.format() == ImageFormat::Png);
         let (frame, guard) = (image.clone(), stop.clone());
         let thumb = cx
             .background_spawn(async move { ui::Thumbnail::prepare(&frame, &guard) })
             .await?;
+        if !self.can_show(&stop) {
+            return Err(Error::Cancelled);
+        }
         let options = self.options(target.as_ref(), cx).await;
         if !self.can_show(&stop) {
             return Err(Error::Cancelled);
@@ -342,23 +364,38 @@ impl Picker {
             return Err(Error::Cancelled);
         }
         self.dialog.set(Some(handle));
-        let opened = handle.update(cx, |_, window, cx| -> std::io::Result<()> {
+        let opened = handle.update(cx, |_, window, cx| -> std::io::Result<bool> {
             let native = NativeWindow::from_window(window)?;
             native.configure_translation(610, 440)?;
             #[cfg(not(feature = "native-tests"))]
             native.set_capture_exclusion(true)?;
+            if !self.can_show(&stop) {
+                return Ok(false);
+            }
             native.show()?;
-            let _ = native.activate_for_edit();
+            // Translation-style windows show passively. Native placement can
+            // reenter the message loop before the explicit activation below.
+            if !self.can_show(&stop) {
+                return Ok(false);
+            }
+            let activation = native.activate_for_edit();
+            if self.origin.is_some() && (activation.is_err() || !native.is_foreground()) {
+                return Ok(false);
+            }
             if let Some(open) = self.opened.take() {
                 open(window, cx);
             }
             window.refresh();
-            Ok(())
+            Ok(true)
         });
-        if !matches!(opened, Ok(Ok(()))) {
+        if !matches!(opened, Ok(Ok(true))) {
             self.dialog.set(None);
             remove(handle, cx);
-            return Err(Error::Render);
+            return Err(if matches!(opened, Ok(Ok(false))) {
+                Error::Cancelled
+            } else {
+                Error::Render
+            });
         }
         let mut current = target;
         let result = loop {
@@ -465,10 +502,11 @@ impl Desktop {
         id: u64,
         entry: Entry,
         job: Output,
+        front: Foreground,
         cx: &mut AsyncApp,
     ) {
         let route = Picker::new(&self.profile)
-            .restore_focus(Foreground::capture())
+            .require_owner(front)
             .png_only(job.snapshot.session().image_mask.is_some())
             .last_size(self.last_capture_size());
         let output = route.output();
@@ -479,7 +517,17 @@ impl Desktop {
         let (tx, done) = async_channel::bounded(1);
         let task = cx.spawn(async move |cx| {
             let source = worker.clone();
-            let outcome = match cx.background_spawn(async move { source.render() }).await {
+            #[cfg(feature = "native-tests")]
+            let scope = route.scope.clone();
+            let rendered = cx
+                .background_spawn(async move {
+                    let image = source.render()?;
+                    #[cfg(feature = "native-tests")]
+                    scope.before_save_preview(&source.cancel)?;
+                    Ok(image)
+                })
+                .await;
+            let outcome = match rendered {
                 Ok(image) => {
                     let image = Arc::new(image);
                     route
@@ -527,6 +575,15 @@ impl Desktop {
         self.pictures.output = false;
         self.history_images_changed(cx);
     }
+    pub(super) fn retire_replaced_save(&mut self, id: u64, request: u64, cx: &mut AsyncApp) {
+        if let Some(pending) = &self.pictures.saving
+            && pending.id == id
+            && pending.job.id != request
+            && pending.job.cancelled()
+        {
+            self.cancel_picture_save(id, Some(pending.job.id), cx);
+        }
+    }
     pub(super) async fn picture_saved(&mut self, id: u64, request: u64, cx: &mut AsyncApp) {
         if self
             .pictures
@@ -539,7 +596,11 @@ impl Desktop {
         let Some(pending) = self.pictures.saving.take() else {
             return;
         };
-        let result = pending.done.try_recv().unwrap_or(Err(Error::Cancelled));
+        let result = if pending.job.cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            pending.done.try_recv().unwrap_or(Err(Error::Cancelled))
+        };
         let mut warning = None;
         if let Some(ticket) = pending.ticket {
             if let Ok((_, image)) = &result {
@@ -584,6 +645,41 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
+    use super::{AtomicBool, Ordering, active_owner, can_reveal};
+
+    #[test]
+    fn an_editor_or_menu_save_cannot_borrow_an_unrelated_foreground() {
+        for expected in [None, Some(41), Some(42)] {
+            for current in [None, Some(41), Some(42)] {
+                let owner = active_owner(expected, || current);
+                assert_eq!(owner, expected.filter(|id| Some(*id) == current));
+            }
+        }
+        assert_eq!(active_owner::<u8>(None, || panic!("absent owner")), None);
+    }
+
+    #[test]
+    fn delayed_preview_requires_the_original_owner_and_a_live_request() {
+        let stop = AtomicBool::new(false);
+        let owner = active_owner(Some(31), || Some(31)).unwrap();
+        for current in [Some(31), None, Some(32)] {
+            assert_eq!(
+                can_reveal(Some(owner), &stop, || current),
+                current == Some(31)
+            );
+        }
+        stop.store(true, Ordering::Release);
+        assert!(!can_reveal(Some(owner), &stop, || panic!("cancelled")));
+        let retry = AtomicBool::new(false);
+        assert!(can_reveal(Some(owner), &retry, || Some(31)));
+        assert!(!can_reveal(Some(owner), &stop, || Some(31)));
+        // The screenshot owner intentionally retires before its save dialog.
+        assert!(can_reveal::<u8>(None, &retry, || panic!(
+            "no visible owner"
+        )));
+        assert!(!can_reveal::<u8>(None, &stop, || None));
+    }
+
     #[test]
     fn manual_exports_keep_the_standard_name_and_second_precision() {
         let instant = time::OffsetDateTime::from_unix_timestamp(1_735_689_599).unwrap();

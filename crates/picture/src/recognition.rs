@@ -43,6 +43,15 @@ impl Latest {
     pub fn posted(&self, stop: &Arc<AtomicBool>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(stop);
     }
+    /// A replacement can own the next output while the old worker retires.
+    /// A cancelled or closed owner immediately releases its import exclusion.
+    pub fn active(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+            .is_some_and(|stop| !stop.load(Ordering::Acquire))
+    }
     pub fn allows(&self, ticket: &Ticket) -> bool {
         let latest = self.0.lock().unwrap_or_else(|e| e.into_inner());
         !ticket.cancelled() && latest.ptr_eq(&Arc::downgrade(&ticket.stop))
@@ -128,6 +137,26 @@ mod tests {
 
     fn task(owner: u64, n: u64) -> Ticket {
         Ticket::new(owner, n, Arc::new(AtomicBool::new(false)))
+    }
+
+    #[test]
+    fn image_import_waits_only_for_live_recognition_intent() {
+        let latest = Latest::default();
+        assert!(!latest.active());
+        let original = task(2, 1);
+        latest.posted(&original.stop);
+        assert!(latest.active());
+        let queued = task(3, 1);
+        latest.posted(&queued.stop);
+        original.cancel();
+        assert!(latest.active());
+        queued.cancel();
+        assert!(!latest.active());
+        let replacement = task(2, 2);
+        latest.posted(&replacement.stop);
+        assert!(latest.active());
+        drop(replacement);
+        assert!(!latest.active());
     }
 
     #[test]

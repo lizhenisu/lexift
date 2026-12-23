@@ -69,6 +69,39 @@ impl Scope {
     }
 
     #[cfg(feature = "native-tests")]
+    pub(super) fn before_save_preview(&self, stop: &AtomicBool) -> Result<(), Error> {
+        // The native harness pauses one rendered image to change focus or
+        // cancel. Never leave a worker waiting if the controller disappears.
+        if self.marker("save-focus-delay").ok().as_deref() != Some("hold")
+            || self.marker("save-focus-release").ok().as_deref() == Some("resume")
+        {
+            return Ok(());
+        }
+        let root = self.root.as_ref().ok_or(Error::InvalidSource)?;
+        let signal = |name: &str| {
+            let file = root.join(name);
+            self.verify(&file)?;
+            fs::File::create_new(file)
+                .map(drop)
+                .map_err(|_| Error::Write)
+        };
+        signal("save-focus-ready")?;
+        for _ in 0..400 {
+            if stop.load(Ordering::Acquire) {
+                signal("save-focus-cancelled")?;
+                return Err(Error::Cancelled);
+            }
+            if self.marker("save-focus-release").ok().as_deref() == Some("resume") {
+                signal("save-focus-released")?;
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        signal("save-focus-timeout")?;
+        Err(Error::Busy)
+    }
+
+    #[cfg(feature = "native-tests")]
     pub(super) fn staged_fault(&self) -> Result<(), Error> {
         // Only the proof profile can request these paths. Exercise a failed
         // publication and a user cancellation after encoding and syncing the

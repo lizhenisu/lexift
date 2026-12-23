@@ -165,6 +165,33 @@ fn pin_menu_copy_uses_one_request_without_an_extra_output_event(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn pin_menu_save_preserves_the_entry_request_and_accepts_a_fresh_retry(cx: &mut TestAppContext) {
+    init(cx);
+    for editing in [false, true] {
+        let f = Fixture::open(780., true, cx);
+        f.modify(cx, |editor, w, cx| {
+            editor.set_editing(editing, w, cx);
+            let first = editor.begin_menu_output(OutputKind::Save, w, cx).unwrap();
+            assert!(editor.begin_menu_output(OutputKind::Save, w, cx).is_none());
+            editor.stop_output(cx);
+            assert!(first.cancelled());
+            let second = editor.begin_menu_output(OutputKind::Save, w, cx).unwrap();
+            assert_ne!(first.id, second.id);
+            assert!(!editor.finish_output(first.id, Outcome::Failed(Error::Write), w, cx));
+            assert!(editor.pending_output(second.id).is_some());
+            assert!(editor.finish_output(second.id, Outcome::Cancelled, w, cx));
+            assert!(!editor.busy());
+            assert_eq!(editor.editing(), editing);
+            assert!(editor.document.current(&second.snapshot));
+        });
+        assert!(!f.events.borrow().iter().any(|e| matches!(
+            e,
+            PictureEvent::Output(_) | PictureEvent::Close | PictureEvent::EndEdit
+        )));
+    }
+}
+
+#[gpui_kit::test]
 fn bulk_visibility_rejects_drag_edit_ocr_save_and_copy_without_queuing(cx: &mut TestAppContext) {
     init(cx);
     let f = Fixture::open(400., true, cx);

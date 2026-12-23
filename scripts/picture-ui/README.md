@@ -372,6 +372,16 @@ python -I -B scripts/picture-ui/performance.py $sha $largeStamp $cancelStamp
 
 只有切换时私有字节增量仍不低于 112 MiB、工作集及其峰值的增量均低于 122 MiB、此后工作集峰值相对基线至少增加 132 MiB 且比切换时的峰值至少多 24 MiB，才计入载入过程中失焦的实测。这是进程级时序证据，不给出解码器内部阶段。若本机过早完成载入或取不到计数，记为环境未覆盖。新前台应保持，旧请求不得打开编辑器或生成图片历史。随后在同一进程重试，确认显示四个色块、像素尺寸和新建的撤销栈，关闭后原文件与历史仍未变化。
 
+### 保存预览完成前切换应用
+
+[保存前台验证](save-focus.ps1)在独立合成配置中让图片渲染任务短暂停留，最长 400 次、每次 10 ms。只有测试构建读取本次配置里的指令。正常发行包应通过诊断标识扫描。
+
+    & ./scripts/picture-ui/run.ps1 -Binary $appCopy -Cases saveFocusEditor,saveFocusPin,saveFocusEdit,saveFocusCancel -Languages en,zh -Dpi 96,120
+
+- `saveFocusEditor` 从独立编辑器按 Ctrl+S，`saveFocusPin` 使用普通贴图右键菜单，`saveFocusEdit` 在贴图编辑中按 Shift+F10。挂起后点按另一块屏幕上本次控制器创建的窗口。放行后核对前台、保存窗和输出。没有第二种 DPI 则记录环境未覆盖。
+- `saveFocusCancel` 在独立编辑器发起另存为，按 Esc 撤销挂起的请求，核对任务收到取消。每组检查首次未输出的历史和旋转状态，再用原窗口重试。核对新文件 96,000 个像素、源文件未变、首次成功后只有一个来源，编辑态贴图仍在原窗口。
+- 不打开系统文件选择器，不调用系统剪贴板，不将窗口标题、用户路径或图片内容写入记录。快速保存不经过这个预览，另按长图和截图快存脚本复验。
+
 ### 图片编辑全链撤销和重做
 
 ```powershell

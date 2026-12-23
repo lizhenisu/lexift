@@ -145,17 +145,18 @@ function Test-Text([int]$Scale) {
     $c=$desktopSource.Current
     $line=$c.TextRect
     Select-Block $pair ($line.X-$c.X) ($line.Y-$c.Y) $line.Width $line.Height
+    $before=Get-ScreenReceipts
     Send-Key $pair.main 67 16
     Wait-RegionClosed $pair
-    $marker=Join-Path $directory 'capture-text.sha256'
-    Assert-OcrPath $marker $directory
-    $expected=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($desktopSource.Text)))
-    if ([IO.File]::ReadAllText($marker) -ine $expected){throw 'OCR mismatch'}
+    Wait-ScreenText $before.direct $desktopSource.Text
+    Assert-ScreenUnchanged $before.result
+    if ([Desktop]::Find($app.Id,$resultsTitle) -ne [IntPtr]::Zero){throw 'direct OCR unexpectedly opened a result'}
     $script:stage="$Scale-result"
     $pair=Open-Screen $Scale
     Select-Block $pair ($line.X-$c.X) ($line.Y-$c.Y) $line.Width $line.Height
+    $before=Get-ScreenReceipts
     Invoke-Control $pair.main 'anno-ocr'
     Wait-RegionClosed $pair
-    Test-ScreenResult $desktopSource.Foreground $Scale
+    Test-ScreenResult $desktopSource.Foreground $Scale $before -CheckFailure
     Write-Record 'outputs.jsonl' @{stage=$stage; ocr=$true; passive=$true}
 }

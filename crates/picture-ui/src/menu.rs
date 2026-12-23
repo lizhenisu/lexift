@@ -772,7 +772,6 @@ impl PinMenu {
 impl Render for PinMenu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows(cx);
-        let has_parent = !self.stack.is_empty();
         let page = self.page;
         let mut menu = v_flex()
             .id("pin-menu")
@@ -791,13 +790,15 @@ impl Render for PinMenu {
             .p_1p5()
             .gap_1()
             .text_sm();
-        if has_parent {
+        if let Some((parent, _)) = self.stack.last() {
+            let back = format!("{} · {}", L::Back.get(cx), parent.title().get(cx));
             menu = menu.child(
                 ListItem::new("pin-menu-back")
                     .h(px(32.))
                     .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+                    .role(Role::MenuItem)
                     .accessibility_id("pin-menu-back")
-                    .accessibility_label(page.title().get(cx))
+                    .accessibility_label(back)
                     .child(
                         h_flex()
                             .gap_2()

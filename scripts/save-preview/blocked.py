@@ -10,12 +10,18 @@ import re
 import sqlite3
 import struct
 import sys
+import time
 
 
 SPEC = importlib.util.spec_from_file_location("commands", Path(__file__).resolve().parents[1] / "history" / "commands.py")
 COMMANDS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(COMMANDS)
 require = COMMANDS.require
+EXPECTED = {
+    "history": ("history.images",),
+    "pin": ("pin.image", "history.images"),
+    "file": ("image.open", "pin.image", "history.images"),
+}
 
 
 def counter(data):
@@ -47,7 +53,8 @@ def scope(label, process):
     return path
 
 
-def inspect(label, process):
+def inspect(label, process, after="history"):
+    require(after in EXPECTED)
     path = scope(label, process)
     data = COMMANDS.content(path)
     changed = counter(data)
@@ -55,13 +62,29 @@ def inspect(label, process):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
-        require(COMMANDS.verify_database(db, ("history.images",)) == 1)
-        stamp, = db.execute("SELECT unix_ms FROM recent_commands").fetchone()
+        require(COMMANDS.verify_database(db, EXPECTED[after]) == len(EXPECTED[after]))
+        stamp, = db.execute("SELECT max(unix_ms) FROM recent_commands").fetchone()
     require(scope(label, process) == path and COMMANDS.content(path) == data)
     return dict(counter=changed, stamp=stamp, checksum=sha256(data).hexdigest())
 
 
 def controls():
+    # Verify exact command order and refuse both missing and excess writes.
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("PRAGMA user_version=1")
+        db.execute("CREATE TABLE recent_commands(command_id TEXT PRIMARY KEY NOT NULL,"
+                   "unix_ms INTEGER NOT NULL) STRICT, WITHOUT ROWID")
+        start = time.time_ns() // 1_000_000 - 500
+        for index, (step, command) in enumerate((
+                ("history", "history.images"), ("pin", "pin.image"), ("file", "image.open"))):
+            db.execute("INSERT INTO recent_commands VALUES (?,?)", (command, start + index))
+            require(COMMANDS.verify_database(db, EXPECTED[step]) == index + 1)
+            for other in EXPECTED.keys() - {step}:
+                try:
+                    COMMANDS.verify_database(db, EXPECTED[other])
+                except ValueError:
+                    continue
+                raise ValueError("incorrect import checkpoint accepted")
     sample = bytearray(100)
     sample[:16] = b"SQLite format 3\0"
     sample[18:20] = b"\x01\x01"
@@ -90,7 +113,7 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--check"]:
             print(json.dumps(controls()))
         else:
-            name, owner = sys.argv[1:]
-            print(json.dumps(inspect(name, owner)))
+            require(len(sys.argv) in (3, 4))
+            print(json.dumps(inspect(*sys.argv[1:])))
     except (OSError, ValueError, sqlite3.Error, TypeError, struct.error, KeyError):
         sys.exit("Unexpected command receipt")

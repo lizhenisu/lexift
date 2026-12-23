@@ -57,6 +57,18 @@ function Test-InkOutputGuard {
     [void](Wait-Controls $dialog @('picture-save-submit','picture-save-name'))
     [void](Invoke-ImageHistoryViaPanel $dialog $ink.bar)
     Confirm-HistoryOrigin
+    . (Join-Path $PSScriptRoot '../picture-ui/import-guard.ps1')
+    foreach ($action in 'image.open','pin.image') {
+        $script:stage="$scale-$scenario-busy-$action"
+        Wait-Window 'Lexift Next' -Closed
+        Confirm-HistoryOrigin
+        Invoke-ImportConflictPanel $dialog ($Language -eq 'zh') $action
+        if ((Wait-Window $saveTitle) -ne $dialog -or ![Desktop]::Owned($app.Id,$ink.bar) -or
+            !(Wait-Controls $dialog @('picture-save-submit'))['picture-save-submit'].enabled) {
+            throw 'import interrupted desktop ink output'
+        }
+    }
+    Wait-Window 'Lexift Next' -Closed
     Send-Key $dialog 27
     Wait-Window $saveTitle -Closed
     if ((Wait-InkWindow $ink.title) -ne $ink.bar -or !(Wait-Controls $ink.bar @('anno-undo'))['anno-undo'].enabled){

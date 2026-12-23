@@ -173,6 +173,7 @@ impl Desktop {
             clipboard_pin,
             transfer,
         } = opening;
+        let imported = import::imported_window(clipboard_pin, document.origin());
         #[cfg(feature = "native-tests")]
         let source_view = match (source.kind, document.origin()) {
             (Kind::LongImage, Origin::LongCapture) => {
@@ -268,7 +269,7 @@ impl Desktop {
                             )
                         }
                         PictureEvent::Output(ref job) => {
-                            Input::Output(id, job.id, CopyGuard::capture(job, cx))
+                            Input::Output(id, job.id, CopyGuard::capture(job, w, cx))
                         }
                         PictureEvent::CancelOutput(request) => Input::CancelOutput(id, request),
                         PictureEvent::Close => Input::Close(id),
@@ -332,6 +333,11 @@ impl Desktop {
                 delivery.check()?;
             } else if (pin.is_none() || clipboard_pin) && foreground != self.import_owner(cx) {
                 return Err(Error::Cancelled.into());
+            }
+            // The first frame was prepared asynchronously. Keep the hidden
+            // window disposable until the original operation is still allowed.
+            if imported {
+                self.permit_image_import()?;
             }
             let reveal = |cx: &mut AsyncApp| -> anyhow::Result<()> {
                 #[cfg(feature = "native-tests")]

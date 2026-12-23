@@ -133,8 +133,8 @@ impl PictureEditor {
         cx.emit(PictureEvent::Output(request));
         true
     }
-    /// Menu commands already carry the version captured on the original
-    /// click. Resolve them without dispatching a second output event.
+    /// Keep the foreground and optional clipboard revision from the menu
+    /// click. A second output event would sample the foreground after dismissal.
     pub fn begin_menu_output(
         &mut self,
         kind: OutputKind,
@@ -142,7 +142,10 @@ impl PictureEditor {
         cx: &mut Context<Self>,
     ) -> Option<Output> {
         self.pin?;
-        if kind != OutputKind::Copy && !self.settle_recognition_input(kind, window, cx) {
+        if kind != OutputKind::Copy
+            && !kind.saves()
+            && !self.settle_recognition_input(kind, window, cx)
+        {
             return None;
         }
         self.prepare_output(kind, cx)
@@ -240,7 +243,10 @@ impl PictureEditor {
             Outcome::Done if !request.kind.saves() => {}
             _ => self.fail(Error::InvalidAction, cx),
         }
-        if !request.kind.recognizes() && (self.pin.is_none() || self.editing) {
+        if !request.kind.recognizes()
+            && (self.pin.is_none() || self.editing)
+            && (!request.kind.saves() || window.is_window_active())
+        {
             self.focus.focus(window, cx);
         }
         cx.notify();

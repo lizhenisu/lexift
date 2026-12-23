@@ -9,13 +9,14 @@ param(
     [ValidateSet('en','zh')][string[]]$Languages=@('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi=@(96,120),
     [switch]$BusyBindings,
-    [ValidateSet('all','layout','sizes','directories','paste','presets','shared','faults','capacity','formats','accessibility','history','blocked-history','edited','crop-history','appearance','budget','pixel-limit','viewport')][string]$Case='all',
+    [ValidateSet('all','layout','sizes','directories','paste','presets','shared','faults','capacity','formats','accessibility','history','blocked-history','blocked-import','edited','crop-history','appearance','budget','pixel-limit','viewport')][string]$Case='all',
     [switch]$Check
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-. (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1') -WithTrayProbe:($Case -eq 'blocked-history')
-if ($BusyBindings -and $Case -ne 'blocked-history') {throw 'busy key test is scoped to the history guard'}
+$guardCase=$Case -in 'blocked-history','blocked-import'
+. (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1') -WithTrayProbe:$guardCase
+if ($BusyBindings -and !$guardCase) {throw 'busy key test is scoped to the history guard'}
 $bindings=New-TestBindings -BusyBindings:$BusyBindings
 Add-Type -Path (Join-Path $PSScriptRoot '../installation/Native.cs'),(Join-Path $PSScriptRoot '../picture-ui/Pin.cs')
 . (Join-Path $PSScriptRoot '../picture-ui/common.ps1')
@@ -25,8 +26,13 @@ Add-Type -Path (Join-Path $PSScriptRoot '../installation/Native.cs'),(Join-Path 
 . (Join-Path $PSScriptRoot 'shared.ps1')
 . (Join-Path $PSScriptRoot 'formats.ps1')
 . (Join-Path $PSScriptRoot 'history.ps1')
-if ($Case -eq 'blocked-history'){
+if ($guardCase){
     . (Join-Path $PSScriptRoot 'blocked-history.ps1')
+    if ($Case -eq 'blocked-import') {
+        . (Join-Path $PSScriptRoot '../picture-ui/import-guard.ps1')
+        . (Join-Path $PSScriptRoot '../picture-ui/pin.ps1')
+        . (Join-Path $PSScriptRoot 'blocked-import.ps1')
+    }
     $dbProbe=Join-Path $PSScriptRoot 'blocked.py'
     $dbControl=python -I -B $dbProbe --check |ConvertFrom-Json
     if ($LASTEXITCODE -or !$dbControl.checked){throw 'SQLite publication control failed'}
@@ -137,6 +143,7 @@ try {
             if ($Case -eq 'accessibility') {Test-ExportSemantics}
             if ($Case -eq 'history') {Test-ImportedHistory}
             if ($Case -eq 'blocked-history') {Test-BlockedHistory}
+            if ($Case -eq 'blocked-import') {Test-BlockedImport}
             if ($Case -eq 'edited') {Test-EditedHistory}
             if ($Case -eq 'crop-history') {Test-HistoryCrop}
             if ($Case -eq 'budget') {Test-HistoryBudget}

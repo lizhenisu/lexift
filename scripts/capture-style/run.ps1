@@ -12,12 +12,14 @@ param(
     [switch]$InkAfterOcr,
     [switch]$SameSource,
     [switch]$BusyBindings,
+    [ValidateSet('Plain','Rounded','Border')][string]$OcrStyle='Plain',
     [string]$Archives,
     [switch]$Check
 )
 if (($TrayHistory -or $LongCrop) -and $Case -ne 'shared-folder'){throw 'choose the shared-folder scenario'}
 if ($InkAfterOcr -and $Case -ne 'history-static'){throw 'choose the static history scenario'}
 if ($SameSource -and $Case -notin 'history-reuse','manager-reuse'){throw 'choose a source reuse scenario'}
+if ($OcrStyle -ne 'Plain' -and $Case -ne 'history-ocr'){throw 'choose the OCR history scenario'}
 if ($BusyBindings -and $Case -notin 'history-entry','history-mouse','history-ink-edit','history-ink-output',
     'history-reuse','manager-reuse','history-browse','history-static','history-ocr'){
     throw 'use the history trials without custom capture hotkeys'
@@ -69,6 +71,10 @@ if ($Case -eq 'shared-folder' -or $Check){
     }
 }
 . (Join-Path $PSScriptRoot 'automatic.ps1')
+if ($Case -eq 'history-ocr' -or $Check){
+    . (Join-Path $PSScriptRoot '../screenshot/ocr.ps1')
+    . (Join-Path $PSScriptRoot 'ocr-card.ps1')
+}
 . (Join-Path $PSScriptRoot 'queue.ps1')
 $decoder=Join-Path $PSScriptRoot 'pixels.py'
 $test=python -I -B $decoder --check |ConvertFrom-Json
@@ -112,7 +118,7 @@ $checks=0
 try {
     Write-Record 'setup.json' @{sha=$sha;locale=$Language;case=$Case;dpi=$Dpi;system_clipboard=$false;synthetic=$true
         tray_history=$TrayHistory.IsPresent;long_crop=$LongCrop.IsPresent;ink_after_ocr=$InkAfterOcr.IsPresent
-        same_source=$SameSource.IsPresent;annotation=$bindings.chord;external_keys=$bindings.external}
+        same_source=$SameSource.IsPresent;annotation=$bindings.chord;external_keys=$bindings.external;ocr_style=$OcrStyle}
     if ($usesRecognition){Open-OcrArchives}
     $previous=[Lexift.Appearance.Desktop]::UsePhysicalCoordinates()
     $cursor=[Lexift.Appearance.Desktop]::Cursor()
@@ -172,7 +178,9 @@ $outputPrefs
         if ($Case -eq 'pin-failure'){Test-StylePinFailure}
         if ($Case -eq 'accessibility'){Test-StyleSemantics}
         if ($Case -eq 'parameters'){Test-GeometryPresets}
-        if ($Case -eq 'history-ocr'){Test-HistoryRecognition}
+        if ($Case -eq 'history-ocr'){
+            if ($OcrStyle -eq 'Plain'){Test-HistoryRecognition}else{Test-StyledRecognition}
+        }
         if ($Case -eq 'history-static'){Test-StaticHistory}
         if ($Case -eq 'replay'){Test-ReplayHistory}
         if ($Case -eq 'replay-shapes'){Test-ReplayShapes}
