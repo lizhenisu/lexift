@@ -224,6 +224,19 @@ impl Camera {
             m.submit_p95_ms,
             m.estimated_texture_bytes
         );
+        let phases = m.stop_checkpoints_us.ok_or(Error::Stale)?;
+        let total = us(m.stop_to_sealed);
+        if !phases.is_sorted()
+            || phases[0] == 0
+            || phases[4] == u32::MAX
+            || u128::from(phases[4]) > total
+        {
+            return Err(Error::Stale);
+        }
+        println!(
+            "seal {} {} {} {} {} {} {}",
+            self.seq, phases[0], phases[1], phases[2], phases[3], phases[4], total
+        );
         Ok(())
     }
     fn drive(&mut self, mode: &str) -> Result<()> {

@@ -325,6 +325,10 @@ impl Job {
                     self.phase = Phase::Finishing;
                     return Ok(());
                 }
+                #[cfg(feature = "native-tests")]
+                {
+                    self.diagnostics.final_grant = Some(Instant::now());
+                }
                 self.phase = Phase::Finishing;
                 self.start_deadline = Instant::now() + Duration::from_secs(5);
             }
@@ -337,6 +341,8 @@ impl Job {
         // End permission first. The child can release D3D and WGC while
         // the encoder submits our last owned sample. The recording is not
         // acknowledged until the producer and its pipe reader have retired.
+        #[cfg(feature = "native-tests")]
+        let tail_at = Instant::now();
         let mut closing = self.capture.take();
         if let Some(producer) = &mut closing {
             let _ = producer.request_exit();
@@ -363,8 +369,11 @@ impl Job {
             .take()
             .ok_or(Error::Unavailable)?
             .finish(interrupted)?;
-        let finalize = finalize_started.elapsed();
+        let writer_done = Instant::now();
+        let finalize = writer_done.duration_since(finalize_started);
         drop(closing);
+        #[cfg(feature = "native-tests")]
+        let retired = Instant::now();
         #[cfg(feature = "native-tests")]
         let sealed_qpc = qpc_100ns().ok();
         #[cfg(feature = "native-tests")]
@@ -400,6 +409,12 @@ impl Job {
             first_encoded: d.first_encoded,
             finalize,
             stop_to_sealed: d.stopping.map(|t| t.elapsed()),
+            #[cfg(feature = "native-tests")]
+            stop_checkpoints_us: d.stopping.zip(d.final_grant).map(|(stop, grant)| {
+                [grant, tail_at, finalize_started, writer_done, retired].map(|at| {
+                    u32::try_from(at.duration_since(stop).as_micros()).unwrap_or(u32::MAX)
+                })
+            }),
             read_p95_ms: d.read.p95_ms(),
             delivery_p95_ms: d.delivery.p95_ms(),
             conversion_p95_ms: d.conversion.p95_ms(),

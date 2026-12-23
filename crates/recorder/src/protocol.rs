@@ -62,6 +62,10 @@ pub struct Metrics {
     pub first_submitted: Option<Duration>,
     pub first_encoded: Option<Duration>,
     pub stop_to_sealed: Option<Duration>,
+    /// Cumulative from the same stop instant through grant, fresh tail,
+    /// final sample submission, writer finalization and producer exit.
+    #[cfg(feature = "native-tests")]
+    pub stop_checkpoints_us: Option<[u32; 5]>,
     pub finalize: Duration,
     pub read_p95_ms: f64,
     pub delivery_p95_ms: f64,

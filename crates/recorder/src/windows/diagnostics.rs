@@ -53,6 +53,8 @@ pub(super) struct Diagnostics {
     pub content_updates: u64,
     pub started: Option<Instant>,
     pub stopping: Option<Instant>,
+    #[cfg(feature = "native-tests")]
+    pub final_grant: Option<Instant>,
     pub first_submitted: Option<Duration>,
     pub first_encoded: Option<Duration>,
     #[cfg(feature = "native-tests")]
