@@ -4,6 +4,11 @@ use lexift_capture::{Cursor, Point, Rect, cursor::Pixels};
 use std::ptr::null_mut;
 use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
+#[cfg(test)]
+mod fixtures;
+#[cfg(any(test, not(feature = "native-tests")))]
+mod recording;
+
 struct Bitmap(HBITMAP);
 impl Drop for Bitmap {
     fn drop(&mut self) {
@@ -18,6 +23,19 @@ impl Drop for Memory {
     fn drop(&mut self) {
         // SAFETY: This memory DC was created by this thread.
         unsafe { DeleteDC(self.0) };
+    }
+}
+
+// The drawing DC dies before the DIB even when drawing or restoration fails.
+// It never holds a bitmap across samples.
+struct Selected {
+    dc: Memory,
+    previous: HGDIOBJ,
+}
+impl Drop for Selected {
+    fn drop(&mut self) {
+        // SAFETY: This scope owns the DC and borrowed its previous selection.
+        unsafe { SelectObject(self.dc.0, self.previous) };
     }
 }
 
@@ -50,7 +68,7 @@ fn format(w: i32, h: i32) -> BITMAPINFO {
 }
 
 fn read_bitmap(dc: &Memory, bitmap: &Bitmap, w: i32, h: i32) -> Option<Vec<u8>> {
-    if !(1..=512).contains(&w) || !(1..=1024).contains(&h) {
+    if !(1..=Cursor::MAX_SIDE).contains(&w) || !(1..=2 * Cursor::MAX_SIDE).contains(&h) {
         return None;
     }
     let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -93,7 +111,7 @@ fn alpha(mut black: Vec<u8>, white: &[u8]) -> Option<Pixels> {
     Some(Pixels::Alpha(black))
 }
 
-fn render(dc: &Memory, icon: HICON, w: i32, h: i32) -> Option<Pixels> {
+fn render(dc: Memory, icon: HICON, w: i32, h: i32) -> Option<Pixels> {
     let mut ptr = null_mut();
     let bytes = (w * h * 4) as usize;
     // SAFETY: Draw into a private, bounded 32-bit DIB only. Flush before
@@ -114,20 +132,21 @@ fn render(dc: &Memory, icon: HICON, w: i32, h: i32) -> Option<Pixels> {
         if previous.is_null() || previous as isize == -1 {
             return None;
         }
-        let draw = |color: u8| -> Option<Vec<u8>> {
+        let selected = Selected { dc, previous };
+        let draw = |color: u8| -> Option<()> {
             for p in std::slice::from_raw_parts_mut(ptr.cast::<[u8; 4]>(), bytes / 4) {
                 *p = [color, color, color, 255];
             }
-            if DrawIconEx(dc.0, 0, 0, icon, w, h, 0, null_mut(), DI_NORMAL) == 0 || GdiFlush() == 0
-            {
+            let drawn = DrawIconEx(selected.dc.0, 0, 0, icon, w, h, 0, null_mut(), DI_NORMAL);
+            if GdiFlush() == 0 || drawn == 0 {
                 return None;
             }
-            Some(std::slice::from_raw_parts(ptr.cast::<u8>(), bytes).to_vec())
+            Some(())
         };
-        let black = draw(0);
-        let white = draw(255);
-        SelectObject(dc.0, previous);
-        alpha(black?, &white?)
+        draw(0)?;
+        let black = std::slice::from_raw_parts(ptr.cast::<u8>(), bytes).to_vec();
+        draw(255)?;
+        alpha(black, std::slice::from_raw_parts(ptr.cast::<u8>(), bytes))
     }
 }
 
@@ -153,18 +172,30 @@ fn raster(rgb: Option<&[u8]>, mask: &[u8], n: usize) -> Option<Pixels> {
     Some(Pixels::Raster { and, xor })
 }
 
-pub fn read() -> Option<Cursor> {
+fn visible() -> Option<CURSORINFO> {
     let mut info = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
     };
-    // SAFETY: Only sample once. Never destroy the shared cursor handle.
+    // SAFETY: Read scalar metadata. Never destroy the shared cursor handle.
     if unsafe { GetCursorInfo(&mut info) } == 0
         || info.flags != CURSOR_SHOWING
         || info.hCursor.is_null()
     {
         return None;
     }
+    Some(info)
+}
+
+fn position(info: &CURSORINFO) -> Point {
+    Point {
+        x: info.ptScreenPos.x,
+        y: info.ptScreenPos.y,
+    }
+}
+
+pub fn read() -> Option<Cursor> {
+    let info = visible()?;
     #[cfg(feature = "native-tests")]
     {
         let owner = crate::fixture::process().ok()?;
@@ -176,9 +207,43 @@ pub fn read() -> Option<Cursor> {
             return None;
         }
     }
+    decode(info.hCursor, position(&info), None)
+}
+
+#[cfg(not(any(test, feature = "native-tests")))]
+pub(super) fn read_recording(region: Rect) -> Option<Cursor> {
+    recording::sample(
+        region,
+        || {
+            let info = visible()?;
+            Some((info.hCursor, position(&info)))
+        },
+        |handle, point, area| decode(handle, point, Some(area)),
+    )
+}
+
+fn bounds_at(pos: Point, offset: (u32, u32), w: i32, h: i32) -> Option<Rect> {
+    if !(1..=Cursor::MAX_SIDE).contains(&w)
+        || !(1..=Cursor::MAX_SIDE).contains(&h)
+        || offset.0 >= w as u32
+        || offset.1 >= h as u32
+    {
+        return None;
+    }
+    let left = pos.x.checked_sub(offset.0 as i32)?;
+    let top = pos.y.checked_sub(offset.1 as i32)?;
+    Some(Rect::new(
+        left,
+        top,
+        left.checked_add(w)?,
+        top.checked_add(h)?,
+    ))
+}
+
+fn decode(handle: HICON, pos: Point, region: Option<Rect>) -> Option<Cursor> {
     let mut shape = ICONINFO::default();
     // SAFETY: Windows transfers the two bitmap copies to this scope.
-    if unsafe { GetIconInfo(info.hCursor, &mut shape) } == 0 {
+    if unsafe { GetIconInfo(handle, &mut shape) } == 0 {
         return None;
     }
     let color = Bitmap(shape.hbmColor);
@@ -193,20 +258,10 @@ pub fn read() -> Option<Cursor> {
         }
         (w, h / 2)
     };
-    if !(1..=512).contains(&w)
-        || !(1..=512).contains(&h)
-        || shape.xHotspot >= w as u32
-        || shape.yHotspot >= h as u32
-    {
+    let bounds = bounds_at(pos, (shape.xHotspot, shape.yHotspot), w, h)?;
+    if region.is_some_and(|area| area.intersection(bounds).is_none()) {
         return None;
     }
-    let pos = Point {
-        x: info.ptScreenPos.x,
-        y: info.ptScreenPos.y,
-    };
-    let left = pos.x.checked_sub(shape.xHotspot as i32)?;
-    let top = pos.y.checked_sub(shape.yHotspot as i32)?;
-    let bounds = Rect::new(left, top, left.checked_add(w)?, top.checked_add(h)?);
     // SAFETY: Create a memory DC. No desktop or window contents are read.
     let raw = unsafe { CreateCompatibleDC(null_mut()) };
     if raw.is_null() {
@@ -222,7 +277,10 @@ pub fn read() -> Option<Cursor> {
         .as_ref()
         .is_some_and(|c| c.as_chunks::<4>().0.iter().any(|p| p[3] != 0))
     {
-        render(&dc, info.hCursor, w, h)?
+        // Only the alpha presence mattered. Do not retain a second color
+        // allocation alongside the two-background rendering pass.
+        drop(rgb);
+        render(dc, handle, w, h)?
     } else {
         let mh = if colored { h } else { h * 2 };
         if dimensions(&mask)? != (w, mh) {

@@ -21,6 +21,31 @@ pub struct Options {
     pub cursor: bool,
 }
 
+/// A recording owner explicitly requests a sample for each eligible frame.
+/// Creating the sampler performs no OS work. No cursor handle, image, timer
+/// or previous position survives a call. The returned pixels belong to the caller.
+#[derive(Default)]
+#[non_exhaustive]
+pub struct RecordingCursor {}
+
+impl RecordingCursor {
+    pub const fn new() -> Self {
+        Self {}
+    }
+
+    /// Physical destination rectangle, after recording-bound adjustments.
+    /// A hidden, unconfirmed or wholly clipped cursor leaves the frame clean.
+    pub fn sample(&mut self, region: Rect) -> Option<Cursor> {
+        #[cfg(all(windows, not(any(test, feature = "native-tests"))))]
+        return cursor::read_recording(region);
+        #[cfg(any(not(windows), test, feature = "native-tests"))]
+        {
+            let _ = region;
+            None
+        }
+    }
+}
+
 /// All screen pixels are immutable. An unreliable occlusion sequence
 /// disables multi-window selection without invalidating manual cropping.
 #[derive(Clone)]
@@ -244,6 +269,14 @@ pub fn restrict_capture_for_test(_: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recording_tests_never_sample_a_user_pointer() {
+        let mut sampler = RecordingCursor::new();
+        for region in [Rect::default(), Rect::new(-500, -200, 500, 600)] {
+            assert!(sampler.sample(region).is_none());
+        }
+    }
+
     #[test]
     fn physical_projection_shares_each_buffer_without_coordinate_or_scale_loss() {
         let f = lexift_platform::freeze::Frame::with_dpi(
