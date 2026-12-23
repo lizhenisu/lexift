@@ -451,6 +451,10 @@ try{
         'modifier already held','could not invoke shortcut'){
         # Persist only allowlisted reasons. Never include a raw UIA or path error.
         $row.input=$detail
+        if ($detail -ceq 'pointer target changed') {
+            $guard=$_.Exception.GetBaseException().Data['pointer-check']
+            if ($guard -cin 'position','hit-test') {$row.pointer_check=$guard}
+        }
         Write-Host $detail
     }
     if ($null -ne $app -and $app.HasExited){

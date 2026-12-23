@@ -214,8 +214,15 @@ namespace Lexift.Appearance
         {
             CheckInput();
             var pointer = Cursor();
-            if (pointer.X != x || pointer.Y != y || WindowFromPoint(pointer) != window)
-                throw new InvalidOperationException("pointer target changed");
+            bool moved = pointer.X != x || pointer.Y != y;
+            if (moved || WindowFromPoint(pointer) != window)
+            {
+                // Preserve the reason without recording coordinates, the
+                // handle under the pointer or the identity of another app.
+                var refused = new InvalidOperationException("pointer target changed");
+                refused.Data["pointer-check"] = moved ? "position" : "hit-test";
+                throw refused;
+            }
             Send(new[] { new Input { MouseFlags = 2 }, new Input { MouseFlags = 4 } });
         }
 
