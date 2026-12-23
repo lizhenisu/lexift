@@ -12,6 +12,8 @@ use std::{
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod acceptance;
 mod files;
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod frame;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod inference;
 mod install;
@@ -326,9 +328,11 @@ impl LocalOcr {
         cancel: &AtomicBool,
     ) -> Result<String> {
         cancelled(cancel)?;
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
         validate(width, height, rgba)?;
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
+            let image = frame::Frame::new(width, height, rgba)?;
             let mut state = self.lock()?;
             let info = state.inspect(&self.root, cancel)?;
             if info.base.status == Status::PendingRemoval {
@@ -337,7 +341,6 @@ impl LocalOcr {
             if let Some(missing) = info.required(strategy) {
                 return Err(Error::Required(missing));
             }
-            let image = white_background(width, height, rgba, cancel)?;
             if state.engine.is_none() {
                 state.engine = Some(inference::Engine::new(&self.root, cancel)?);
             }
@@ -373,24 +376,12 @@ fn validate(width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     }
     Ok(())
 }
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(test)]
 fn white_background(
     width: u32,
     height: u32,
     rgba: &[u8],
     cancel: &AtomicBool,
 ) -> Result<image::RgbImage> {
-    let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
-    for part in rgba.chunks(65536) {
-        cancelled(cancel)?;
-        for &[r, g, b, a] in part.as_chunks::<4>().0 {
-            if a == 255 {
-                rgb.extend_from_slice(&[r, g, b]);
-                continue;
-            }
-            let blend = |v: u8| 255 - (((255 - u16::from(v)) * u16::from(a) + 127) / 255) as u8;
-            rgb.extend_from_slice(&[blend(r), blend(g), blend(b)]);
-        }
-    }
-    image::RgbImage::from_raw(width, height, rgb).ok_or(Error::InvalidImage)
+    frame::Frame::new(width, height, rgba)?.read((0, 0, width, height), cancel)
 }

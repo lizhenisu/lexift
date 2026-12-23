@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     },
 };
 
-fn sample() -> Value {
+pub(super) fn sample() -> Value {
     let mut m = PROCESS_MEMORY_COUNTERS_EX {
         cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()

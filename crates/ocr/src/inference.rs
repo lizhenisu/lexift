@@ -1,7 +1,8 @@
 //! CPU-only PaddleOCR inference. We keep model sessions, never the frame,
 //! candidate text, or a populated input tensor between requests.
 use crate::{Error, Pack, Result, Strategy, cancelled, files, runtime, tiles};
-use image::{RgbImage, imageops};
+#[cfg(test)]
+use image::RgbImage;
 use ort::session::Session;
 use std::{
     path::{Path, PathBuf},
@@ -81,18 +82,18 @@ impl Engine {
 
     pub fn recognize(
         &mut self,
-        image: RgbImage,
+        image: crate::frame::Frame<'_>,
         strategy: Strategy,
         cancel: &AtomicBool,
     ) -> Result<String> {
-        let result = self.process(&image, strategy, cancel);
+        let result = self.process(image, strategy, cancel);
         self.input_scratch.zeroize();
         result
     }
 
     fn process(
         &mut self,
-        image: &RgbImage,
+        image: crate::frame::Frame<'_>,
         strategy: Strategy,
         cancel: &AtomicBool,
     ) -> Result<String> {
@@ -101,13 +102,17 @@ impl Engine {
             self.release_korean();
         }
         let (w, h) = image.dimensions();
+        let mut detect = |top, bottom| {
+            let rgb = image.read((0, top, w, bottom), cancel)?;
+            if crate::frame::featureless(&rgb, cancel)? {
+                return Ok(Vec::new());
+            }
+            self.detect(&rgb, top, cancel)
+        };
         let regions = if h > w && h > 960 {
-            tiles::detect(h, cancel, |top, bottom| {
-                let tile = imageops::crop_imm(image, 0, top, w, bottom - top).to_image();
-                self.detect(&tile, top, cancel)
-            })?
+            tiles::detect(h, cancel, detect)?
         } else {
-            self.detect(image, 0, cancel)?
+            detect(0, h)?
         };
         let regions = join_overlapping_words(regions);
         let mut order: Vec<usize> = (0..regions.len()).collect();
@@ -136,11 +141,8 @@ impl Engine {
             let (batch, tail) = left.split_at(n);
             let crops: Vec<_> = batch
                 .iter()
-                .map(|&i| {
-                    let (x, y, r, b) = regions[i];
-                    imageops::crop_imm(image, x, y, r - x, b - y).to_image()
-                })
-                .collect();
+                .map(|&i| image.read(regions[i], cancel))
+                .collect::<Result<_>>()?;
             let refs: Vec<_> = crops.iter().collect();
             let primary = self.read_batch(&refs, preferred, cancel)?;
             let alternate = dual

@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [ValidateSet('Unit','Models','Public','Accuracy','Performance','Stress','All')][string]$Mode='Unit',
+    [ValidateSet('Unit','Models','Public','Accuracy','Seams','Performance','Stress','All')][string]$Mode='Unit',
     [string]$ArchiveDirectory,
     [string]$Python='python',
     [ValidateSet(50,200)][int]$Cycles=50
@@ -60,7 +60,7 @@ try {
             }
         }
     }
-    if ($Mode -in 'Models','Accuracy','Performance','Stress','All') {
+    if ($Mode -in 'Models','Accuracy','Seams','Performance','Stress','All') {
         if (-not $ArchiveDirectory) {throw 'pass the verified archive directory explicitly'}
         $packages=Join-Path $dir 'packages'
         New-Item -ItemType Directory -Path $packages | Out-Null
@@ -79,6 +79,7 @@ try {
             Invoke-Case 'retire_runtime'
         }
         if ($Mode -in 'Accuracy','All') { Invoke-Case 'corpus' }
+        if ($Mode -in 'Seams','All') { Invoke-Case 'seams' }
         if ($Mode -in 'Performance','All') { Invoke-Case 'performance' }
         if ($Mode -in 'Stress','All') { Invoke-Case 'stress' }
     }

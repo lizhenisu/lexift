@@ -5,6 +5,13 @@ use std::{fs, time::Instant};
 mod calibration;
 mod metrics;
 mod performance;
+mod seams;
+
+#[test]
+#[ignore = "dedicated real ONNX tile seams, payload limits and in-flight cancellation"]
+fn seams() -> Result<()> {
+    seams::run()
+}
 
 #[test]
 #[ignore = "dedicated process memory, CPU and forty-megapixel boundary"]
