@@ -2,7 +2,7 @@
 //! document. Clean ink participates in capture. Input, edit handles and the
 //! bounds indicator belong to the capture-excluded upper surface.
 use super::*;
-use controls::{child, draw, exclude, floating, language, token, visible};
+use controls::{child, draw, exclude, floating, token, visible};
 mod input;
 use input::Plane;
 use std::{cell::Cell, rc::Rc};
@@ -265,7 +265,7 @@ impl Session {
         } = scene;
         #[cfg(all(windows, feature = "recording-images"))]
         let desktop_ink = desktop.is_some();
-        let title = language(cx).text("录制标注", "Recording annotations");
+        let title = surface::Title::new("录制标注", "Recording annotations");
         let region = self.state.source;
         let bounds = placement::native(region);
         let monitor = self.monitor;

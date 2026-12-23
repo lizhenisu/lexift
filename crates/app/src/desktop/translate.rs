@@ -299,11 +299,7 @@ impl Desktop {
         }
         let bounds = placement::initial(monitor, cursor, &occupied);
         let manual = document.is_empty();
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .label(Msg::TranslationWindow)
-        });
+        let title = surface::Title::from(Msg::TranslationWindow);
         let session = document::Services {
             id: self.translation.next(),
             store: self.profile.translations.clone(),

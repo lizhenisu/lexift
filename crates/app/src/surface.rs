@@ -2,6 +2,55 @@
 use gpui_kit::{base::Root, *};
 use lexift_platform::{NativeWindow, Rect, WindowRole};
 
+/// Window content and the native caption must switch languages together.
+/// A fixed caption (brand, non-localized probe, or a self-managed window)
+/// needs no observer. Never derive the new language from rendered text.
+#[derive(Clone, Copy)]
+pub(crate) struct Title {
+    zh: &'static str,
+    en: &'static str,
+}
+
+impl Title {
+    pub(crate) const fn new(zh: &'static str, en: &'static str) -> Self {
+        Self { zh, en }
+    }
+
+    fn bind(self, window: &mut Window, cx: &mut Context<Root>) {
+        if self.zh == self.en {
+            window.set_window_title(self.zh);
+            return;
+        }
+        let initial = cx.global::<lexift_ui::Appearance>().language();
+        window.set_window_title(initial.text(self.zh, self.en));
+        let current = std::cell::Cell::new(initial);
+        let changes = window.observe_global::<lexift_ui::Appearance>(cx, move |window, cx| {
+            let next = cx.global::<lexift_ui::Appearance>().language();
+            if current.replace(next) != next {
+                window.set_window_title(next.text(self.zh, self.en));
+            }
+        });
+        // The observer holds only a WindowHandle and its title pair. Release
+        // immediately with the root, even if the language never changes again.
+        cx.on_release(move |_, _| drop(changes)).detach();
+    }
+}
+
+impl From<lexift_ui::Msg> for Title {
+    fn from(message: lexift_ui::Msg) -> Self {
+        Self::new(
+            lexift_ui::Language::SimplifiedChinese.label(message),
+            lexift_ui::Language::English.label(message),
+        )
+    }
+}
+
+impl From<&'static str> for Title {
+    fn from(value: &'static str) -> Self {
+        Self::new(value, value)
+    }
+}
+
 /// Does not own graphics. Only new renderers consult this session request.
 struct PanelGraphics(Option<lexift_rendering::Panel>);
 impl Global for PanelGraphics {}
@@ -51,7 +100,7 @@ async fn rendering(cx: &mut AsyncApp, enabled: bool, panel: bool) -> anyhow::Res
 pub(crate) async fn open<V: Render>(
     cx: &mut AsyncApp,
     role: WindowRole,
-    title: &'static str,
+    title: impl Into<Title>,
     bounds: Rect,
     base: WindowOptions,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
@@ -99,7 +148,7 @@ pub(crate) fn protect(native: &NativeWindow<'_>) -> std::io::Result<()> {
 pub(crate) async fn prepare<V: Render>(
     cx: &mut AsyncApp,
     role: WindowRole,
-    title: &'static str,
+    title: impl Into<Title>,
     bounds: Rect,
     base: WindowOptions,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
@@ -131,12 +180,13 @@ pub(crate) async fn prepare<V: Render>(
         app_id: Some("LexiftNext".into()),
         ..base
     };
+    let title = title.into();
     let handle = cx
         .update(|cx| {
             cx.open_window(options, move |window, cx| {
-                window.set_window_title(title);
                 let view = build(window, cx);
                 cx.new(|cx| {
+                    title.bind(window, cx);
                     let root = Root::new(view, window, cx);
                     // Override the component plugin's opaque root on the drawing surface only.
                     if clear {

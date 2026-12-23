@@ -35,7 +35,8 @@ impl Session {
             )),
             ..TitleBar::window_options()
         };
-        let title = language(cx).text("Lexift Next · 录制预览", "Lexift Next · Recording preview");
+        let title =
+            surface::Title::new("Lexift Next · 录制预览", "Lexift Next · Recording preview");
         let tx = self.send.clone();
         let foreground = Foreground::capture();
         let handle = surface::prepare(

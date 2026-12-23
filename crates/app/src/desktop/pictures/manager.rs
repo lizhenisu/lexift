@@ -78,11 +78,7 @@ impl Desktop {
             Monitor::at_cursor()?.position(448, PinManager::preferred_height(rows.len()), 0.35);
         let id = self.pictures.next()?;
         let dispatch = self.dispatch.clone();
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 管理贴图", "Lexift Next · Manage pins")
-        });
+        let title = surface::Title::new("Lexift Next · 管理贴图", "Lexift Next · Manage pins");
         let handle = surface::open(
             cx,
             WindowRole::PinManager,

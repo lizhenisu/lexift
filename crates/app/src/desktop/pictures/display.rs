@@ -183,11 +183,10 @@ impl Desktop {
         };
         let id = self.pictures.next()?;
         let dispatch = self.dispatch.clone();
-        let language = cx.update(|cx| cx.global::<Appearance>().language());
         let (role, title, bounds, options) = match pin {
             Some((_, state)) => (
                 WindowRole::ImagePin,
-                language.text("Lexift Next · 图片贴图", "Lexift Next · Image pin"),
+                surface::Title::new("Lexift Next · 图片贴图", "Lexift Next · Image pin"),
                 native(state.placement.bounds()),
                 WindowOptions {
                     window_background: WindowBackgroundAppearance::Transparent,
@@ -196,7 +195,7 @@ impl Desktop {
             ),
             None => (
                 WindowRole::ImageEditor,
-                language.text("Lexift Next · 图片编辑器", "Lexift Next · Image editor"),
+                surface::Title::new("Lexift Next · 图片编辑器", "Lexift Next · Image editor"),
                 editor_bounds(document.size(), monitor),
                 WindowOptions {
                     window_min_size: Some(size(px(440.), px(348.))),

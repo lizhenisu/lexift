@@ -90,11 +90,7 @@ impl Desktop {
         let content = PinnedText::new(text)?;
         let id = self.pictures.next()?;
         let sender = self.dispatch.clone();
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 文字贴图", "Lexift Next · Text pin")
-        });
+        let title = surface::Title::new("Lexift Next · 文字贴图", "Lexift Next · Text pin");
         let monitor = Monitor::at_cursor()?;
         let lines = content
             .display()

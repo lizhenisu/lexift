@@ -15,11 +15,7 @@ pub(in crate::desktop) async fn manage(
         return current;
     };
     let area = monitor.position(682, 560, 0.4);
-    let title = cx.update(|cx| {
-        cx.global::<Appearance>()
-            .language()
-            .text("Lexift Next · 截图预设", "Lexift Next · Capture presets")
-    });
+    let title = surface::Title::new("Lexift Next · 截图预设", "Lexift Next · Capture presets");
     let parent = cx.update(|cx| cx.active_window());
     let (publish, events) = async_channel::bounded(2);
     let initial = current.clone();

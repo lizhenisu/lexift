@@ -109,11 +109,7 @@ impl Desktop {
         monitor: Monitor,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<Handle> {
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 正在识别", "Lexift Next · Recognizing text")
-        });
+        let title = surface::Title::new("Lexift Next · 正在识别", "Lexift Next · Recognizing text");
         let bounds = monitor.position(ui::PROGRESS_WIDTH, ui::PROGRESS_HEIGHT, 0.75);
         let dispatch = self.dispatch.clone();
         surface::open(
@@ -163,11 +159,7 @@ impl Desktop {
         if let Some(prior) = self.ocr.output.take() {
             let _ = prior.update(cx, |_, w, _| w.remove_window());
         }
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 识别结果", "Lexift Next · Recognized text")
-        });
+        let title = surface::Title::new("Lexift Next · 识别结果", "Lexift Next · Recognized text");
         let bounds = monitor.position(ui::WIDTH, ui::HEIGHT, 0.37);
         let dispatch = self.dispatch.clone();
         #[cfg(feature = "native-tests")]

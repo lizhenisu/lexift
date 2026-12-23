@@ -77,11 +77,7 @@ impl Desktop {
         let previous = Foreground::capture();
         let tx = self.dispatch.clone();
         let area = Monitor::at_cursor()?.position(388, 164, 0.4);
-        let name = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 截图模式", "Lexift Next · Screenshot mode")
-        });
+        let name = surface::Title::new("Lexift Next · 截图模式", "Lexift Next · Screenshot mode");
         let window = surface::prepare(
             cx,
             WindowRole::PinMenu,

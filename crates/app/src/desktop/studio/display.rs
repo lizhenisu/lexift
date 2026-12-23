@@ -168,11 +168,7 @@ impl Group {
 
     async fn mount(&mut self, surfaces: Vec<Surface>, cx: &mut AsyncApp) -> anyhow::Result<()> {
         surface::set_rendering(cx, true).await?;
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .label(Msg::CaptureWindow)
-        });
+        let title = surface::Title::from(Msg::CaptureWindow);
         for (index, surface) in surfaces.into_iter().enumerate() {
             anyhow::ensure!(
                 self.previous == Foreground::capture(),

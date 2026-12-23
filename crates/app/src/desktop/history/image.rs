@@ -343,11 +343,7 @@ impl Desktop {
                 }
             }
         }
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 图片历史", "Lexift Next · Image history")
-        });
+        let title = surface::Title::new("Lexift Next · 图片历史", "Lexift Next · Image history");
         let bounds = Monitor::at_cursor()?.position(ui::IMAGE_WIDTH, ui::IMAGE_HEIGHT, 0.44);
         let dispatch = self.history.dispatch.clone();
         let handle =

@@ -155,7 +155,6 @@ impl Windows {
         #[cfg(feature = "native-tests")] reject_exclusion: bool,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<Self> {
-        let lang = cx.update(|cx| cx.global::<Appearance>().language());
         let display = monitor(bounds)?;
         let work = region(display.work_area());
         let size = display.position(ui::WIDTH, ui::HEIGHT, 0.5);
@@ -170,7 +169,7 @@ impl Windows {
             let handle = surface::prepare(
                 cx,
                 WindowRole::Hint,
-                lang.text("Lexift Next · 长截图范围", "Lexift Next · Scroll area"),
+                surface::Title::new("Lexift Next · 长截图范围", "Lexift Next · Scroll area"),
                 rect,
                 floating(),
                 move |w, cx| {
@@ -187,7 +186,7 @@ impl Windows {
         let preview = surface::prepare(
             cx,
             WindowRole::Hint,
-            lang.text("Lexift Next · 长图预览", "Lexift Next · Scrolling preview"),
+            surface::Title::new("Lexift Next · 长图预览", "Lexift Next · Scrolling preview"),
             display.position(150, 96, 0.3),
             floating(),
             |w, cx| {
@@ -204,7 +203,7 @@ impl Windows {
         let toolbar = surface::prepare(
             cx,
             WindowRole::Overlay,
-            lang.text("Lexift Next · 长截图", "Lexift Next · Scrolling capture"),
+            surface::Title::new("Lexift Next · 长截图", "Lexift Next · Scrolling capture"),
             position,
             floating(),
             move |w, cx| {

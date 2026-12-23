@@ -444,11 +444,7 @@ impl Desktop {
         let serial = self.pictures.next()?;
         let dispatch = self.dispatch.clone();
         let (reservation, reserve) = self.pictures.reading.menu_choice(id, serial);
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 贴图菜单", "Lexift Next · Pin menu")
-        });
+        let title = surface::Title::new("Lexift Next · 贴图菜单", "Lexift Next · Pin menu");
         let handle = surface::open(
             cx,
             WindowRole::PinMenu,

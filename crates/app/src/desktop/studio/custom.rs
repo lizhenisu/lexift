@@ -174,18 +174,15 @@ impl Desktop {
         let previous = Foreground::capture();
         let monitor = Monitor::at_cursor()?;
         let area = monitor.position(430, if fresh { 396 } else { 344 }, 0.40);
-        let (title, choices) = cx.update(|cx| {
-            let lang = cx.global::<Appearance>().language();
-            let name = if fresh {
-                lang.text(
-                    "Lexift Next · 自定义截图",
-                    "Lexift Next · Custom screenshot",
-                )
-            } else {
-                lang.text("Lexift Next · 调整选区", "Lexift Next · Adjust selection")
-            };
-            (name, Current::read(cx).unwrap_or_default())
-        });
+        let title = if fresh {
+            surface::Title::new(
+                "Lexift Next · 自定义截图",
+                "Lexift Next · Custom screenshot",
+            )
+        } else {
+            surface::Title::new("Lexift Next · 调整选区", "Lexift Next · Adjust selection")
+        };
+        let choices = cx.update(|cx| Current::read(cx).unwrap_or_default());
         let last = self.last_capture_size();
         let sender = self.dispatch.clone();
         let handle = surface::prepare(

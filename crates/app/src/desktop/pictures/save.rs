@@ -283,11 +283,7 @@ impl Picker {
         if !self.can_show(&stop) {
             return Err(Error::Cancelled);
         }
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 保存图片", "Lexift Next · Save image")
-        });
+        let title = surface::Title::new("Lexift Next · 保存图片", "Lexift Next · Save image");
         let suggestion = target
             .as_ref()
             .and_then(name_of)

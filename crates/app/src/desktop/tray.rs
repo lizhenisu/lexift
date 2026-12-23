@@ -111,13 +111,8 @@ impl Desktop {
         let point = request.anchor();
         let monitor = Monitor::at_point(point.0, point.1)?;
         let source = Foreground::capture();
-        let (items, title) = cx.update(|cx| {
-            let lang = cx.global::<Appearance>().language();
-            (
-                self.tray_items(cx),
-                lang.text("Lexift Next · 菜单", "Lexift Next · Menu"),
-            )
-        });
+        let items = cx.update(|cx| self.tray_items(cx));
+        let title = surface::Title::new("Lexift Next · 菜单", "Lexift Next · Menu");
         let height = items.height();
         let tx = self.dispatch.clone();
         let handle = surface::prepare(

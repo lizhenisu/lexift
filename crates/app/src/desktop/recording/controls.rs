@@ -82,7 +82,7 @@ pub(super) fn abort_on_close(window: &mut Window, cx: &mut App, tx: SendEvent) {
 
 impl Session {
     pub(super) async fn mount_toolbar(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
-        let title = language(cx).text("Lexift Next · 录制", "Lexift Next · Recording");
+        let title = surface::Title::new("Lexift Next · 录制", "Lexift Next · Recording");
         let area = placement::toolbar(
             self.monitor,
             self.state.source,
@@ -165,7 +165,7 @@ impl Session {
         seconds: u8,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<Instant> {
-        let title = language(cx).text("录制倒计时", "Recording countdown");
+        let title = surface::Title::new("录制倒计时", "Recording countdown");
         let area = self
             .monitor
             .position(bar::COUNTDOWN_WIDTH, bar::COUNTDOWN_HEIGHT, 0.45);

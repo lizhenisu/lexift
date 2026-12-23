@@ -186,11 +186,7 @@ impl Desktop {
         let serial = self.studio.next();
         let monitor = Monitor::at_cursor()?;
         let bounds = monitor.position(456, if attached { 356 } else { 428 }, 0.40);
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 区域预设", "Lexift Next · Saved regions")
-        });
+        let title = surface::Title::new("Lexift Next · 区域预设", "Lexift Next · Saved regions");
         let initial = data.clone();
         let dispatch = self.dispatch.clone();
         let handle = surface::prepare(

@@ -56,11 +56,7 @@ impl Session {
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let id = self.id;
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 标注工具", "Lexift Next · Annotation tools")
-        });
+        let title = surface::Title::new("Lexift Next · 标注工具", "Lexift Next · Annotation tools");
         let canvas = self.canvas.clone();
         let bounds = target.position(956, 56, 0.047);
         let handle = surface::prepare(
@@ -161,11 +157,8 @@ impl Session {
         let id = self.id;
         let canvas = self.canvas.clone();
         let (area, scale) = display(monitor);
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .text("Lexift Next · 屏幕标注", "Lexift Next · Screen annotations")
-        });
+        let title =
+            surface::Title::new("Lexift Next · 屏幕标注", "Lexift Next · Screen annotations");
         let handle = surface::prepare(
             cx,
             WindowRole::Overlay,

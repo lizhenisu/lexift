@@ -171,12 +171,10 @@ impl Desktop {
         if let Err(error) = self.ensure_history(cx).await {
             cx.update(|cx| cx.global_mut::<ClipboardStatus>().error = Some(error));
         }
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>().language().text(
-                "Lexift Next · 剪贴板历史",
-                "Lexift Next · Clipboard history",
-            )
-        });
+        let title = surface::Title::new(
+            "Lexift Next · 剪贴板历史",
+            "Lexift Next · Clipboard history",
+        );
         let dispatch = self.history.dispatch.clone();
         let monitor = Monitor::at_cursor()?;
         let bounds = monitor.position(ui::CLIPBOARD_WIDTH, ui::CLIPBOARD_HEIGHT, 0.38);

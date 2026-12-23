@@ -122,11 +122,7 @@ impl Group {
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let origin = workflow.monitor.bounds();
-        let title = cx.update(|cx| {
-            cx.global::<Appearance>()
-                .language()
-                .label(Msg::OcrRegionWindow)
-        });
+        let title = surface::Title::from(Msg::OcrRegionWindow);
         surface::set_rendering(cx, true).await?;
         anyhow::ensure!(Foreground::capture() == workflow.source, "stale foreground");
         for surface in surfaces {
