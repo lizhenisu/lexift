@@ -8,15 +8,107 @@ use super::{
 use lexift_capture::Image;
 use windows_sys::Win32::{
     Foundation::HWND,
-    UI::WindowsAndMessaging::{GW_CHILD, GW_HWNDNEXT, GetWindow},
+    UI::WindowsAndMessaging::{
+        EnumWindows, GW_CHILD, GW_ENABLEDPOPUP, GW_HWNDNEXT, GW_OWNER, GetWindow,
+    },
 };
 
 mod gdi;
+pub(super) mod scene;
 mod wgc;
 
 const SIZE: (i32, i32) = (960, 504);
 const PIXELS: usize = 460 * 240;
 const STRIDE: usize = 460 * 4;
+
+/// Enumerate every top-level owner relationship. GW_ENABLEDPOPUP alone
+/// cannot distinguish a missing relation from a failed lookup and omits
+/// disabled windows. Names, controls and pixel data are never queried here.
+fn owned_window(parent: HWND) -> Check<Option<HWND>> {
+    struct Search {
+        parent: HWND,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn inspect(window: HWND, argument: isize) -> i32 {
+        // SAFETY: EnumWindows calls this synchronously with the exact pointer
+        // to our local search. Only a direct owner match is retained.
+        let search = unsafe { &mut *(argument as *mut Search) };
+        if unsafe { GetWindow(window, GW_OWNER) } == search.parent {
+            search.found = Some(window);
+            return 0;
+        }
+        1
+    }
+    let mut search = Search {
+        parent,
+        found: None,
+    };
+    // SAFETY: The supplied pointer survives enumeration. No reference is
+    // active over the call. A zero result needs a confirmed owner match.
+    let complete = unsafe { EnumWindows(Some(inspect), (&raw mut search) as isize) };
+    require(complete != 0 || search.found.is_some(), "owner-enumeration")?;
+    Ok(search.found)
+}
+
+fn check_clear(parent: HWND) -> Check<()> {
+    if let Some(other) = owned_window(parent)? {
+        use windows_sys::Win32::UI::{
+            Input::Ime::ImmGetDefaultIMEWnd,
+            WindowsAndMessaging::{GetWindowThreadProcessId, IsWindowVisible},
+        };
+        let mut pid = 0;
+        // SAFETY: Classify only a window owned by the controlled parent.
+        // Never sample a popup. All of these paths reject the frame.
+        unsafe {
+            require(
+                GetWindowThreadProcessId(other, &mut pid) != 0 && pid == std::process::id(),
+                "popup-other",
+            )?;
+            require(ImmGetDefaultIMEWnd(parent) != other, "popup-ime")?;
+            require(IsWindowVisible(other) == 0, "popup-visible")?;
+        }
+        return Err("popup-hidden");
+    }
+    // SAFETY: No pointer is dereferenced. A concurrent enabled popup also
+    // invalidates the enumeration. The caller verifies the card identity.
+    let popup = unsafe { GetWindow(parent, GW_ENABLEDPOPUP) };
+    require(popup.is_null() || popup == parent, "popup-arrival")
+}
+
+/// Prove the owner guard on this desktop before attempting either readback.
+fn check_owner_guard(parent: HWND) -> Check<()> {
+    use windows_sys::{
+        Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        },
+        w,
+    };
+    check_clear(parent)?;
+    // SAFETY: Create a zero-size, never-shown STATIC in this thread. The
+    // verified parent is already alive. Retire the sentinel before sampling.
+    unsafe {
+        let popup = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            parent,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        require(!popup.is_null(), "popup-creation")?;
+        let blocked = GetWindow(popup, GW_OWNER) == parent
+            && matches!(owned_window(parent), Ok(Some(p)) if p == popup);
+        let removed = DestroyWindow(popup) != 0;
+        require(removed && blocked, "popup-guard")?;
+        check_clear(parent)
+    }
+}
 
 struct Card {
     // Children must be destroyed before their parent.
@@ -28,6 +120,10 @@ impl Card {
     fn new(display: Screen) -> Check<Self> {
         let x = display.rect.left + (display.rect.width() as i32 - SIZE.0) / 2;
         let y = display.rect.top + (display.rect.height() as i32 - SIZE.1) / 2;
+        Self::at(display, x, y)
+    }
+
+    fn at(display: Screen, x: i32, y: i32) -> Check<Self> {
         let screen = Screen {
             dpi: display.dpi,
             rect: Rect::new(x, y, x + SIZE.0, y + SIZE.1),
@@ -44,6 +140,7 @@ impl Card {
             screen,
         };
         cards::settle()?;
+        check_owner_guard(card.checked()?)?;
         card.checked()?;
         Ok(card)
     }
@@ -56,6 +153,7 @@ impl Card {
         // SAFETY: Only traverse our exact expected children, latest on top.
         // A different token ends validation before any query on that token.
         unsafe {
+            check_clear(hwnd)?;
             let mut next = GetWindow(hwnd, GW_CHILD);
             for (child, role) in self.children.iter().zip(ORDER).rev() {
                 require(next == child.raw(), "child-order")?;
@@ -114,15 +212,19 @@ impl Counts {
     }
 }
 
-fn record(card: &Card, method: &'static str, rgba: Vec<u8>) -> Check<()> {
+fn sample(card: &Card, method: &'static str, rgba: Vec<u8>) -> Check<Option<Image>> {
     card.checked()?;
     let dpi = card.screen.dpi;
     let counts = Counts::of(&rgba)?;
     // Never publish unexpected pixels. Exact synthetic colours and the
     // previously observed omission are safe to inspect independently.
+    let mut accepted = None;
     let state = if counts.mismatched == counts.missing_glass {
         let image = Image::new(AREA, rgba).map_err(|_| "sample-size")?;
         verify::store(&format!("{dpi}-pair-{method}"), &image)?;
+        if counts.mismatched == 0 {
+            accepted = Some(image);
+        }
         "sample"
     } else {
         "withheld"
@@ -131,16 +233,24 @@ fn record(card: &Card, method: &'static str, rgba: Vec<u8>) -> Check<()> {
         "pair {dpi} {method} {state} {} {}",
         counts.mismatched, counts.missing_glass
     );
-    Ok(())
+    Ok(accepted)
 }
 
-pub(super) fn run(layout: [Screen; 2]) -> Check<()> {
+fn record(card: &Card, method: &'static str, rgba: Vec<u8>) -> Check<()> {
+    sample(card, method, rgba).map(drop)
+}
+
+fn check_roi() -> Check<()> {
     require(
         AREA.pixel_bytes().ok() == Some(PIXELS * 4)
             && AREA.width() as usize * 4 == STRIDE
             && Rect::new(0, 0, SIZE.0, SIZE.1).contains_rect(AREA.offset(INSET)),
         "roi",
-    )?;
+    )
+}
+
+pub(super) fn run(layout: [Screen; 2]) -> Check<()> {
+    check_roi()?;
     let apartment = wgc::Apartment::open();
     for display in layout {
         let card = Card::new(display)?;

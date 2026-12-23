@@ -1,4 +1,6 @@
-use super::{AREA, Check, HOLE, ORDER, Rect, Role, Screen, cards, guard, require, source::Source};
+use super::{
+    AREA, Check, HOLE, ORDER, Rect, Role, Screen, cards, guard, pair, require, source::Source,
+};
 use cards::Window;
 use lexift_capture::{
     Frozen, Image, Layer, Point,
@@ -119,7 +121,17 @@ fn selection(layers: &[Layer]) -> Selection {
     }
 }
 
-fn prove(source: &Source, screen: Screen, layers: &[Layer], frozen: &Frozen) -> Check<()> {
+fn prove(
+    source: &Source,
+    screen: Screen,
+    layers: &[Layer],
+    frozen: &Frozen,
+    lane: Option<&str>,
+) -> Check<()> {
+    let prefix = match lane {
+        Some(name) => format!("{}-{name}", screen.dpi),
+        None => screen.dpi.to_string(),
+    };
     let layout = frozen.layout();
     let role_id = |role| source.hwnd(screen, role);
     for role in ORDER {
@@ -172,30 +184,30 @@ fn prove(source: &Source, screen: Screen, layers: &[Layer], frozen: &Frozen) -> 
         .pick(screen.point(32, 66), &layout)
         .map_err(|_| "pick-back")?;
     let back = masked(frozen, screen.area(Role::Back.rect()), &clicked)?;
-    store(&format!("{}-back", screen.dpi), &back)?;
+    store(&format!("{prefix}-back"), &back)?;
     clicked.adjustment = Some(Mode::Add);
     clicked
         .pick(screen.point(405, 72), &layout)
         .map_err(|_| "pick-front")?;
     let both = masked(frozen, screen.area(AREA), &clicked)?;
-    store(&format!("{}-both", screen.dpi), &both)?;
+    store(&format!("{prefix}-both"), &both)?;
     clicked.adjustment = Some(Mode::Remove);
     clicked
         .pick(screen.point(405, 72), &layout)
         .map_err(|_| "remove-front")?;
-    require(
-        masked(frozen, screen.area(Role::Back.rect()), &clicked)? == back,
-        "remove-changed",
-    )?;
+    let restored = masked(frozen, screen.area(Role::Back.rect()), &clicked)?;
+    require(restored == back, "remove-changed")?;
+    if lane.is_some() {
+        store(&format!("{prefix}-restored"), &restored)?;
+    }
     let mut drag = selection(layers);
     drag.adjust_rect(screen.area(AREA), &layout)
         .map_err(|_| "drag")?;
     let result = masked(frozen, screen.area(AREA), &drag)?;
     require(matches_pixels(&result), "drag-colors")?;
-    store(&format!("{}-drag", screen.dpi), &result)?;
+    store(&format!("{prefix}-drag"), &result)?;
     println!(
-        "selected {} {} true true true",
-        screen.dpi,
+        "selected {prefix} {} true true true",
         screen.area(AREA).left < 0 || screen.area(AREA).top < 0
     );
     Ok(())
@@ -333,7 +345,7 @@ fn perturb(source: &mut Source, before: &Scene, layout: [Screen; 2]) -> Check<()
     require(refused == 1, "unstable-not-observed")
 }
 
-pub(super) fn run(layout: [Screen; 2]) -> Check<()> {
+pub(super) fn run(layout: [Screen; 2], layer_scene: bool) -> Check<()> {
     // First verify that actual foreign top-level test windows occlude the
     // cards and force the standard native guard to refuse all pixel access.
     let cards = layout
@@ -359,31 +371,60 @@ pub(super) fn run(layout: [Screen; 2]) -> Check<()> {
         card.redraw()?;
     }
     cards::settle()?;
-    let children = match child_test(&cards, layout) {
-        Ok(windows) => {
-            println!("pixels child-client");
-            windows
+    let children = if layer_scene {
+        // These two single-colour clients supply the layout guard
+        // and seam only. The scene's selected pixels come from pair::scene.
+        for (card, screen) in cards.iter().zip(layout) {
+            card.verify_card(screen, Role::Screen, None)?;
         }
-        Err(cause @ ("create-window" | "alpha" | "child-omission")) => {
-            println!("pixels gdi-composite {cause}");
-            cards::fallback();
-            for card in &cards {
-                card.redraw()?;
+        Vec::new()
+    } else {
+        match child_test(&cards, layout) {
+            Ok(windows) => {
+                println!("pixels child-client");
+                windows
             }
-            cards::settle()?;
-            vec![]
+            Err(cause @ ("create-window" | "alpha" | "child-omission")) => {
+                println!("pixels gdi-composite {cause}");
+                cards::fallback();
+                for card in &cards {
+                    card.redraw()?;
+                }
+                cards::settle()?;
+                vec![]
+            }
+            Err(stage) => return Err(stage),
         }
-        Err(stage) => return Err(stage),
     };
     let first = scene()?;
     let layers = first.layers.as_deref().ok_or("no-initial-layers")?;
     let frame = first.frozen().map_err(|_| "snapshot-buffer")?;
     require(layers.len() == 14, "unrelated-layer")?;
+    let views = if layer_scene {
+        let views = pair::scene::read(layout)?;
+        // Revalidate the exact controlled top-level sequence on both sides
+        // of the two readbacks. No changed or missing layer can be ignored.
+        let after = scene()?;
+        require(
+            after.layers.as_deref() == Some(layers),
+            "scene-layout-changed",
+        )?;
+        println!("scene stable 14");
+        Some(views)
+    } else {
+        None
+    };
     source.command("front")?;
     for screen in layout {
         let prior = layers[find(layers, source.hwnd(screen, Role::Front))?].candidate;
         require(!first.is_current(prior), "movement-not-visible")?;
-        prove(&source, screen, layers, &frame)?;
+        if let Some(views) = &views {
+            for view in views.iter().filter(|v| v.dpi == screen.dpi) {
+                prove(&source, screen, layers, &view.frozen, Some(view.method))?;
+            }
+        } else {
+            prove(&source, screen, layers, &frame, None)?;
+        }
     }
     source.command("restore")?;
     gap(&frame)?;
@@ -400,7 +441,11 @@ pub(super) fn run(layout: [Screen; 2]) -> Check<()> {
         freeze::desktop().is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied),
         "retired-pixels",
     )?;
-    println!("passed");
+    if layer_scene {
+        println!("scene retired");
+    } else {
+        println!("passed");
+    }
     Ok(())
 }
 

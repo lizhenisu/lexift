@@ -145,11 +145,26 @@ pub fn run() -> Check<()> {
     if env::args().nth(1).as_deref() == Some("--capture-elements-worker") {
         return lexift_desktop_capture::serve_worker().map_err(|_| "worker");
     }
+    if matches!(
+        env::args().nth(1).as_deref(),
+        Some("--layer-pair" | "--layer-scene")
+    ) {
+        use windows_sys::Win32::{
+            System::Threading::GetCurrentThreadId, UI::Input::Ime::ImmDisableIME,
+        };
+        // SAFETY: This dedicated color-card thread never accepts text. Block
+        // the default IME owner popup before creating its first window. No
+        // other thread, process or user setting is changed. The popup guard
+        // still rejects every additional owner relationship.
+        let disabled = unsafe { ImmDisableIME(GetCurrentThreadId()) };
+        require(disabled != 0, "color-thread-ime")?;
+    }
     lexift_platform::enable_per_monitor_dpi().map_err(|_| "dpi")?;
     let layout = screens()?;
     match env::args().nth(1).as_deref() {
         Some("--layer-pair") if env::args().len() == 2 => pair::run(layout),
-        Some("--verify") => verify::run(layout),
+        Some("--layer-scene") if env::args().len() == 2 => verify::run(layout, true),
+        Some("--verify") => verify::run(layout, false),
         Some("--layers") => source::serve(layout),
         _ => Err("arguments"),
     }

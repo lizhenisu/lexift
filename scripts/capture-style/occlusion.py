@@ -34,7 +34,8 @@ def require(ok):
 
 def load(token, leaf):
     require(re.fullmatch(r"[0-9a-f]{32}", token))
-    require(re.fullmatch(r"(?:setup\.json|events\.txt|seam\.png|(?:96|120)-(?:back|both|drag|children|pair-gdi|pair-wgc)\.png)", leaf))
+    require(re.fullmatch(r"(?:setup\.json|events\.txt|seam\.png|(?:96|120)-(?:back|both|drag|children|"
+                         r"pair-(?:gdi|wgc|print)|(?:wgc|print)-(?:back|both|restored|drag))\.png)", leaf))
     path = BASE.parents[1]
     for part in ("target", "m10", "style", "occlusion", token, leaf):
         path /= part
@@ -163,6 +164,12 @@ def verify(token, expected):
                 require(first == actual)
             counts["child_mismatches"] = bad
         reports.append(counts)
+    missing = finish(token, lines, "passed")
+    return {"token": token, "sha": expected, "source": source, "gap_pixels": missing,
+            "physical_hits": 18, "screens": reports}
+
+
+def finish(token, lines, ending):
     parts = []
     while lines[0].startswith("clip "):
         parts.append(tuple(map(int, lines.pop(0).split()[1:])))
@@ -174,9 +181,8 @@ def verify(token, expected):
         require(missing == "0")
     require(lines == ["order disjoint true", "order overlap false",
                       "moved far true", "moved near false", "moved front false",
-                      "inconsistent 1 recovered", "passed"])
-    return {"token": token, "sha": expected, "source": source, "gap_pixels": int(missing),
-            "physical_hits": 18, "screens": reports}
+                      "inconsistent 1 recovered", ending])
+    return int(missing)
 
 
 def pair_counts(actual, expected):
@@ -247,6 +253,71 @@ def verify_pair(token, digest):
             "screens": screens}
 
 
+def selected(token, name, row, lines, expected):
+    labels = ("back", "both", "restored", "drag")
+    if row["result"] != "matched":
+        # No synthesized or substituted output is admissible on a failed path.
+        for label in labels:
+            try:
+                load(token, f"{name}-{label}.png")
+            except FileNotFoundError:
+                continue
+            raise ValueError("unexpected selection for failed source")
+        return
+    fields = lines.pop(0).split()
+    require(len(fields) == 6 and fields[:2] == ["selected", name] and
+            fields[2] in ("true", "false") and fields[3:] == ["true"]*3)
+    row["negative"] = fields[2] == "true"
+    for label in labels:
+        source = "back" if label == "restored" else label
+        width = 360 if source == "back" else WIDTH
+        actual = image(token, f"{name}-{label}", width)
+        if label == "drag":
+            # Even within the allowed +/-1 glass rounding, a drag must keep
+            # the same bytes returned by this specific native readback.
+            require(mismatches(actual, expected["drag"]) == 0 and
+                    sha256(actual).hexdigest() == row["sha256"])
+        else:
+            require(actual == expected[source])
+        row[label] = actual[3::4].count(255)
+
+
+def verify_scene(token, digest):
+    require(re.fullmatch(r"[0-9A-F]{64}", digest))
+    setup = json.loads(load(token, "setup.json"))
+    require(set(setup) == {"token", "sha", "manifest", "synthetic", "desktop_dc",
+                           "system_clipboard", "layer_scene", "print_flags"})
+    require(setup["sha"] == digest and setup["token"] == token and setup["layer_scene"] is True
+            and setup["synthetic"] is True and setup["desktop_dc"] is False
+            and setup["system_clipboard"] is False and type(setup["print_flags"]) is int
+            and setup["print_flags"] == 3 and re.fullmatch(r"[0-9A-F]{64}", setup["manifest"]))
+    lines = load(token, "events.txt").decode("ascii").splitlines()
+    require(lines.pop(0) == "guard blocked 18")
+    expected = reference()
+    screens = []
+    for dpi in DISPLAYS:
+        row = {"dpi": dpi}
+        for method in ("wgc", "print"):
+            fields = lines.pop(0).split()
+            require(fields[:3] == ["pair", str(dpi), method])
+            row[method] = pair_sample(token, fields, expected["drag"])
+        screens.append(row)
+    require(lines.pop(0) == "pair retired" and lines.pop(0) == "scene stable 14")
+    for row in screens:
+        for method in ("wgc", "print"):
+            selected(token, f"{row['dpi']}-{method}", row[method], lines, expected)
+        if "negative" in row["wgc"] and "negative" in row["print"]:
+            require(row["wgc"]["negative"] == row["print"]["negative"])
+    gap = finish(token, lines, "scene retired")
+    return {"token": token, "sha": digest, "source": "own-parent-card",
+            "desktop_dc": False, "monitor_composition": "not-tested",
+            "top_level_pixels": "not-tested", "physical_hits": 18,
+            "seam_source": "opaque-clients", "gap_pixels": gap,
+            "wgc_matched": all(s["wgc"]["result"] == "matched" for s in screens),
+            "print_matched": all(s["print"]["result"] == "matched" for s in screens),
+            "screens": screens}
+
+
 def controls():
     # Cheap rejection controls with no screen access, files or subprocesses.
     require(tinted(BACK) == b"\x77\x5b\x93\xff" and tinted(FRONT) == b"\xdf\x6d\x51\xff")
@@ -295,8 +366,8 @@ if __name__ == "__main__":
             result = controls()
         else:
             flag, token, digest = sys.argv[1:]
-            require(flag in ("--verify", "--layer-pair"))
-            result = verify_pair(token, digest) if flag == "--layer-pair" else verify(token, digest)
+            checker = {"--verify": verify, "--layer-pair": verify_pair, "--layer-scene": verify_scene}
+            result = checker[flag](token, digest)
         print(json.dumps(result, separators=(",", ":")))
     except (ValueError, OSError, TypeError, AttributeError, RecursionError, IndexError, KeyError,
             OverflowError, zlib.error, struct.error):

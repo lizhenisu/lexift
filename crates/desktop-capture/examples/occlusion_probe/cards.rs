@@ -1,5 +1,6 @@
 use super::{Check, HOLE, INSET, ORDER, Rect, Role, Screen, require};
 use std::{
+    cell::Cell,
     ptr::{null, null_mut},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -16,6 +17,20 @@ use windows_sys::core::w;
 static COMPOSE: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
 const NOTIFY_STATIC: u32 = 0x100;
+const CLIENT_ONLY: u32 = 1;
+const RENDER_FULL_CONTENT: u32 = 2;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    #[link_name = "PrintWindow"]
+    fn print_window(window: HWND, target: HDC, flags: u32) -> i32;
+}
+
+thread_local! {
+    // Only accept WM_PRINTCLIENT for the private target of our synchronous
+    // PrintWindow call. Other callers retain the stock STATIC behaviour.
+    static PRINT_DC: Cell<HDC> = const { Cell::new(null_mut()) };
+}
 
 fn fill(dc: HDC, r: RECT, role: Role) -> bool {
     let [r8, g8, b8] = role.rgb();
@@ -125,6 +140,16 @@ unsafe extern "system" fn paint(
     // and this callback runs exclusively on its owning UI thread.
     unsafe {
         match message {
+            WM_PRINTCLIENT if wp != 0 && PRINT_DC.get() == wp as HDC => {
+                // Paint just this colour. No sibling traversal or manual
+                // blending here: the native renderer must supply both.
+                let role = ORDER.get(slot).copied().unwrap_or(Role::Screen);
+                let mut area = RECT::default();
+                if GetClientRect(hwnd, &mut area) == 0 || !fill(wp as HDC, area, role) {
+                    FAILED.store(true, Ordering::Relaxed);
+                }
+                return 0;
+            }
             WM_PAINT => {
                 let mut draw = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut draw);
@@ -161,6 +186,17 @@ impl Drop for Window {
     }
 }
 impl Window {
+    pub(super) fn print_client(&self, screen: Screen, dc: HDC) -> Check<()> {
+        self.verify_card(screen, Role::Screen, None)?;
+        require(!dc.is_null() && PRINT_DC.get().is_null(), "print-target")?;
+        PRINT_DC.set(dc);
+        // SAFETY: This is our validated, non-null parent. The private memory
+        // DC remains selected and owned on this UI thread until return.
+        let ok = unsafe { print_window(self.0, dc, CLIENT_ONLY | RENDER_FULL_CONTENT) };
+        PRINT_DC.set(null_mut());
+        require(ok != 0 && !FAILED.load(Ordering::Relaxed), "print-render")
+    }
+
     pub fn raw(&self) -> HWND {
         self.0
     }

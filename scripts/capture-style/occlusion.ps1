@@ -2,7 +2,7 @@
 using namespace Lexift.Installation
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Build', 'Desktop', 'LayerPair')][string]$Task = 'Check',
+    [ValidateSet('Check', 'Build', 'Desktop', 'LayerPair', 'LayerScene')][string]$Task = 'Check',
     [ValidatePattern('\A[A-F0-9]{64}\z')][string]$Sha256
 )
 Set-StrictMode -Version Latest
@@ -12,6 +12,10 @@ $verifier = Join-Path $PSScriptRoot 'occlusion.py'
 Add-Type -Path (Join-Path $PSScriptRoot '../installation/Native.cs')
 $control = python -I -B $verifier --check | ConvertFrom-Json
 if ($LASTEXITCODE -or !$control.checked) {throw 'Invalid geometry controls'}
+if ($Task -in 'Check','Build') {
+    python -I -B (Join-Path $PSScriptRoot 'test_occlusion.py')
+    if ($LASTEXITCODE) {throw 'Invalid native readback controls'}
+}
 $manifest = Join-Path $PSScriptRoot 'occlusion.manifest'
 $null = [Native]::Hash($manifest)
 [xml]$xml = Get-Content -LiteralPath $manifest -Raw
@@ -118,6 +122,10 @@ try {
     if ($Task -eq 'LayerPair') {
         $setup.layer_pair=$true
         $operation='--layer-pair'
+    } elseif ($Task -eq 'LayerScene') {
+        $setup.layer_scene=$true
+        $setup.print_flags=3
+        $operation='--layer-scene'
     }
     Write-OcclusionFile 'setup.json' ($setup | ConvertTo-Json -Compress)
     $launch = [Diagnostics.ProcessStartInfo]::new($binary)
@@ -162,6 +170,11 @@ try {
         $comparison = $proof | ConvertFrom-Json
         if (!$comparison.gdi_matched -or !$comparison.wgc_matched) {
             throw 'At least one parent-card readback was missing or different. See the separate GDI and WGC verdicts in proof.json.'
+        }
+    } elseif ($Task -eq 'LayerScene') {
+        $comparison = $proof | ConvertFrom-Json
+        if (!$comparison.print_matched -or !$comparison.wgc_matched) {
+            throw 'One or more raw parent-card scenes failed. See the separate PrintWindow and WGC verdicts in proof.json.'
         }
     }
 } finally {
