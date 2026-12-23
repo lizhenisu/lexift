@@ -19,6 +19,8 @@ param(
     [switch]$LongIdle,
     [switch]$NoUia,
     [switch]$NoToggle,
+    [switch]$SnapshotUia,
+    [switch]$TraceObserver,
     [switch]$RetirementBreaks,
     [switch]$CollectObserver
 )
@@ -34,6 +36,10 @@ if ($RetirementBreaks -and (!$NoSuspend -or $Rounds % 200 -ne 0)) {
     throw 'RetirementBreaks requires NoSuspend with a whole number of 200-round batches'
 }
 if ($LongIdle -and ($Quick -or $NoSuspend)) { throw 'LongIdle requires suspension' }
+if ($SnapshotUia -and $NoUia) { throw 'SnapshotUia requires an active UIA observer' }
+if ($TraceObserver -and !($Quick -or $NoSuspend)) {
+    throw 'Observer handle tracing is a diagnostic and requires Quick or NoSuspend'
+}
 if (($Quick -or $NoSuspend) -and
     ($PSBoundParameters.ContainsKey('Launches') -or $PSBoundParameters.ContainsKey('RecoveryRounds'))) {
     throw 'Repeated startup and recovery measurements require the full run'
@@ -56,7 +62,7 @@ $executable = Join-Path $output 'lexift-next-native.exe'
 [IO.File]::Copy($inputBinary, $executable)
 $sessionClock = [Diagnostics.Stopwatch]::StartNew()
 $short = $Quick -or $NoSuspend
-$diagnostic = $short -or $NoUia -or $NoToggle -or $CollectObserver
+$diagnostic = $short -or $NoUia -or $NoToggle -or $CollectObserver -or $SnapshotUia -or $TraceObserver
 $processCount = if ($short) { 1 } else { $Launches }
 $recoveries = if ($short) { 0 } else { $RecoveryRounds }
 $cycleCount = if ($Quick) { 4 } else { $Rounds }
@@ -76,6 +82,10 @@ try {
     if (-not $NoUia) {
         $uiaCache = New-Cache
         $searchId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'panel-search')
+        if ($SnapshotUia) {
+            $residentFieldCache=New-ResidentCache -Search
+            $residentRowCache=New-ResidentCache
+        }
     }
     $displays = @([Desktop]::Displays() | Sort-Object Primary -Descending)
     $poll = [Lexift.Resident.Poll]::new()
@@ -98,6 +108,9 @@ try {
         long_idle = $LongIdle.IsPresent
         no_uia = $NoUia.IsPresent
         uia_client_preloaded = $preloadedUia
+        snapshot_uia = $SnapshotUia.IsPresent
+        trace_observer = $TraceObserver.IsPresent
+        read_counts_version = 1
         observer_apartment = [Threading.Thread]::CurrentThread.GetApartmentState().ToString()
         no_toggle = $NoToggle.IsPresent
         retirement_breaks = $RetirementBreaks.IsPresent
@@ -171,6 +184,10 @@ try {
         no_suspend = $NoSuspend.IsPresent
         long_idle = $LongIdle.IsPresent
         no_uia = $NoUia.IsPresent
+        snapshot_uia = $SnapshotUia.IsPresent
+        trace_observer = $TraceObserver.IsPresent
+        read_counts_version = 1
+        observer_handle_deltas = if ($TraceObserver) { Measure-ObserverPhases $trials.ToArray() } else { $null }
         observer_apartment = [Threading.Thread]::CurrentThread.GetApartmentState().ToString()
         no_toggle = $NoToggle.IsPresent
         retirement_breaks = $RetirementBreaks.IsPresent

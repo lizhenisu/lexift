@@ -43,6 +43,17 @@ namespace Lexift.Resident
         [StructLayout(LayoutKind.Sequential)]
         struct LastInput { public uint Size, Tick; }
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput info);
+        [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] static extern bool GetProcessHandleCount(IntPtr process, out uint count);
+
+        // A pseudo-handle to this observer only. Never open or enumerate
+        // handles from the application or other desktop processes.
+        public static uint ObserverHandles()
+        {
+            if (!GetProcessHandleCount(GetCurrentProcess(), out uint count) || count == 0)
+                throw new InvalidOperationException("observer handle count unavailable");
+            return count;
+        }
 
         // Compare only inside this process, without collecting key codes,
         // pointer history or logging timestamps from other applications.

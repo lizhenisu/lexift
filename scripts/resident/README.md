@@ -13,13 +13,34 @@ pwsh -NoProfile -File scripts/resident/run.ps1 -Binary target/m3/lexift-next-nat
 
 `check.ps1` 只检查语法、原生辅助代码编译、计时器、PID 校验和合成统计。小样执行一次启动、四轮重开和短时空闲观测，跳过休眠恢复。完整运行包含五次独立进程启动及首次唤出，最后一个进程再交替双屏重开 100 轮，观察自动休眠和恢复。每个进程以快捷面板搜索退出命令并按 Enter 正常退出。退出的英文别名还可模糊匹配主题和多区域截图的拼音，因此核对精确命令排名与退出结果。
 
-`-Rounds` 可将轮数设为 100 到 1000。加 `-NoSuspend` 只做一次启动、连续重开和短时空闲观测，适合单独复核增长趋势。该模式与小样的状态均为 `diagnostic`。每 50 次关闭的资源中位数、相对上一组的变化和末轮值见 `reopen.batches`。统计在进程退出后完成，避免额外采样中断连续操作。
+`-Rounds` 可将轮数设为 100 到 5000 的偶数。加 `-NoSuspend` 只做一次启动、连续重开和短时空闲观测，适合单独复核增长趋势。该模式与小样的状态均为 `diagnostic`。每 50 次关闭的资源中位数、相对上一组的变化和末轮值见 `reopen.batches`。统计在进程退出后完成，避免额外采样中断连续操作。
 
 以下选项用于定位增长来源，结果同样标为 `diagnostic`。可独立启用或组合使用。
 
 - `-NoUia` 不访问 UIA 控件。根据 M3 面板尺寸、实际屏幕背景和焦点验证显示状态，用 `native_frame_ms` 单独记录。搜索后验证尺寸收缩，再点击唯一主题结果并核对屏幕和配置。未读取的可编辑状态、文本与结果行耗时保持空值。脚本启动时 PowerShell 可能已预加载 UIAutomationClient，另记装载状态和实际访问次数。
 - `-NoToggle` 每轮仅唤出和 Escape 关闭，跳过主题查询、点击与写入。最终仍通过搜索退出命令结束进程。
 - `-CollectObserver` 每 50 轮和末轮只对测试端 PowerShell 执行 .NET 垃圾回收与终结器等待，用于检查自动化客户端保留的对象。此过程会影响批次间隔。测试端与应用进程按 PID 独立计数，前者的私有内存、工作集、托管内存、线程、句柄和回收次数记录在 `observer.jsonl`。
+- `-SnapshotUia` 单独对照自动化客户端的读取成本。当前打开过程只保留一个已验证面板的根引用。搜索框属性和命令行属性按次读取新快照，子元素不持有实时提供程序。要求焦点、可用性、可见区域、实际输入值及可写状态均有效。查询条件和结果排序不变。DWM 同步后再次用原有方式检查输入框和完整控件树，只依据后一次读回的坐标点击。不能与 `-NoUia` 一起用。
+- `-TraceObserver` 只读取当前测试进程的句柄总数，限 `-Quick` 或 `-NoSuspend`。每次重开分别在发送快捷键前、取得面板前台、首次绑定窗口根元素、查找并验证搜索框后、搜索及复核后、关闭前和关闭后取数，见 `trials.jsonl` 的 `observer_handles`。七个点的相邻差值汇总在 `report.json` 的 `observer_handle_deltas`，保留负数。`bound` 对应第一次 `FromHandle` 返回后、调用 `FindFirst` 之前的读数。`-NoUia` 组仅在原生窗口检查前取对照读数，不绑定 UIA。结果不归入受测应用，取数时间也不从原时钟扣除。
+
+## 观察器对照与恢复慢样本
+
+在同一台独占测试机上用同一二进制逐条执行。先跑小样检查窗口、退出和焦点。正式对照使用两个独立的 PowerShell 进程，保持相同线程单元。另可将两次命令都换成 `-Mta` 重复比较。
+
+```powershell
+pwsh -NoProfile -File scripts/resident/check.ps1
+node scripts/resident/observer.test.mjs
+pwsh -NoProfile -Sta -File scripts/resident/run.ps1 -Quick -SnapshotUia -TraceObserver
+pwsh -NoProfile -Sta -File scripts/resident/run.ps1 -NoSuspend -Rounds 400 -RetirementBreaks -TraceObserver
+pwsh -NoProfile -Sta -File scripts/resident/run.ps1 -NoSuspend -Rounds 400 -RetirementBreaks -TraceObserver -SnapshotUia
+node scripts/resident/analysis.mjs --retirement <各次会话标识> --self-test
+```
+
+进一步定位首次访问时，可以另做 `-NoSuspend -Rounds 400 -TraceObserver -NoToggle`，再分别加 `-NoUia`、`-SnapshotUia` 比较。只使用诊断报告，不混入标准长时间数据。
+
+原来的启动、重开和恢复测量写入逐次 UIA 读取次数。查询计时内的读取次数由 `lookup_field_reads` 和 `lookup_tree_reads` 给出，含重试。全程次数由 `field_reads` 和 `tree_reads` 给出，含同步后独立复核及清空操作。离线验证器会核对所有窗口和退出请求的计数总和。`client.slow_inputs` 分列超过 50 ms 的原始输入耗时、读到输入值后等待正确结果的时间、结果出现到 DWM 同步的时间。已有旧记录只有实际可复算的时间，缺失的查询次数显示为空。
+
+多次冷恢复使用原有 `--series`。可另跑相同参数并加 `-SnapshotUia`，用 `node scripts/resident/analysis.mjs --snapshot-series <会话标识> --self-test` 单独复核。两组都保持原始时钟、DWM、自动休眠、焦点及样本数要求。观察器变体只出诊断结果，不能替代发行验收。满 40 次恢复才能让两个屏幕各有 20 个恢复样本。任何操作员干预导致的中断都保留原证据，不能拼接为连续样本。
 
 ## 隔离与证据
 

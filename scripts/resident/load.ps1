@@ -10,5 +10,6 @@ Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'),
 . (Join-Path $PSScriptRoot '../background/fixture.ps1')
 . (Join-Path $PSScriptRoot '../lifecycle/metrics.ps1')
 . (Join-Path $PSScriptRoot '../lifecycle/probe.ps1')
+. (Join-Path $PSScriptRoot 'snapshot.ps1')
 . (Join-Path $PSScriptRoot 'exercise.ps1')
 . (Join-Path $PSScriptRoot 'measure.ps1')

@@ -13,6 +13,42 @@ if ($null -eq [Lexift.Background.Source].GetMethod('Free')) { throw 'missing hot
 $searchId = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'panel-search')
 if ($searchId.Value -cne 'panel-search') { throw 'missing UIA property selector' }
+if ([Lexift.Resident.Gesture]::ObserverHandles() -eq 0) { throw 'missing observer counter' }
+foreach ($search in $true,$false) {
+    $cache=New-ResidentCache -Search:$search
+    if ($cache.AutomationElementMode -ne [System.Windows.Automation.AutomationElementMode]::None -or
+        $cache.TreeScope -ne [System.Windows.Automation.TreeScope]::Element) { throw 'unexpected live UIA child' }
+    $lease=$cache.Activate()
+    try {
+        if ([System.Windows.Automation.CacheRequest]::Current.AutomationElementMode -ne $cache.AutomationElementMode) {
+            throw 'cache activation failed'
+        }
+    } finally { $lease.Dispose() }
+}
+$field=@{AutomationId='panel-search';HasKeyboardFocus=$true;IsEnabled=$true;IsOffscreen=$false;
+    BoundingRectangle=@{IsEmpty=$false;Width=250;Height=32}}
+if (!(Test-ResidentFieldValues $field '' $false '') -or
+    !(Test-ResidentFieldValues $field 'theme' $false 'theme') -or
+    (Test-ResidentFieldValues $field 'theme' $true 'theme') -or
+    (Test-ResidentFieldValues $field ([object]::new()) $false '') -or
+    (Test-ResidentFieldValues $field '' ([object]::new()) '') -or
+    (Test-ResidentFieldValues $field 'theme' $false 'quit')) {throw 'snapshot value acceptance changed'}
+foreach ($flag in 'HasKeyboardFocus','IsEnabled','IsOffscreen') {
+    $bad=$field.Clone()
+    $bad[$flag]=!$bad[$flag]
+    if (Test-ResidentFieldValues $bad 'theme' $false 'theme') {throw 'unusable field accepted'}
+}
+$phases=foreach ($i in 1,2) {
+    @{round=$i; kind='reopen'; observer_handles=@{before=[uint32]711;foreground=[uint32]710;bound=[uint32]713;
+        editable=[uint32]714;verified=[uint32]714;dismiss=[uint32]717;retired=[uint32]713}}
+}
+$summary=Measure-ObserverPhases $phases
+if ($summary.foreground.median -ne -1 -or $summary.bound.median -ne 3 -or $summary.editable.median -ne 1 -or
+    $summary.verified.max -ne 0 -or $summary.retired.median -ne -4) { throw 'observer delta regression' }
+$phases[1].observer_handles.Remove('editable')
+$refused=$false
+try { $null=Measure-ObserverPhases $phases } catch { $refused=$true }
+if (!$refused) { throw 'incomplete observer reading accepted' }
 $timer = [Lexift.Resident.Poll]::new()
 try { $timer.Once() } finally { $timer.Dispose() }
 if (-not [Lexift.Resident.Gesture]::Matches(80, $true) -or
@@ -22,6 +58,14 @@ if (-not [Lexift.Resident.Gesture]::Matches(80, $true) -or
 $directory = Join-Path $PSScriptRoot "../../target/resident/check-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $directory | Out-Null
 $app = [pscustomobject]@{ Id = $PID }
+$SnapshotUia=$true
+foreach ($NoUia in $true,$false) {
+    # The mode or the synthetic owner fails before any desktop checks.
+    $rejected=$false
+    try { Confirm-ResidentTarget @{owner=-1;window=[IntPtr]::Zero} ([IntPtr]::Zero) }
+    catch { $rejected=$_.Exception.Message -ceq 'snapshot target retired' }
+    if (!$rejected) { throw 'wrong observer mode or stale owner accepted' }
+}
 if (Test-ResidentMarker 'ready') { throw 'missing marker matched' }
 $marker = Join-Path $directory 'ready'
 [IO.File]::WriteAllText($marker, [string]$PID)

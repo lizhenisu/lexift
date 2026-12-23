@@ -33,6 +33,37 @@ function Measure-ResidentLatency {
     return $result
 }
 
+function Measure-ObserverPhases {
+    param([object[]]$Trials)
+    # Sampled only by TraceObserver. All differences use signed arithmetic.
+    # The observer may legitimately release handles in any interval.
+    $keys = 'before','foreground','bound','editable','verified','dismiss','retired'
+    if ($Trials.Count -eq 0) { throw 'missing observer trials' }
+    $deltas = [ordered]@{}
+    foreach ($name in $keys[1..($keys.Count-1)]) {
+        $deltas[$name] = [Collections.Generic.List[long]]::new()
+    }
+    for ($i=0; $i -lt $Trials.Count; ++$i) {
+        $trial=$Trials[$i]
+        $h=$trial.observer_handles
+        if ($trial.kind -cne 'reopen' -or $trial.round -ne $i+1 -or $h.Count -ne $keys.Count) {
+            throw 'unexpected observer sequence'
+        }
+        $prior=0L
+        foreach ($name in $keys) {
+            if ($h[$name] -isnot [uint32] -or $h[$name] -eq 0) { throw 'invalid observer handle count' }
+            $current=[long]$h[$name]
+            if ($prior) { $deltas[$name].Add($current-$prior) }
+            $prior=$current
+        }
+    }
+    $summary=[ordered]@{}
+    foreach ($name in $deltas.Keys) {
+        $summary[$name]=Measure-Series $deltas[$name].ToArray()
+    }
+    return $summary
+}
+
 function Measure-ResidentCycles {
     param([object[]]$Trials, [object[]]$Active, [object[]]$Closed)
     $timing = [ordered]@{}

@@ -85,7 +85,7 @@ recent_limit = 5
 }
 
 function Wait-EditableField {
-    param([IntPtr]$Window, [string]$Expected)
+    param([IntPtr]$Window, [string]$Expected, [hashtable]$Scope, [System.Collections.IDictionary]$Trace)
     if ($NoUia) { throw 'unexpected UIA field read during native-only test' }
     $timeout = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -94,25 +94,40 @@ function Wait-EditableField {
         }
         try {
             $script:fieldReads++
-            $field = [System.Windows.Automation.AutomationElement]::FromHandle($Window).FindFirst(
-                [System.Windows.Automation.TreeScope]::Descendants, $searchId)
-            if ($null -ne $field -and $field.Current.HasKeyboardFocus -and $field.Current.IsEnabled -and
-                -not $field.Current.IsOffscreen -and $field.Current.BoundingRectangle.Width -gt 0 -and
-                $field.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty) -ceq $Expected) { return }
-        } catch [ElementNotAvailableException] { }
+            if ($null -ne $Scope) {
+                if (Test-ResidentFieldSnapshot $Scope $Window $Expected) { return }
+            } else {
+                if ($null -ne $Trace -and !$Trace.Contains('bound')) {
+                    $observerRoot = [System.Windows.Automation.AutomationElement]::FromHandle($Window)
+                    $Trace.bound = [Lexift.Resident.Gesture]::ObserverHandles()
+                    $field = $observerRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $searchId)
+                } else {
+                    $field = [System.Windows.Automation.AutomationElement]::FromHandle($Window).FindFirst(
+                        [System.Windows.Automation.TreeScope]::Descendants, $searchId)
+                }
+                if ($null -ne $field -and $field.Current.HasKeyboardFocus -and $field.Current.IsEnabled -and
+                    -not $field.Current.IsOffscreen -and $field.Current.BoundingRectangle.Width -gt 0 -and
+                    $field.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty) -ceq $Expected) { return }
+            }
+        } catch [ElementNotAvailableException] { if ($null -ne $Scope) { $Scope.root=$null } }
         $poll.Once()
     } while ($timeout.ElapsedMilliseconds -lt 4000)
     throw 'focused editable field with expected value not observed'
 }
 
 function Wait-ResultRow {
-    param([IntPtr]$Window, [string]$Command)
+    param([IntPtr]$Window, [string]$Command, [hashtable]$Scope)
     if ($NoUia) { throw 'unexpected UIA result read during native-only test' }
     $timeout = [Diagnostics.Stopwatch]::StartNew()
     do {
         $script:treeReads++
-        try { $tree = Read-Controls $Window }
-        catch [ElementNotAvailableException] { $tree = @{} }
+        try {
+            if ($null -ne $Scope) { $tree=Read-ResidentResultSnapshot $Scope $Window }
+            else { $tree = Read-Controls $Window }
+        } catch [ElementNotAvailableException] {
+            if ($null -ne $Scope) { $Scope.root=$null }
+            $tree = @{}
+        }
         $row = $tree[$Command]
         # The theme and multiple-capture pinyin aliases match by subsequence.
         # Check both rows below the exact match, regardless of recency.
@@ -196,6 +211,13 @@ function Open-ResidentPanel {
     if ($pointer.X -ne $lastPointer.X -or $pointer.Y -ne $lastPointer.Y) { throw 'operator moved the pointer' }
     [Desktop]::Move(($Display.Work.Left + 380), ($Display.Work.Top + 200))
     $script:lastPointer = [Desktop]::Cursor()
+    $trace=$TraceObserver -and $Trial.kind -eq 'reopen'
+    $stages=$null
+    if ($trace) {
+        $Trial.observer_handles=[ordered]@{before=[Lexift.Resident.Gesture]::ObserverHandles()}
+        $stages=$Trial.observer_handles
+    }
+    $scope=$null
     $clock = [Diagnostics.Stopwatch]::StartNew()
     [Desktop]::Key($PID, $source.Window, 0x78, 0x11)
     do {
@@ -205,24 +227,33 @@ function Open-ResidentPanel {
         $poll.Once()
     } while ($true)
     $Trial.foreground_ms = $clock.Elapsed.TotalMilliseconds
+    if ($trace) { $Trial.observer_handles.foreground=[Lexift.Resident.Gesture]::ObserverHandles() }
     if ($NoUia) {
         $script:step = 'observe native panel without UIA'
+        if ($trace) { $stages.bound=[Lexift.Resident.Gesture]::ObserverHandles() }
         $client = Wait-NativePanel $panel $Display @($panelInitialHeight)
         $Trial.native_frame_ms = $clock.Elapsed.TotalMilliseconds
     } else {
         $script:step = 'observe editable panel'
-        Wait-EditableField $panel ''
+        if ($SnapshotUia) { $scope=@{owner=$app.Id;window=$panel;root=$null;trace=$stages} }
+        Wait-EditableField $panel '' $scope $stages
         $Trial.editable_ms = $clock.Elapsed.TotalMilliseconds
         $client = [Desktop]::Client($app.Id, $panel)
     }
     if (-not $Display.Work.Contains($client) -or [Desktop]::GetDpiForWindow($panel) -ne $Display.Dpi) {
         throw 'panel missed target display or DPI'
     }
+    if ($trace) { $Trial.observer_handles.editable=[Lexift.Resident.Gesture]::ObserverHandles() }
     $script:step = 'verify search text and filtered command'
     $quit = $Trial.kind -eq 'quit'
-    if ($NoToggle -and -not $quit) { return [pscustomobject]@{ Window = $panel } }
+    if ($NoToggle -and -not $quit) {
+        if ($null -ne $scope) { $scope.root=$null }
+        return [pscustomobject]@{ Window = $panel }
+    }
     $text = if ($quit) { 'quit' } else { 'theme' }
     $id = if ($quit) { 'app.quit' } else { 'app.toggle-theme' }
+    $lookupFields=$fieldReads
+    $lookupTrees=$treeReads
     $lookup = [Diagnostics.Stopwatch]::StartNew()
     [Desktop]::Unicode($app.Id, $panel, $text)
     if ($NoUia) {
@@ -233,13 +264,17 @@ function Open-ResidentPanel {
         $row = @{ x = 0; y = $Display.Scale(72); width = $visible.Width; height = $Display.Scale(48) }
         return [pscustomobject]@{ Window = $panel; Row = $row; Client = $visible }
     }
-    Wait-EditableField $panel $text
+    Wait-EditableField $panel $text $scope
     $Trial.hotkey_to_value_ms = $clock.Elapsed.TotalMilliseconds
     $Trial.input_to_value_ms = $lookup.Elapsed.TotalMilliseconds
-    $row = Wait-ResultRow $panel $id
+    $row = Wait-ResultRow $panel $id $scope
     $Trial.input_to_result_ms = $lookup.Elapsed.TotalMilliseconds
     if ([Desktop]::DwmFlush() -ne 0) { throw 'compositor sync failed' }
     $Trial.input_to_flush_ms = $lookup.Elapsed.TotalMilliseconds
+    $Trial.lookup_field_reads=$fieldReads-$lookupFields
+    $Trial.lookup_tree_reads=$treeReads-$lookupTrees
+    # Release the per-open reference before the independent full reread.
+    if ($null -ne $scope) { $scope.root=$null }
     $visible = [Desktop]::Client($app.Id, $panel)
     if ($visible.Height -ge $client.Height -or -not $Display.Work.Contains($visible)) {
         throw 'filtered panel geometry did not follow results'
@@ -261,8 +296,13 @@ function Invoke-ResidentTrial {
         kind = $Kind
         display = if ($display.Primary) { 'primary' } else { 'secondary' }
         dpi = $display.Dpi
+        snapshot_uia = $SnapshotUia.IsPresent
     }
+    $beforeFields=$fieldReads
+    $beforeTrees=$treeReads
+    $trace=$TraceObserver -and $Kind -eq 'reopen'
     $view = Open-ResidentPanel $display $trial
+    if ($trace) { $trial.observer_handles.verified=[Lexift.Resident.Gesture]::ObserverHandles() }
     $panel = $view.Window
     if ($Kind -eq 'quit') {
         $script:step = 'exit from command panel'
@@ -270,6 +310,8 @@ function Invoke-ResidentTrial {
         Confirm-Exit
         $script:child = $null
         if (-not [Lexift.Background.Source]::Free(2, 0x78)) { throw 'hotkey retained after exit' }
+        $trial.field_reads=$fieldReads-$beforeFields
+        $trial.tree_reads=$treeReads-$beforeTrees
         Write-Evidence 'quit.jsonl' $trial
         return
     }
@@ -290,6 +332,7 @@ function Invoke-ResidentTrial {
         else { Wait-EditableField $panel '' }
     }
     $script:step = 'restore source'
+    if ($trace) { $trial.observer_handles.dismiss=[Lexift.Resident.Gesture]::ObserverHandles() }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     [Desktop]::Key($app.Id, $panel, 27, 0)
     do {
@@ -306,6 +349,9 @@ function Invoke-ResidentTrial {
     if ($closed.visible_windows -ne 0 -or [Desktop]::GetForegroundWindow() -ne $source.Window) {
         throw 'panel did not retire or focus moved again'
     }
+    if ($trace) { $trial.observer_handles.retired=[Lexift.Resident.Gesture]::ObserverHandles() }
+    $trial.field_reads=$fieldReads-$beforeFields
+    $trial.tree_reads=$treeReads-$beforeTrees
     Write-Evidence 'trials.jsonl' $trial
     if ($Kind -eq 'reopen') {
         $opened.Add($active)

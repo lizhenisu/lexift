@@ -4,6 +4,7 @@ import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { checkObservation, slowInputs } from './observer.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const presets = ['20261214T134415.4972302Z', '20261214T134852.0093769Z'];
@@ -22,7 +23,7 @@ const count = (x,name,min=0) => valid(Number.isSafeInteger(x) && x>=min, 'Invali
 const duration = (x,name) => valid(Number.isFinite(x) && x>0, 'Invalid duration: ' + name);
 const rowsAt = (rows,n) => rows.length === n && rows.every((r,i) => r.round === i+1);
 
-function readSuite(type, argument, retirement=false) {
+function readSuite(type, argument, retirement=false, snapshotSeries=false) {
   const id = basename(argument);
   const path = join(root,'target',type,id);
   valid(/^\d{8}T\d{6}\.\d{7}Z$/.test(id) && (argument === id || path === resolve(argument)), 'Expected a run in target/' + type);
@@ -46,10 +47,10 @@ function readSuite(type, argument, retirement=false) {
   valid(meta.rounds<=5000 && meta.rounds%2===0,'Expected complete display pairs, 100–5000 rounds');
   const resident = type === 'resident';
   const report = read(resident ? 'report.json' : 'result.json');
-  valid((retirement ? report.status==='diagnostic' : ['review','measured'].includes(report.status)) &&
+  valid(((retirement || snapshotSeries) ? report.status==='diagnostic' : ['review','measured'].includes(report.status)) &&
         Array.isArray(report.review) &&
         report.review.every(k=>typeof k==='string' && /^[a-z0-9_]+$/.test(k)) &&
-        (retirement || (report.status==='review')===(report.review.length>0)), 'Diagnostic runs are not complete evidence');
+        (retirement || snapshotSeries || (report.status==='review')===(report.review.length>0)), 'Diagnostic runs are not complete evidence');
   const files = resident
     ? ['startup','trials','samples','idle','observer','quit']
     : ['launch','panel','samples','recovery'];
@@ -318,7 +319,7 @@ function verifyResumes(s, take, dpi, pairs, cold) {
   return {intervals:sets,overall,screens,first_by_display:firstByDisplay,startup:startupInfo,checks};
 }
 
-function analyzeResident(s,series=false,retirement=false) {
+function analyzeResident(s,series=false,retirement=false,snapshotSeries=false) {
   const {meta,report:r}=s;
   const n=meta.rounds;
   const launches=retirement?1:series?meta.launches:5, recoveries=retirement?0:series?meta.recoveries:1;
@@ -398,6 +399,15 @@ function analyzeResident(s,series=false,retirement=false) {
           isDeepStrictEqual(published.median,b.retired_median),'Published batch mismatch');
   });
   const observer=s.observer;
+  const {method,deltas}=checkObservation(s,{retirement,snapshotSeries});
+  const client={
+    method, slow_inputs:slowInputs(s.trials),
+    handle_deltas:deltas?mapKeys(Object.keys(deltas),k=>{
+      const raw=stats(deltas[k]);
+      sameStats(raw,r.observer_handle_deltas[k],'observer '+k);
+      return raw;
+    }):null,
+  };
   // Older diagnostics did not record the observer's COM apartment.
   const apartment=meta.observer_apartment;
   valid(apartment===r.observer_apartment &&
@@ -421,14 +431,14 @@ function analyzeResident(s,series=false,retirement=false) {
     const released=mapKeys(phases.slice(1),phase=>mapKeys(fields,k=>stats(breaks.map(b=>b.retired[k]-b[phase][k]))));
     return {session:s.id, sha256:meta.executable_sha256, source_digests:s.hashes, review:r.review, dpi,
             startup:startup(s.startup,'launch',r.startup_ms,1), batches:breaks, stats:statsByPhase,
-            released, original_rule:view.original_rule, idle, observer};
+            released, original_rule:view.original_rule, idle, observer, client};
   }
   if(series) {
     const coldSeries=verifyResumes(s,take,dpi,pairs,s.trials.slice(-recoveries));
     take.finish();
     return {session:s.id, sha256:meta.executable_sha256, source_digests:s.hashes, review:r.review, dpi,
             first:firstStats, first_trials:first, startup_focus_changes:r.startup_focus_changes,
-            reopen:view, observer, ...coldSeries};
+            reopen:view, observer, client, ...coldSeries};
   }
   const idle = {};
   duration(r.idle.headless_after_ms,'headless_after_ms');
@@ -474,7 +484,7 @@ function analyzeResident(s,series=false,retirement=false) {
   };
   return {session:s.id, sha256:meta.executable_sha256, source_digests:s.hashes, review:r.review,
           startup:launch, first:firstStats, first_trials:first, startup_focus_changes:r.startup_focus_changes, dpi,
-          reopen:view,last_retired:pairs.at(-1).closed,observer,idle,
+          reopen:view,last_retired:pairs.at(-1).closed,observer,client,idle,
           observer_handle_change:observer.at(-2).handles-observer[0].handles,
           client_reads:{field:r.uia_field_reads,result:r.uia_tree_reads},recovery:{n:1,p95:null,trial:cold,
             foreground_to_editable_ms:round(cold.editable_ms-cold.foreground_ms)}, checks};
@@ -584,7 +594,7 @@ function selfTest(a,b) {
   return cases.map(([label])=>label);
 }
 
-function seriesControls(data) {
+function seriesControls(data,snapshotSeries=false) {
   const boundary={editable_ms:{n:20,p95:200},input_to_result_ms:{n:19,p95:12},input_to_flush_ms:{n:20,p95:50.00001}};
   valid(isDeepStrictEqual(coldChecks(boundary),{
     editable_ms:true,input_to_result_ms:null,input_to_flush_ms:false
@@ -613,12 +623,14 @@ function seriesControls(data) {
     ['altered P95',s=>{s.report.recovery_series.latency.editable_ms.p95++;}],
     ['incorrect exit',s=>{s.report.clean_exits--;}],
     ['unchecked UIA',s=>{s.meta.no_uia=true;}],
+    ['observer substituted',s=>{s.meta.snapshot_uia=!s.meta.snapshot_uia;}],
+    ['altered observation count',s=>{s.trials[0].field_reads=0;}],
   ];
   for (const [label,change] of cases) {
     const s=structuredClone(data);
     change(s);
     let rejected=false;
-    try { analyzeResident(s,true); } catch { rejected=true; }
+    try { analyzeResident(s,true,false,snapshotSeries); } catch { rejected=true; }
     valid(rejected,'Bad recovery evidence accepted: '+label);
   }
   return cases.map(([name])=>name);
@@ -631,6 +643,8 @@ function retirementControls(s) {
     ['truncated batches',x=>{x.meta.rounds--;}],
     ['wrong close record',x=>{x.quiet[0].round=100;}],
     ['different observer apartment',x=>{x.observer[1].apartment=x.meta.observer_apartment==='MTA'?'STA':'MTA';}],
+    ['observer mode changed',x=>{x.report.trace_observer=!x.meta.trace_observer;}],
+    ['unexpected observer handles',x=>{x.trials[0].observer_handles={};}],
     ['early',x=>{x.quiet[0].delay_ms=1999;}],
     ['late',x=>{x.quiet[1].delay_ms=15000;}],
     ['drifting clock',x=>{x.quiet[1].delay_ms=14500;}],
@@ -654,9 +668,11 @@ function retirementControls(s) {
 try {
   const args=process.argv.slice(2);
   const test=args.includes('--self-test');
-  const series=args.includes('--series');
+  const snapshotSeries=args.includes('--snapshot-series');
+  valid(!snapshotSeries||!args.includes('--series'),'Choose one series measurement method.');
+  const series=args.includes('--series')||snapshotSeries;
   const retirement=args.includes('--retirement');
-  const dirs=args.filter(s=>!['--retirement','--self-test','--series'].includes(s));
+  const dirs=args.filter(s=>!['--retirement','--self-test','--series','--snapshot-series'].includes(s));
   const out=join(root,'target/m7/analysis');
   let result,name;
   if (retirement) {
@@ -668,14 +684,15 @@ try {
     name=s.id+'_retirement.json';
   } else if (series) {
     valid(dirs.length===1,'Pass one resident run with multiple recoveries.');
-    const s=readSuite('resident',dirs[0]);
-    const r=analyzeResident(s,true);
-    result={status:'review',os_build:s.meta.os_build,resident:r,
+    const s=readSuite('resident',dirs[0],false,snapshotSeries);
+    const r=analyzeResident(s,true,false,snapshotSeries);
+    result={status:snapshotSeries?'diagnostic':'review',os_build:s.meta.os_build,resident:r,
             limitations:['Each cycle waits for the application timer. This measures the same process.',
                          'Only long-idle runs check settled memory after two minutes.',
                          'First-open and recovery P95 checks require twenty samples in each reported group.']};
-    if(test) result.invalid_inputs_rejected=seriesControls(s);
-    name=s.id+'_series.json';
+    if (snapshotSeries) result.limitations.push('Cached UIA is a diagnostic comparison only.');
+    if(test) result.invalid_inputs_rejected=seriesControls(s,snapshotSeries);
+    name=s.id+(snapshotSeries?'_snapshot_series.json':'_series.json');
   } else {
     valid(dirs.length===0 || dirs.length===2,'Pass both run directories, or neither.');
     const [resident,probe]=dirs.length ? dirs : presets;
