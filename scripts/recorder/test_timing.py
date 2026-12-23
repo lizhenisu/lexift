@@ -1,0 +1,168 @@
+"""In-memory recording timing checks. No product, media or device access."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+from importlib.util import module_from_spec, spec_from_file_location
+from io import StringIO
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import mock_open, patch
+
+import compare
+
+
+spec = spec_from_file_location("host_timing", Path(__file__).with_name("host-timing.py"))
+host = module_from_spec(spec)
+spec.loader.exec_module(host)
+
+
+def clips(run):
+    rows = []
+    for dpi in (96, 120):
+        for fps in (30, 60):
+            for quality in ("Standard", "High"):
+                for audio in ["Silent", "System"] * 5:
+                    rows.append(dict(clip=len(rows)+1, dpi=dpi, fps=fps, quality=quality, audio=audio,
+                                     width=640, height=360, target_bps=888888, submitted_us=50000+run,
+                                     encoded_us=100000, sealed_us=100000, finalize_us=5000))
+    return rows, [("A" if run % 2 else "B") * 64, "C" * 64]
+
+
+def host_files(index, dpi, start=200):
+    setup = dict(cycles=40, sha256=("A" if index < 4 else "B")*64, dpi=dpi,
+                 language="en" if dpi == 96 else "zh", scene_proof=False, timing_matrix=True)
+    events = []
+    for n in range(40):
+        tick = (index*50+n+1)*100_000_000
+        events.append(dict(round=n+1, dpi=dpi, fps=30 if n < 20 else 60, standard=n//10 % 2 == 0,
+                           system_sound=bool(n % 2), qpc_frequency=10_000_000, start_before=tick,
+                           start_after=tick+250_000, finish_before=tick+20_000_000, finish_after=tick+20_250_000,
+                           encoded_100ns=tick+start*10000, sealed_100ns=tick+21_000_000))
+    return {"setup.json": json.dumps(setup), "recording-timing.jsonl": "\n".join(map(json.dumps, events)),
+            "result.json": '{"status":"passed"}', "host-decode.json": '{"frames":125}',
+            "lifetime-review.json": '{"cycles":40,"sound_cycles":20}'}
+
+
+class Timing(unittest.TestCase):
+    def test_failed_summary_uses_exclusive_creation_and_keeps_the_triggering_group(self):
+        data = clips(1)[0]+clips(3)[0]
+        data[0]["sealed_us"] = data[80]["sealed_us"] = 2000001
+        result = dict(gates=compare.gates(data, compare.LIMITS_US))
+        with patch.object(Path, "open", mock_open()) as output, redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(AssertionError, "96-30-Standard"):
+                compare.publish(Path("."), "comparison", result, True)
+        output.assert_called_once_with("x", encoding="utf8")
+        report = json.loads("".join(call.args[0] for call in output().write.call_args_list))
+        self.assertEqual(report["gates"]["status"], "failed")
+        self.assertEqual(report["gates"]["groups"]["96-30-Standard"]["over_limit"], ["sealed_us"])
+
+    def test_decode_rows_must_match_original_timing_even_when_p95_is_unchanged(self):
+        rows = clips(1)[0]
+        log = ["mode Matrix"]
+        for r in rows:
+            r["frames"], r["rate"] = 90, r["fps"]
+            log.append(("clip {clip} {dpi} {fps} {quality} {audio} {width} {height} {frames} "
+                        "1000 80 60 0 {submitted_us} {encoded_us} {sealed_us} {finalize_us} 0 1 3 4").format(**r))
+        files = {"native.log": "\n".join([*log, "passed release"]),
+                 "probe.sha256": "E"*64, "source.sha256": "A"*64,
+                 "negative.json": json.dumps(dict(rejected=["missing", "count", "repeated", "lost",
+                                                             "pause", "marker", "color", "truncated"]))}
+        totals = dict(first_encoded_p95_us=100000, stop_to_sealed_p95_us=100000)
+        with patch.object(Path, "read_text", lambda p, **kw: files[p.name]):
+            for delta in (0, 1):
+                rows[0]["encoded_us"] += delta
+                files["decode.jsonl"] = "\n".join(map(json.dumps, [*rows, totals, {"passed": 80}]))
+                if delta:
+                    with self.assertRaisesRegex(AssertionError, "native measurement"):
+                        compare.load("20261223T120000.0000000Z")
+                else:
+                    self.assertEqual(compare.load("20261223T120000.0000000Z")[0], rows)
+
+    def test_one_group_regresses_while_the_pooled_p95_and_group_median_do_not(self):
+        old = clips(1)[0] + clips(3)[0]
+        new = deepcopy(old)
+        for i in (0, 80):
+            new[i]["encoded_us"] = 110000
+        at_limit = compare.gates(new, compare.LIMITS_US, old)
+        self.assertEqual(at_limit["status"], "passed")
+        self.assertEqual(at_limit["groups"]["96-30-Standard"]["metrics"]["encoded_us"]["change_percent"], 10)
+        for i in (0, 80):
+            new[i]["encoded_us"] += 1
+        actual = compare.gates(new, compare.LIMITS_US, old)
+        self.assertTrue(actual["overall"]["passed"])
+        self.assertEqual(actual["failed"], ["96-30-Standard"])
+        self.assertEqual(actual["groups"]["96-30-Standard"]["over_10_percent"], ["encoded_us"])
+
+    def test_short_group_keeps_its_warning_and_aggregate_remains_hard(self):
+        old = clips(1)[0]
+        new = deepcopy(old)
+        new[0]["sealed_us"] = 120000
+        checks = compare.gates(new, compare.LIMITS_US, old)
+        self.assertEqual(checks["status"], "observation")
+        self.assertEqual(len(checks["observation_only"]), 8)
+        self.assertIsNone(checks["groups"]["96-30-Standard"]["passed"])
+        self.assertEqual(checks["groups"]["96-30-Standard"]["over_10_percent"], ["sealed_us"])
+        for row in new[:10]:
+            row["sealed_us"] = 120000
+        self.assertEqual(compare.gates(new, compare.LIMITS_US, old)["failed"], ["overall"])
+
+    def test_incomplete_groups_and_bad_durations_are_not_passes(self):
+        for count in (1, 10, 19, 20):
+            data = [{"dpi": 96, "fps": 60, "quality": "high", "start": 750}] * count
+            actual = compare.gates(data, {"start": 750})
+            self.assertIs(actual["groups"]["96-60-high"]["passed"], True if count >= 20 else None)
+        for bad in (0, -1, float("nan"), float("inf"), True):
+            with self.subTest(bad=bad), self.assertRaisesRegex(AssertionError, "invalid"):
+                compare.gates([dict(data[0], start=bad)], {"start": 750})
+
+    def test_distinct_builds_and_raw_measurements_are_required_across_batches(self):
+        data = {str(i): clips(i) for i in (1, 2, 3, 4)}
+        with patch.object(compare, "load", side_effect=data.__getitem__), redirect_stdout(StringIO()):
+            result = compare.compare("1", "2", "3", "4", write=False)
+            self.assertEqual(result["gates"]["overall"]["count"], 160)
+            self.assertEqual(result["gates"]["status"], "passed")
+            with self.assertRaisesRegex(AssertionError, "distinct"):
+                compare.compare("1", "2", "1", "2", write=False)
+            data["4"][1][0] = "D"*64
+            with self.assertRaisesRegex(AssertionError, "mixed builds"):
+                compare.compare("1", "2", "3", "4", write=False)
+            data["4"] = clips(4)
+            data["4"][0][3] = data["2"][0][3]
+            with self.assertRaisesRegex(AssertionError, "duplicated native"):
+                compare.compare("1", "2", "3", "4", write=False)
+
+    def test_host_combines_two_screen_pairs_and_checks_each_against_reference(self):
+        stamps = [f"20261223T12000{i}.0000000Z" for i in range(8)]
+        files = {stamp: host_files(i, (96, 120)[i % 2]) for i, stamp in enumerate(stamps)}
+        with patch.object(Path, "read_text", lambda p, **kw: files[p.parent.name][p.name]), \
+                redirect_stdout(StringIO()), patch.object(Path, "open", side_effect=AssertionError("write")):
+            short = host.review(stamps[:2], write=False)
+            self.assertEqual(short["gates"]["status"], "observation")
+            self.assertTrue(short["gates"]["overall"]["passed"])
+            result = host.review(stamps[4:], stamps[:4], write=False)
+            self.assertEqual(result["gates"]["status"], "passed")
+            self.assertEqual(result["group"]["120-60-high"]["count"], 20)
+            for index in (5, 7):
+                name = "recording-timing.jsonl"
+                events = list(map(json.loads, files[stamps[index]][name].splitlines()))
+                events[-1]["encoded_100ns"] += 210000
+                files[stamps[index]][name] = "\n".join(map(json.dumps, events))
+            with self.assertRaisesRegex(AssertionError, "120-60-high"):
+                host.review(stamps[4:], stamps[:4], write=False)
+
+    def test_absolute_host_limit_and_unpaired_or_copied_screens(self):
+        stamps = [f"20261223T12100{i}.0000000Z" for i in range(4)]
+        files = {stamp: host_files(i, (96, 120)[i % 2]) for i, stamp in enumerate(stamps)}
+        with patch.object(Path, "read_text", lambda p, **kw: files[p.parent.name][p.name]), redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(AssertionError, "complete 96/120"):
+                host.review(stamps[::2], write=False)
+            files[stamps[2]] = files[stamps[0]]
+            with self.assertRaisesRegex(AssertionError, "repeated input"):
+                host.review(stamps, write=False)
+            files[stamps[2]] = host_files(2, 96, 751)
+            with self.assertRaisesRegex(AssertionError, "overall"):
+                host.review(stamps, write=False)
+
+
+if __name__ == "__main__":
+    unittest.main()
