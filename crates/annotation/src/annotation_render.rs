@@ -674,7 +674,7 @@ fn draw_magnified_marks(
     object: &Object,
     monitor: Rect,
     effects: Option<mosaic_worker::View<'_>>,
-) {
+) -> Option<()> {
     let Extra::Magnifier {
         output,
         ellipse,
@@ -683,7 +683,7 @@ fn draw_magnified_marks(
         ..
     } = object.extra
     else {
-        return;
+        return Some(());
     };
     if erase_annotations
         || output.right <= monitor.left as f32
@@ -691,7 +691,7 @@ fn draw_magnified_marks(
         || output.bottom <= monitor.top as f32
         || output.top >= monitor.bottom as f32
     {
-        return;
+        return Some(());
     }
     let source = object.bounds;
     let sample = Rect {
@@ -703,7 +703,7 @@ fn draw_magnified_marks(
     let width = (output.right.ceil() - output.left.floor()) as u32;
     let height = (output.bottom.ceil() - output.top.floor()) as u32;
     if width == 0 || height == 0 || width as u64 * height as u64 > 40_000_000 {
-        return;
+        return None;
     }
     let draft = draft.filter(|o| {
         !matches!(
@@ -712,16 +712,53 @@ fn draw_magnified_marks(
         )
     });
     if scope.limit == 0 && draft.is_none() && session.watermark.is_none() {
-        return;
+        return Some(());
     }
-    let Some(sampled) =
-        render_effect_layers(session, scope, sample, 1., draft, None, None, effects, None)
-    else {
-        return;
-    };
-    let Some(mut enlarged) = Pixmap::new(width, height) else {
-        return;
-    };
+    let mut sampled =
+        render_effect_layers(session, scope, sample, 1., draft, None, None, effects, None)?;
+    if let Some(peer) = effects.and_then(|v| v.peer)
+        && !matches!(peer, mosaic_worker::Peer::Solo)
+    {
+        // Ordinary marks on both sides participate. A magnifier may only
+        // include earlier mosaics. No lens samples another lens.
+        let (other, lower) = match peer {
+            mosaic_worker::Peer::Desktop(doc, below) => (doc, Some(below)),
+            mosaic_worker::Peer::Recording(doc) => (doc, None),
+            mosaic_worker::Peer::Solo => unreachable!(),
+        };
+        let mut marks = render_effect_layers(
+            other,
+            LayerScope {
+                document: other.into(),
+                limit: other.objects.len(),
+                interaction: false,
+                lens_index: Some(if lower.is_some() {
+                    other.objects.len()
+                } else {
+                    0
+                }),
+            },
+            sample,
+            1.,
+            None,
+            None,
+            None,
+            lower.map(Into::into),
+            None,
+        )?;
+        if lower.is_some() {
+            std::mem::swap(&mut sampled, &mut marks);
+        }
+        sampled.draw_pixmap(
+            0,
+            0,
+            marks.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+    let mut enlarged = Pixmap::new(width, height)?;
     let paint = PixmapPaint {
         quality: if antialias {
             FilterQuality::Bilinear
@@ -759,6 +796,7 @@ fn draw_magnified_marks(
         Transform::identity(),
         None,
     );
+    Some(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1326,7 +1364,7 @@ fn render_effect_layers(
             } else {
                 mosaic_lens::reveal_native(target, object, scope.objects().take(index), monitor);
             }
-            draw_magnified_marks(
+            let marks = draw_magnified_marks(
                 target,
                 session,
                 LayerScope {
@@ -1339,6 +1377,9 @@ fn render_effect_layers(
                 monitor,
                 effects,
             );
+            if effects.is_some_and(|view| view.peer.is_some()) {
+                marks?;
+            }
             erase_part(
                 target,
                 monitor,

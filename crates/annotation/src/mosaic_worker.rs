@@ -9,12 +9,22 @@ use std::sync::Arc;
 pub(crate) struct Frame {
     pub tiles: Vec<Tile>,
 }
+
+/// Recording retains the two object-index spaces. A lower layer can use
+/// upper ordinary marks in a lens, but never an upper effect or a lens.
+#[derive(Clone, Copy)]
+pub(crate) enum Peer<'a> {
+    Solo,
+    Desktop(&'a Session, &'a Frame),
+    Recording(&'a Session),
+}
 /// Current drag feedback can reuse a completed sample, never an old callback.
 #[derive(Clone, Copy)]
 pub(crate) struct View<'a> {
     pub frame: &'a Frame,
     pub preview: Option<(usize, &'a crate::annotation::Object)>,
     pub remask: bool,
+    pub peer: Option<Peer<'a>>,
 }
 impl<'a> From<&'a Frame> for View<'a> {
     fn from(frame: &'a Frame) -> Self {
@@ -22,6 +32,7 @@ impl<'a> From<&'a Frame> for View<'a> {
             frame,
             preview: None,
             remask: false,
+            peer: None,
         }
     }
 }
@@ -33,14 +44,15 @@ pub(crate) struct Job {
     pub capture: Arc<CaptureFrame>,
 }
 pub(crate) fn process_once(job: &Job, cancelled: &dyn Fn() -> bool) -> Option<Frame> {
-    process(job, cancelled, &mut mosaic::Scratch::default())
+    process_with_peer(job, cancelled, None)
 }
 
-fn process(
+pub(crate) fn process_with_peer(
     job: &Job,
     cancelled: &dyn Fn() -> bool,
-    scratch: &mut mosaic::Scratch,
+    peer: Option<Peer<'_>>,
 ) -> Option<Frame> {
+    let scratch = &mut mosaic::Scratch::default();
     let mut result = Frame { tiles: Vec::new() };
     for (index, object) in job.session.objects.iter().enumerate() {
         if cancelled() {
@@ -95,12 +107,35 @@ fn process(
                         return None;
                     }
                     if let Some(shared) = mosaic::intersect(roi, monitor) {
+                        if let Some(Peer::Desktop(desktop, frame)) = peer {
+                            let base = super::render_export(
+                                desktop,
+                                shared,
+                                scale,
+                                View {
+                                    peer: Some(Peer::Recording(&job.session)),
+                                    ..frame.into()
+                                },
+                                &job.capture,
+                            )?;
+                            overlay.draw_pixmap(
+                                shared.left - roi.left,
+                                shared.top - roi.top,
+                                base.as_ref(),
+                                &tiny_skia::PixmapPaint::default(),
+                                tiny_skia::Transform::identity(),
+                                None,
+                            );
+                        }
                         let marks = super::render_captured_effects(
                             &job.session,
                             index,
                             shared,
                             scale,
-                            (&result).into(),
+                            View {
+                                peer,
+                                ..(&result).into()
+                            },
                             &job.capture,
                         )?;
                         overlay.draw_pixmap(
@@ -123,8 +158,12 @@ fn process(
                 if mosaic::clip_output(&mut tile, *body).is_none() {
                     if partial { continue } else { return None }
                 }
-                mosaic::set_snapshot_feedback(&mut tile, &job.capture, object, &monitors);
-                tile.finalize_raster_key();
+                // Recording frames are never remasked, dragged or installed
+                // in the interactive raster cache.
+                if peer.is_none() {
+                    mosaic::set_snapshot_feedback(&mut tile, &job.capture, object, &monitors);
+                    tile.finalize_raster_key();
+                }
                 result.tiles.push(tile);
             }
             if !regions.is_empty() && result.tiles.len() == previous_tiles {

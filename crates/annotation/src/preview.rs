@@ -50,6 +50,10 @@ impl DesktopInk {
     pub fn belongs_to(&self, document: &Arc<Session>) -> bool {
         Arc::ptr_eq(&self.document, document)
     }
+    /// The recording compositor can reuse marks, never the frozen samples.
+    pub fn document(&self) -> Arc<Session> {
+        self.document.clone()
+    }
     pub fn in_region(
         &self,
         region: Rect,

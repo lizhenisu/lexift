@@ -814,7 +814,7 @@ fn gaussian_cancel(
     result: &mut Vec<u8>,
     intermediate: &mut Vec<f32>,
 ) -> Option<()> {
-    if sigma <= 0. {
+    if sigma <= 0. || pixels.is_empty() {
         result.clear();
         result.extend_from_slice(pixels);
         return Some(());
@@ -831,24 +831,33 @@ fn gaussian_cancel(
     intermediate.resize(pixels.len() + row_len, 0.);
     let (horizontal, row) = intermediate.split_at_mut(pixels.len());
     result.resize(pixels.len(), 0);
-    // Accumulate four independent lanes in the same tap order. Sharing the
-    // clamped sample index lets LLVM vectorize RGBA without changing the kernel
-    // or substituting a box-filter approximation at large radii.
+    // Walk consecutive samples per tap, preserving the exact scalar tap
+    // order for every channel. Only the prefix or suffix needs clamping.
     for y in 0..height {
         if cancelled() {
             return None;
         }
-        for x in 0..width {
-            let mut sums = [0.; 4];
-            for (offset, weight) in (-radius..=radius).zip(&weights) {
-                let px = (x as isize + offset).clamp(0, width as isize - 1) as usize;
-                let source = (y * width + px) * 4;
-                for c in 0..4 {
-                    sums[c] += pixels[source + c] as f32 * weight;
+        let input = &pixels[y * row_len..(y + 1) * row_len];
+        let output = &mut horizontal[y * row_len..(y + 1) * row_len];
+        output.fill(0.);
+        for (offset, &weight) in (-radius..=radius).zip(&weights) {
+            let shift = offset.unsigned_abs().min(width) * 4;
+            let used = row_len - shift;
+            let (dst, src, edge, boundary) = if offset < 0 {
+                let (prefix, body) = output.split_at_mut(shift);
+                (body, &input[..used], prefix, &input[..4])
+            } else {
+                let (body, suffix) = output.split_at_mut(used);
+                (body, &input[shift..], suffix, &input[row_len - 4..])
+            };
+            for (sum, &sample) in dst.iter_mut().zip(src) {
+                *sum += f32::from(sample) * weight;
+            }
+            for pixel in edge.as_chunks_mut::<4>().0 {
+                for (sum, &sample) in pixel.iter_mut().zip(boundary) {
+                    *sum += f32::from(sample) * weight;
                 }
             }
-            let target = (y * width + x) * 4;
-            horizontal[target..target + 4].copy_from_slice(&sums);
         }
     }
     // Traverse complete rows for each vertical tap, keeping reads contiguous

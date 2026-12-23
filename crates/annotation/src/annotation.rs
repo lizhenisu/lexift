@@ -1416,7 +1416,15 @@ impl Session {
             }
         }
     }
-    pub fn add(&mut self, mut object: Object) -> bool {
+    pub fn add(&mut self, object: Object) -> bool {
+        self.insert(object, true)
+    }
+    /// A throwaway recording snapshot needs normal document identities,
+    /// but no duplicate copy of every committed mark as an undo checkpoint.
+    pub(crate) fn add_recording_draft(&mut self, object: Object) -> bool {
+        self.insert(object, false)
+    }
+    fn insert(&mut self, mut object: Object, checkpoint: bool) -> bool {
         if self.objects.len() >= crate::MAX_OBJECTS
             || object.points.len() > crate::MAX_POINTS
             || self.image_snapshot_bytes().saturating_add(
@@ -1443,7 +1451,7 @@ impl Session {
             return false;
         }
         // Creation can be part of a placement drag; its snapshot is committed on release.
-        if self.drag_before.is_none() {
+        if checkpoint && self.drag_before.is_none() {
             self.commit_snapshot(self.snapshot());
         }
         if object.kind == Kind::Sequence {

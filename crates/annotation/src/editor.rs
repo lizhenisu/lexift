@@ -190,6 +190,26 @@ impl Editor {
         visible.rectangle_erase = self.session.rectangle_erase.clone();
         visible
     }
+    /// A best-effort display preview. For camera admission use the checked
+    /// variant so a rejected privacy mask can never expose the source.
+    pub fn recording_preview(&self) -> Session {
+        self.try_recording_preview()
+            .unwrap_or_else(|_| self.session.restored_image())
+    }
+    /// Include in-progress ink, while unconfirmed text and all interaction
+    /// feedback remain on the excluded input surface.
+    pub fn try_recording_preview(&self) -> crate::Result<Session> {
+        let mut visible = self.session.restored_image();
+        if let Some(draft) = self.draft().filter(|draft| draft.kind != Kind::Text)
+            && !visible.add_recording_draft(draft.clone())
+            && (draft.kind == Kind::MosaicBrush
+                || (draft.bounds.width() >= 2. && draft.bounds.height() >= 2.))
+        {
+            return Err(crate::Error::new("Recording draft cannot be admitted"));
+        }
+        visible.selected = None;
+        Ok(visible)
+    }
     /// Export uses the committed polyline nodes only. Handles, hover and other
     /// transient controls never enter the export document.
     pub fn snapshot(&self) -> Session {

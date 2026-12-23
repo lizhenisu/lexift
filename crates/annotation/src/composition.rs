@@ -10,8 +10,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-const MAX_REGIONS: usize = 4096;
-const MAX_OVERLAY_BYTES: usize = 512 * 1024 * 1024;
+pub(crate) const MAX_REGIONS: usize = 4096;
+pub(crate) const MAX_OVERLAY_BYTES: usize = 512 * 1024 * 1024;
 
 pub fn render(
     session: &Session,
