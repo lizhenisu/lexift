@@ -191,15 +191,24 @@ function Test-ScenePreparation($Capture) {
     # The guarded recorder recognizes this fixed directory for session 1
     # only. Do not invoke Test-NoMediaRecovery, which takes a screen image.
     New-OwnedRoot (Join-Path $directory 'record-missing-media')
+    $script:stage='scene-missing-media'
     Send-Key $Capture.main 71
     $watch=[Diagnostics.Stopwatch]::StartNew()
     do {
         if ($app.HasExited -or ![Desktop]::Alive($app.Id,$Capture.main) -or
             $watch.ElapsedMilliseconds -gt 7500){throw 'failed scene was not restored'}
         [Threading.Thread]::Sleep(35)
-        if ([Desktop]::GetForegroundWindow() -ne $Capture.main){continue}
+        if ([Desktop]::GetForegroundWindow() -ne $Capture.main -or
+            ![Desktop]::Owned($app.Id,$Capture.main)){continue}
         try {$tree=Read-Controls $Capture.main}
         catch [System.Windows.Automation.ElementNotAvailableException]{continue}
+        catch {
+            # The first foreground notification can precede the hide. Only
+            # retry a read of the original, still-owned HWND. Never replay G.
+            if ($_.Exception.Message -ne 'UIA target unavailable' -or
+                ![Desktop]::Alive($app.Id,$Capture.main)){throw}
+            continue
+        }
         if ($tree.ContainsKey('capture-feedback') -and $tree['capture-feedback'].name -cin
             '录屏需要 Windows 媒体组件，请检查媒体功能包','Recording requires Windows media support. Check the Media Feature Pack.'){break}
     }while($true)
@@ -278,8 +287,8 @@ function Invoke-ReadOnlyRecordingScene {
     foreach ($title in $sceneImageTitle,$sceneTextTitle,$sceneMenuTitle,$sceneToolsTitle,$sceneInkTitle) {
         if ([Desktop]::Find($app.Id,$title) -ne [IntPtr]::Zero){throw 'nonempty scene profile'}
     }
-    # The guarded test build resolves this command to fixture_text_pin(), a
-    # fixed constant. No clipboard access or user payload is permitted.
+    # Only the native-tests text context enables this panel command. It
+    # comes from the controlled source in context/data/fixtures.rs.
     $script:stage='scene-pin-text'
     Set-TestFocus
     $panel=Open-HotPanel

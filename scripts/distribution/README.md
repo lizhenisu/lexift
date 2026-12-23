@@ -54,3 +54,7 @@ python -I -B -X utf8 scripts/distribution/test_audit.py
 [Windows 输入补丁](../../third_party/gpui-pre-windows/PATCH.md)与 [AccessKit 退役补丁](../../third_party/accesskit_windows/PATCH.md)各自在包内写明来源、上游版本、修改范围和撤回条件。正式构建从锁文件解析到项目内的明确路径。审核脚本比对所选版本、上游归档标识、源提交和完整目录摘要。按 UTF-8 相对路径的升序拼接文件名、NUL、文件 SHA256 小写十六进制和换行，文件内容的 CRLF 预先归一为 LF。拒绝重解析点。变更文件、来源标识或版本须重新比对原始发行包并核定差异。
 
 报告中 `source` 指向实际编译目录，`review` 区分原始发行包摘要和修改后目录摘要。随包声明还需列出本地变动、相应组件和完整许可原文。发行测试核对实际依赖图，防止落回注册表原包、收录未审核的本地依赖或错误标记许可来源。
+
+## 安装包内容复核
+
+`python -I -B scripts/distribution/payload.py <构建时间戳> <已核定的本机7z.exe的SHA256>` 对 `target/m7/packaging/<构建时间戳>/current` 执行只读检查。先用 `python -I -B scripts/distribution/test_payload.py` 运行负例。工具从已固定摘要的 7-Zip 读取目录和各项的有限字节流，不启动安装程序，也不解压到工作目录。核对自动及中英文证明包的文件名、侧车、清单和实际载荷。主程序、部署助手、许可、声明和安装图片逐件对照，各包共用组件必须相同。安装插件和卸载程序检查 PE 结构。此流程不覆盖真实部署、用户注册、升级回滚、运行和卸载。

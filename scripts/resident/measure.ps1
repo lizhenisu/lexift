@@ -11,6 +11,7 @@ function Write-ObserverSample {
             phase = $Phase
             elapsed_ms = $sessionClock.Elapsed.TotalMilliseconds
             uia_client_loaded = $loaded
+            apartment = [Threading.Thread]::CurrentThread.GetApartmentState().ToString()
             working_set_bytes = $observer.WorkingSet64
             private_bytes = $observer.PrivateMemorySize64
             handles = $observer.HandleCount

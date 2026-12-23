@@ -33,3 +33,9 @@ pwsh -NoProfile -File scripts/service-settings/run.ps1 -Binary target/release/le
 ## 固定窗口切换提供商
 
 运行 `pwsh -NoProfile -File scripts/service-settings/switch-provider.ps1 -Check` 检查纯协议对照。真实窗口需 `-Binary <宿主> -Sha256 <宿主摘要> -Language zh -Dpi 120`。语言接受 en 和 zh，DPI 接受 96 和 120，四个组合逐次执行。设置中心在另一块屏幕。合成 Ollama 流阻塞在首个增量，随后切换到合成 DeepL。检查进行中的标题、完成后的重译按钮、重译结果及复制摘要。为本次独立测试文件追加注释制造外部版本变化，确认发送数没有增加。用户重试只新增一次请求。输出在本工作树 `target/preferences/`。该脚本不启动真实模型，不访问系统凭证。
+
+## 兼容协议、模型归属与固定窗口语言
+
+先运行 `pwsh -NoProfile -File scripts/service-settings/routes.ps1 -Check` 检查脚本和回环服务。用 `./scripts/service-settings/routes.ps1 -Binary $exe -Sha256 $hash -TitleProof` 在解锁的桌面串行测两种提供商、两种界面语言与两档 DPI 的全部组合。可用 `-Provider lmstudio|deepseek`、`-Language en|zh` 和 `-Dpi 96|120` 缩小复现范围。DPI 指翻译窗，设置在另一块屏幕。宿主须为单独构建的 native-tests Release。每组使用全新测试目录、合成认证和本机服务，不调用外部提供商或写入真实剪贴板。
+
+每组在同一固定窗验证原生、Chat Completions 和 Responses 路由。受控服务检查字段、模型标识、消息顺序及请求总数。对实例迁移、推理能力变化先阻断，再恢复并重试。额外的 `-TitleProof` 在最后一个结果上切换语言并切回，检查 HWND、系统标题、无障碍控件、原文与译文保持、配置摘要及无额外请求。真实服务版本和账号仍需单独验证。

@@ -296,3 +296,9 @@ pwsh -NoProfile -File scripts/recorder/host.ps1 -Desktop -Binary $hostImage -Vis
 ## 性能样本和版本
 
 `python -B scripts/recorder/compare.py <基准一> <当前一> <基准二> <当前二>` 分别读取四个已解码及已通过负例的 80 片矩阵。每组探针和色卡摘要须一致，每条记录独立。UI 点击路径用 `python -B scripts/recorder/host-timing.py <当前96甲> <当前120甲> <当前96乙> <当前120乙> --reference <基准96甲> <基准120甲> <基准96乙> <基准120乙>`。两工具都可用 `--read-only` 复核，默认另存带时间戳的报告。首编码 750 ms、封尾 2 s 及同机退化不超过 10% 同时核查总体和各 DPI、帧率、画质组合。任一组样本不到 20 个，只能观察。绝对达标不能代替有基准的相对门槛。
+
+## 只读场景与停止分段
+
+在独占前台的测试桌面，使用带诊断的宿主副本运行 `./scripts/recorder/host.ps1 -Desktop -Binary $exe -ReadOnlyScene -SceneEnd PreviewRetry -Language en -Dpi 96`。按 Finish、PreviewRetry、SourceClosed × en、zh × 96、120 串行取 12 份报告。执行 `python -B scripts/recorder/scene.py --sha256 <宿主大写摘要> <12个时间戳>` 检查每一组的窗口归属、层级、交互、取消、恢复和丢弃结果。受控后窗提供画面，验证范围不包括显示器实际合成或最终视频中的桌面笔迹。脚本不应生成截图或视频文件。
+
+含停止检查点的两次 Matrix 均经 verify.py 解码后，执行 `python -B scripts/recorder/sealing.py <时间戳1> <时间戳2>`。每个片段的检查点须有序、封尾时间与独立字段一致。按真实 P95 样本分解阶段，避免相加不同时刻的分位数。保留 compare.py 的完整分组门槛。用 `python -B scripts/recorder/test_scene.py` 和 `python -B scripts/recorder/test_sealing.py` 运行离线负例。

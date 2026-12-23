@@ -398,10 +398,15 @@ function analyzeResident(s,series=false,retirement=false) {
           isDeepStrictEqual(published.median,b.retired_median),'Published batch mismatch');
   });
   const observer=s.observer;
+  // Older diagnostics did not record the observer's COM apartment.
+  const apartment=meta.observer_apartment;
+  valid(apartment===r.observer_apartment &&
+        (apartment===undefined || ['MTA','STA'].includes(apartment)),'Observer apartment mismatch');
   valid(observer.length===view.batches.length+2,'Observer record count mismatch');
   for (const [i,x] of observer.entries()) {
     const expected=i===0 ? 'start' : i===observer.length-1 ? 'exit' : 'retired';
-    valid(x.phase===expected && x.round===Math.min(50*i,n) && x.uia_client_loaded===true,'Observer phase mismatch');
+    valid(x.phase===expected && x.round===Math.min(50*i,n) && x.uia_client_loaded===true &&
+          x.apartment===apartment,'Observer phase or apartment mismatch');
     duration(x.elapsed_ms,'observer');
     if (i) valid(observer[i-1].elapsed_ms<x.elapsed_ms,'Observer clock moved backwards');
     for (const key of ['private_bytes','working_set_bytes','managed_bytes','handles','threads','major_collections']) count(x[key],key);
@@ -625,6 +630,7 @@ function retirementControls(s) {
     ['mixed test mode',x=>{x.meta.long_idle=true;}],
     ['truncated batches',x=>{x.meta.rounds--;}],
     ['wrong close record',x=>{x.quiet[0].round=100;}],
+    ['different observer apartment',x=>{x.observer[1].apartment=x.meta.observer_apartment==='MTA'?'STA':'MTA';}],
     ['early',x=>{x.quiet[0].delay_ms=1999;}],
     ['late',x=>{x.quiet[1].delay_ms=15000;}],
     ['drifting clock',x=>{x.quiet[1].delay_ms=14500;}],

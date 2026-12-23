@@ -307,7 +307,8 @@ ask_mode = false
 directory = '$exports'
 prefix = 'Record'
 "@)
-[IO.File]::WriteAllText((Join-Path $directory 'context'),'empty')
+$contextMode=if ($ReadOnlyScene){'text'}else{'empty'}
+[IO.File]::WriteAllText((Join-Path $directory 'context'),$contextMode)
 if ($ReadOnlyScene) {[IO.File]::AppendAllText((Join-Path $directory 'capture.toml'),[Environment]::NewLine+'pin_copy = false')}
 if ($ShapedSelection){
     # A sharp right triangle has a known 640 x 360 physical bounding box.

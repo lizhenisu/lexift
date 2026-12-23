@@ -98,6 +98,7 @@ try {
         long_idle = $LongIdle.IsPresent
         no_uia = $NoUia.IsPresent
         uia_client_preloaded = $preloadedUia
+        observer_apartment = [Threading.Thread]::CurrentThread.GetApartmentState().ToString()
         no_toggle = $NoToggle.IsPresent
         retirement_breaks = $RetirementBreaks.IsPresent
         collect_observer = $CollectObserver.IsPresent
@@ -170,6 +171,7 @@ try {
         no_suspend = $NoSuspend.IsPresent
         long_idle = $LongIdle.IsPresent
         no_uia = $NoUia.IsPresent
+        observer_apartment = [Threading.Thread]::CurrentThread.GetApartmentState().ToString()
         no_toggle = $NoToggle.IsPresent
         retirement_breaks = $RetirementBreaks.IsPresent
         collect_observer = $CollectObserver.IsPresent
