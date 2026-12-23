@@ -22,7 +22,7 @@ const count = (x,name,min=0) => valid(Number.isSafeInteger(x) && x>=min, 'Invali
 const duration = (x,name) => valid(Number.isFinite(x) && x>0, 'Invalid duration: ' + name);
 const rowsAt = (rows,n) => rows.length === n && rows.every((r,i) => r.round === i+1);
 
-function readSuite(type, argument) {
+function readSuite(type, argument, retirement=false) {
   const id = basename(argument);
   const path = join(root,'target',type,id);
   valid(/^\d{8}T\d{6}\.\d{7}Z$/.test(id) && (argument === id || path === resolve(argument)), 'Expected a run in target/' + type);
@@ -46,16 +46,18 @@ function readSuite(type, argument) {
   valid(meta.rounds<=5000 && meta.rounds%2===0,'Expected complete display pairs, 100–5000 rounds');
   const resident = type === 'resident';
   const report = read(resident ? 'report.json' : 'result.json');
-  valid(['review','measured'].includes(report.status) && Array.isArray(report.review) &&
+  valid((retirement ? report.status==='diagnostic' : ['review','measured'].includes(report.status)) &&
+        Array.isArray(report.review) &&
         report.review.every(k=>typeof k==='string' && /^[a-z0-9_]+$/.test(k)) &&
-        (report.status==='review')===(report.review.length>0), 'Diagnostic runs are not complete evidence');
+        (retirement || (report.status==='review')===(report.review.length>0)), 'Diagnostic runs are not complete evidence');
   const files = resident
     ? ['startup','trials','samples','idle','observer','quit']
     : ['launch','panel','samples','recovery'];
   const rows = mapKeys(files, f=>read(f+'.jsonl'));
   if (resident) {
     valid(read('lexift-next-native.exe',true)===meta.executable_sha256, 'Resident build differs from session');
-    rows.untrimmed = read('untrimmed.json');
+    if (retirement) rows.quiet=read('quiet.jsonl');
+    else rows.untrimmed = read('untrimmed.json');
     if (meta.recoveries>1) {
       valid(Number.isSafeInteger(meta.recoveries) && meta.recoveries<=100,'Unexpected cycle count');
       rows.recoveries=read('recoveries.jsonl');
@@ -316,16 +318,25 @@ function verifyResumes(s, take, dpi, pairs, cold) {
   return {intervals:sets,overall,screens,first_by_display:firstByDisplay,startup:startupInfo,checks};
 }
 
-function analyzeResident(s,series=false) {
+function analyzeResident(s,series=false,retirement=false) {
   const {meta,report:r}=s;
   const n=meta.rounds;
-  const launches=series?meta.launches:5, recoveries=series?meta.recoveries:1;
-  count(launches,'launches',5);
-  count(recoveries,'recoveries',series?2:1);
-  valid(launches<=100 && recoveries<=100 && meta.launches===launches && r.clean_exits===launches &&
-        (meta.long_idle===true || (series && meta.long_idle===false)) && meta.long_idle===r.long_idle &&
-        ['quick','no_suspend','no_uia','no_toggle','collect_observer'].every(k=>meta[k]===false && r[k]===false),
-        'Resident evidence must be a full UIA run with long idle');
+  const launches=retirement?1:series?meta.launches:5, recoveries=retirement?0:series?meta.recoveries:1;
+  if (retirement) {
+    valid(!series && n%200===0 && meta.launches===1 && r.clean_exits===1 && meta.recoveries===0 &&
+          !r.recovery_series && r.status==='diagnostic' && s.quiet.length===n/100 &&
+          ['no_suspend','retirement_breaks'].every(k=>meta[k]===true && r[k]===true) &&
+          ['quick','long_idle','no_uia','no_toggle','collect_observer'].every(k=>meta[k]===false && r[k]===false),
+          'Expected a single UIA process, no suspension and complete retirement batches');
+  } else {
+    valid(!meta.retirement_breaks && !r.retirement_breaks,'Mixed diagnostic and release runs');
+    count(launches,'launches',5);
+    count(recoveries,'recoveries',series?2:1);
+    valid(launches<=100 && recoveries<=100 && meta.launches===launches && r.clean_exits===launches &&
+          (meta.long_idle===true || (series && meta.long_idle===false)) && meta.long_idle===r.long_idle &&
+          ['quick','no_suspend','no_uia','no_toggle','collect_observer'].every(k=>meta[k]===false && r[k]===false),
+          'Resident evidence must be a full UIA run with long idle');
+  }
   valid(r.reopen.rounds===n && r.reopen.focus_restored===n && s.trials.length===n+launches+recoveries && s.quit.length===launches,
         'Resident launches, closes or trials missing');
   count(r.startup_focus_changes,'focus changes');
@@ -336,7 +347,7 @@ function analyzeResident(s,series=false) {
   const dpi={primary:meta.displays[0].Dpi,secondary:meta.displays[1].Dpi};
   valid(isDeepStrictEqual(Object.values(dpi).sort((a,b)=>a-b),[96,120]),'Expected both DPIs');
   const take=sampleReader(s.samples);
-  const first=s.trials.slice(0,launches), reopened=s.trials.slice(launches,-recoveries), cold=s.trials.at(-1);
+  const first=s.trials.slice(0,launches), reopened=s.trials.slice(launches,s.trials.length-recoveries), cold=s.trials.at(-1);
   valid(rowsAt(first,launches) && rowsAt(reopened,n),'Resident trial indices out of order');
   for (const [i,t] of first.entries()) {
     valid(t.kind==='first','First-open record missing');
@@ -351,10 +362,31 @@ function analyzeResident(s,series=false) {
   }
   const firstStats=latency(first,residentTimes);
   for (const k of residentTimes) sameStats(firstStats[k],r.first[k],'first '+k);
+  const breaks=[];
   const pairs=reopened.map((t,i)=>{
     valid(t.kind==='reopen','Reopen trial missing');
     checkTimings(t,residentTimes,monitors[i%2],dpi);
-    return {t,open:take.take(i+1,'reopen-open',1),closed:take.take(i+1,'reopen-retired',0)};
+    const pair={t,open:take.take(i+1,'reopen-open',1),closed:take.take(i+1,'reopen-retired',0)};
+    if (retirement && (i+1)%200===0) {
+      const batch={round:i+1,retired:pair.closed};
+      let prev=null;
+      for (const ms of [2000,12000]) {
+        const instant=take.take(i+1,'quiet-'+ms,0);
+        const q=s.quiet[breaks.length*2+Number(ms===12000)];
+        valid(q.round===i+1 && isDeepStrictEqual(instant,q.sample) &&
+              Number.isFinite(q.delay_ms) && q.delay_ms>=ms && q.delay_ms<ms+3000,
+              'Retirement observation missing or delayed');
+        // elapsed_ms is sampled inside Get-ProcessSnapshot. delay_ms is
+        // read immediately afterwards, measured from the same close.
+        const start=instant.elapsed_ms-q.delay_ms;
+        valid(start>pair.open.elapsed_ms-250 && start<=pair.closed.elapsed_ms &&
+              (prev===null || Math.abs(start-prev)<250),'Retirement clocks disagree');
+        prev=start;
+        batch['after_'+ms]={...instant,delay_ms:q.delay_ms};
+      }
+      breaks.push(batch);
+    }
+    return pair;
   });
   const view=breakdown(pairs,residentTimes,50);
   crossCheck(view,r.reopen.trend,r.reopen.graphics,r.review,r.reopen.by_display,residentTimes);
@@ -373,6 +405,18 @@ function analyzeResident(s,series=false) {
     duration(x.elapsed_ms,'observer');
     if (i) valid(observer[i-1].elapsed_ms<x.elapsed_ms,'Observer clock moved backwards');
     for (const key of ['private_bytes','working_set_bytes','managed_bytes','handles','threads','major_collections']) count(x[key],key);
+  }
+  if(retirement) {
+    valid(s.idle.length===1 && s.idle[0].phase==='warm' && isDeepStrictEqual(s.idle[0].usage,r.idle.warm) &&
+          !r.idle.recovery && !r.idle.headless,'Unexpected diagnostics after last batch');
+    const idle=idleUsage(take.take(0,'warm-start',0),take.take(0,'warm-end',0),r.idle.warm);
+    take.finish();
+    const phases=['retired','after_2000','after_12000'];
+    const statsByPhase=mapKeys(phases,phase=>mapKeys(fields,k=>stats(breaks.map(b=>b[phase][k]))));
+    const released=mapKeys(phases.slice(1),phase=>mapKeys(fields,k=>stats(breaks.map(b=>b.retired[k]-b[phase][k]))));
+    return {session:s.id, sha256:meta.executable_sha256, source_digests:s.hashes, review:r.review, dpi,
+            startup:startup(s.startup,'launch',r.startup_ms,1), batches:breaks, stats:statsByPhase,
+            released, original_rule:view.original_rule, idle, observer};
   }
   if(series) {
     const coldSeries=verifyResumes(s,take,dpi,pairs,s.trials.slice(-recoveries));
@@ -575,14 +619,48 @@ function seriesControls(data) {
   return cases.map(([name])=>name);
 }
 
+function retirementControls(s) {
+  const cases=[
+    ['missing late snapshot',x=>x.quiet.pop()],
+    ['mixed test mode',x=>{x.meta.long_idle=true;}],
+    ['truncated batches',x=>{x.meta.rounds--;}],
+    ['wrong close record',x=>{x.quiet[0].round=100;}],
+    ['early',x=>{x.quiet[0].delay_ms=1999;}],
+    ['late',x=>{x.quiet[1].delay_ms=15000;}],
+    ['drifting clock',x=>{x.quiet[1].delay_ms=14500;}],
+    ['altered reading',x=>{x.quiet[0].sample.private_bytes++;}],
+    ['changed foreground',x=>{x.samples.find(v=>v.phase==='quiet-2000').visible_windows=1;}],
+    ['changed trend',x=>{x.report.reopen.batches[0].median.handles++;}],
+    ['missing exit',x=>x.quit.pop()],
+    ['launch timing',x=>{x.startup[0].ready_ms++;}],
+    ['stale process',x=>{x.samples.at(-1).cpu_ms=0;}],
+  ];
+  for(const [label,change] of cases) {
+    const x=structuredClone(s);
+    change(x);
+    let rejected=false;
+    try { analyzeResident(x,false,true); } catch { rejected=true; }
+    valid(rejected,'Retirement tamper accepted: '+label);
+  }
+  return cases.map(([label])=>label);
+}
+
 try {
   const args=process.argv.slice(2);
   const test=args.includes('--self-test');
   const series=args.includes('--series');
-  const dirs=args.filter(s=>s!=='--self-test' && s!=='--series');
+  const retirement=args.includes('--retirement');
+  const dirs=args.filter(s=>!['--retirement','--self-test','--series'].includes(s));
   const out=join(root,'target/m7/analysis');
   let result,name;
-  if (series) {
+  if (retirement) {
+    valid(!series && dirs.length===1,'Pass one retirement run without --series.');
+    const s=readSuite('resident',dirs[0],true);
+    result={status:'diagnostic',os_build:s.meta.os_build,resident:analyzeResident(s,false,true),
+            limitations:['Retirement delays interrupt warm reopen cycles. No suspension or cold recovery is measured.']};
+    if(test) result.invalid_inputs_rejected=retirementControls(s);
+    name=s.id+'_retirement.json';
+  } else if (series) {
     valid(dirs.length===1,'Pass one resident run with multiple recoveries.');
     const s=readSuite('resident',dirs[0]);
     const r=analyzeResident(s,true);

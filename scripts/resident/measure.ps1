@@ -186,3 +186,25 @@ function Measure-ResidentIdle {
     $result.recovery = Invoke-ResidentTrial $Round (($Round - 1) % 2) 'recovery'
     return $result
 }
+
+# An explicit diagnostic only. Always keep the ordinary 75 ms retirement
+# sample. Extra snapshots have a separate phase and are not warm trials.
+function Measure-RetirementBreak {
+    param([int]$Round)
+    $script:step = 'quiet retirement'
+    $tick = [Lexift.Resident.Gesture]::LastInputTick()
+    foreach ($age in 2000,12000) {
+        $remaining = $age - $lastClose.Elapsed.TotalMilliseconds
+        if ($remaining -gt 0) { [Threading.Thread]::Sleep([int][math]::Ceiling($remaining)) }
+        if ($app.HasExited -or [Lexift.Resident.Gesture]::LastInputTick() -ne $tick) {
+            throw 'operator input active during quiet interval'
+        }
+        $sample=Get-ProcessSnapshot $Round "quiet-$age" $null
+        $elapsed=$lastClose.Elapsed.TotalMilliseconds
+        $at=[Desktop]::Cursor()
+        if ($at.X -ne $lastPointer.X -or $at.Y -ne $lastPointer.Y -or
+            $sample.visible_windows -ne 0 -or [Desktop]::GetForegroundWindow() -ne $source.Window -or
+            $elapsed -lt $age -or $elapsed -ge $age+3000) { throw 'interrupted retirement interval' }
+        Write-Evidence 'quiet.jsonl' @{round=$Round; delay_ms=$elapsed; sample=$sample}
+    }
+}

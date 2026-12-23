@@ -19,6 +19,7 @@ param(
     [switch]$LongIdle,
     [switch]$NoUia,
     [switch]$NoToggle,
+    [switch]$RetirementBreaks,
     [switch]$CollectObserver
 )
 
@@ -29,6 +30,9 @@ if ($Quick -and ($NoSuspend -or $PSBoundParameters.ContainsKey('Rounds'))) {
     throw 'Quick mode always uses four cycles without suspension'
 }
 if (!$Quick -and $Rounds % 2 -ne 0) { throw 'Use complete alternating display pairs' }
+if ($RetirementBreaks -and (!$NoSuspend -or $Rounds % 200 -ne 0)) {
+    throw 'RetirementBreaks requires NoSuspend with a whole number of 200-round batches'
+}
 if ($LongIdle -and ($Quick -or $NoSuspend)) { throw 'LongIdle requires suspension' }
 if (($Quick -or $NoSuspend) -and
     ($PSBoundParameters.ContainsKey('Launches') -or $PSBoundParameters.ContainsKey('RecoveryRounds'))) {
@@ -95,6 +99,7 @@ try {
         no_uia = $NoUia.IsPresent
         uia_client_preloaded = $preloadedUia
         no_toggle = $NoToggle.IsPresent
+        retirement_breaks = $RetirementBreaks.IsPresent
         collect_observer = $CollectObserver.IsPresent
         hotkey = 'Ctrl+F9'
         sleep_one_ms = Measure-Series $polls
@@ -126,6 +131,9 @@ try {
                 Write-ObserverSample $iteration 'collected'
                 $null = Get-ProcessSnapshot $iteration 'after-observer-gc' $null
             }
+        }
+        if ($RetirementBreaks -and $iteration % 200 -eq 0) {
+            Measure-RetirementBreak $iteration
         }
         if ($iteration % 20 -eq 0) { Write-Host "Verified $iteration reopen cycles" }
     }
@@ -163,6 +171,7 @@ try {
         long_idle = $LongIdle.IsPresent
         no_uia = $NoUia.IsPresent
         no_toggle = $NoToggle.IsPresent
+        retirement_breaks = $RetirementBreaks.IsPresent
         collect_observer = $CollectObserver.IsPresent
         startup_ms = Measure-Series $launch.ToArray()
         first = Measure-ResidentLatency $first.ToArray()

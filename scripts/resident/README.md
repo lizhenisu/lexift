@@ -87,3 +87,7 @@ node scripts/resident/analysis.mjs --series <这次的时间戳> --self-test
 使用 `viewport.ps1 -Binary <受控宿主> -Sha256 <摘要> -Language en -Theme light` 单独启动真实冷面板。语言取 en、zh，主题取 light、dark，四种组合分别执行。每次验证软件适配器、120 和 96 DPI 的六种状态、真实搜索框边界、窗口定位和正常退出。只截有自有背景且未被遮挡的受控窗口。
 
 使用 Python 3.12 和 Pillow 11.3.0 运行 `compare-viewport.py --before <基准宿主摘要> <四个基准目录> --after <复测宿主摘要> <四个复测目录>`。两组目录都必须是当前工作树 target 下各自的 target/preferences/时间戳。按语言与主题配对，验证元数据与每个 RGB 像素。任一像素不同都保留计数和包围框，待检查后单独重跑。没有光标、空状态或边缘豁免。
+
+`-NoSuspend -Rounds 1600 -RetirementBreaks` 是单独的内存诊断。保留正常关闭后 75 ms 的读数，每 200 轮另在 2 和 12 秒读取同一进程快照，写入 `quiet.jsonl`。保持受控来源焦点并核对指针与输入代次。任一额外读数错过三秒以上或输入变化均停测，不能将这些停顿混入热重开与设备休眠验收。
+
+用 `node scripts/resident/analysis.mjs --retirement <会话标识> --self-test` 独立重算完整 UIA 诊断。核对宿主摘要、开窗顺序、回焦、关闭读数、静置时钟和重复写入的样本、末次空闲及退出。报告保留每一批的读数、各时点中位数与每批相对于关闭后读数的差值，单位为字节或对象数。另列观察进程的句柄及内存，切勿累加进受测进程。`diagnostic` 禁止混入 `--series` 或常规双组验证。
