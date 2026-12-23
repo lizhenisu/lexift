@@ -172,7 +172,12 @@ impl Toolbar {
         elements.push(
             control("anno-collapse", symbol, label.get(cx))
                 .aria_expanded(!self.collapsed)
-                .on_click(cx.listener(|this, _, _, cx| this.set_collapsed(!this.collapsed, cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.desktop_actions && !this.collapsed {
+                        cx.emit(DesktopAction::RequestFocus);
+                    }
+                    this.set_collapsed(!this.collapsed, cx);
+                }))
                 .into_any_element(),
         );
         if self.collapsed {

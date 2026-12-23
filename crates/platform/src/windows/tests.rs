@@ -51,6 +51,26 @@ impl Drop for Hidden {
 }
 
 #[test]
+fn desktop_toolbar_mouse_actions_leave_keyboard_ownership_alone() -> Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTCLIENT, MA_NOACTIVATE, SendMessageW, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+    };
+    let owner = Hidden::new();
+    let _window = NativeWindow::prepare(&owner, WindowRole::AnnotationToolbar)?;
+    // SAFETY: Synchronous, scalar hit-test parameters for our own HWND.
+    let answer = unsafe {
+        SendMessageW(
+            owner.0,
+            WM_MOUSEACTIVATE,
+            owner.0 as usize,
+            ((WM_LBUTTONDOWN << 16) | HTCLIENT) as isize,
+        )
+    };
+    assert_eq!(answer, MA_NOACTIVATE as isize);
+    Ok(())
+}
+
+#[test]
 fn roles_are_assigned_before_showing_and_do_not_own_the_window() -> Result<()> {
     for role in [
         WindowRole::Settings,
@@ -62,6 +82,7 @@ fn roles_are_assigned_before_showing_and_do_not_own_the_window() -> Result<()> {
         WindowRole::ImageEditor,
         WindowRole::ImagePin,
         WindowRole::PinMenu,
+        WindowRole::AnnotationToolbar,
         WindowRole::TrayMenu,
         WindowRole::TextPin,
         WindowRole::PinManager,

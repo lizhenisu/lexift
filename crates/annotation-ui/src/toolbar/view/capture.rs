@@ -16,7 +16,7 @@ impl Toolbar {
             Regions => ("anno-regions", IconId::Bookmark, Label::SavedRegions),
             Multiple => ("anno-multiple", IconId::Grid2x2, Label::MultipleRegions),
             ImageHistory => ("anno-history", IconId::Images, Label::ImageHistory),
-            Drag => unreachable!("the grip is a pointer gesture"),
+            Drag | RequestFocus => unreachable!("not a capture command"),
         };
         let text = label.get(cx);
         let wide = self.content_width() >= 900.;

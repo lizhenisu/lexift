@@ -60,6 +60,9 @@ pub enum WindowRole {
     Translation,
     /// An interactive toolbar that leaves focus in the original application.
     SelectionToolbar,
+    /// Mouse commands stay passive. Text fields and native dragging can
+    /// explicitly request keyboard ownership.
+    AnnotationToolbar,
     ImageEditor,
     ImagePin,
     PinMenu,

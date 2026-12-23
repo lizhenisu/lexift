@@ -65,7 +65,7 @@ impl Session {
         let bounds = target.position(956, 56, 0.047);
         let handle = surface::prepare(
             cx,
-            WindowRole::PinMenu,
+            WindowRole::AnnotationToolbar,
             title,
             bounds,
             WindowOptions {
@@ -83,8 +83,14 @@ impl Session {
                 tools.read(cx).focus_handle(cx).focus(w, cx);
                 let tx = dispatch.clone();
                 w.subscribe(&tools, cx, move |_, event: &DesktopAction, w, _| {
-                    if *event == DesktopAction::Drag {
-                        let _ = NativeWindow::from_window(w).and_then(|n| n.begin_recording_drag());
+                    if matches!(event, DesktopAction::Drag | DesktopAction::RequestFocus) {
+                        let _ = NativeWindow::from_window(w).and_then(|n| {
+                            n.activate_for_edit()?;
+                            if *event == DesktopAction::Drag {
+                                n.begin_recording_drag()?;
+                            }
+                            Ok(())
+                        });
                     } else {
                         send(&tx, id, Signal::Capture(*event));
                     }

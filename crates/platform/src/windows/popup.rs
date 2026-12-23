@@ -30,6 +30,7 @@ const EDIT: usize = 2;
 const BAR: usize = 3;
 const HISTORY: usize = 4;
 const MOVABLE: usize = 5;
+const ANNOTATION: usize = 6;
 const HISTORY_ESCAPE: i32 = 0x4C58;
 const MOVE: usize = (SC_MOVE | HTCAPTION) as usize;
 
@@ -37,6 +38,7 @@ pub(super) fn install(hwnd: HWND, role: WindowRole) -> Result<()> {
     let id = match role {
         WindowRole::Translation | WindowRole::TextPin => EDIT,
         WindowRole::SelectionToolbar => BAR,
+        WindowRole::AnnotationToolbar => ANNOTATION,
         WindowRole::ClipboardHistory => HISTORY,
         WindowRole::Overlay | WindowRole::PinMenu => MOVABLE,
         _ => return Ok(()),
@@ -121,7 +123,7 @@ impl NativeWindow<'_> {
     /// Explicit activation for a manual edit command. Never attach input
     /// queues or override the system's foreground lock.
     pub fn activate_for_edit(&self) -> Result<()> {
-        if role(self.hwnd) != EDIT {
+        if !matches!(role(self.hwnd), EDIT | ANNOTATION) {
             return Err(ErrorKind::InvalidInput.into());
         }
         focus::activate(self.hwnd)?;
@@ -427,7 +429,7 @@ unsafe extern "system" fn callback(
     unsafe {
         match msg {
             WM_MOUSEACTIVATE if id != MOVABLE => {
-                return if matches!(id, BAR | HISTORY) {
+                return if matches!(id, BAR | HISTORY | ANNOTATION) {
                     MA_NOACTIVATE
                 } else {
                     MA_ACTIVATE
@@ -476,7 +478,7 @@ unsafe extern "system" fn callback(
                 // MouseDown and let a client control consume the native edge.
                 return DefWindowProcW(hwnd, msg, w, l);
             }
-            WM_SYSCOMMAND if matches!(id, EDIT | MOVABLE) && w == MOVE => {
+            WM_SYSCOMMAND if matches!(id, EDIT | MOVABLE | ANNOTATION) && w == MOVE => {
                 // The GPUI press handler has returned. Release only this HWND's
                 // client capture before handing the caption drag to Windows.
                 if !down() {
@@ -488,7 +490,7 @@ unsafe extern "system" fn callback(
                 if !GetCapture().is_null() {
                     return 0;
                 }
-                if id == MOVABLE {
+                if matches!(id, MOVABLE | ANNOTATION) {
                     return DefWindowProcW(hwnd, msg, w, l);
                 }
             }

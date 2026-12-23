@@ -140,6 +140,9 @@ impl Toolbar {
         self.apply(p, values, false, cx);
     }
     pub(super) fn open_field(&mut self, p: Property, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desktop_actions {
+            cx.emit(DesktopAction::RequestFocus);
+        }
         let form = Field::form_for(p, &self.values);
         let color = p.get_color(&self.values.settings);
         let mut range = p.number(&self.values);

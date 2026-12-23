@@ -406,7 +406,9 @@ impl Desktop {
                         s.input(false, cx)?;
                         self.window_command(None, actions::IMAGES, cx).await
                     }
-                    DesktopAction::Delay(_) | DesktopAction::Drag => Ok(()),
+                    DesktopAction::Delay(_) | DesktopAction::Drag | DesktopAction::RequestFocus => {
+                        Ok(())
+                    }
                 };
             }
             Signal::Capture(_) => return Ok(()),

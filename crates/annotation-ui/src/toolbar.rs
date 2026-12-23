@@ -65,6 +65,7 @@ pub enum DesktopAction {
     Multiple,
     ImageHistory,
     Drag,
+    RequestFocus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
