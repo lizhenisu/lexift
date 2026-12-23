@@ -42,14 +42,14 @@ function Get-CardEvents {
     Write-Record 'source-events.jsonl' @{stage=$stage;press=$state.Down;release=$state.Up;move=$state.Drag;wheel=$state.Wheel}
     return $state
 }
-function Open-DesktopInk([int]$Scale) {
+function Open-DesktopInk([int]$Scale, [ValidateSet(65,118)][int]$AnnotationKey=65) {
     $script:stage="$Scale-ink-open"
     $script:inkScale=$Scale
     Set-OcrSourceForeground $desktopSource -Dpi $Scale
     $c=$desktopSource.Current
     [Desktop]::Move(($c.X+150),($c.Y+188))
-    if([Lexift.Background.Source]::Free(1,65)){throw 'annotation binding missing'}
-    [Desktop]::Key($desktopSource.Pid,$desktopSource.Foreground,65,18)
+    if([Lexift.Background.Source]::Free(1,$AnnotationKey)){throw 'annotation binding missing'}
+    [Desktop]::Key($desktopSource.Pid,$desktopSource.Foreground,$AnnotationKey,18)
     $title=if($Language -eq 'zh'){'Lexift Next · 标注工具'}else{'Lexift Next · Annotation tools'}
     $name=if($Language -eq 'zh'){'Lexift Next · 屏幕标注'}else{'Lexift Next · Screen annotations'}
     $bar=Wait-InkWindow $title
@@ -62,12 +62,13 @@ function Open-DesktopInk([int]$Scale) {
     $tree=Wait-Controls $bar @('anno-pointer','anno-collapse','anno-rectangle','anno-capture','anno-capture-options','anno-save','anno-close')
     if($tree['anno-undo'].enabled -or [Desktop]::GetForegroundWindow() -ne $desktopSource.Foreground){throw 'toolbar stole focus or retained history'}
     Assert-ToolbarScene $bar initial "$stage-bar"
-    return @{bar=$bar;main=$a;second=$b;title=$title;plane=$name}
+    return @{bar=$bar;main=$a;second=$b;title=$title;plane=$name;annotationKey=$AnnotationKey}
 }
 function Close-DesktopInk($Pair,[switch]$ByKey){
     if ($ByKey){
         if([Desktop]::GetForegroundWindow() -ne $desktopSource.Foreground){throw 'close foreground changed'}
-        [Desktop]::Key($desktopSource.Pid,$desktopSource.Foreground,65,18)
+        if ([Lexift.Background.Source]::Free(1,$Pair.annotationKey)){throw 'annotation binding missing'}
+        [Desktop]::Key($desktopSource.Pid,$desktopSource.Foreground,$Pair.annotationKey,18)
     }else{Invoke-Control $Pair.bar 'anno-close'}
     Wait-Window $Pair.title -Closed
     if([Desktop]::FindAtDpi($app.Id,$Pair.plane,120,[IntPtr]::Zero) -ne [IntPtr]::Zero -or [Desktop]::FindAtDpi($app.Id,$Pair.plane,96,[IntPtr]::Zero) -ne [IntPtr]::Zero){throw 'layers still visible'}

@@ -14,7 +14,7 @@ try {
     $folder = Join-Path $repo "target/m12/output-$id"
     $log = Join-Path $repo "target/m12/output-$id.log"
     "id=$id" | Set-Content -LiteralPath $log -Encoding utf8NoBOM
-    cargo build --locked --release --offline --quiet -j 4 -p lexift-picture --example picture_fixtures 2>&1 |
+    cargo build --locked --release --offline --quiet -j 2 -p lexift-picture --example picture_fixtures 2>&1 |
         Tee-Object -FilePath $log -Append
     if ($LASTEXITCODE) { throw 'Could not build the picture fixture.' }
     $binary = (Resolve-Path -LiteralPath 'target/release/examples/picture_fixtures.exe').Path

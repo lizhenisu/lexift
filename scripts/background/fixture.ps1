@@ -1,6 +1,28 @@
 using namespace Lexift.Appearance
 using namespace Lexift.Background
 
+# The ambient conflict case never sends Alt+1 or Alt+A. A dedicated
+# temporary profile remaps only the configurable annotation shortcut.
+function New-TestBindings([switch]$BusyBindings) {
+    if ($BusyBindings) {
+        return [pscustomobject]@{annotation=118;chord='Alt+F7';external=@(49,65);required=@(32,83,84,88,118)}
+    }
+    return [pscustomobject]@{annotation=65;chord='Alt+A';external=@();required=@(32,49,65,83,84,88)}
+}
+
+function Assert-ExternalBindings($Bindings) {
+    foreach ($code in $Bindings.external) {
+        if ([Source]::Free(1,$code)) {throw 'external shortcut changed'}
+    }
+}
+
+function Assert-TestBindings($Bindings) {
+    Assert-ExternalBindings $Bindings
+    foreach ($code in $Bindings.required) {
+        if (![Source]::Free(1,$code)) {throw "required shortcut unavailable ($code)"}
+    }
+}
+
 function Set-TestProfile {
     param([string]$Label)
     $script:identity = "$Label-$([Guid]::NewGuid().ToString('N'))"

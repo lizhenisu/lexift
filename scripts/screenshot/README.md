@@ -49,3 +49,10 @@ pwsh -NoProfile -File scripts/screenshot/run.ps1 -Binary $binary -Archives $pack
 - `InkFamilies` 核对文字、序号和水印独立的字体选择、异步扫描和重开。`InkWatermark` 检查平铺、单点位置、时间、取消与撤销。`InkNumbers` 检查五组外观和编号、续号与重新编号。
 - `InkCaption` 在序号中编辑混合文字和换行，检查焦点、取消、重入、颜色、引导线及实际成品。默认等待首行和换行逐项可见。附加 `-Burst` 时取消中间的查询和等待，控件值完全匹配后仍要检查导出图片中的跨行高度。用 `-ReverseDisplays` 调换主副屏次序。复现输入顺序问题时针对每种语言独立重复。
 - `InkOrder` 每屏 12 次，在连续 Unicode 输入后紧跟 Enter、Backspace 或 Ctrl+A，检查同一受控编辑框的最终值、Esc 取消及关窗成品中没有残留文字。两种顺序测试只保留长度、匹配结果和换行位置。真实组合输入走 [IME 脚本](../appearance/ime.ps1) 单独核验。
+
+### 光标命中与可见笔迹
+
+- `InkPointer` 逐点验证系统实际使用的标准光标句柄。首次移动后停住等三次读数，随后检查矩形八个控制点、内部、外部、拖动和按 Esc 取消后再松开。保存取消后的隔离合成图片并检查填充范围。
+- `InkCadence` 在四个独立高度按目标 120 Hz 发送水平移动。每次确认窗口、位置、焦点和修饰键。只在夹具选区内采样一行，保留时间、可见点序号和计数。屏幕采样有自身延迟，也会合并连续的帧。不要把观察间隔当作交换链提交间隔，或把多点同时出现视作硬件丢帧。
+- 两个场景均在各自进程内运行双屏。先用 `-Language zh`，再用 `-Language en -ReverseDisplays`。提前记录受控宿主的 SHA256。每轮目录内同时保留应用直接输出的 `*-output-raw.png` 和 GDI+ 读回的 `*-output.png`。原始输出和受控场景全部留在 `target/`。
+- 用 `python -I -B scripts/screenshot/test_ink.py -v` 校验分析器和 FFmpeg 依赖。再以 `python -I -B scripts/screenshot/verify_ink.py --sha256 <预先核对的摘要> <目录时间戳> ...` 复算时钟、采样序列、光标和像素。校验器只接受 `target/m10/screen/` 下的受控成功记录。FFmpeg 从标准输入独立读两份 PNG 并逐像素比对。缺少原件、顺序错位、读数回退、透明孔洞、断线或取消残留都视为失败。

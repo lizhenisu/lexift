@@ -3,11 +3,22 @@ using namespace Lexift.Appearance
 using namespace Lexift.Background
 using namespace System.Windows.Automation
 
+param([switch]$WithTrayProbe)
+
 # Run the suites separately. Both require an unlocked two-DPI desktop.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing.Common
-Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs'), (Join-Path $PSScriptRoot '../appearance/Pixels.cs'), (Join-Path $PSScriptRoot '../background/Entry.cs')
+if ($WithTrayProbe) { Add-Type -AssemblyName WindowsBase }
+# TrayProbe uses the exact Desktop.Rect imported here. Compile them together
+# only for an explicitly requested shell interaction.
+$fixtureTypes = @(
+    Join-Path $PSScriptRoot '../appearance/Desktop.cs'
+    Join-Path $PSScriptRoot '../appearance/Pixels.cs'
+    Join-Path $PSScriptRoot '../background/Entry.cs'
+    if ($WithTrayProbe) { Join-Path $PSScriptRoot '../tray/TrayProbe.cs' }
+)
+Add-Type -Path $fixtureTypes
 . (Join-Path $PSScriptRoot '../appearance/automation.ps1')
 . (Join-Path $PSScriptRoot '../background/fixture.ps1')
 
