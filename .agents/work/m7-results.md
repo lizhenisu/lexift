@@ -86,3 +86,16 @@
 - 本次 `0.1.0-alpha.1` 自动语言试装包 SHA256 `8766E61B6593E48963BB2CE3B08211409310B9A4D8F2F7F55B29D413C385F63E`，未签名，保留在 target。两种语言证明包另有摘要。未覆盖 dist 下的原试用包。脚本核对来源 `target/integration/prepack09.log`、前序 `target/m7/package-3.log` 和旧正式包固定摘要。三包离线检查见 `target/integration/prepack09-guest.log`，真实解压、CRC、标识、PE 和许可匹配通过。
 - `target/m7/installation/20261223T105742.1580939Z` 到达当前账户身份检查后停止。程序安装目录不存在，数据目录已存在。仅核对目录存在性，未打开、移动或删除其中的文件，安装器未启动。该轮记录为实机预检失败。空白账户的安装、升级、卸载及旧正式包双装仍未覆盖。
 - 33 个包的 `cargo fmt --all --check`、默认及全部特性严格 Clippy、Release 工作区构建均通过。全特性 Release 测试 1,098 项通过，22 项忽略。默认 Release 1,081 项通过，11 项忽略。证据见 `target/integration/r65a-*.log` 和 `r65b-{all,prod,lint-prod,release}.log`。特定硬件、环境和需要隔离的专项另报，不能将忽略项计入通过数。
+
+## 2026-12-23 · 部署事务和包内文件
+
+- [程序文件归属](../notes/implemented/architecture/2026-12-14-user-install-transaction.md)增加同卷原件、暂存文件和发布文件的身份复核。真实临时目录夹具覆盖部分写入失败、登记失败、同名同内容替换、只读原件、暂存后增加硬链接、提交后清理故障及 `IPersistFile::Save` 快捷方式。失败时保留其他所有者的文件。登记已提交但备份未全部回收时，单独返回 19，双语安装器报告清理未完成。
+- `target/m8/deploy270/target/evidence/release01.log` 21 项通过，隔离目录无残留。集成后普通部署用例 21 项通过，显式的双 OCR 包回退与移除另在 `target/integration/deploy-ocr278.log` 通过 1 项。首次筛选文件 `deploy-ocr277b.log` 没有有效记录，不能算通过。真实 HKCU 登记事务、双装、安装中断和回退仍待空白环境。
+- `target/integration/installer278-check.log` 工具编译、来源标识、路径和内存历史负例通过。`prepack10-audit-tests.log` 16 项依赖声明与 PE、4 项清单测试通过。`wide279-*.log` 默认 Release 1,156 项通过、14 项忽略，全特性 Release 1,162 项通过、25 项忽略。默认严格 Clippy、工作区 Release 构建通过。以上对应新增动态标题修复之前的代码，后续必须重跑。
+- `target/m7/packaging/20261223T125336.5918558Z/current` 为 0.1.0-alpha.1 未签名测试包。按[载荷复核](../../scripts/distribution/README.md)在 Windows 用 7-Zip 24.09 只读检查三个 NSIS 包，各含 10 项。三份主程序、部署助手、许可、声明及引导图逐字节一致，安装插件及卸载器 PE 结构通过。重算摘要与侧车、构建记录一致。另有 5 项离线控制通过。证据 `target/integration/package288.json`，明确 `setup_launched=false`、`installed=false`。这是 W-18 的包内容局部实测，未测最终候选或安装，未覆盖 dist。
+
+| 语言 | 字节 | 测试包 SHA256 |
+|---|---:|---|
+| 自动 | 22802364 | `6545D8B3F8BA8B0FCDFC7D48018B7A17C8289CC2438B3E603C842F50ADCD8C04` |
+| 简体中文 | 22802434 | `CE31C36E8180269546401CCA5913A58D3C079D9C9BFE28BDD11C9BBF1492C60C` |
+| 英语 | 22802416 | `270151B1987B08F404CDD30508038EC22D89EA41948F4397B8BD8ED647581AA9` |
