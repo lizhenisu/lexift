@@ -31,6 +31,8 @@ TEST_STRINGS = (
     "lexift.invalid/part-", "recording-images", "--ocr-window-source",
     "LexiftFixtureAbsentMedia.dll", "record-missing-media", "picture-copy-ready",
     "picture-copy-delay", "picture-copy-cancelled", "picture-copy-timeout",
+    "save-focus-delay", "save-focus-ready", "save-focus-cancelled", "save-focus-release",
+    "save-focus-released", "save-focus-timeout",
     "picture-fault", "empty-clipboard", "lexift-pin-reveal", "record-ink", "stroke_bins",
     "reject-ink-confirmation", "ink-denied.json", "ink-interrupted.txt",
     "adapter-settings.json", "adapter-both.json", "adapter-panel.json",
@@ -131,15 +133,18 @@ def analyze(data: bytes, version: dict, app_version: str, *, helper=False):
         entries = sum(read("HH", resources+12))
         require(0 < entries <= 128, "Invalid PE resource count")
         ids = {dword(resources+16+8*i) for i in range(entries)}
-    require(helper or {3, 14, 16}.issubset(ids), "Missing icon, icon group or version resource")
+    require(16 in ids, "Missing Windows version resource")
+    require(helper or {3, 14}.issubset(ids), "Missing application icon or icon group")
     desired = {
-        "FileDescription": "Lexift Next", "ProductName": "Lexift Next",
-        "OriginalFilename": "lexift-next.exe", "InternalName": "LexiftNext",
+        "FileDescription": "Lexift Next Deployment Helper" if helper else "Lexift Next",
+        "ProductName": "Lexift Next",
+        "OriginalFilename": "lexift-deploy.exe" if helper else "lexift-next.exe",
+        "InternalName": "LexiftDeploy" if helper else "LexiftNext",
         "FileVersion": app_version, "ProductVersion": app_version, "IsDebug": False,
     }
-    require(helper or all(version.get(k) == v for k, v in desired.items()), "Missing or incorrect Windows version metadata")
+    require(all(version.get(k) == v for k, v in desired.items()), "Missing or incorrect Windows version metadata")
     numeric = [int(a) for a in app_version.split("-")[0].split("+")[0].split(".")]
-    require(helper or [version.get("File"+key+"Part") for key in ("Major", "Minor", "Build")] == numeric,
+    require([version.get("File"+key+"Part") for key in ("Major", "Minor", "Build")] == numeric,
             "Numerical file version does not match Cargo")
     all_imports = {i["dll"] for i in imports}
     required = {"kernel32.dll", "advapi32.dll"} if helper else {"kernel32.dll", "user32.dll", "d3d11.dll", "uiautomationcore.dll"}

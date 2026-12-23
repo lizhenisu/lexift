@@ -122,6 +122,8 @@ class DistributionTests(unittest.TestCase):
     def test_reject_desktop_proof_markers_in_either_string_encoding(self):
         probes = (
             "record-ink", "stroke_bins", "reject-ink-confirmation", "ink-denied.json", "lexift-pin-reveal",
+            "save-focus-delay", "save-focus-ready", "save-focus-cancelled", "save-focus-release",
+            "save-focus-released", "save-focus-timeout",
             "ink-interrupted.txt", "adapter-settings.json", "adapter-both.json", "adapter-panel.json",
             "allocations.jsonl", "committed_regions", "large_bytes",
             "panel-recovery.json", "panel-initial.json", "lexift-scroll-copy-timeout",
@@ -190,9 +192,26 @@ class DistributionTests(unittest.TestCase):
             self.assertFalse(pe["unclassified"])
         # Use the main PE as a negative control for a helper referring to
         # optional media modules, without altering a file on disk.
-        classified = analyze(self.image, self.version, self.app_version, helper=True)
+        metadata = {**self.version, "FileDescription": "Lexift Next Deployment Helper",
+                    "OriginalFilename": "lexift-deploy.exe", "InternalName": "LexiftDeploy"}
+        classified = analyze(self.image, metadata, self.app_version, helper=True)
         self.assertTrue(MEDIA_FILES <= set(classified["unclassified"]))
         self.assertTrue(OCR_FILES.isdisjoint(classified["unclassified"]))
+
+    def test_helper_has_distinct_identity_at_the_same_package_version(self):
+        helper = self.report.get("installer_helper")
+        if helper:
+            self.assertTrue(helper["pe"]["has_version_resource"])
+            self.assertEqual(helper["package_version"], self.app_version)
+            self.assertEqual(helper["pe"]["version"]["FileVersion"], self.app_version)
+            self.assertEqual(helper["pe"]["version"]["OriginalFilename"], "lexift-deploy.exe")
+        metadata = {**self.version, "FileDescription": "Lexift Next Deployment Helper",
+                    "OriginalFilename": "lexift-deploy.exe", "InternalName": "LexiftDeploy"}
+        variants = ({}, self.version, {**metadata, "ProductVersion": "0.0.0"},
+                    {**metadata, "FileMajorPart": -1}, {**metadata, "IsDebug": True})
+        for version in variants:
+            with self.subTest(version=version), self.assertRaises(AuditError):
+                analyze(self.image, version, self.app_version, helper=True)
 
     def test_reject_invalid_version_and_subsystem(self):
         with self.assertRaises(AuditError):
