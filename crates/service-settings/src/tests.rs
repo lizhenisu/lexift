@@ -586,6 +586,11 @@ fn enabled_model_options_stay_isolated_and_selection_is_an_explicit_save(cx: &mu
     });
     f.click("service-model-lmstudio-one-options", cx);
     f.click("model-stream", cx);
+    f.frame(cx, |window, _| {
+        for name in ["model-temperature", "model-top-p"] {
+            assert_eq!(window.find(name).disabled(), Some(true));
+        }
+    });
     f.click("model-temperature-default", cx);
     f.input("model-temperature", "1.01", cx);
     f.frame(cx, |window, _| {

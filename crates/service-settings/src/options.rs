@@ -1,5 +1,6 @@
 use super::*;
 use controls::{button, field, note};
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 
 const MAX_DRAFTS: usize = 16;
@@ -169,6 +170,35 @@ impl Number {
     ) -> Div {
         let enabled = self.enabled && self.range.is_some();
         let invalid = self.value(cx).is_err();
+        // Kit's input frame is presentational. A disabled editor can still
+        // publish an enabled inner textbox. Keep the draft in InputState and
+        // expose one inert readout until manual sampling is supported.
+        let editable = enabled && !disabled;
+        let number = if editable {
+            self.field.input(id, label, false, cx).into_any_element()
+        } else {
+            let value = self.field.value(cx);
+            h_flex()
+                .id(id)
+                .test_support()
+                .role(Role::TextInput)
+                .accessibility_id(id)
+                .aria_label(text(cx, label))
+                .aria_value(value.clone())
+                .w_full()
+                .h_8()
+                .px(px(10.))
+                .border_1()
+                .border_color(cx.theme().input)
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().input.opacity(0.2))
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .overflow_hidden()
+                .child(value)
+                .a11y_disabled(true)
+                .into_any_element()
+        };
         let mut part = v_flex()
             .w_full()
             .min_w_0()
@@ -206,18 +236,17 @@ impl Number {
                     .w_full()
                     .min_w_0()
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Slider::new(&self.slider)
-                                .accessibility_label(text(cx, label))
-                                .disabled(disabled || !enabled),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .opacity(if editable { 1. } else { 0.45 })
+                            .child(
+                                Slider::new(&self.slider)
+                                    .accessibility_label(text(cx, label))
+                                    .disabled(!editable),
+                            ),
                     )
-                    .child(div().w_20().child(self.field.input(
-                        id,
-                        label,
-                        disabled || !enabled,
-                        cx,
-                    ))),
+                    .child(div().w_20().child(number)),
             );
         if let Some((min, max)) = self.range
             && invalid
