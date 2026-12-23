@@ -16,6 +16,8 @@ semver = "1.0.28"
 lexift-commands.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+lexift-capture.workspace = true
+lexift-history.workspace = true
 lexift-history-native.workspace = true
 lexift-ocr.workspace = true
 lexift-storage.workspace = true

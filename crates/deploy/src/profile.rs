@@ -29,6 +29,30 @@ fn checked(
     Ok(())
 }
 
+/// Use the same closed schemas and value checks as the application. All
+/// validation here is in memory, including path syntax and monitor geometry.
+fn recognizes_preference(file: PreferenceFile, bytes: &[u8]) -> bool {
+    use lexift_capture::{
+        preferences::Preferences,
+        presets::{CustomPreferences, CustomPresets, Regions},
+        save::SavePaths,
+    };
+    match file {
+        PreferenceFile::Capture => file.recognizes(bytes, |p: Preferences| p.valid()),
+        PreferenceFile::Clipboard => {
+            file.recognizes(bytes, lexift_history::clipboard::Preferences::valid)
+        }
+        PreferenceFile::SavePaths => file.recognizes(bytes, |paths: SavePaths| paths.valid()),
+        PreferenceFile::CustomPresets => {
+            file.recognizes(bytes, |presets: CustomPresets| presets.valid())
+        }
+        PreferenceFile::CapturePresets => {
+            file.recognizes(bytes, |regions: Regions| regions.valid())
+        }
+        PreferenceFile::CustomCapture => file.recognizes(bytes, CustomPreferences::valid),
+    }
+}
+
 fn documents(changes: &mut Changes, root: &Path) -> Result<()> {
     checked(
         changes,
@@ -41,7 +65,7 @@ fn documents(changes: &mut Changes, root: &Path) -> Result<()> {
             changes,
             &root.join(file.filename()),
             1 << 20,
-            |bytes, len| len == bytes.len() as u64 && file.recognizes(bytes),
+            |bytes, len| len == bytes.len() as u64 && recognizes_preference(file, bytes),
         )?;
     }
     for name in lexift_storage::diagnostics::SLOTS {

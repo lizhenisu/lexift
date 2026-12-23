@@ -1,0 +1,13 @@
+version = 1
+last_id = 1
+
+[[entries]]
+id = 1
+name = "双屏"
+
+[entries.region]
+bounds = { left = -120, top = 40, right = 120, bottom = 180 }
+layout = [
+  { left = -800, top = 0, right = 0, bottom = 600 },
+  { left = 0, top = 0, right = 800, bottom = 600 },
+]

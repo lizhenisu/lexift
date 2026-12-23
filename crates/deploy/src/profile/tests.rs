@@ -3,6 +3,7 @@ use lexift_storage::{Change, Language, Theme};
 use lexift_translation::{Change as Update, Config, Provider, Secret};
 use std::{fs, sync::Arc};
 use tempfile::{TempDir, tempdir};
+mod preferences;
 
 fn sample() -> Result<(TempDir, PathBuf, Translation, Config)> {
     let folder = tempdir()?;
@@ -10,9 +11,7 @@ fn sample() -> Result<(TempDir, PathBuf, Translation, Config)> {
     let mut store = Store::new(path.clone(), Language::English);
     store.apply(Change::Theme(Theme::Dark)).unwrap();
     store.record_success(lexift_commands::QUIT, 14).unwrap();
-    for pref in PreferenceFile::ALL {
-        fs::write(path.join(pref.filename()), "version = 1\nenabled = false\n")?;
-    }
+    preferences::write_samples(&mut store);
     let history = path.join("history");
     fs::create_dir(&history)?;
     let (name, magic, _) = lexift_history_native::archive_layout();
@@ -39,9 +38,11 @@ fn prepare(path: &Path, translator: &Translation) -> Result<(Removal, Changes)> 
 #[test]
 fn opt_in_only_and_retry_after_final_commit_failure() -> Result<()> {
     let (_folder, path, translator, config) = sample()?;
+    let documents = preferences::snapshot(&path)?;
     let mut changes = Changes::default();
     let keep = Removal::plan(&mut changes, false, &path, |_| panic!("unexpected store"))?;
     keep.commit(changes, || Ok(()))?;
+    assert_eq!(preferences::snapshot(&path)?, documents);
     assert!(translator.secret(&config, Provider::DeepL)?.is_some());
     let original = fs::read(path.join("translation.toml"))?;
     let (plan, changes) = prepare(&path, &translator)?;
@@ -50,11 +51,15 @@ fn opt_in_only_and_retry_after_final_commit_failure() -> Result<()> {
             assert!(!path.join(Store::CONFIG_FILE).exists());
             assert!(!path.join(Store::HISTORY_FILE).exists());
             assert!(!path.join("translation.toml").exists());
+            for file in PreferenceFile::ALL {
+                assert!(!path.join(file.filename()).exists());
+            }
             Err(Failure::Registry)
         }),
         Err(Failure::Registry)
     );
     assert_eq!(fs::read(path.join("translation.toml"))?, original);
+    assert_eq!(preferences::snapshot(&path)?, documents);
     assert!(translator.secret(&config, Provider::DeepL)?.is_some());
     assert!(path.join(Store::CONFIG_FILE).exists());
     assert!(path.join(Store::HISTORY_FILE).exists());

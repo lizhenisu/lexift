@@ -1,0 +1,15 @@
+version = 1
+last_id = 1
+
+[[entries]]
+id = 1
+title = "桌面"
+description = "Sample"
+
+[entries.parameters]
+size = [640, 360]
+position = { x = -480, y = 36 }
+fixed_size = true
+fixed_position = true
+locked = true
+delay_ms = 1000

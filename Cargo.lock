@@ -4224,7 +4224,9 @@ version = "0.1.0-alpha.1"
 name = "lexift-deploy"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "lexift-capture",
  "lexift-commands",
+ "lexift-history",
  "lexift-history-native",
  "lexift-ocr",
  "lexift-storage",

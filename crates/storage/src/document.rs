@@ -24,10 +24,21 @@ impl PreferenceFile {
         Self::CustomCapture,
     ];
 
-    /// Validate the common envelope without loading or following any save paths.
-    pub fn recognizes(self, bytes: &[u8]) -> bool {
-        bytes.len() as u64 <= settings::file_limit(std::path::Path::new(self.filename()))
-            && decode::<toml::Table>(Some(bytes)).is_ok_and(|fields| !fields.is_empty())
+    /// Verify a non-empty existing document using the feature's strict schema
+    /// and validation rules. An envelope alone cannot prove file ownership.
+    /// The validator must not open paths contained in the document.
+    pub fn recognizes<T: DeserializeOwned>(
+        self,
+        bytes: &[u8],
+        valid: impl FnOnce(T) -> bool,
+    ) -> bool {
+        if bytes.len() as u64 > settings::file_limit(std::path::Path::new(self.filename())) {
+            return false;
+        }
+        let Ok(fields) = envelope(bytes) else {
+            return false;
+        };
+        !fields.is_empty() && fields.try_into().is_ok_and(valid)
     }
 
     pub const fn filename(self) -> &'static str {
@@ -42,10 +53,7 @@ impl PreferenceFile {
     }
 }
 
-fn decode<T: DeserializeOwned + Default>(bytes: Option<&[u8]>) -> Result<T> {
-    let Some(bytes) = bytes else {
-        return Ok(T::default());
-    };
+fn envelope(bytes: &[u8]) -> Result<toml::Table> {
     let mut fields: toml::Table = toml::from_slice(bytes).map_err(|_| Error::InvalidConfig)?;
     match fields
         .remove("version")
@@ -56,7 +64,16 @@ fn decode<T: DeserializeOwned + Default>(bytes: Option<&[u8]>) -> Result<T> {
         Some(1) => {}
         Some(_) => return Err(Error::UnsupportedVersion),
     }
-    fields.try_into().map_err(|_| Error::InvalidConfig)
+    Ok(fields)
+}
+
+fn decode<T: DeserializeOwned + Default>(bytes: Option<&[u8]>) -> Result<T> {
+    let Some(bytes) = bytes else {
+        return Ok(T::default());
+    };
+    envelope(bytes)?
+        .try_into()
+        .map_err(|_| Error::InvalidConfig)
 }
 
 impl Store {
@@ -110,6 +127,27 @@ mod tests {
         value: String,
     }
     const FILE: PreferenceFile = PreferenceFile::Capture;
+
+    #[test]
+    fn recognition_requires_the_whole_typed_document_and_a_valid_value() {
+        let accepts = |text: &str| FILE.recognizes(text.as_bytes(), |row: Data| row.value == "ok");
+        assert!(accepts("version = 1\nvalue = 'ok'\n"));
+        for invalid in [
+            "",
+            "version = 1",
+            "version = 2\nvalue = 'ok'",
+            "version = 1\nvalue = 4",
+            "version = 1\nvalue = 'rejected'",
+            "version = 1\nvalue = 'ok'\nfuture = true",
+            "version = 1\nenabled = false",
+        ] {
+            assert!(!accepts(invalid));
+        }
+        assert!(!accepts(&format!(
+            "version=1\nvalue='ok'\n#{}",
+            "a".repeat(65_536)
+        )));
+    }
 
     #[test]
     fn creates_only_after_edit_and_rejects_competing_or_incompatible_snapshots() {
