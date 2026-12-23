@@ -13,7 +13,7 @@
 | R-05 | Ctrl+Alt+F9 暂停／继续，Ctrl+Alt+F10 完成，均可改键 | 保留临时注册和逐项失败处理 | 准备及倒计时未占键，真正开始前登记，暂停保持，结束、取消、中断、退出及失败全注销。分别独占单键和双键，仍可录制，提示以实际成功值为准。重复输入、旧代注册返回、未退役监听和快速新会话不串键 | `domain/recording_hotkeys.rs` `windows/hotkey/recording.rs` `releases/recording-hotkeys.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
 | R-06 | 全局键与编辑、菜单和模态操作冲突 | 保留输入优先级和局部关闭规则 | 原应用在前可控制录制，菜单、快捷键录制、拖动、绘制期间拒绝抢键。文字和参数输入时暂停忽略，完成提交后进入末帧流程。控制条有焦点 Esc 或 Alt+F4 取消，外部应用的 Esc 不被吞。切换中按键不补执行 | `features/recording-hotkeys.md` `annotation/screenshot_recording.rs` `scripts/validate-screen-recording-focus.ps1` | [原生通过](../media-results.md)、待验 |
 | R-07 | 暂停／继续可反复操作，取消返回原冻结截图 | 保留活动时钟与工作文档回滚 | 动态、静止、暂停时修改标注、再继续，解码编号检查暂停片段未写入、恢复首帧不是暂停前旧帧。暂停中结束时长截止暂停边界。取消丢弃录制新对象，恢复旧截图及工具条，临时文件释放，R 和图片历史不变 | `domain/recording_clock.rs` `domain/screenshot_recording.rs` `releases/screen-recording-mp4.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
-| R-08 | 完成先交付标注末帧，再封尾并进入预览 | 保留请求直到真实可保存成品就绪 | 结束前输入中英文文字、调参数、创建马赛克及放大镜，包含暂停时结束。独立解码真正最后一帧核对编号和对象像素，不用固定毫秒偏移猜末帧。未成功封尾不得报成功，预览失败保留已封尾资源可重试 | `annotation/recording_scene.rs` `windows/screen_recording/mod.rs` `releases/recording-video-options.md` | [原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
+| R-08 | 完成先交付标注末帧，再封尾并进入预览 | 保留请求直到真实可保存成品就绪 | 结束前输入中英文文字、调参数、创建马赛克及放大镜，包含暂停时结束。独立解码真正最后一帧核对编号和对象像素，不用固定毫秒偏移猜末帧。未成功封尾不得报成功，预览失败保留已封尾资源可重试 | `annotation/recording_scene.rs` `windows/screen_recording/mod.rs` `releases/recording-video-options.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
 
 ## 媒体合规与故障
 

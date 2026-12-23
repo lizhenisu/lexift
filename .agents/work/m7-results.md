@@ -104,3 +104,7 @@
 
 - 上轮三个 NSIS 安装程序和主程序有版本，部署助手未嵌入 Windows 版本信息。助手构建改用工作区统一的 winresource，读取 Cargo 包版本。PE 审计同时要求两份程序的文件名、产品名、说明、数值版本与字符串版本匹配，调试位关闭。新增错用主程序身份、元数据缺失和版本不一致等负例。
 - `target/m7/packaging/20261223T135813.3147857Z/current` 的部署助手实测 OriginalFilename 为 `lexift-deploy.exe`，ProductVersion 为 `0.1.0-alpha.1`。对应 R73 功能的静态构建 `prepack11.log`、`prepack11-audit-tests.log` 共 17 项审计与 4 项清单检查通过。`target/integration/package314.json` 重新验证自动、简体中文和英语三套实际包内文件。测试包 SHA256 分别为 `7542C84DAF4EC4C8C130C638A126E68DEBA55FFF2FF074CE3E638BA13726BB69`、`6477FA919907606E7A6FA83FB1298007DCFFA7CFC1A0D53759E435DCCD589A6F`、`753FBD946A2EEE9D55D039742EE51B42CCAD0EF816B9B58032F804FD94FAFCB4`。仅在 target，非发行候选。未执行安装、升级或卸载。
+
+### 退出与滚动诊断隔离
+
+[PE 检查器](../../scripts/distribution/pe.py)增加 11 个仅供退出和长截图故障定位的字符串检查。[负控](../../scripts/distribution/test_audit.py)分别在内存镜像追加 UTF-8 和 UTF-16LE 表示，要求所有标记均被拦截。以上一节测试包和静态镜像执行，17 个发布审计及 4 个清单测试通过。证据 `target/integration/prepack11-newmarkers349-tests.log`。此例没有安装或运行新版，也不代表 R78 的发行构建已经通过。
