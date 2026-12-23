@@ -123,6 +123,7 @@ class DistributionTests(unittest.TestCase):
         probes = (
             "record-ink", "stroke_bins", "reject-ink-confirmation", "ink-denied.json", "lexift-pin-reveal",
             "ink-interrupted.txt", "adapter-settings.json", "adapter-both.json", "adapter-panel.json",
+            "allocations.jsonl", "committed_regions", "large_bytes",
             "panel-recovery.json", "panel-initial.json", "lexift-scroll-copy-timeout",
         )
         for codec in ("utf8", "utf-16le"):

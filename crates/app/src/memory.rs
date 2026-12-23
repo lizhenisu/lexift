@@ -94,7 +94,12 @@ pub(super) async fn sample(
         let providers = lexift_platform::ProviderBatch::stats();
         #[cfg(not(windows))]
         let providers = ();
+        #[cfg(windows)]
+        let (process_heap, committed_regions) = lexift_platform::diagnostic_memory();
+        #[cfg(not(windows))]
+        let (process_heap, committed_regions) = ((), ());
         let row = serde_json::json!({
+            "process_heap":process_heap, "committed_regions":committed_regions,
             "providers":providers,
             "closed":closed, "bytes":bytes, "large_bytes":large_bytes,
             "large_count":counts[OVERFLOW], "sizes":sizes,

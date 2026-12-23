@@ -11,7 +11,7 @@ using namespace System.Windows.Automation
 [CmdletBinding()]
 param(
     [string]$Binary = 'target/m3/lexift-next-native.exe',
-    [ValidateRange(100, 1000)][int]$Rounds = 100,
+    [ValidateRange(100, 5000)][int]$Rounds = 100,
     [ValidateRange(5, 100)][int]$Launches = 5,
     [ValidateRange(1, 100)][int]$RecoveryRounds = 1,
     [switch]$Quick,
@@ -28,6 +28,7 @@ if (-not $IsWindows -or [IntPtr]::Size -ne 8) { throw '64-bit Windows required' 
 if ($Quick -and ($NoSuspend -or $PSBoundParameters.ContainsKey('Rounds'))) {
     throw 'Quick mode always uses four cycles without suspension'
 }
+if (!$Quick -and $Rounds % 2 -ne 0) { throw 'Use complete alternating display pairs' }
 if ($LongIdle -and ($Quick -or $NoSuspend)) { throw 'LongIdle requires suspension' }
 if (($Quick -or $NoSuspend) -and
     ($PSBoundParameters.ContainsKey('Launches') -or $PSBoundParameters.ContainsKey('RecoveryRounds'))) {

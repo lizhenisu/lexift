@@ -34,6 +34,7 @@ TEST_STRINGS = (
     "picture-fault", "empty-clipboard", "lexift-pin-reveal", "record-ink", "stroke_bins",
     "reject-ink-confirmation", "ink-denied.json", "ink-interrupted.txt",
     "adapter-settings.json", "adapter-both.json", "adapter-panel.json",
+    "allocations.jsonl", "committed_regions", "large_bytes",
     "panel-recovery.json", "panel-initial.json",
     "lexift-scroll-copy-delay", "lexift-scroll-copy-ready", "lexift-scroll-copy-cancelled",
     "lexift-scroll-copy-stale", "lexift-scroll-copy-timeout",

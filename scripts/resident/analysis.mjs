@@ -43,7 +43,7 @@ function readSuite(type, argument) {
   const meta = read('session.json');
   valid(meta.utc === id && /^[A-F0-9]{64}$/.test(meta.executable_sha256), 'Unexpected session identity');
   count(meta.rounds,'rounds',100);
-  valid(meta.rounds<=1000 && meta.rounds%2===0,'Expected complete display pairs, 100–1000 rounds');
+  valid(meta.rounds<=5000 && meta.rounds%2===0,'Expected complete display pairs, 100–5000 rounds');
   const resident = type === 'resident';
   const report = read(resident ? 'report.json' : 'result.json');
   valid(['review','measured'].includes(report.status) && Array.isArray(report.review) &&
@@ -223,6 +223,15 @@ function startup(rows,id,reported,expected=5) {
   return {first_ms:rows[0].ready_ms, ...values};
 }
 
+// Never infer success on a slow screen from the pooled P95. The nearest-rank
+// value in a group with fewer than twenty trials is only descriptive.
+function coldChecks(stats) {
+  return mapKeys(['editable_ms','input_to_result_ms','input_to_flush_ms'],k=>{
+    const t=stats[k];
+    return t.n<20 ? null : t.p95<=(k==='editable_ms'?200:50);
+  });
+}
+
 function verifyResumes(s, take, dpi, pairs, cold) {
   const {meta, report:r}=s;
   const count=meta.recoveries;
@@ -279,12 +288,15 @@ function verifyResumes(s, take, dpi, pairs, cold) {
   };
   const overall=summary(cold,r.recovery_series.latency);
   const screens=mapKeys(monitors,m=>summary(cold.filter(t=>t.display===m),r.recovery_series[m]));
+  const firstByDisplay=mapKeys(monitors,m=>latency(
+    s.trials.slice(0,meta.launches).filter(t=>t.display===m),residentTimes));
   const startupInfo=startup(s.startup,'launch',r.startup_ms,meta.launches);
   const checks={
     startups_p95_at_most_1000ms:startupInfo.p95<=1000,
-    first_editable_p95_at_most_200ms:r.first.editable_ms.p95<=200,
-    first_result_p95_at_most_50ms:r.first.input_to_result_ms.p95<=50,
-    first_flush_p95_at_most_50ms:r.first.input_to_flush_ms.p95<=50,
+    first_editable_p95_at_most_200ms:coldChecks(r.first).editable_ms,
+    first_result_p95_at_most_50ms:coldChecks(r.first).input_to_result_ms,
+    first_flush_p95_at_most_50ms:coldChecks(r.first).input_to_flush_ms,
+    first_by_display:mapKeys(monitors,m=>coldChecks(firstByDisplay[m])),
     warm_editable_result_flush:mapKeys(monitors,m=>{
       const v=r.reopen.by_display[m];
       return [v.editable_ms.p95<=100,v.input_to_result_ms.p95<=50,v.input_to_flush_ms.p95<=50];
@@ -297,9 +309,11 @@ function verifyResumes(s, take, dpi, pairs, cold) {
         .every(k=>idle[k].gpu_dedicated_bytes===0 && idle[k].gpu_shared_bytes===0)),
     every_recovery_editable_at_most_200ms:cold.every(t=>t.editable_ms<=200),
     recovery_editable_p95_at_most_200ms:count>=20?overall.editable_ms.p95<=200:null,
+    recovery_result_p95_at_most_50ms:coldChecks(overall).input_to_result_ms,
+    recovery_by_display:mapKeys(monitors,m=>coldChecks(screens[m])),
     recovery_flush_p95_at_most_50ms:count>=20?overall.input_to_flush_ms.p95<=50:null,
   };
-  return {intervals:sets,overall,screens,startup:startupInfo,checks};
+  return {intervals:sets,overall,screens,first_by_display:firstByDisplay,startup:startupInfo,checks};
 }
 
 function analyzeResident(s,series=false) {
@@ -522,6 +536,10 @@ function selfTest(a,b) {
 }
 
 function seriesControls(data) {
+  const boundary={editable_ms:{n:20,p95:200},input_to_result_ms:{n:19,p95:12},input_to_flush_ms:{n:20,p95:50.00001}};
+  valid(isDeepStrictEqual(coldChecks(boundary),{
+    editable_ms:true,input_to_result_ms:null,input_to_flush_ms:false
+  }),'P95 sample-size or latency boundary changed');
   const cases=[
     ['stale marker',s=>{s.recoveries[1].headless_stamp=s.recoveries[0].headless_stamp;}],
     ['absent release',s=>{s.recoveries.at(-1).idle_pages_offered=false;}],
@@ -541,6 +559,8 @@ function seriesControls(data) {
     ['incorrect sequence',s=>{s.samples.at(-2).phase='reopen-open';}],
     ['lost resources',s=>{delete s.samples.at(-1).handles;}],
     ['unverified pretrim',s=>{s.pretrim.at(-1).threads++;}],
+    ['altered result P95',s=>{s.report.recovery_series.latency.input_to_result_ms.p95++;}],
+    ['altered secondary P95',s=>{s.report.recovery_series.secondary.input_to_flush_ms.p95++;}],
     ['altered P95',s=>{s.report.recovery_series.latency.editable_ms.p95++;}],
     ['incorrect exit',s=>{s.report.clean_exits--;}],
     ['unchecked UIA',s=>{s.meta.no_uia=true;}],
@@ -569,7 +589,7 @@ try {
     result={status:'review',os_build:s.meta.os_build,resident:r,
             limitations:['Each cycle waits for the application timer. This measures the same process.',
                          'Only long-idle runs check settled memory after two minutes.',
-                         'A pass/fail check for the cold P95 requires at least twenty samples.']};
+                         'First-open and recovery P95 checks require twenty samples in each reported group.']};
     if(test) result.invalid_inputs_rejected=seriesControls(s);
     name=s.id+'_series.json';
   } else {

@@ -1,6 +1,10 @@
 mod accessibility;
 mod browser;
 pub(crate) mod credentials;
+#[cfg(feature = "native-tests")]
+mod memory_report;
+#[cfg(feature = "native-tests")]
+pub use memory_report::diagnostic_memory;
 mod dismissal;
 #[cfg(feature = "native-tests")]
 pub(crate) mod fixture;

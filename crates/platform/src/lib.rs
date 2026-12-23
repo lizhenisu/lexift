@@ -26,6 +26,8 @@ pub use feature_keys::{FeatureHotkeyEvent, FeatureHotkeys, FeatureKey, PendingFe
 pub use geometry::{Monitor, Rect};
 pub use links::ProjectLink;
 #[cfg(all(windows, feature = "native-tests"))]
+pub use native::diagnostic_memory;
+#[cfg(all(windows, feature = "native-tests"))]
 pub use native::fixture::{restrict_pointer_for_test, restrict_selection_for_test};
 pub use native::{
     DismissWatcher, Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut,
