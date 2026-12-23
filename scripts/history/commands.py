@@ -1,0 +1,240 @@
+"""Independent SQLite verifier for one freshly created disposable profile."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import struct
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2] / "target/m3/profiles"
+LIMIT = 4 * 1024 * 1024
+ROWS = {
+    "guide": ("app.guide",),
+    "live": ("app.toggle-theme", "app.guide"),
+    "restart": ("app.toggle-theme", "app.guide"),
+    "settings": ("app.settings", "app.toggle-theme", "app.guide"),
+    "empty": (),
+    "quit": ("app.quit",),
+}
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("fixture invariant")
+
+
+def plain(path, directory=False):
+    details = path.lstat()
+    require(path.resolve(strict=True) == path)
+    require(not getattr(details, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    if directory:
+        require(stat.S_ISDIR(details.st_mode))
+    else:
+        require(stat.S_ISREG(details.st_mode) and details.st_nlink == 1 and details.st_size <= LIMIT)
+    return details
+
+
+def content(path):
+    before = plain(path)
+    with path.open("rb") as handle:
+        require(os.path.samestat(before, os.fstat(handle.fileno())))
+        data = handle.read(LIMIT + 1)
+        require(len(data) <= LIMIT)
+        return data
+
+
+def scope(identity):
+    require(re.fullmatch(r"h(en|zh)(96|120)-[a-f0-9]{32}", identity))
+    location = ROOT / identity
+    plain(location, True)
+    require(content(location / "history-fixture") == b"commands")
+    require(content(location / "context") == b"empty")
+    require(re.fullmatch(rb"\d{1,10}", content(location / "ready")))
+    path = location / "recent.sqlite3"
+    plain(path)
+    for suffix in ("-journal", "-wal", "-shm"):
+        sidecar = location / (path.name + suffix)
+        if os.path.lexists(sidecar):
+            plain(sidecar)
+    return path
+
+
+def verify_database(db, expected):
+    require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
+    require(db.execute("PRAGMA user_version").fetchone() == (1,))
+    tables = db.execute("SELECT type, name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").fetchall()
+    require(tables == [("table", "recent_commands")])
+    columns = db.execute("PRAGMA table_xinfo(recent_commands)").fetchall()
+    require(columns == [
+        (0, "command_id", "TEXT", 1, None, 1, 0),
+        (1, "unix_ms", "INTEGER", 1, None, 0, 0),
+    ])
+    indices = db.execute("PRAGMA index_list(recent_commands)").fetchall()
+    require(len(indices) == 1 and indices[0][2:] == (1, "pk", 0))
+    key = db.execute("PRAGMA index_info(sqlite_autoindex_recent_commands_1)").fetchall()
+    require(key == [(0, 0, "command_id")])
+    records = db.execute(
+        "SELECT command_id, unix_ms FROM recent_commands ORDER BY unix_ms DESC, command_id"
+    ).fetchall()
+    require(tuple(row[0] for row in records) == expected)
+    now = time.time_ns() // 1_000_000
+    require(all(type(stamp) is int and 0 <= now - stamp < 3_600_000 for _, stamp in records))
+    return len(records)
+
+
+def read_database(path, expected):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        return verify_database(db, expected)
+
+
+def reject_content(raw, identity, retired=False):
+    needles = ["LX_SYNTHETIC_Q_81C7", "HIST-PREVIEW-4BD8", "命令搜索样本", identity, str(ROOT), str(ROOT).replace("\\", "/")]
+    if retired:
+        needles += ["app.guide", "app.toggle-theme", "app.settings"]
+    for value in needles:
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            require(value.encode(encoding) not in raw)
+    require(b"\x89PNG\r\n\x1a\n" not in raw)
+
+
+def committed_frames(data):
+    magic, version, page = struct.unpack_from(">III", data)
+    require(magic in (0x377F0682, 0x377F0683) and version == 3_007_000)
+    require(512 <= page <= 65536 and page & (page - 1) == 0)
+    count, remainder = divmod(len(data) - 32, 24 + page)
+    require(count > 0 and remainder == 0)
+    committed = 0
+    for index in range(count):
+        frame = 32 + index * (24 + page)
+        require(data[frame + 8:frame + 16] == data[16:24])
+        if struct.unpack_from(">I", data, frame + 4)[0]:
+            committed += 1
+    require(committed > 0 and b"app.toggle-theme" in data)
+    return committed
+
+
+def scan(path, phase):
+    # During an active reader, Windows reserves byte ranges inside the
+    # shared-memory index. Inspect all sidecars after both owners have exited.
+    observed = set()
+    committed = 0
+    entries = list(path.parent.iterdir())
+    require(len(entries) < 48)
+    for item in entries:
+        if item.name in {"ready", "config.toml", "context", "history-fixture"}:
+            continue
+        if item.name in {"preview-ready", "preview-returned", "preview-release"}:
+            require(content(item) == (b"go" if item.name == "preview-release" else b""))
+            continue
+        if item.name == "history":
+            plain(item, True)
+            require(not any(item.iterdir()))
+            continue
+        require(item.name.startswith("recent.sqlite3") or item.suffix in {".tmp", ".log", ".part"})
+        raw = content(item)
+        reject_content(raw, path.parent.name, retired=phase in ("empty", "quit"))
+        require(item.name in {"recent.sqlite3", "recent.sqlite3-wal", "recent.sqlite3-shm"})
+        observed.add(item.name)
+        if item.name == "recent.sqlite3-wal" and phase == "crash":
+            committed = committed_frames(raw)
+    if phase == "crash":
+        require("recent.sqlite3-wal" in observed and "recent.sqlite3-shm" in observed)
+    return dict(files=len(observed), commits=committed, scanned=True)
+
+
+def reader(path):
+    # A passive reader keeps the first snapshot live so that the app's
+    # next committed command remains in the WAL when its process is killed.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        verify_database(db, ROWS["guide"])
+        require(db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",))
+        db.execute("BEGIN")
+        verify_database(db, ROWS["guide"])
+        print("snapshot-open", flush=True)
+        require(sys.stdin.readline(32).strip() == "interrupt")
+        verify_database(db, ROWS["guide"])
+        require(read_database(path, ROWS["live"]) == 2)
+        # Only this disposable helper exits without closing the read
+        # transaction. A normal close could checkpoint the untested WAL.
+        os._exit(0)
+
+
+def hold_writer(path):
+    # BEGIN IMMEDIATE takes the database writer slot without changing a row.
+    # Readers stay independent, including the app's count and this verifier.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN IMMEDIATE")
+        verify_database(db, ROWS["guide"])
+        before = db.execute("SELECT unix_ms FROM recent_commands").fetchone()
+        print("writer-open", flush=True)
+        require(sys.stdin.readline(32).strip() == "release")
+        require(scope(path.parent.name) == path)
+        require(read_database(path, ROWS["guide"]) == 1)
+        require(db.execute("SELECT unix_ms FROM recent_commands").fetchone() == before)
+        db.rollback()
+        verify_database(db, ROWS["guide"])
+
+
+def self_test():
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("PRAGMA user_version=1")
+        db.execute("CREATE TABLE recent_commands(command_id TEXT PRIMARY KEY NOT NULL,"
+                   "unix_ms INTEGER NOT NULL) STRICT, WITHOUT ROWID")
+        db.execute("INSERT INTO recent_commands VALUES ('app.guide',?)", (time.time_ns() // 1_000_000,))
+        verify_database(db, ROWS["guide"])
+        db.execute("CREATE TABLE unexpected(payload TEXT)")
+        try:
+            verify_database(db, ROWS["guide"])
+        except ValueError:
+            pass
+        else:
+            raise ValueError("schema negative control")
+    sample = bytearray(32 + 24 + 512)
+    struct.pack_into(">III", sample, 0, 0x377F0682, 3_007_000, 512)
+    struct.pack_into(">II", sample, 32, 2, 2)
+    sample[-16:] = b"app.toggle-theme"
+    require(committed_frames(sample) == 1)
+    for invalid in (sample[:32], sample[:-1], bytes(len(sample))):
+        try:
+            committed_frames(invalid)
+        except ValueError:
+            continue
+        raise ValueError("WAL negative control")
+    for value in [b"LX_SYNTHETIC_Q_81C7", "命令搜索样本".encode("utf-16-le"), b"app.guide"]:
+        try:
+            reject_content(value, "test-profile", True)
+        except ValueError:
+            continue
+        raise ValueError("content negative control")
+    return dict(checked=True)
+
+
+def run():
+    if sys.argv[1:] == ["--check"]:
+        return self_test()
+    phase, identity = sys.argv[1:]
+    path = scope(identity)
+    if phase == "reader":
+        return reader(path)
+    if phase == "writer":
+        return hold_writer(path)
+    if phase == "crash":
+        # Do not open SQLite before the app has recovered its own database.
+        return scan(path, phase)
+    records = read_database(path, ROWS[phase])
+    return dict(rows=records, **({} if phase == "live" else scan(path, phase)))
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(run()))
+    except (OSError, KeyError, ValueError, TypeError, sqlite3.Error, struct.error):
+        sys.exit("Command history fixture invariant failed")
