@@ -48,6 +48,7 @@ pub(super) struct Hub {
     serial: u64,
     pending: Option<Freeze>,
     live: Option<Group>,
+    borrowed_focus: Option<u64>,
     write: Option<output::Write>,
     dialog: Option<output::Dialog>,
     folder: Option<folder::Picker>,
@@ -230,6 +231,38 @@ impl Desktop {
         }
     }
 
+    // Only a confirmed editor can lend focus to the launcher or the
+    // read-only image list. Leaving both still retires the frozen desktop.
+    fn check_capture_focus(&mut self, id: u64, cx: &mut AsyncApp) {
+        self.studio.borrowed_focus = None;
+        let Some(group) = self.studio.live.as_ref().filter(|g| g.id == id) else {
+            return;
+        };
+        if group.owns_focus(cx) || self.result_has_focus(cx) {
+            return;
+        }
+        let images = self.history.capture_window().map(|(handle, _)| handle);
+        if self.studio.editing(cx)
+            && [self.panel, images].into_iter().flatten().any(|handle| {
+                handle
+                    .update(cx, |_, w, _| {
+                        NativeWindow::from_window(w).is_ok_and(|native| native.is_foreground())
+                    })
+                    .unwrap_or(false)
+            })
+        {
+            self.studio.borrowed_focus = Some(id);
+        } else {
+            self.end_studio(cx);
+        }
+    }
+
+    pub(super) fn recheck_capture_focus(&mut self, cx: &mut AsyncApp) {
+        if let Some(id) = self.studio.borrowed_focus {
+            self.check_capture_focus(id, cx);
+        }
+    }
+
     pub(super) fn studio_closed(&mut self, cx: &mut AsyncApp) {
         self.retire_lost_forms(cx);
         self.check_region_library(cx);
@@ -238,8 +271,10 @@ impl Desktop {
             self.end_scrolling(cx);
             self.end_studio(cx);
         }
+        self.recheck_capture_focus(cx);
     }
     pub(super) fn end_studio(&mut self, cx: &mut AsyncApp) {
+        self.studio.borrowed_focus = None;
         self.close_capture_forms(cx);
         self.close_region_library(cx);
         self.close_offer(cx);
@@ -444,11 +479,7 @@ impl Desktop {
             Event::Requested(Action::StopBatch) => self.stop_batch(),
             Event::Requested(Action::SaveRegion) => self.region_library(true, cx).await?,
             Event::Requested(Action::Size) => self.size_sheet(cx).await?,
-            Event::Focus => {
-                if !group.owns_focus(cx) && !self.result_has_focus(cx) {
-                    self.end_studio(cx);
-                }
-            }
+            Event::Focus => self.check_capture_focus(id, cx),
             Event::Activate(index) => {
                 if group.owns_focus(cx) {
                     group.activate(index, cx);

@@ -179,6 +179,7 @@ impl Desktop {
             }
             Input::ImageFocus(owner) if owns(self.history.images, owner, cx) => {
                 self.sync_image_layer(cx)?;
+                self.recheck_capture_focus(cx);
             }
             Input::Images(owner, event) if owns(self.history.images, owner, cx) => {
                 self.history_photo_action(event, cx).await?;
