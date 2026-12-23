@@ -65,11 +65,14 @@ impl Desktop {
     ) -> anyhow::Result<()> {
         self.dismiss_picture_menu(true, cx);
         self.refresh_manager(cx);
-        if let Some(Manager { handle, .. }) = self.pictures.manager {
-            handle.update(cx, |_, w, _| NativeWindow::from_window(w)?.show())??;
+        let previous = self.auxiliary_source(cx);
+        if let Some(manager) = &mut self.pictures.manager {
+            manager
+                .handle
+                .update(cx, |_, w, _| NativeWindow::from_window(w)?.show())??;
+            manager.previous = previous;
             return Ok(());
         }
-        let previous = Foreground::capture();
         let rows = self.manager_rows(cx);
         let area =
             Monitor::at_cursor()?.position(448, PinManager::preferred_height(rows.len()), 0.35);

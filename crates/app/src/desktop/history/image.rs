@@ -304,13 +304,15 @@ impl Desktop {
             self.close_image_history(cx);
             return Ok(());
         }
+        let previous = self.auxiliary_source(cx);
         self.history.return_to_ink = self
             .ink_target(cx)
-            .filter(|(_, target)| Some(*target) == Foreground::capture());
+            .filter(|(_, target)| Some(*target) == previous);
         if let Some(handle) = self.history.images {
             handle.update(cx, |_, window, _| {
                 NativeWindow::from_window(window)?.activate_for_edit()
             })??;
+            self.history.images_previous = previous;
             return self.sync_image_layer(cx);
         }
         #[cfg(feature = "native-tests")]
@@ -382,7 +384,7 @@ impl Desktop {
                 },
             )
             .await?;
-        self.history.images_previous = Foreground::capture();
+        self.history.images_previous = previous;
         self.history.images = Some(handle);
         self.history_images_changed(cx);
         if self.history.images != Some(handle) {
