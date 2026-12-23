@@ -17,6 +17,87 @@ pub struct PreviewLayer {
     capture: Arc<CaptureFrame>,
     effects: mosaic_worker::Frame,
 }
+
+/// A suspended desktop has its own IDs, erasers and effect inputs. Keep
+/// only the lens / mosaic samples from *before* the screenshot is flattened.
+/// In particular, no replayed screenshot or pin history is an input here.
+pub struct DesktopInk {
+    document: Arc<Session>,
+    monitors: Vec<(Rect, f32)>,
+    capture: Option<Arc<CaptureFrame>>,
+}
+impl DesktopInk {
+    pub fn suspend(
+        document: Arc<Session>,
+        source: &Frozen,
+        cancelled: &AtomicBool,
+    ) -> Result<Self> {
+        let monitors = source.monitors();
+        if document.displays.len() != monitors.len()
+            || !monitors.iter().all(|(r, _)| document.displays.contains(r))
+        {
+            return Err(Error::new("Desktop layout changed"));
+        }
+        // The virtual bounds may include large gaps. samples() reads only
+        // effect regions, applying the same byte and region limits as export.
+        let capture = samples(&document, Some(source), source.bounds(), cancelled)?;
+        Ok(Self {
+            document,
+            monitors,
+            capture,
+        })
+    }
+    pub fn belongs_to(&self, document: &Arc<Session>) -> bool {
+        Arc::ptr_eq(&self.document, document)
+    }
+    pub fn in_region(
+        &self,
+        region: Rect,
+        scale: f32,
+        cancelled: &AtomicBool,
+    ) -> Result<PreviewLayer> {
+        region.pixel_bytes()?;
+        if !self
+            .monitors
+            .iter()
+            .any(|(area, dpi)| area.contains_rect(region) && *dpi == scale)
+            || cancelled.load(Ordering::Acquire)
+        {
+            return Err(Error::new("Cancelled or stale desktop region"));
+        }
+        PreviewLayer::compile(
+            self.document.clone(),
+            region,
+            self.capture.clone(),
+            self.monitors.clone(),
+            cancelled,
+        )
+    }
+}
+
+fn samples(
+    document: &Session,
+    source: Option<&Frozen>,
+    viewport: Rect,
+    cancelled: &AtomicBool,
+) -> Result<Option<Arc<CaptureFrame>>> {
+    if cancelled.load(Ordering::Acquire)
+        || document.objects.len() > crate::MAX_OBJECTS
+        || document.image_snapshot_bytes() > crate::MAX_DOCUMENT_BYTES
+    {
+        return Err(Error::new("Cancelled or oversized preview"));
+    }
+    if crate::font_service::document_needs_fonts(document) && !crate::font_service::ready() {
+        return Err(Error::new("Annotation fonts unavailable"));
+    }
+    if !document.objects.iter().any(sampled) {
+        return Ok(None);
+    }
+    let source = source.ok_or(Error::new("A source frame is required for this effect"))?;
+    Ok(Some(Arc::new(composition::samples(
+        document, source, viewport, false, cancelled,
+    )?)))
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Content {
     Complete,
@@ -32,25 +113,26 @@ impl PreviewLayer {
         cancelled: &AtomicBool,
     ) -> Result<Self> {
         viewport.pixel_bytes()?;
-        if cancelled.load(Ordering::Acquire)
-            || document.objects.len() > crate::MAX_OBJECTS
-            || document.image_snapshot_bytes() > crate::MAX_DOCUMENT_BYTES
-        {
-            return Err(Error::new("Cancelled or oversized preview"));
-        }
-        if crate::font_service::document_needs_fonts(&document) && !crate::font_service::ready() {
-            return Err(Error::new("Annotation fonts unavailable"));
-        }
-        let needs_source = document.objects.iter().any(sampled);
-        let (capture, effects) = if needs_source {
-            let source = source.ok_or(Error::new("A source frame is required for this effect"))?;
-            let capture = Arc::new(composition::samples(
-                &document, source, viewport, false, cancelled,
-            )?);
+        let capture = samples(&document, source, viewport, cancelled)?;
+        let monitors = capture
+            .as_ref()
+            .and(source)
+            .map(Frozen::monitors)
+            .unwrap_or_default();
+        Self::compile(document, viewport, capture, monitors, cancelled)
+    }
+    fn compile(
+        document: Arc<Session>,
+        viewport: Rect,
+        capture: Option<Arc<CaptureFrame>>,
+        monitors: Vec<(Rect, f32)>,
+        cancelled: &AtomicBool,
+    ) -> Result<Self> {
+        let (capture, effects) = if let Some(capture) = capture {
             let job = mosaic_worker::Job {
                 session: document.clone(),
                 provisional_index: None,
-                monitors: source.monitors(),
+                monitors,
                 capture: capture.clone(),
             };
             let effects = mosaic_worker::process_once(&job, &|| cancelled.load(Ordering::Acquire))
@@ -227,6 +309,60 @@ mod tests {
     use super::*;
     use crate::{Editor, Tool};
     use lexift_capture::Frame;
+
+    #[test]
+    fn recording_desktop_ink_keeps_only_original_effect_samples() {
+        let left = Rect::new(-120, 0, 0, 80);
+        let right = Rect::new(0, 0, 120, 80);
+        for tool in [Tool::MosaicArea, Tool::Magnifier, Tool::Rectangle] {
+            let raw = Arc::new([20, 61, 80, 255].repeat(120 * 80));
+            let weak = Arc::downgrade(&raw);
+            let source = Frozen::new(vec![
+                Frame::new(left, 120, raw).unwrap(),
+                Frame::new(right, 96, Arc::new([5, 10, 15, 255].repeat(120 * 80))).unwrap(),
+            ])
+            .unwrap();
+            let cancelled = AtomicBool::new(false);
+            let mut editor = Editor::new();
+            editor.set_tool(tool);
+            editor.begin((-85., 10.), 1.25);
+            editor.finish((-43., 43.), false);
+            let mut document = editor.snapshot();
+            document.displays = vec![left];
+            assert!(DesktopInk::suspend(Arc::new(document.clone()), &source, &cancelled).is_err());
+            document.displays = vec![right, left];
+            let document = Arc::new(document);
+            assert!(
+                DesktopInk::suspend(document.clone(), &source, &AtomicBool::new(true)).is_err()
+            );
+            let original = PreviewLayer::new(document.clone(), Some(&source), left, &cancelled)
+                .unwrap()
+                .ink(left, 1.25, &cancelled)
+                .unwrap()
+                .unwrap();
+            let suspended = DesktopInk::suspend(document.clone(), &source, &cancelled).unwrap();
+            drop(source);
+            assert!(weak.upgrade().is_none());
+            assert_eq!(suspended.capture.is_none(), tool == Tool::Rectangle);
+            assert!(suspended.belongs_to(&document));
+            assert!(!suspended.belongs_to(&Arc::new((*document).clone())));
+            let layer = suspended.in_region(left, 1.25, &cancelled).unwrap();
+            assert_eq!(
+                layer.ink(left, 1.25, &cancelled).unwrap().unwrap(),
+                original
+            );
+            let other = suspended.in_region(right, 1., &cancelled).unwrap();
+            assert!(other.ink(right, 1., &cancelled).unwrap().is_none());
+            assert!(suspended.in_region(left, 1., &cancelled).is_err());
+            assert!(
+                suspended
+                    .in_region(Rect::new(-40, 0, 40, 80), 1., &cancelled)
+                    .is_err()
+            );
+            cancelled.store(true, Ordering::Release);
+            assert!(suspended.in_region(left, 1.25, &cancelled).is_err());
+        }
+    }
 
     #[test]
     fn drawing_is_transparent_outside_ink_and_clip_and_cancellation_are_checked() {

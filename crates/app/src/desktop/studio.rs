@@ -111,11 +111,15 @@ impl Hub {
 
 struct Prepared {
     scene: Arc<capture::Scene>,
+    desktop: Option<Arc<lexift_annotation::DesktopInk>>,
     frozen: Frozen,
     surfaces: Vec<Surface>,
 }
 impl Prepared {
-    fn desktop(cancel: &AtomicBool, marks: Option<&lexift_annotation::Session>) -> Option<Self> {
+    fn desktop(
+        cancel: &AtomicBool,
+        marks: Option<Arc<lexift_annotation::Session>>,
+    ) -> Option<Self> {
         if cancel.load(Ordering::Acquire) {
             return None;
         }
@@ -124,7 +128,16 @@ impl Prepared {
             cursor: true,
         })
         .ok()?;
-        super::annotate::flatten(&mut scene, marks, cancel)?;
+        let marks = marks.filter(|s| s.has_content());
+        let desktop = if let Some(document) = &marks {
+            let raw = scene.frozen().ok()?;
+            Some(Arc::new(
+                lexift_annotation::DesktopInk::suspend(document.clone(), &raw, cancel).ok()?,
+            ))
+        } else {
+            None
+        };
+        super::annotate::flatten(&mut scene, marks.as_deref(), cancel)?;
         let scene = Arc::new(scene);
         let frozen = scene.frozen().ok()?;
         let mut surfaces = Vec::with_capacity(frozen.frames().len());
@@ -139,6 +152,7 @@ impl Prepared {
         }
         Some(Self {
             scene,
+            desktop,
             frozen,
             surfaces,
         })
@@ -161,33 +175,68 @@ impl Drop for Freeze {
     }
 }
 
+pub(super) struct RecordingScene {
+    pub(super) frozen: Frozen,
+    pub(super) marks: lexift_annotation::Session,
+    pub(super) desktop: Option<Arc<lexift_annotation::DesktopInk>>,
+}
+
 impl Desktop {
     pub(super) fn hide_studio_for_recording(&mut self, cx: &mut AsyncApp) -> bool {
         let Some(g) = self.studio.live.as_mut() else {
             return false;
         };
         if g.recalled.is_some()
+            || g.lifetime.retired()
             || !cx.update(|cx| g.board.read(cx).can_change_frame(cx))
             || !g.hide(cx)
         {
             return false;
         }
         g.board.update(cx, |b, cx| b.pause(cx));
+        self.studio.borrowed_focus = None;
         true
     }
-    pub(super) fn studio_annotation_source(&self, cx: &mut AsyncApp) -> Option<Frozen> {
-        let group = self.studio.live.as_ref()?;
-        Some(cx.update(|cx| group.board.read(cx).selection().frozen().clone()))
+    pub(super) fn recording_scene_current(&self) -> bool {
+        self.studio.live.as_ref().is_some_and(|group| {
+            group.suspended
+                && !group.lifetime.retired()
+                && group.recalled.is_none()
+                && self.current_desktop_ink(group)
+        })
     }
-    pub(super) fn studio_recording_marks(
-        &self,
-        cx: &mut AsyncApp,
-    ) -> Option<lexift_annotation::Session> {
+    fn current_desktop_ink(&self, group: &Group) -> bool {
+        match (
+            self.desktop_marks().filter(|s| s.has_content()),
+            &group.desktop,
+        ) {
+            (Some(document), Some(ink)) => ink.belongs_to(&document),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+    pub(super) fn studio_recording_scene(&self, cx: &mut AsyncApp) -> Option<RecordingScene> {
         let group = self.studio.live.as_ref()?;
-        Some(cx.update(|cx| group.board.read(cx).canvas().read(cx).snapshot()))
+        if group.recalled.is_some() || group.lifetime.retired() || self.studio.switching.is_some() {
+            return None;
+        }
+        // Only the very snapshot suspended for the current live freeze may
+        // supply desktop pixels. A closed or replaced owner cannot be replayed.
+        if !self.current_desktop_ink(group) {
+            return None;
+        }
+        Some(cx.update(|cx| {
+            let board = group.board.read(cx);
+            RecordingScene {
+                frozen: board.selection().frozen().clone(),
+                marks: board.canvas().read(cx).snapshot(),
+                desktop: group.desktop.clone(),
+            }
+        }))
     }
     pub(super) fn restore_studio_after_recording(&mut self, cx: &mut AsyncApp) {
         if let Some(g) = self.studio.live.as_mut()
+            && !g.lifetime.retired()
             && g.resume(cx)
         {
             g.board.update(cx, |b, cx| b.arm(cx));
@@ -275,6 +324,17 @@ impl Desktop {
     }
     pub(super) fn end_studio(&mut self, cx: &mut AsyncApp) {
         self.studio.borrowed_focus = None;
+        // A delayed display notification or closing a suspended screenshot
+        // must not restore interactive pins before the capture owner retires.
+        if self
+            .studio
+            .live
+            .as_ref()
+            .is_some_and(|group| group.suspended)
+            && self.defer_studio_end_for_recording()
+        {
+            return;
+        }
         self.close_capture_forms(cx);
         self.close_region_library(cx);
         self.close_offer(cx);
@@ -377,7 +437,7 @@ impl Desktop {
                     {
                         return None;
                     }
-                    Prepared::desktop(&cancel, marks.as_deref())
+                    Prepared::desktop(&cancel, marks)
                 })
                 .await;
             if tx.try_send(payload).is_ok() {

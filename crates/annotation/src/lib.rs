@@ -14,7 +14,7 @@ mod eraser;
 mod font_service;
 mod preview;
 mod properties;
-pub use preview::{PreviewLayer, damage};
+pub use preview::{DesktopInk, PreviewLayer, damage};
 mod tools;
 pub use editor::{Editor, Key, PointerRole, TextRequest};
 pub use tools::{Settings, Tool};

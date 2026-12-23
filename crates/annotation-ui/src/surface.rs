@@ -4,7 +4,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
     RenderImage, Styled as _, Subscription, Task, Window, div, img, px,
 };
-use lexift_annotation::{ObjectId, PreviewLayer, Session, damage};
+use lexift_annotation::{DesktopInk, ObjectId, PreviewLayer, Session, damage};
 use lexift_capture::{Error, Frozen, Rect, Result};
 use std::{
     collections::BTreeMap,
@@ -103,6 +103,7 @@ impl Frame {
 }
 
 type Tile = (Rect, Option<Arc<RenderImage>>);
+type Bitmaps = BTreeMap<(i32, i32), (Rect, Arc<RenderImage>)>;
 fn produce(
     request: &Frame,
     previous: Option<&Frame>,
@@ -112,13 +113,36 @@ fn produce(
     let Some(dirty) = request.changes(previous) else {
         return Ok(Vec::new());
     };
-    let tiles = request.viewport.tiles()?;
     let layer = PreviewLayer::new(
         request.session.clone(),
         source.as_ref(),
         request.viewport.display,
         cancel,
     )?;
+    render_tiles(&layer, request.viewport, dirty, request.hovered, cancel)
+}
+
+fn backdrop(ink: &DesktopInk, viewport: Viewport, cancel: &AtomicBool) -> Result<Bitmaps> {
+    if viewport.recording != Some(RecordingLayer::Ink) {
+        return Err(Error::new("Invalid desktop ink surface"));
+    }
+    let layer = ink.in_region(viewport.display, viewport.scale, cancel)?;
+    Ok(
+        render_tiles(&layer, viewport, viewport.display, None, cancel)?
+            .into_iter()
+            .filter_map(|(area, bitmap)| Some(((area.left, area.top), (area, bitmap?))))
+            .collect(),
+    )
+}
+
+fn render_tiles(
+    layer: &PreviewLayer,
+    viewport: Viewport,
+    dirty: Rect,
+    hovered: Option<ObjectId>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Tile>> {
+    let tiles = viewport.tiles()?;
     let mut ready = Vec::new();
     for tile in tiles {
         if tile.intersection(dirty).is_none() {
@@ -127,11 +151,11 @@ fn produce(
         if cancel.load(Ordering::Acquire) {
             return Err(Error::new("Preview superseded"));
         }
-        let image = match request.viewport.recording {
-            None => layer.tile(tile, request.viewport.scale, request.hovered, cancel)?,
-            Some(RecordingLayer::Ink) => layer.ink(tile, request.viewport.scale, cancel)?,
+        let image = match viewport.recording {
+            None => layer.tile(tile, viewport.scale, hovered, cancel)?,
+            Some(RecordingLayer::Ink) => layer.ink(tile, viewport.scale, cancel)?,
             Some(RecordingLayer::Controls) => {
-                layer.controls(tile, request.viewport.scale, request.hovered, cancel)?
+                layer.controls(tile, viewport.scale, hovered, cancel)?
             }
         };
         let bitmap = if let Some(mut pixels) = image {
@@ -164,7 +188,9 @@ pub struct AnnotationView {
     viewport: Viewport,
     epoch: u64,
     shown: Option<Frame>,
-    tiles: BTreeMap<(i32, i32), (Rect, Arc<RenderImage>)>,
+    tiles: Bitmaps,
+    desktop: Option<Arc<DesktopInk>>,
+    backdrop: Option<Bitmaps>,
     current: Option<Running>,
     inline: Option<text::Inline>,
     paused: bool,
@@ -204,7 +230,9 @@ impl AnnotationView {
         );
         let released = cx.on_release(|this, cx| {
             this.current = None;
+            this.desktop = None;
             this.clear_tiles(cx);
+            this.clear_backdrop(cx);
         });
         let mut this = Self {
             canvas,
@@ -217,6 +245,8 @@ impl AnnotationView {
             epoch: 0,
             shown: None,
             tiles: BTreeMap::new(),
+            desktop: None,
+            backdrop: None,
             current: None,
             inline: None,
             paused: false,
@@ -239,10 +269,19 @@ impl AnnotationView {
             return;
         }
         self.viewport.recording = Some(mode);
+        self.desktop = None;
         if mode == RecordingLayer::Ink {
             self.inline = None;
         }
         self.reset(cx);
+    }
+    /// Draw the suspended desktop behind recording edits. It never enters
+    /// the recording editor, its undo history or the excluded input plane.
+    pub fn set_desktop_ink(&mut self, ink: Arc<DesktopInk>, cx: &mut Context<Self>) {
+        if self.viewport.recording == Some(RecordingLayer::Ink) {
+            self.desktop = Some(ink);
+            self.reset(cx);
+        }
     }
     pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
         if !(0.25..=16.).contains(&scale) || scale == self.viewport.scale {
@@ -262,10 +301,15 @@ impl AnnotationView {
         self.shown.as_ref().map(|s| s.revision)
     }
     pub fn pixel_count(&self) -> u64 {
-        self.tiles
-            .values()
+        self.bitmaps()
             .map(|(b, _)| u64::from(b.width()) * u64::from(b.height()))
             .sum()
+    }
+    fn bitmaps(&self) -> impl Iterator<Item = &(Rect, Arc<RenderImage>)> {
+        self.backdrop
+            .iter()
+            .flat_map(|tiles| tiles.values())
+            .chain(self.tiles.values())
     }
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.paused = true;
@@ -278,8 +322,16 @@ impl AnnotationView {
     }
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.clear_tiles(cx);
+        self.clear_backdrop(cx);
         self.request(cx);
         cx.notify();
+    }
+    fn clear_backdrop(&mut self, cx: &mut App) {
+        if let Some(tiles) = self.backdrop.take() {
+            for (_, tile) in tiles.into_values() {
+                cx.drop_image(tile, None);
+            }
+        }
     }
     fn clear_tiles(&mut self, cx: &mut App) {
         self.shown = None;
@@ -312,8 +364,10 @@ impl AnnotationView {
             session: Arc::new(canvas.preview()),
             hovered: canvas.hovered,
         };
+        let desktop = self.desktop.clone().filter(|_| self.backdrop.is_none());
         if self.viewport.visible().is_none()
-            || (!request.session.has_content()
+            || (desktop.is_none()
+                && !request.session.has_content()
                 && request.session.rectangle_erase_geometry().is_none())
         {
             self.clear_tiles(cx);
@@ -330,7 +384,16 @@ impl AnnotationView {
         let task = cx.spawn(async move |owner, cx| {
             let (request, tiles) = cx
                 .background_spawn(async move {
-                    let result = produce(&request, previous.as_ref(), source, &signal);
+                    // Publish both layers under the same frame fence. A stale
+                    // or failed request must not admit a partially drawn scene.
+                    let result = desktop
+                        .as_deref()
+                        .map(|ink| backdrop(ink, request.viewport, &signal))
+                        .transpose()
+                        .and_then(|base| {
+                            produce(&request, previous.as_ref(), source, &signal)
+                                .map(|batch| (base, batch))
+                        });
                     lexift_annotation::clear_render_cache();
                     (request, result)
                 })
@@ -342,7 +405,10 @@ impl AnnotationView {
                     return;
                 }
                 match tiles {
-                    Ok(batch) => {
+                    Ok((base, batch)) => {
+                        if base.is_some() {
+                            this.backdrop = base;
+                        }
                         for (bounds, next) in batch {
                             let key = (bounds.left, bounds.top);
                             if let Some((_, old)) = this.tiles.remove(&key) {
@@ -375,7 +441,7 @@ impl Render for AnnotationView {
             .size_full()
             .relative()
             .overflow_hidden()
-            .children(self.tiles.values().map(|(area, bitmap)| {
+            .children(self.bitmaps().map(|(area, bitmap)| {
                 img(bitmap.clone())
                     .absolute()
                     .left(px((area.left - origin.left) as f32 / scale))

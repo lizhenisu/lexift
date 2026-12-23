@@ -2,6 +2,15 @@ use super::*;
 use display::{Opening, editor_bounds, native, screen};
 use lexift_picture::Transition;
 
+fn capture_target<T>(
+    owner: T,
+    suspended: bool,
+    hidden: bool,
+    passthrough: bool,
+) -> Option<(T, bool)> {
+    (suspended && !hidden).then_some((owner, passthrough))
+}
+
 pub(super) fn apply(
     entry: Entry,
     state: PinState,
@@ -86,12 +95,37 @@ impl Desktop {
             .values()
             .filter_map(|entry| {
                 let state = self.pictures.pins.get(entry.pin?)?.state();
-                (state.capture_hidden && !state.hidden)
-                    .then_some((entry.handle, state.policy.passthrough))
+                capture_target(
+                    entry.handle,
+                    state.capture_hidden,
+                    state.hidden,
+                    state.policy.passthrough,
+                )
             })
             .chain(self.pictures.text.values().filter_map(|entry| {
-                (entry.suspended && !entry.hidden).then_some((entry.handle, false))
+                capture_target(entry.handle, entry.suspended, entry.hidden, false)
             }))
+    }
+    pub(in crate::desktop) fn recording_pin_targets(&self) -> anyhow::Result<Vec<(Handle, bool)>> {
+        let pictures = &self.pictures;
+        // Validate every model owner before exposing the first HWND. Never
+        // reopen a closed result or consult a history entry for this scene.
+        if pictures.pins.editing().is_some()
+            || pictures
+                .pins
+                .iter()
+                .any(|(id, pin)| !pin.state().capture_hidden || pictures.owner(id).is_none())
+            || pictures.text.values().any(|entry| !entry.suspended)
+            || pictures
+                .entries
+                .values()
+                .filter(|entry| entry.pin.is_some())
+                .count()
+                != pictures.pins.len()
+        {
+            return Err(Error::Busy.into());
+        }
+        Ok(self.refresh_pin_targets().collect())
     }
 
     pub(in crate::desktop) fn expose_pins_for_refresh(
@@ -231,7 +265,7 @@ impl Desktop {
             return Ok(());
         }
         let state = self.pictures.pins.get(pin).ok_or(Error::Stale)?.state();
-        if self.pictures.pins.editing() != Some(pin) {
+        if self.pictures.pins.editing() != Some(pin) && !self.borrowed_pin(entry.handle) {
             apply(entry, state, false, cx)?;
         }
         Ok(())
@@ -550,5 +584,32 @@ impl Desktop {
             })?;
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_target;
+
+    #[test]
+    fn recording_pins_expose_only_suspended_visible_owners_with_original_input_policy() {
+        let targets: Vec<_> = [
+            ("through", true, false, true),
+            ("interactive", true, false, false),
+            ("hidden", true, true, false),
+            ("hidden-through", true, true, true),
+            ("text", true, false, false),
+            ("hidden-text", true, true, false),
+            ("late-owner", false, false, false),
+        ]
+        .into_iter()
+        .filter_map(|(owner, suspended, hidden, through)| {
+            capture_target(owner, suspended, hidden, through)
+        })
+        .collect();
+        assert_eq!(
+            targets,
+            [("through", true), ("interactive", false), ("text", false)]
+        );
     }
 }

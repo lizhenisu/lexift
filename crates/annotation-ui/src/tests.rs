@@ -290,6 +290,103 @@ impl ViewFixture {
 }
 
 #[gpui_kit::test]
+fn recording_desktop_ink_survives_independent_edits_and_retires_with_its_view(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let f = ViewFixture::open(cx);
+    let mut original = Editor::new();
+    original.set_tool(Tool::Rectangle);
+    original.begin((-510., -40.), 1.);
+    original.finish((-421., 50.), false);
+    let mut document = original.snapshot();
+    document.displays = vec![BOUNDS];
+    let document = Arc::new(document);
+    let source = Frozen::new(vec![
+        Frame::new(BOUNDS, 96, Arc::new([18, 81, 31, 255].repeat(1200 * 600))).unwrap(),
+    ])
+    .unwrap();
+    let suspend = || {
+        Arc::new(
+            lexift_annotation::DesktopInk::suspend(
+                document.clone(),
+                &source,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap(),
+        )
+    };
+    let layer = suspend();
+    let weak = Arc::downgrade(&layer);
+    f.layer.update(cx, |v, cx| {
+        v.set_recording_layer(RecordingLayer::Ink, cx);
+        v.set_scale(1.25, cx);
+        v.set_desktop_ink(layer, cx);
+    });
+    // A stale display must not admit a blank recording. Then install the
+    // exact monitor scale, as the Windows host does before presentation.
+    cx.run_until_parked();
+    f.frame(cx, |_, cx| {
+        assert_eq!(f.layer.read(cx).pixel_count(), 0);
+        assert_eq!(f.layer.read(cx).revision(), None);
+    });
+    f.layer.update(cx, |v, cx| v.set_scale(1., cx));
+    // Supersede the retry worker before it posts a completion.
+    f.canvas.update(cx, |doc, cx| {
+        doc.set_tool(Tool::Rectangle, cx);
+        doc.begin((-500., -30.), 1., cx);
+        doc.finish((-425., 55.), false, cx);
+    });
+    cx.run_until_parked();
+    f.frame(cx, |_, cx| {
+        assert_eq!(f.layer.read(cx).pixel_count(), 2 * 512 * 512);
+        assert_eq!(
+            f.layer.read(cx).revision(),
+            Some(f.canvas.read(cx).revision())
+        );
+        let editing = f.canvas.read(cx).snapshot();
+        assert_eq!(editing.objects.len(), 1);
+        assert_eq!(editing.objects[0].id, document.objects[0].id);
+        assert_ne!(editing.objects[0].bounds, document.objects[0].bounds);
+    });
+    f.canvas.update(cx, |doc, cx| doc.clear(cx));
+    cx.run_until_parked();
+    f.frame(cx, |_, cx| {
+        assert_eq!(f.layer.read(cx).pixel_count(), 512 * 512);
+        assert!(f.canvas.read(cx).snapshot().objects.is_empty());
+        assert_eq!(document.objects.len(), 1);
+    });
+    f.layer.update(cx, |v, cx| {
+        v.set_recording_layer(RecordingLayer::Controls, cx)
+    });
+    cx.run_until_parked();
+    f.frame(cx, |_, cx| assert_eq!(f.layer.read(cx).pixel_count(), 0));
+    assert!(weak.upgrade().is_none());
+    // Closing a populated ink view must not retain its desktop or textures.
+    let next = suspend();
+    let retained = Arc::downgrade(&next);
+    let view = f.layer.downgrade();
+    f.layer.update(cx, |v, cx| {
+        v.set_recording_layer(RecordingLayer::Ink, cx);
+        v.set_desktop_ink(next, cx);
+    });
+    cx.run_until_parked();
+    f.frame(cx, |_, cx| {
+        assert_eq!(f.layer.read(cx).pixel_count(), 512 * 512)
+    });
+    // Release the fixture's extra entity handle on the app turn so GPUI
+    // actually drains its deferred entity release callbacks.
+    cx.update_window(f.window, move |_, w, _| {
+        w.remove_window();
+        drop(f);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(view.upgrade().is_none());
+    assert!(retained.upgrade().is_none());
+}
+
+#[gpui_kit::test]
 fn recording_toolbar_has_only_document_actions_and_keeps_pixel_owners_separate(
     cx: &mut TestAppContext,
 ) {

@@ -64,6 +64,7 @@ pub(super) struct Group {
     pub(super) lifetime: Lifetime,
     pub(super) command: CommandId,
     pub(super) scene: Arc<capture::Scene>,
+    pub(super) desktop: Option<Arc<lexift_annotation::DesktopInk>>,
     pub(super) board: Entity<Board>,
     pub(super) windows: Vec<(Handle, Rect)>,
     pub(super) region: Option<SelectionId>,
@@ -83,6 +84,7 @@ impl Group {
     ) -> anyhow::Result<Self> {
         let Prepared {
             scene,
+            desktop: desktop_ink,
             frozen,
             surfaces,
         } = prepared;
@@ -147,6 +149,7 @@ impl Group {
                 lexift_studio_ui::SCREENSHOT
             },
             scene,
+            desktop: desktop_ink,
             board,
             windows: Vec::new(),
             previous: start.previous,

@@ -1,7 +1,9 @@
 //! A passive pin may enter focused editing without recreating the GPUI surface.
 //! A failed transition restores its last acknowledged input policy and bounds.
 use super::*;
+mod recording;
 mod shadow;
+pub use recording::RecordingPin;
 
 pub fn apply(
     window: &NativeWindow<'_>,

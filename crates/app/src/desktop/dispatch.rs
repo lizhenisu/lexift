@@ -17,6 +17,7 @@ pub(super) enum Transition {
     OcrEnd,
     StudioEnd,
     StudioFocus,
+    RecordingLost,
     Parameters,
     SheetFocus,
     Regions,
@@ -103,6 +104,30 @@ impl Dispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recording_pins_loss_survives_a_full_inbox_independently_of_studio_close() {
+        use super::super::recording::Input;
+        let (tx, rx) = Dispatch::channel();
+        for _ in 0..rx.capacity().unwrap() {
+            assert!(tx.try_send(ActionRequest::Suspend).is_ok());
+        }
+        tx.post(Transition::StudioEnd, ActionRequest::Closed);
+        for _ in 0..128 {
+            tx.post(
+                Transition::RecordingLost,
+                ActionRequest::Recording(Input::Lost(42)),
+            );
+        }
+        let mut pending = tx.on_wake(rx.try_recv().unwrap());
+        assert!(matches!(pending.next(), Some(ActionRequest::Suspend)));
+        assert!(matches!(pending.next(), Some(ActionRequest::Closed)));
+        assert!(matches!(
+            pending.next(),
+            Some(ActionRequest::Recording(Input::Lost(42)))
+        ));
+        assert!(pending.next().is_none());
+    }
+
     #[test]
     fn saturating_pin_menus_keeps_one_slot_and_never_replaces_a_newer_owner() {
         use super::super::pictures::{CopyGuard, Input};

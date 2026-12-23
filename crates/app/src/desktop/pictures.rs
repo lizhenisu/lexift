@@ -258,6 +258,18 @@ impl Desktop {
         input: Input,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        // A queued click might outlive the screenshot's visibility change.
+        // Do not reopen an interactive menu or change a borrowed HWND.
+        if let Input::Menu(id, _) | Input::Window(id, _) | Input::Edit(id, _) | Input::Close(id) =
+            input
+            && self
+                .pictures
+                .entries
+                .get(&id)
+                .is_some_and(|e| self.borrowed_pin(e.handle))
+        {
+            return Ok(());
+        }
         match input {
             Input::Close(id) => self.remove_picture(id, cx),
             Input::Freeze(id) => self.freeze_live_pin(id, cx).await?,

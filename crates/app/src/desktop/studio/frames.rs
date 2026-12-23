@@ -39,7 +39,7 @@ impl PreparedFrame {
         plan: Plan,
         live: Arc<capture::Scene>,
         stop: &AtomicBool,
-        marks: Option<&lexift_annotation::Session>,
+        marks: Option<Arc<lexift_annotation::Session>>,
     ) -> Option<Self> {
         if matches!(plan, Plan::Refresh) {
             lexift_platform::flush_compositor().ok()?;
@@ -77,6 +77,7 @@ impl PreparedFrame {
         Some(Self {
             prepared: Prepared {
                 scene: live,
+                desktop: None,
                 frozen,
                 surfaces,
             },
@@ -117,6 +118,7 @@ impl Group {
         let Prepared {
             frozen,
             scene,
+            desktop,
             surfaces,
         } = frame.prepared;
         if !self.valid(cx)
@@ -198,6 +200,9 @@ impl Group {
         self.scene = scene;
         if matches!(frame.plan, Plan::Replay(_)) {
             self.region = None;
+        } else {
+            // Never replace the suspended live desktop with historical data.
+            self.desktop = desktop;
         }
         for ((h, v), previous) in views.iter().zip(old) {
             v.update(cx, |v, cx| {
@@ -320,10 +325,10 @@ impl Desktop {
                     #[cfg(all(windows, feature = "native-tests"))]
                     return lexift_platform::freeze::with_refresh_windows(
                         windows.unwrap_or_default(),
-                        || PreparedFrame::run(plan, scene, &cancel, marks.as_deref()),
+                        || PreparedFrame::run(plan, scene, &cancel, marks),
                     );
                     #[cfg(not(all(windows, feature = "native-tests")))]
-                    PreparedFrame::run(plan, scene, &cancel, marks.as_deref())
+                    PreparedFrame::run(plan, scene, &cancel, marks)
                 })
                 .await;
             if tx.try_send(res).is_ok() {

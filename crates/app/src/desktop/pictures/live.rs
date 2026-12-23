@@ -128,6 +128,17 @@ impl Desktop {
             return Ok(());
         };
         if let Some(change) = self.pictures.pins.live_size(pin, size)? {
+            if change.after().capture_hidden
+                && self
+                    .pictures
+                    .owner(pin)
+                    .is_some_and(|e| self.borrowed_pin(e.handle))
+            {
+                // Keep the latest geometry for normal restoration. The borrowed
+                // recording window must keep the last presented frame and size.
+                self.pictures.pins.ack(&change, true);
+                return Ok(());
+            }
             self.transitions(vec![change], cx)?;
         }
         Ok(())
@@ -182,7 +193,9 @@ impl Desktop {
         if !changed {
             return Err(Error::Stale.into());
         }
-        pins::apply(entry, state, false, cx)?;
+        if !state.capture_hidden || !self.borrowed_pin(entry.handle) {
+            pins::apply(entry, state, false, cx)?;
+        }
         self.refresh_manager(cx);
         Ok(())
     }

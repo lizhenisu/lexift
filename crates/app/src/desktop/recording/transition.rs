@@ -28,11 +28,24 @@ impl Desktop {
             .into_iter()
             .find(|m| placement::region(m.bounds()).contains_rect(bounds))
             .ok_or(Error::SourceLost)?;
-        let frozen = self
-            .studio_annotation_source(cx)
-            .filter(ocr::overlay::current)
+        let scene = self
+            .studio_recording_scene(cx)
+            .filter(|scene| ocr::overlay::current(&scene.frozen))
             .ok_or(Error::SourceLost)?;
-        let marks = self.studio_recording_marks(cx).ok_or(Error::Stale)?;
+        let pins = self.recording_pin_targets()?;
+        // In the test build, only a registered synthetic HWND can feed WGC.
+        // Do not reveal independent layers for an unverified profile/source.
+        #[cfg(all(windows, feature = "native-tests"))]
+        if (!pins.is_empty() || scene.desktop.is_some())
+            && (self.profile.live_clipboard
+                || !self.profile.test_selection
+                || self.profile.evidence.is_none()
+                || !lexift_recorder::recording_fixture_for_test(placement::region(
+                    monitor.bounds(),
+                )))
+        {
+            return Err(Error::PermissionDenied.into());
+        }
         let id = self.recording.serial.checked_add(1).ok_or(Error::Stale)?;
         self.recording.serial = id;
         let mut session = Session::new(
@@ -57,18 +70,40 @@ impl Desktop {
                     crate::surface::protect(&lexift_platform::NativeWindow::from_window(window)?)
                 })??;
             }
-            session.mount_overlay(frozen, marks, cx).await?;
+            session.mount_overlay(scene, cx).await?;
             session.mount_toolbar(cx).await?;
+            session.pins.open(pins, cx)?;
             session.advance(Event::ViewReady, self, cx).await
         }
         .await;
         if let Err(error) = started {
             session.close(cx);
-            self.restore_studio_after_recording(cx);
+            if session.pins.retired() {
+                self.restore_studio_after_recording(cx);
+            } else {
+                self.end_studio(cx);
+            }
             return Err(error);
+        }
+        // Presentation can fail synchronously before a backend exists. That
+        // path has already rolled back and must not occupy the retry slot.
+        if !session.state.active() {
+            return Err(Error::SourceLost.into());
         }
         self.recording.current = Some(session);
         Ok(())
+    }
+    pub(in crate::desktop) fn defer_studio_end_for_recording(&self) -> bool {
+        let Some(s) = &self.recording.current else {
+            return false;
+        };
+        if s.artifact.is_none() && s.state.phase != Phase::Retiring {
+            self.dispatch.post(
+                Transition::RecordingLost,
+                ActionRequest::Recording(Input::Lost(s.id())),
+            );
+        }
+        true
     }
     pub(in crate::desktop) fn recording_closed(&mut self, cx: &mut AsyncApp) {
         if let Some(s) = &self.recording.current {
@@ -77,11 +112,14 @@ impl Desktop {
                     .into_iter()
                     .flatten()
                     .any(|h| h.read(cx).is_err())
-            }) || s.overlay.as_ref().is_some_and(|o| o.lost(cx));
+            }) || s.overlay.as_ref().is_some_and(|o| o.lost(cx))
+                || (s.artifact.is_none()
+                    && (!self.recording_scene_current() || !s.pins.present(cx)));
             if missing {
-                let _ = self
-                    .dispatch
-                    .try_send(ActionRequest::Recording(Input::Lost(s.id())));
+                self.dispatch.post(
+                    Transition::RecordingLost,
+                    ActionRequest::Recording(Input::Lost(s.id())),
+                );
             }
         }
     }
@@ -103,6 +141,7 @@ impl Desktop {
             return Ok(());
         }
         let mut s = self.recording.current.take().ok_or(Error::Stale)?;
+        let had_overlay = s.overlay.is_some();
         let event = match input {
             Input::Next(_) => s.receive.try_recv().ok(),
             Input::Lost(_) => Some(Message::Lost),
@@ -121,6 +160,11 @@ impl Desktop {
             } else if s.state.active() && s.state.phase != Phase::Retiring {
                 let _ = s.advance(Event::Fatal, self, cx).await;
             }
+        }
+        if had_overlay && s.artifact.is_some() && s.overlay.is_none() {
+            // A failed preview retires the ink early and leaves the toolbar
+            // mounted. Otherwise pins leave with the first presented preview.
+            s.pins.retire(cx);
         }
         if s.state.active() {
             s.sync_bar(cx);
@@ -256,7 +300,10 @@ impl Session {
                     next = self.apply(Event::Interrupted(Interruption::LayoutChanged));
                     continue;
                 }
-                if controls::present(overlay.ink, cx).await.is_err() {
+                if controls::present(overlay.ink, cx).await.is_err()
+                    || !host.recording_scene_current()
+                    || !self.pins.present(cx)
+                {
                     next = self.apply(Event::Interrupted(Interruption::CaptureUnavailable));
                     continue;
                 }
@@ -272,6 +319,12 @@ impl Session {
                 Action::Start => {
                     self.shortcuts = host.arm_recording_keys(id.session, cx).await;
                     self.keys_armed = true;
+                    // Registration is asynchronous. A closed owner must not
+                    // slip between the presentation fence and backend start.
+                    if !host.recording_scene_current() || !self.pins.present(cx) {
+                        next = self.apply(Event::Fatal);
+                        continue;
+                    }
                     self.control(id, Control::Start)?;
                 }
                 Action::Pause => self.control(id, Control::Pause)?,
@@ -336,7 +389,11 @@ impl Session {
                 Action::RestoreScreenshot => {
                     self.close(cx);
                     self.artifact = None;
-                    host.restore_studio_after_recording(cx);
+                    if self.pins.retired() {
+                        host.restore_studio_after_recording(cx);
+                    } else {
+                        host.end_studio(cx);
+                    }
                     if self.missing_media {
                         host.recording_media_missing(cx);
                     }

@@ -195,6 +195,12 @@ impl Desktop {
         else {
             return Ok(());
         };
+        if entry.suspended {
+            if let TextCommand::Copy(request) = message.command {
+                view.update(cx, |v, cx| v.finish(request, false, cx));
+            }
+            return Ok(());
+        }
         match message.command {
             TextCommand::Top(value) => {
                 handle.update(cx, |_, w, _| {

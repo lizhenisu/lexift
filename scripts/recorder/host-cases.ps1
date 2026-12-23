@@ -28,6 +28,7 @@ function Open-RecordToolbar {
         Select-Block $pair 8 4 640 360
     }
     $script:stage='prepare'
+    if ($ReadOnlyScene){Test-ScenePreparation $pair}
     if ($MediaModules -ne 'None'){Write-MediaPresence 'selected'}
     if ($MissingMedia){Test-NoMediaRecovery}
     if ($ShapedSelection -and $shapePass -eq 2) {
@@ -139,9 +140,11 @@ function Test-InkCancel([IntPtr]$Toolbar){
         if([Lexift.Recording.Host]::Affinity($app.Id,$h) -ne 17){throw 'recording controls lost capture exclusion'}
     }
     $script:stage='ink-cancel'
+    if ($ReadOnlyScene){Assert-ScenePins 'drawing' 'Borrowed' $Toolbar}
     Invoke-RecordControl $Toolbar 'record-start'
     Wait-RecordControl $Toolbar 'record-finish'|Out-Null
     Wait-RecorderHotkeys $false
+    if ($ReadOnlyScene){Assert-ScenePins 'pointer' 'Borrowed' $Toolbar}
     if ($PointerProbe) {Test-RecordPointer $plane}
     $script:stage='ink-cancel'
     switch ($CancelWith){
@@ -169,6 +172,7 @@ function Test-InkCancel([IntPtr]$Toolbar){
         return (Open-RecordToolbar)
     }
     $script:stage='ink-restart'
+    if ($ReadOnlyScene){Assert-ScenePins 'cancel' 'Hidden'}
     Send-Key $pair.main 71
     $next=Wait-HostWindow $recordTitle
     Wait-RecordControl $next 'record-start'|Out-Null

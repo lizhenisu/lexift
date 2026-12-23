@@ -13,6 +13,21 @@ use crate::{Monitor, Rect, ShellEvent, ShellStatus, TrayIcon, TrayLabels, Window
 
 pub mod pictures {
     use super::*;
+    pub struct RecordingPin(Infallible);
+    impl RecordingPin {
+        pub fn inspect(_: &NativeWindow<'_>, _: bool) -> Result<Self> {
+            unsupported()
+        }
+        pub fn reveal(&self, _: &NativeWindow<'_>) -> Result<()> {
+            match self.0 {}
+        }
+        pub fn verify(&self, _: &NativeWindow<'_>) -> Result<()> {
+            match self.0 {}
+        }
+        pub fn retire(&self, _: &NativeWindow<'_>) -> Result<()> {
+            match self.0 {}
+        }
+    }
     pub fn apply(
         _: &NativeWindow<'_>,
         _: Rect,

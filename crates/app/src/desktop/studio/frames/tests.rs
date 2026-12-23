@@ -65,6 +65,7 @@ fn replay_uses_old_pixels_by_bounds_and_current_dpi_and_surface_order() {
     let run = |plan| PreparedFrame::run(plan, live.clone(), &AtomicBool::new(false), None).unwrap();
     let replay = run(Plan::Replay(Some((id, prior.clone()))));
     let prepared = &replay.prepared;
+    assert!(prepared.desktop.is_none());
     assert!(Arc::ptr_eq(&prepared.scene, &live));
     assert!(prepared.frozen.same_layout(&current));
     assert_eq!(prepared.surfaces.len(), 2);
@@ -92,6 +93,7 @@ fn replay_uses_old_pixels_by_bounds_and_current_dpi_and_surface_order() {
     assert!(matches!(history.frame(Some(id), true, &layout), Step::Live));
 
     let restored = run(Plan::Replay(None));
+    assert!(restored.prepared.desktop.is_none());
     assert_eq!(restored.prepared.frozen.pixel(a), Some(CURRENT_LEFT));
     assert_eq!(restored.prepared.frozen.pixel(b), Some(CURRENT_RIGHT));
     assert!(matches!(restored.plan, Plan::Replay(None)));

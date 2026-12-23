@@ -4,6 +4,7 @@
 mod controls;
 mod notices;
 mod overlay;
+mod pins;
 mod placement;
 mod preview;
 #[cfg(all(windows, feature = "recording-images"))]
@@ -81,6 +82,7 @@ struct Session {
     receive: async_channel::Receiver<Message>,
     toolbar: Option<Handle>,
     overlay: Option<overlay::Overlay>,
+    pins: pins::Group,
     countdown: Option<Handle>,
     timer: Option<Task<()>>,
     view: Option<Handle>,
@@ -157,6 +159,7 @@ impl Session {
             receive,
             toolbar: None,
             overlay: None,
+            pins: pins::Group::default(),
             countdown: None,
             timer: None,
             view: None,
@@ -189,6 +192,7 @@ impl Session {
             .with_shortcuts(self.shortcuts.0.clone(), self.shortcuts.1.clone())
     }
     fn retire_tools(&mut self, cx: &mut AsyncApp) {
+        self.pins.retire(cx);
         self.timer = None;
         remove(self.countdown.take(), cx);
         remove(self.toolbar.take(), cx);

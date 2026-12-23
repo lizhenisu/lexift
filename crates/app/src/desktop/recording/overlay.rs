@@ -15,6 +15,8 @@ pub(super) struct Overlay {
     tools: Handle,
     demand: Rc<Cell<Option<u64>>>,
     #[cfg(all(windows, feature = "recording-images"))]
+    desktop_ink: bool,
+    #[cfg(all(windows, feature = "recording-images"))]
     pub(super) switches: [u64; 3],
     #[cfg(all(windows, feature = "recording-images"))]
     pub(super) rejection: Option<proof::ink::Rejection>,
@@ -25,6 +27,9 @@ impl Overlay {
     #[cfg(all(windows, feature = "recording-images"))]
     pub(super) fn fixture_text(&self, cx: &AsyncApp) -> Option<bool> {
         use lexift_annotation::{Extra, Kind};
+        if self.desktop_ink {
+            return None;
+        }
         cx.update(|cx| {
             let canvas = self.canvas.read(cx);
             let editor = canvas.editor();
@@ -250,10 +255,16 @@ impl Overlay {
 impl Session {
     pub(super) async fn mount_overlay(
         &mut self,
-        frozen: lexift_capture::Frozen,
-        mut marks: lexift_annotation::Session,
+        scene: studio::RecordingScene,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        let studio::RecordingScene {
+            frozen,
+            mut marks,
+            desktop,
+        } = scene;
+        #[cfg(all(windows, feature = "recording-images"))]
+        let desktop_ink = desktop.is_some();
         let title = language(cx).text("录制标注", "Recording annotations");
         let region = self.state.source;
         let bounds = placement::native(region);
@@ -285,6 +296,9 @@ impl Session {
                         let mut ink = AnnotationView::new(ink_canvas, region, w, cx);
                         ink.set_recording_layer(RecordingLayer::Ink, cx);
                         ink.set_scale(scale, cx);
+                        if let Some(ink_layer) = desktop {
+                            ink.set_desktop_ink(ink_layer, cx);
+                        }
                         ink
                     });
                     w.subscribe(&view, cx, move |_, event: &ViewEvent, _, _| {
@@ -380,6 +394,8 @@ impl Session {
             visible(plane, true, cx)?;
             Ok::<Overlay, anyhow::Error>(Overlay {
                 drawing: false,
+                #[cfg(all(windows, feature = "recording-images"))]
+                desktop_ink,
                 #[cfg(all(windows, feature = "recording-images"))]
                 switches: [0; 3],
                 #[cfg(all(windows, feature = "recording-images"))]

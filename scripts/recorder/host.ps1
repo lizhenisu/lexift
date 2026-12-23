@@ -79,6 +79,8 @@ param(
     [switch]$BusyBindings,
     [switch]$HistoryProof,
     [switch]$ShellProof,
+    [switch]$ReadOnlyScene,
+    [ValidateSet('Finish','PreviewRetry','SourceClosed')][string]$SceneEnd='Finish',
     [switch]$SceneProof
 )
 $hostOptionNames=@($PSBoundParameters.Keys)
@@ -89,7 +91,8 @@ if ($AudioProof -and (!$Audio -or !$SceneProof -or $SyntheticInput -ne 'Mixed' -
     }).Count)) {
     throw 'Audio proof requires its own mixed-source recording with -Audio and -SceneProof'
 }
-if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$ShellProof) {
+if (!$ReadOnlyScene -and 'SceneEnd' -in $hostOptionNames){throw 'SceneEnd requires the dedicated read-only scene'}
+if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$ShellProof -and !$ReadOnlyScene) {
     throw 'busy bindings require a dedicated recording, rollback or shell test'
 }
 # Without -Desktop this only checks script loading and the two C# fixtures.
@@ -107,6 +110,13 @@ if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$Shel
 . (Join-Path $PSScriptRoot 'host-publication.ps1')
 . (Join-Path $PSScriptRoot 'host-input.ps1')
 . (Join-Path $PSScriptRoot 'host-ink.ps1')
+if ($ReadOnlyScene) {
+    if (@($hostOptionNames | Where-Object {
+        $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','BusyBindings','ReadOnlyScene','SceneEnd'
+    }).Count){throw 'use a separate silent synthetic scene trial'}
+    $FrameRate=30
+    . (Join-Path $PSScriptRoot 'host-scene.ps1')
+}
 if ($ShapedSelection) {
     if (!$Drawing -or @($hostOptionNames | Where-Object {
         $_ -notin 'Binary','Desktop','Dpi','FrameRate','Language','Theme','Accent','Drawing',
@@ -264,6 +274,7 @@ if ($MissingMedia){New-OwnedRoot (Join-Path $directory 'record-missing-media')}
 if ($AudioProof){New-OwnedRoot (Join-Path $directory 'record-audio-proof')}
 if ($VisibleSeconds){New-OwnedRoot (Join-Path $directory "observe-$VisibleSeconds")}
 $executableHash=(Get-FileHash -LiteralPath $executable).Hash
+if ($ReadOnlyScene) {Confirm-SceneBinary}
 $configuration=Join-Path $directory 'config.toml'
 $tag=if($Language -ceq 'zh'){'zh-CN'}else{'en'}
 $mode=if($Theme){$Theme.ToLowerInvariant()}elseif($Language -ceq 'zh'){'light'}else{'dark'}
@@ -297,6 +308,7 @@ directory = '$exports'
 prefix = 'Record'
 "@)
 [IO.File]::WriteAllText((Join-Path $directory 'context'),'empty')
+if ($ReadOnlyScene) {[IO.File]::AppendAllText((Join-Path $directory 'capture.toml'),[Environment]::NewLine+'pin_copy = false')}
 if ($ShapedSelection){
     # A sharp right triangle has a known 640 x 360 physical bounding box.
     [IO.File]::AppendAllText((Join-Path $directory 'capture.toml'),[Environment]::NewLine+'polygon_radius = 0')
@@ -357,6 +369,7 @@ try{
     if ($MediaModules -ne 'None'){Write-MediaPresence 'startup'}
     if ($AbortHost -ne 'None'){Test-HostTermination}
     if ($Cycles){Test-RecordCycles $Cycles}
+    if ($ReadOnlyScene) {Invoke-ReadOnlyRecordingScene;return}
     $controls=Open-RecordToolbar
     if ($OptionsProbe){Test-RecordingOptions $controls}
     if ($Drawing){$controls=Test-InkCancel $controls}
@@ -439,7 +452,7 @@ try{
         if ($null -ne $cursor){[Desktop]::Move($cursor.X,$cursor.Y)}
         if ($null -ne $previous){[Desktop]::RestoreCoordinates($previous)}
         foreach ($image in Get-ChildItem -LiteralPath $directory -Filter 'record-*.png' -File){
-            if ($image.Name -cmatch '^record-[12]-(?:ready|pause|active|countdown|menu-[1-4]|audio-denied|audio-timeout|audio-preview)\.png$' -and
+            if (!$ReadOnlyScene -and $image.Name -cmatch '^record-[12]-(?:ready|pause|active|countdown|menu-[1-4]|audio-denied|audio-timeout|audio-preview)\.png$' -and
                -not ($image.Attributes -band [IO.FileAttributes]::ReparsePoint)){
                 Copy-Item -LiteralPath $image.FullName -Destination (Join-Path $evidence $image.Name)
             }
