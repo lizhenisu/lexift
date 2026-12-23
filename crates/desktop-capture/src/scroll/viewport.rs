@@ -15,6 +15,32 @@ pub fn restrict_viewport_for_test(_: u32, _: &[isize]) -> io::Result<()> {
     crate::denied()
 }
 
+// An error for one rejected sample. Keep only the intersection bit. Do not
+// expose the covering window, its owner, bounds, class, text or pixels.
+#[cfg(all(windows, feature = "native-tests"))]
+#[derive(Debug)]
+struct Obstruction(bool);
+
+#[cfg(all(windows, feature = "native-tests"))]
+impl std::fmt::Display for Obstruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Synthetic source obscured")
+    }
+}
+#[cfg(all(windows, feature = "native-tests"))]
+impl std::error::Error for Obstruction {}
+
+#[cfg(all(windows, feature = "native-tests"))]
+fn obstruction(card: Rect, overlay: Rect, viewport: Rect) -> io::Error {
+    let Some(blocked) = card.intersection(overlay) else {
+        return ErrorKind::PermissionDenied.into();
+    };
+    io::Error::new(
+        ErrorKind::PermissionDenied,
+        Obstruction(blocked.intersection(viewport).is_some()),
+    )
+}
+
 /// An immutable physical rectangle and its display topology. Construct on
 /// explicit user intent. Read on a background worker, one frame at a time.
 pub struct Viewport {
@@ -25,6 +51,17 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    /// Only a confirmed, visible obstruction on a registered card has this
+    /// classification. False refers to the *first* obstruction encountered.
+    /// It does not establish that the selected rectangle was clear.
+    #[cfg(all(windows, feature = "native-tests"))]
+    pub fn fixture_overlap(error: &io::Error) -> Option<bool> {
+        if error.kind() != ErrorKind::PermissionDenied {
+            return None;
+        }
+        error.get_ref()?.downcast_ref::<Obstruction>().map(|v| v.0)
+    }
+
     /// List every overlay, toolbar and preview by top-level window token.
     /// The host must already have enabled capture exclusion on these windows.
     pub fn new(bounds: Rect, excluded: &[WindowToken]) -> io::Result<Self> {
@@ -126,6 +163,32 @@ fn tiles(bounds: Rect, displays: &[Rect]) -> io::Result<Vec<(usize, Rect)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(windows, feature = "native-tests"))]
+    #[test]
+    fn occlusion_diagnostics_cannot_admit_a_frame_or_identify_another_window() {
+        let card = Rect::new(-200, -40, 0, 100);
+        let viewport = Rect::new(-160, -20, 40, 30);
+        for (block, classification) in [
+            (Rect::new(-161, -21, -159, -19), Some(true)),
+            (Rect::new(-200, -40, -160, -20), Some(false)),
+            (Rect::new(-3, 30, 22, 42), Some(false)),
+            (Rect::new(0, 1, 50, 9), None),
+            (Rect::default(), None),
+        ] {
+            let failure = obstruction(card, block, viewport);
+            assert_eq!(failure.kind(), ErrorKind::PermissionDenied);
+            assert_eq!(Viewport::fixture_overlap(&failure), classification);
+        }
+        for error in [
+            ErrorKind::PermissionDenied.into(),
+            ErrorKind::Interrupted.into(),
+            io::Error::new(ErrorKind::PermissionDenied, "Synthetic source obscured"),
+            io::Error::new(ErrorKind::Interrupted, Obstruction(true)),
+        ] {
+            assert_eq!(Viewport::fixture_overlap(&error), None);
+        }
+    }
+
     #[test]
     fn reject_gaps_overlap_and_excessive_stitch_buffers() {
         let screens = [Rect::new(-200, -20, 0, 140), Rect::new(0, 0, 320, 240)];

@@ -2,6 +2,54 @@ using namespace Lexift.Appearance
 using namespace Lexift.Installation
 using namespace Lexift.ScrollTests
 
+$script:scrollLossNames=@('selection','elsewhere','unverified','read','stitch')
+
+function Resolve-ScrollLoss([string[]]$Names) {
+    if ($null -eq $Names -or $Names.Length -eq 0){return 'not-reported'}
+    foreach($name in $Names){if($name -cnotin $script:scrollLossNames){return 'invalid'}}
+    if ($Names.Length -ne 1){return 'multiple'}
+    return $Names[0]
+}
+
+function New-ScrollLossProbe {
+    if ($identity -cnotmatch '^[a-f0-9]{32}$' -or
+        $directory -cne (Join-Path $root "target/m3/profiles/$identity") -or
+        [Native]::Inspect($directory,$true) -cne $key){throw 'invalid scroll test root'}
+    foreach($name in $script:scrollLossNames){
+        if([Native]::Inspect((Join-Path $directory "scroll-loss-$name"),$false)){
+            throw 'existing scroll loss marker'
+        }
+    }
+    $probe=Join-Path $directory 'scroll-loss-probe'
+    [IO.File]::Open($probe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write).Dispose()
+    $token=[Native]::Inspect($probe,$false)
+    if(!$token){throw 'missing scroll loss marker'}
+    return $token
+}
+
+function Read-ScrollLoss([string]$Token) {
+    # A diagnostic cannot replace the original failure or authorize a read.
+    # Observe only fixed, empty files in the still-authorized throwaway root.
+    try {
+        Confirm-PictureFixture
+        $probe=Join-Path $directory 'scroll-loss-probe'
+        if (!$Token -or [Native]::Inspect($probe,$false) -cne $Token -or
+            [IO.FileInfo]::new($probe).Length -ne 0){return 'invalid'}
+        $found=@()
+        foreach($name in $script:scrollLossNames){
+            $path=Join-Path $directory "scroll-loss-$name"
+            $fileId=[Native]::Inspect($path,$false)
+            if(!$fileId){continue}
+            if([IO.FileInfo]::new($path).Length -ne 0 -or
+                [Native]::Inspect($path,$false) -cne $fileId){return 'invalid'}
+            $found+=$name
+        }
+        Confirm-PictureFixture
+        if([Native]::Inspect($probe,$false) -cne $Token){return 'invalid'}
+        return Resolve-ScrollLoss -Names $found
+    } catch { return 'invalid' }
+}
+
 function Start-ScrollingApp {
     $script:app=New-Launch @("--$Language",'--background','--test-ocr-source',$desktopSource.Argument)
     $ready=Join-Path $directory 'ready'

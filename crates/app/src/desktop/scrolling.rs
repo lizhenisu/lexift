@@ -19,6 +19,37 @@ use std::{
     time::Instant,
 };
 
+// Only disposable, explicitly armed input probes receive an empty category
+// marker. No input data, external window metadata or error text is persisted.
+#[cfg(all(windows, feature = "native-tests"))]
+fn mark_loss(root: &std::path::Path, loss: worker::SampleLoss) {
+    use std::{fs::OpenOptions, os::windows::fs::MetadataExt, path::Path};
+    let Some(id) = root.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let Some(repo) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) else {
+        return;
+    };
+    if id.len() != 32
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        || root != repo.join("target/m3/profiles").join(id)
+        || !root.ancestors().take(4).all(|dir| {
+            dir.symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
+        })
+        || !root
+            .join("scroll-loss-probe")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == 0 && m.file_attributes() & 0x400 == 0)
+    {
+        return;
+    }
+    let _ = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join(loss.marker()));
+}
+
 #[derive(Default)]
 pub(super) struct Hub {
     serial: u64,
@@ -267,12 +298,22 @@ impl Desktop {
                 }
                 let ready = packet.first && !s.accepted;
                 s.accepted |= ready;
+                #[cfg(all(windows, feature = "native-tests"))]
+                let loss = packet.loss;
                 #[cfg(all(windows, feature = "recording-images"))]
                 s.prove(&self.profile, cx);
                 if ready {
                     self.scroll_ready(cx);
                 }
                 self.start_scroll_output(packet, cx);
+                #[cfg(all(windows, feature = "native-tests"))]
+                if let Some(loss) = loss
+                    && self.profile.test_selection
+                    && let Some(root) = self.profile.evidence.clone()
+                {
+                    cx.background_spawn(async move { mark_loss(&root, loss) })
+                        .await;
+                }
             }
             Input::View(_, action, version) => {
                 if s.busy() || !s.controls.permits(action) || !s.windows.active(cx) {

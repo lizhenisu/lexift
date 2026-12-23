@@ -47,6 +47,10 @@ $catalogs=@{}
 $needsModels=('Ocr' -in $Cases -or 'OcrEditor' -in $Cases)
 if ($needsModels -and !$Archives){throw 'verified M9 archive folder required for OCR'}
 if ($Check) {
+    if ((Resolve-ScrollLoss -Names @()) -cne 'not-reported' -or
+        (Resolve-ScrollLoss -Names @('selection')) -cne 'selection' -or
+        (Resolve-ScrollLoss -Names @('elsewhere','selection')) -cne 'multiple' -or
+        (Resolve-ScrollLoss -Names @('unknown')) -cne 'invalid'){throw 'scroll diagnostic control'}
     [Lexift.ScrollTests.Wheel]::CheckCutout()
     if($Archives) {
         try { Open-OcrArchives } finally { foreach($lease in $leases){$lease.Dispose()} }
@@ -77,6 +81,7 @@ $popupTitle=if($zh){'Lexift Next · 贴图菜单'}else{'Lexift Next · Pin menu'
 $editorTitle=if($zh){'Lexift Next · 图片编辑器'}else{'Lexift Next · Image editor'}
 $saveTitle=if($zh){'Lexift Next · 保存图片'}else{'Lexift Next · Save image'}
 $stage='preflight'
+$lossToken=$null
 $lastTree=@{}
 $passed=0
 $bar=[IntPtr]::Zero
@@ -99,6 +104,7 @@ try {
         foreach($axis in $Axes) {
             $horizontal=$axis -eq 'Horizontal'
             foreach($case in $Cases){
+                $lossToken=$null
                 if($desktopSource.Closed){
                     $desktopSource=Start-CaptureSource -Dpi $scale
                     foreach($screen in $desktopSource.Displays){
@@ -162,6 +168,7 @@ shortcuts=$keys
                     $fault=if($case -eq 'InkExclude'){'exclude'}else{'preview'}
                     [IO.File]::WriteAllText((Join-Path $directory 'picture-fault'),$fault)
                 }
+                if ($case -like 'Input*'){$lossToken=New-ScrollLossProbe}
                 Start-ScrollingApp
                 if($case -eq 'Loop'){Write-ImageResources 'baseline'}
                 $passes=switch($case){
@@ -171,6 +178,9 @@ shortcuts=$keys
                 }
                 for ($iteration=1; $iteration -le $passes; ++$iteration) {
                     Test-Scrolling
+                }
+                if ($lossToken) {
+                    Write-Record 'checks.jsonl' @{stage="$tag/diagnostic";sample_loss=(Read-ScrollLoss $lossToken)}
                 }
                 if($case -eq 'Loop' -and $Settle) {
                     [Threading.Thread]::Sleep(5700)
@@ -193,6 +203,7 @@ shortcuts=$keys
     })
     $report=@{status='failed';stage=$stage;sites=$sites;line=$_.InvocationInfo.ScriptLineNumber;kind=$_.Exception.GetBaseException().GetType().Name}
     $reason=$_.Exception.GetBaseException().Message
+    if ($reason -cin 'invalid scroll test root','existing scroll loss marker','missing scroll loss marker'){$report.cause=$reason}
     if($reason -ceq 'retired scroll controls returned'){$report.cause=$reason}
     if($reason -cin 'cutout changed','unexpected cutout coverage','pin shape was not preserved',
        'trim target not inside both ends','lost source changed frozen result',
@@ -211,6 +222,7 @@ shortcuts=$keys
         $report.cause=$reason
     }
     if ($app -and !$app.HasExited) {
+        if ($lossToken){$report.sample_loss=Read-ScrollLoss $lossToken}
         $report.focus=[Lexift.Appearance.Desktop]::Owned($app.Id,[Lexift.Appearance.Desktop]::GetForegroundWindow())
         $report.control=[Lexift.Appearance.Desktop]::Find($app.Id,$scrollTitle) -ne [IntPtr]::Zero
         $report.frame=[Lexift.ScrollTests.Wheel]::Visible($app.Id,$overlayTitle,$false)

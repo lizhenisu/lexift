@@ -10,6 +10,38 @@ use lexift_capture::{
 };
 use lexift_desktop_capture::scroll::{Status, Target, Viewport};
 
+#[cfg(all(windows, feature = "native-tests"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SampleLoss {
+    OverSelection,
+    Elsewhere,
+    Unverified,
+    Read,
+    Stitch,
+}
+
+#[cfg(all(windows, feature = "native-tests"))]
+impl SampleLoss {
+    fn classify(error: &std::io::Error) -> Self {
+        match Viewport::fixture_overlap(error) {
+            Some(true) => Self::OverSelection,
+            Some(false) => Self::Elsewhere,
+            None if error.kind() == std::io::ErrorKind::PermissionDenied => Self::Unverified,
+            None => Self::Read,
+        }
+    }
+
+    pub(super) fn marker(self) -> &'static str {
+        match self {
+            Self::OverSelection => "scroll-loss-selection",
+            Self::Elsewhere => "scroll-loss-elsewhere",
+            Self::Unverified => "scroll-loss-unverified",
+            Self::Read => "scroll-loss-read",
+            Self::Stitch => "scroll-loss-stitch",
+        }
+    }
+}
+
 pub(super) struct Request {
     pub action: Action,
     pub bounds: Region,
@@ -18,6 +50,8 @@ pub(super) struct Request {
 }
 
 pub(super) struct Packet {
+    #[cfg(all(windows, feature = "native-tests"))]
+    pub loss: Option<SampleLoss>,
     pub state: Snapshot,
     pub preview: Option<ui::Thumbnail>,
     pub image: Option<Arc<Image>>,
@@ -76,6 +110,8 @@ struct Auto {
 }
 
 struct Engine {
+    #[cfg(all(windows, feature = "native-tests"))]
+    loss: Option<SampleLoss>,
     snapshot: Snapshot,
     viewport: Option<Viewport>,
     excluded: Vec<WindowToken>,
@@ -105,6 +141,8 @@ pub(super) fn spawn(
     let stop = Arc::new(AtomicBool::new(false));
     let epoch = Arc::new(AtomicU64::new(0));
     let mut worker = Engine {
+        #[cfg(all(windows, feature = "native-tests"))]
+        loss: None,
         snapshot: Snapshot {
             axis: state.axis,
             phase: Phase::Waiting,
@@ -199,6 +237,12 @@ impl Engine {
         request: Option<Request>,
         sample: impl FnOnce(&mut Self),
     ) -> Option<Packet> {
+        #[cfg(all(windows, feature = "native-tests"))]
+        {
+            // Evidence belongs to exactly this poll, even when a previous
+            // packet was cancelled or suppressed as an unchanged snapshot.
+            self.loss = None;
+        }
         let prior = self.snapshot;
         let mut image = None;
         let mut first = false;
@@ -334,6 +378,10 @@ impl Engine {
             return None;
         }
         Some(Packet {
+            #[cfg(all(windows, feature = "native-tests"))]
+            loss: self.loss.take().filter(|_| {
+                self.snapshot.phase == Phase::Paused && self.snapshot.notice == Notice::Lost
+            }),
             state: self.snapshot,
             preview,
             image,
@@ -403,7 +451,12 @@ impl Engine {
         let Some(stitch) = self.stitch.as_mut() else {
             return;
         };
-        let Ok(frame) = viewport.read_raster(&self.stop) else {
+        let read = viewport.read_raster(&self.stop);
+        #[cfg(all(windows, feature = "native-tests"))]
+        if let Err(error) = &read {
+            self.loss = Some(SampleLoss::classify(error));
+        }
+        let Ok(frame) = read else {
             stitch.invalidate_position();
             self.pause(Notice::Lost);
             return;
@@ -419,6 +472,10 @@ impl Engine {
         let feedback = sample.unwrap_or(Feedback::CaptureLost);
         match feedback {
             Feedback::CaptureLost | Feedback::Limit => {
+                #[cfg(all(windows, feature = "native-tests"))]
+                if feedback == Feedback::CaptureLost {
+                    self.loss = Some(SampleLoss::Stitch);
+                }
                 stitch.invalidate_position();
                 self.pause(if feedback == Feedback::Limit {
                     Notice::Limit
@@ -557,6 +614,8 @@ mod tests {
         };
         let stitch = Stitcher::new(Arc::new(frame)).unwrap();
         Engine {
+            #[cfg(all(windows, feature = "native-tests"))]
+            loss: None,
             snapshot: Snapshot {
                 axis: Axis::Vertical,
                 phase: Phase::Paused,
@@ -590,6 +649,44 @@ mod tests {
             epoch: 1,
         })
     }
+    #[test]
+    #[cfg(all(windows, feature = "native-tests"))]
+    fn synthetic_read_loss_is_private_to_the_rejected_sample() {
+        use super::SampleLoss;
+        use std::io::ErrorKind;
+        assert_eq!(
+            SampleLoss::classify(&ErrorKind::PermissionDenied.into()),
+            SampleLoss::Unverified
+        );
+        assert_eq!(
+            SampleLoss::classify(&ErrorKind::Interrupted.into()),
+            SampleLoss::Read
+        );
+        let mut engine = frozen();
+        let failed = engine
+            .drive_with(command(Action::Resume), |s| {
+                s.loss = Some(SampleLoss::OverSelection);
+                s.pause(Notice::Lost);
+            })
+            .unwrap();
+        assert_eq!(failed.loss, Some(SampleLoss::OverSelection));
+        let unrelated = engine.drive(command(Action::Pause)).unwrap();
+        assert_eq!(unrelated.loss, None);
+        let later = engine
+            .drive_with(command(Action::Resume), |s| {
+                s.pause(Notice::Lost);
+            })
+            .unwrap();
+        assert_eq!(later.loss, None);
+        let invalid = engine
+            .drive_with(command(Action::Resume), |s| {
+                s.loss = Some(SampleLoss::Elsewhere);
+                s.pause(Notice::Normal);
+            })
+            .unwrap();
+        assert_eq!(invalid.loss, None);
+    }
+
     #[test]
     fn retries_reuse_one_frozen_result_and_clear_keeps_the_readout() {
         let mut engine = frozen();

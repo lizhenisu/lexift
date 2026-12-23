@@ -3,6 +3,7 @@
 //! validated exclusion list. A single session PID cannot be refreshed.
 use super::{Exclusion, Screen};
 use crate::{denied, fixture::process};
+use lexift_capture::Rect;
 use std::{
     io::{self, ErrorKind},
     ptr::null_mut,
@@ -55,19 +56,19 @@ pub(super) fn configured() -> io::Result<()> {
     Ok(())
 }
 
-fn clear(hwnd: HWND, area: RECT, excluded: &[Exclusion]) -> bool {
+fn clear(hwnd: HWND, area: RECT, excluded: &[Exclusion], viewport: Rect) -> io::Result<()> {
     // SAFETY: The occlusion guard performs scalar checks only. It doesn't
     // request text, contents or handles for drawing on other applications.
     unsafe {
         let mut next = GetWindow(hwnd, GW_HWNDPREV);
         for _ in 0..512 {
             if next.is_null() {
-                return true;
+                return Ok(());
             }
             if IsWindowVisible(next) != 0 && IsIconic(next) == 0 {
                 let mut r = RECT::default();
                 if GetWindowRect(next, &mut r) == 0 {
-                    return false;
+                    return denied();
                 }
                 if r.left.max(area.left) < r.right.min(area.right)
                     && r.top.max(area.top) < r.bottom.min(area.bottom)
@@ -80,19 +81,31 @@ fn clear(hwnd: HWND, area: RECT, excluded: &[Exclusion]) -> bool {
                         (&raw mut cloaked).cast(),
                         size_of::<u32>() as u32,
                     ) < 0
-                        || cloaked == 0
                     {
-                        return false;
+                        return denied();
+                    }
+                    if cloaked == 0 {
+                        // Solely classify the failure. Obstruction anywhere
+                        // on either full-screen card still rejects the sample.
+                        return Err(super::super::obstruction(
+                            Rect::new(area.left, area.top, area.right, area.bottom),
+                            Rect::new(r.left, r.top, r.right, r.bottom),
+                            viewport,
+                        ));
                     }
                 }
             }
             next = GetWindow(next, GW_HWNDPREV);
         }
     }
-    false
+    denied()
 }
 
-pub(super) fn sources(displays: &[Screen], excluded: &[Exclusion]) -> io::Result<Vec<HWND>> {
+pub(super) fn sources(
+    displays: &[Screen],
+    excluded: &[Exclusion],
+    viewport: Rect,
+) -> io::Result<Vec<HWND>> {
     let pid = process()?;
     let cards = CARDS.get().ok_or(ErrorKind::PermissionDenied)?;
     if cards.len() != displays.len() {
@@ -130,10 +143,10 @@ pub(super) fn sources(displays: &[Screen], excluded: &[Exclusion]) -> io::Result
                 || ClientToScreen(hwnd, &mut origin) == 0
                 || area.left != origin.x
                 || area.top != origin.y
-                || !clear(hwnd, area, excluded)
             {
                 return denied();
             }
+            clear(hwnd, area, excluded, viewport)?;
         }
         let Some(index) = displays.iter().position(|d| {
             d.rect == lexift_capture::Rect::new(area.left, area.top, area.right, area.bottom)

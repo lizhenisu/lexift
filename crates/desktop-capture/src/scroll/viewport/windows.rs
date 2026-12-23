@@ -161,7 +161,7 @@ impl Source {
             return crate::denied();
         }
         #[cfg(feature = "native-tests")]
-        guarded::sources(&self.displays, &self.exclusions)?;
+        guarded::sources(&self.displays, &self.exclusions, rect)?;
         Ok(())
     }
 
@@ -175,7 +175,7 @@ impl Source {
         dest.copy(null_mut(), rect, 0, 0, SRCCOPY | CAPTUREBLT)?;
         #[cfg(feature = "native-tests")]
         {
-            let sources = guarded::sources(&self.displays, &self.exclusions)?;
+            let sources = guarded::sources(&self.displays, &self.exclusions, rect)?;
             for &(i, part) in &self.parts {
                 check(cancel)?;
                 let origin = self.displays[i].rect;
