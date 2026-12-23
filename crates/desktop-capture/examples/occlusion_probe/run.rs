@@ -3,6 +3,7 @@ use lexift_platform::Monitor;
 use std::{env, path::Path};
 
 mod cards;
+mod pair;
 mod source;
 mod verify;
 
@@ -147,6 +148,7 @@ pub fn run() -> Check<()> {
     lexift_platform::enable_per_monitor_dpi().map_err(|_| "dpi")?;
     let layout = screens()?;
     match env::args().nth(1).as_deref() {
+        Some("--layer-pair") if env::args().len() == 2 => pair::run(layout),
         Some("--verify") => verify::run(layout),
         Some("--layers") => source::serve(layout),
         _ => Err("arguments"),

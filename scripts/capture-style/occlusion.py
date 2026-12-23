@@ -34,7 +34,7 @@ def require(ok):
 
 def load(token, leaf):
     require(re.fullmatch(r"[0-9a-f]{32}", token))
-    require(re.fullmatch(r"(?:setup\.json|events\.txt|seam\.png|(?:96|120)-(?:back|both|drag|children)\.png)", leaf))
+    require(re.fullmatch(r"(?:setup\.json|events\.txt|seam\.png|(?:96|120)-(?:back|both|drag|children|pair-gdi|pair-wgc)\.png)", leaf))
     path = BASE.parents[1]
     for part in ("target", "m10", "style", "occlusion", token, leaf):
         path /= part
@@ -179,6 +179,74 @@ def verify(token, expected):
             "physical_hits": 18, "screens": reports}
 
 
+def pair_counts(actual, expected):
+    """Classify missing translucent children separately from unknown pixels."""
+    wrong = mismatches(actual, expected)
+    omitted = 0
+    for y in range(92, 184):
+        for x in range(58, 232):
+            i = (y * WIDTH + x) * 4
+            base = FRONT if x >= 148 and y < 178 else BACK
+            omitted += actual[i:i + 4] == base
+    require(0 <= omitted <= wrong <= WIDTH * HEIGHT)
+    return wrong, omitted
+
+
+def pair_sample(token, fields, expected):
+    _, dpi, path, state, *counts = fields
+    name = f"{dpi}-pair-{path}"
+    if state == "sample":
+        raw = image(token, name)
+        wrong, omitted = pair_counts(raw, expected)
+        require(counts == [str(wrong), str(omitted)] and wrong == omitted)
+        return {"result": "matched" if not wrong else "child-omission",
+                "checked_pixels": WIDTH * HEIGHT, "mismatches": wrong,
+                "missing_glass": omitted, "sha256": sha256(raw).hexdigest()}
+    # Never accept orphan images or a report asserting success without pixels.
+    try:
+        load(token, name + ".png")
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError("unexpected readback")
+    if state == "unavailable":
+        require(path == "wgc" and counts == ["wgc-unsupported"])
+        return {"result": "unavailable", "reason": counts[0], "checked_pixels": 0}
+    if state == "failed":
+        require(len(counts) == 1 and re.fullmatch(path + r"-[a-z-]{1,28}", counts[0])
+                and counts[0] != "wgc-unsupported")
+        return {"result": "failed", "reason": counts[0], "checked_pixels": 0}
+    require(state == "withheld" and len(counts) == 2 and all(n.isdecimal() for n in counts))
+    wrong, omitted = map(int, counts)
+    require(0 <= omitted < wrong <= WIDTH * HEIGHT and omitted <= 16008)
+    return {"result": "withheld", "reported_mismatches": wrong,
+            "reported_missing_glass": omitted, "checked_pixels": 0}
+
+
+def verify_pair(token, digest):
+    require(re.fullmatch(r"[0-9A-F]{64}", digest))
+    setup = json.loads(load(token, "setup.json"))
+    require(setup["sha"] == digest and setup["token"] == token and setup["layer_pair"] is True)
+    require(setup["synthetic"] is True and setup["desktop_dc"] is False and setup["system_clipboard"] is False)
+    require(re.fullmatch(r"[0-9A-F]{64}", setup["manifest"]))
+    events = load(token, "events.txt").decode("ascii").splitlines()
+    require(len(events) == 5 and events[-1] == "pair retired")
+    expected = reference()["drag"]
+    screens = []
+    for dpi in DISPLAYS:
+        row = {"dpi": dpi}
+        for method in ("gdi", "wgc"):
+            fields = events.pop(0).split()
+            require(fields[:3] == ["pair", str(dpi), method])
+            row[method] = pair_sample(token, fields, expected)
+        screens.append(row)
+    return {"token": token, "sha": digest, "source": "own-parent-card",
+            "desktop_dc": False, "monitor_composition": "not-tested",
+            "gdi_matched": all(s["gdi"]["result"] == "matched" for s in screens),
+            "wgc_matched": all(s["wgc"]["result"] == "matched" for s in screens),
+            "screens": screens}
+
+
 def controls():
     # Cheap rejection controls with no screen access, files or subprocesses.
     require(tinted(BACK) == b"\x77\x5b\x93\xff" and tinted(FRONT) == b"\xdf\x6d\x51\xff")
@@ -191,6 +259,25 @@ def controls():
     sample[(123 * WIDTH + 92) * 4 + 3] = 254
     sample[0] = 1
     require(mismatches(sample, plane) == 3)
+    expected = reference()["drag"]
+    changed = expected.copy()
+    require(pair_counts(changed, expected) == (0, 0))
+    for y in range(92, 184):
+        for x in range(58, 232):
+            i = (y * WIDTH + x) * 4
+            changed[i:i + 4] = FRONT if x >= 148 and y < 178 else BACK
+    require(pair_counts(changed, expected) == (16008, 16008))
+    changed[0] ^= 1
+    require(pair_counts(changed, expected) == (16009, 16008))
+    changed = expected.copy()
+    center = (123 * WIDTH + 90) * 4
+    changed[center] += 1
+    require(pair_counts(changed, expected) == (0, 0))
+    changed[center] += 1
+    require(pair_counts(changed, expected) == (1, 0))
+    changed[center:center + 4] = expected[center:center + 4]
+    changed[center + 3] -= 1
+    require(pair_counts(changed, expected) == (1, 0))
     parts = [(0, 0, 52, 84), (52, 42, 104, 84)]
     require(seam(parts, 2184)[3::4].count(0) == 2184)
     for invalid in ([parts[0], (51, 42, 103, 84)], [(1, 0, 52, 84), parts[1]]):
@@ -208,8 +295,8 @@ if __name__ == "__main__":
             result = controls()
         else:
             flag, token, digest = sys.argv[1:]
-            require(flag == "--verify")
-            result = verify(token, digest)
+            require(flag in ("--verify", "--layer-pair"))
+            result = verify_pair(token, digest) if flag == "--layer-pair" else verify(token, digest)
         print(json.dumps(result, separators=(",", ":")))
     except (ValueError, OSError, TypeError, AttributeError, RecursionError, IndexError, KeyError,
             OverflowError, zlib.error, struct.error):

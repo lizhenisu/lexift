@@ -2,7 +2,7 @@
 using namespace Lexift.Installation
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Build', 'Desktop')][string]$Task = 'Check',
+    [ValidateSet('Check', 'Build', 'Desktop', 'LayerPair')][string]$Task = 'Check',
     [ValidatePattern('\A[A-F0-9]{64}\z')][string]$Sha256
 )
 Set-StrictMode -Version Latest
@@ -15,6 +15,10 @@ if ($LASTEXITCODE -or !$control.checked) {throw 'Invalid geometry controls'}
 $manifest = Join-Path $PSScriptRoot 'occlusion.manifest'
 $null = [Native]::Hash($manifest)
 [xml]$xml = Get-Content -LiteralPath $manifest -Raw
+$controls = $xml.assembly.dependency.dependentAssembly.assemblyIdentity
+if ($controls.name -cne 'Microsoft.Windows.Common-Controls' -or $controls.version -cne '6.0.0.0') {
+    throw 'Missing controls for subclass ownership checks'
+}
 $systems = @($xml.assembly.compatibility.application.supportedOS.Id)
 if ($systems.Count -ne 2 -or '{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}' -notin $systems -or
     '{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}' -notin $systems) {
@@ -107,16 +111,22 @@ try {
     Confirm-OcclusionDirectory $folder
     $identity = [Native]::Inspect($folder, $true)
     Write-Host "Evidence target/m10/style/occlusion/$token"
-    Write-OcclusionFile 'setup.json' (@{
+    $setup=@{
         token=$token;sha=$Sha256;manifest=$resource;synthetic=$true;desktop_dc=$false;system_clipboard=$false
-    } | ConvertTo-Json -Compress)
+    }
+    $operation='--verify'
+    if ($Task -eq 'LayerPair') {
+        $setup.layer_pair=$true
+        $operation='--layer-pair'
+    }
+    Write-OcclusionFile 'setup.json' ($setup | ConvertTo-Json -Compress)
     $launch = [Diagnostics.ProcessStartInfo]::new($binary)
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
     $launch.WindowStyle = 'Hidden'
     $launch.WorkingDirectory = $folder
     $launch.Environment['LEXIFT_OCCLUSION_FIXTURE'] = $token
-    $launch.ArgumentList.Add('--verify')
+    $launch.ArgumentList.Add($operation)
     $launch.RedirectStandardOutput = $true
     $launch.RedirectStandardError = $true
     $process = [Diagnostics.Process]::Start($launch)
@@ -130,6 +140,10 @@ try {
         if ($events -cnotmatch '\A[a-z0-9 \r\n-]*\z' -or $report -cnotmatch '\A(?:failed [a-z0-9-]+\r?\n)*\z') {
             throw 'Unexpected process response'
         }
+        if (!$events -and !$report) {
+            Write-OcclusionFile 'exit.json' (@{exit=$process.ExitCode;empty=$true} | ConvertTo-Json -Compress)
+            throw ('No probe events, exit 0x{0:X8}' -f $process.ExitCode)
+        }
         Write-OcclusionFile 'events.txt' ($events + $report)
         if ($process.ExitCode -ne 0 -or $report) {throw "Probe failed $report"}
     } finally {
@@ -140,10 +154,16 @@ try {
         throw 'Fixture still running'
     }
     if ([Native]::Inspect($folder,$true) -cne $identity) {throw 'Evidence identity changed'}
-    $proof = python -I -B $verifier --verify $token $Sha256
+    $proof = python -I -B $verifier $operation $token $Sha256
     if ($LASTEXITCODE) {throw 'Independent pixel check failed'}
     Write-OcclusionFile 'proof.json' $proof
     $proof
+    if ($Task -eq 'LayerPair') {
+        $comparison = $proof | ConvertFrom-Json
+        if (!$comparison.gdi_matched -or !$comparison.wgc_matched) {
+            throw 'At least one parent-card readback was missing or different. See the separate GDI and WGC verdicts in proof.json.'
+        }
+    }
 } finally {
     $lease.Dispose()
 }

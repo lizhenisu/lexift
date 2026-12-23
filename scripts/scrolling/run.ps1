@@ -12,7 +12,7 @@ param(
     [ValidateSet('Vertical','Horizontal')][string[]]$Axes=@('Vertical','Horizontal'),
     [ValidateSet('Bidirectional','Auto','Session','Move','Input','Quick','Save','Editor','Pin','Keys','Loop','Ocr','OcrEditor','FirstQuick','Across','Reject','Control','Lost','Uncertain','Clip','Remember','SaveCancel','EditorQuick','AxisLimit','BufferLimit','SaveOnCopy','SaveOnEditor','SaveOnPin','SaveOnEditorPin','InkAccept','InkReject','InkAbort','InkExclude','SaveFault','InputEscape','InputRaw','InputImeRecover','InputImeSettle','InputSource','InputCovered','AutoFocus','AutoSwap','AutoReturn','AutoPause','AutoPrior','AutoMismatch','AutoTimeout','AutoCut','AutoTail','AutoClear','AutoFinish','AutoStop','FixedChange','Transient','Periodic','ShapeStart','ShapeAbort','ShapeReject','FreeStart','FreeAbort','FreeReject','FreePin','LostTrim','CoveredTrim','CoveredReview','ResetCycles','CancelPending','PublishCancel','PublishFocus',
         'MountEditCancel','MountPinCancel','MountEditFocus','MountPinFocus',
-        'FromEditorCancel','FromEditorFocus','FromEditorClose')][string[]]$Cases=@('Bidirectional','Auto','Session','Move','InputSource','InputRaw','InputEscape','Quick','Save','Editor','Pin','Keys'),
+        'FromEditorCancel','FromEditorFocus','FromEditorClose','ControlNarrow')][string[]]$Cases=@('Bidirectional','Auto','Session','Move','InputSource','InputRaw','InputEscape','Quick','Save','Editor','Pin','Keys'),
     [ValidateRange(1,100)][int]$Cycles=10,
     [switch]$Settle,
     [switch]$Check
@@ -32,6 +32,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'Wheel.cs')
 . (Join-Path $PSScriptRoot '../picture-ui/ocr.ps1')
 . (Join-Path $PSScriptRoot '../picture-ui/large.ps1')
 . (Join-Path $PSScriptRoot 'workflow.ps1')
+. (Join-Path $PSScriptRoot 'interaction.ps1')
 . (Join-Path $PSScriptRoot 'automatic.ps1')
 . (Join-Path $PSScriptRoot 'unstable.ps1')
 . (Join-Path $PSScriptRoot 'marked.ps1')

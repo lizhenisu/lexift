@@ -1,4 +1,6 @@
 //! Dedicated, opaque source windows, one per monitor. No ambient hooks.
+mod pointer;
+
 use super::{ACTIVATE_OTHER, Check, DOCUMENT, HORIZONTAL, VERTICAL, document, require};
 use lexift_platform::Monitor;
 use std::{
@@ -82,6 +84,9 @@ unsafe extern "system" fn handle(
     // The test commands cannot identify an arbitrary external target.
     unsafe {
         match msg {
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEMOVE => {
+                pointer::observe(hwnd, msg, wp, lp);
+            }
             WM_KEYDOWN | WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
                 if let Some(mut probe) = LETTER.get().filter(|s| s.target == hwnd) {
                     if msg == WM_KEYDOWN {
@@ -110,6 +115,7 @@ unsafe extern "system" fn handle(
                 return 0;
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                pointer::observe(hwnd, msg, wp, lp);
                 let n = (wp >> 16) as i16 as i32;
                 let count = if msg == WM_MOUSEWHEEL { &V } else { &H };
                 count.fetch_add(n, Ordering::AcqRel);
@@ -131,6 +137,7 @@ unsafe extern "system" fn handle(
                 return 0;
             }
             WM_NCDESTROY => {
+                pointer::retire(hwnd);
                 ROOTS[slot].store(0, Ordering::Release);
                 RemoveWindowSubclass(hwnd, Some(handle), id);
             }
@@ -249,6 +256,11 @@ fn instruction(line: &str) -> Option<(usize, isize)> {
     };
     let value = match cmd {
         "activate" => 0,
+        "pointer" => match pieces.next()? {
+            "begin" => pointer::BEGIN,
+            "finish" => pointer::FINISH,
+            _ => return None,
+        },
         "letter" => match pieces.next()? {
             "raw" => -1,
             "normal" => -2,
@@ -327,6 +339,10 @@ pub fn run() -> Check<()> {
                     .find(|s| s.dpi == msg.wParam as u32)
                     .ok_or("target")?
                     .window;
+                if matches!(msg.lParam, pointer::BEGIN | pointer::FINISH) {
+                    pointer::command(target, msg.lParam)?;
+                    continue;
+                }
                 if msg.lParam < 0 {
                     letter_probe(target, msg.lParam)?;
                     continue;
@@ -365,7 +381,24 @@ pub fn run() -> Check<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::instruction;
+    use super::{instruction, pointer};
+
+    #[test]
+    fn pointer_probe_cannot_select_an_arbitrary_window_or_gesture() {
+        assert_eq!(instruction("pointer 96 begin"), Some((96, pointer::BEGIN)));
+        assert_eq!(
+            instruction("pointer 120 finish"),
+            Some((120, pointer::FINISH))
+        );
+        for invalid in [
+            "pointer 144 begin",
+            "pointer 120",
+            "pointer 96 begin 101",
+            "pointer 120 arbitrary",
+        ] {
+            assert_eq!(instruction(invalid), None);
+        }
+    }
 
     #[test]
     fn letter_probe_only_selects_its_own_synthetic_displays_and_fixed_mode() {

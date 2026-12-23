@@ -19,7 +19,7 @@ fn scene() -> Check<Scene> {
     Ok(scene)
 }
 
-fn store(label: &str, image: &Image) -> Check<()> {
+pub(super) fn store(label: &str, image: &Image) -> Check<()> {
     guard()?;
     let png = image.png().map_err(|_| "encode")?;
     let mut file = OpenOptions::new()
@@ -30,7 +30,7 @@ fn store(label: &str, image: &Image) -> Check<()> {
     file.write_all(&png).map_err(|_| "write")
 }
 
-fn rgb_at(x: i32, y: i32) -> [u8; 3] {
+pub(super) fn rgb_at(x: i32, y: i32) -> [u8; 3] {
     let point = Point { x, y };
     let mut result = Role::Screen.rgb();
     for role in ORDER {

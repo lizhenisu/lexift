@@ -155,12 +155,116 @@ pub(super) struct Window(HWND);
 impl Drop for Window {
     fn drop(&mut self) {
         // SAFETY: Only handles created on this thread enter Window.
-        unsafe { DestroyWindow(self.0) };
+        if !self.0.is_null() {
+            unsafe { DestroyWindow(self.0) };
+        }
     }
 }
 impl Window {
     pub fn raw(&self) -> HWND {
         self.0
+    }
+    pub(super) fn close(mut self) -> Check<()> {
+        // SAFETY: The calling thread created and still owns this card. Only
+        // a successful destruction relinquishes the fallback Drop cleanup.
+        require(unsafe { DestroyWindow(self.0) } != 0, "card-close")?;
+        self.0 = null_mut();
+        Ok(())
+    }
+    /// Inspect only one of our private Window values, never a token supplied
+    /// by a command line, another process, or window enumeration.
+    pub(super) fn verify_card(
+        &self,
+        screen: Screen,
+        role: Role,
+        parent: Option<&Self>,
+    ) -> Check<()> {
+        use windows_sys::Win32::{
+            System::Threading::GetCurrentThreadId, UI::Shell::GetWindowSubclass,
+        };
+        require(
+            !self.0.is_null()
+                && !COMPOSE.load(Ordering::Acquire)
+                && (role == Role::Screen) == parent.is_none(),
+            "card-identity",
+        )?;
+        let hwnd = self.0;
+        let mut pid = 0;
+        let mut class = [0u16; 16];
+        let mut slot = usize::MAX;
+        let mut bounds = RECT::default();
+        let mut client = RECT::default();
+        let target = if role == Role::Screen {
+            screen.rect
+        } else {
+            screen.area(role.rect())
+        };
+        // SAFETY: Validate process and owning thread before inspecting our
+        // freshly created STATIC subclass, client, styles and fixed bounds.
+        unsafe {
+            require(
+                GetWindowThreadProcessId(hwnd, &mut pid) == GetCurrentThreadId()
+                    && pid == std::process::id(),
+                "card-owner",
+            )?;
+            let size = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            require(
+                size == 6
+                    && class[..6]
+                        .iter()
+                        .zip(b"STATIC")
+                        .all(|(&a, b)| a <= 127 && (a as u8).eq_ignore_ascii_case(b))
+                    && GetWindowSubclass(hwnd, Some(paint), 1, &mut slot) != 0
+                    && ORDER.get(slot).copied().unwrap_or(Role::Screen) == role
+                    && slot <= ORDER.len(),
+                "card-subclass",
+            )?;
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let extended = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let shape = style & (WS_CHILD | WS_POPUP | WS_THICKFRAME | WS_CAPTION);
+            require(
+                IsWindowVisible(hwnd) != 0
+                    && IsIconic(hwnd) == 0
+                    && GetWindowRect(hwnd, &mut bounds) != 0
+                    && GetClientRect(hwnd, &mut client) != 0
+                    && Rect::new(bounds.left, bounds.top, bounds.right, bounds.bottom) == target
+                    && (client.left, client.top) == (0, 0)
+                    && (client.right, client.bottom)
+                        == (target.width() as i32, target.height() as i32)
+                    && extended & (WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP) == 0
+                    && (extended & WS_EX_LAYERED != 0) == role.opacity().is_some(),
+                "card-geometry",
+            )?;
+            if let Some(owner) = parent {
+                require(
+                    shape == WS_CHILD
+                        && GetParent(hwnd) == owner.raw()
+                        && GetAncestor(hwnd, GA_ROOT) == owner.raw(),
+                    "child-owner",
+                )?;
+            } else {
+                let flags = WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+                require(
+                    shape == WS_POPUP
+                        && style & WS_CLIPCHILDREN != 0
+                        && extended & flags == flags
+                        && GetAncestor(hwnd, GA_ROOT) == hwnd
+                        && GetWindow(hwnd, GW_OWNER).is_null()
+                        && windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd) == screen.dpi,
+                    "card-role",
+                )?;
+            }
+            if let Some(expected) = role.opacity() {
+                let (mut alpha, mut flags) = (0, 0);
+                require(
+                    GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, &mut flags) != 0
+                        && flags == LWA_ALPHA
+                        && alpha == expected,
+                    "card-alpha",
+                )?;
+            }
+        }
+        Ok(())
     }
     pub fn screen(screen: Screen) -> Check<Self> {
         Self::create(screen.rect, Role::Screen, None)

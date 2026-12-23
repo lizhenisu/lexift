@@ -4,6 +4,10 @@
 #[path = "occlusion_probe/run.rs"]
 mod run;
 
+// The linker input is external to this crate. Track it so a change to
+// the required Common Controls version forces relinking the fixture.
+const _: &str = include_str!("../../../scripts/capture-style/occlusion.manifest");
+
 fn main() -> std::process::ExitCode {
     #[cfg(all(windows, feature = "native-tests"))]
     {

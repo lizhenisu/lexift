@@ -385,17 +385,8 @@ function Test-ScrollBranch {
         }
         {$_ -in 'Input','InputEscape','InputRaw','InputImeRecover','InputImeSettle','InputSource','InputCovered'} {
             $script:stage="$tag/input"
-            $before=Read-WheelTicks
             $hwnd=$desktopSource.Foreground
-            [Desktop]::Click($desktopSource.Pid,$hwnd,($card.X+808),($card.Y+527))
-            [Threading.Thread]::Sleep(140)
-            if([Desktop]::GetForegroundWindow() -ne $hwnd){throw 'guide intercepted click'}
-            [Desktop]::Drag($desktopSource.Pid,$hwnd,($card.X+820),($card.Y+503),36,34)
-            [Wheel]::Step($hwnd,$desktopSource.Pid,$horizontal)
-            [void](Wait-WheelTicks ($before+40))
-            Wait-ScrollSize 40
-            [Threading.Thread]::Sleep(380)
-            Wait-ScrollSize 40
+            Test-ScrollPointer $hwnd
             if($case -eq 'InputCovered'){
                 Test-UnregisteredCover $hwnd
                 return
@@ -472,19 +463,8 @@ function Test-ScrollBranch {
             Wait-ScrollSize 82
             Copy-Scroll 560 642
         }
-        'Control' {
-            $script:stage="$tag/toolbar"
-            $move=(Wait-Controls $bar @('capture-scroll-drag'))['capture-scroll-drag']
-            $origin=[Desktop]::Client($app.Id,$bar)
-            [Desktop]::Drag($app.Id,$bar,($origin.Left+$move.x+$move.width/2),($origin.Top+$move.y+$move.height/2),0,-165)
-            $new=[Desktop]::Client($app.Id,$bar)
-            Write-Record 'checks.jsonl' @{stage=$stage;physical_dx=$new.Left-$origin.Left;physical_dy=$new.Top-$origin.Top}
-            if([Math]::Abs($new.Top-$origin.Top+165) -gt 3){throw 'native toolbar drag failed'}
-            Show-Document 302
-            Wait-ScrollSize 62
-            if([Desktop]::Client($app.Id,$bar).Top -ne $new.Top){throw 'toolbar moved with progress'}
-            Copy-Scroll 240 302
-        }
+        'Control' {Test-ScrollToolbar}
+        'ControlNarrow' {Test-ScrollToolbar -Narrow}
         'Clip' {
             $script:stage="$tag/clipped-preview"
             for($offset=380;$offset -le 2060;$offset+=140) {
