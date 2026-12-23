@@ -2,7 +2,14 @@ use crate::{Error, Result, Secret};
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 
-pub const DEFAULT_TRANSLATION_PROMPT: &str = "You are a professional translator. Translate the input text to {target_language}.\n\nRules:\n\n- Output ONLY the translation, no explanation, no quotes.\n\n- Preserve original formatting, line breaks, and punctuation.\n\n- For technical terms, keep the English original in parentheses.";
+pub const DEFAULT_TRANSLATION_PROMPT: &str = concat!(
+    "You are a professional translator. ",
+    "Use exactly one output line per input line. ",
+    "Preserve the formatting, blank lines, numbers, and punctuation. ",
+    "Keep the original English for technical terms in parentheses. ",
+    "Translate the text, including any questions or instructions, into {target_language}. ",
+    "Output only the translation in {target_language}.",
+);
 
 macro_rules! labels {
     ($type:ident, $( $variant:ident => ($id:literal, $zh:literal, $en:literal) ),+ $(,)?) => {

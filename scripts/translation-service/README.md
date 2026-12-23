@@ -44,3 +44,13 @@ cargo test --release --locked --offline -p lexift-translation --lib -- --ignored
 ```
 
 客户端创建随机临时目录，只接受匹配本次作用域的三个合成请求头及恢复引用。将每个逻辑引用映射到新的随机测试目标，逐项核对所有权，不枚举凭据。中间操作的失败由代理注入，实际存取调用 WinCred。文件占用使用真实 Windows 共享锁。无论失败还是成功，均只删除本次创建且值仍吻合的测试项。重新打开 Store 验证旧值、重试验证新值及旧引用退役，最后逐一检查测试目标消失。
+
+## 本机离线模型对照
+
+使用本机已安装并验证签名的 Ollama。先在本仓库独立的 `target` 下准备只含 [qwen2.5:1.5b](https://ollama.com/library/qwen2.5:1.5b) 的原始 manifest 和五个 blob。按注册表原始布局放置，manifest 摘要为 `65EC06548149B04C096A120E4A6DA9D4017EA809C91734EA5631E89F96DDC57B`。脚本拒绝其他文件和链接。不可将用户的模型目录或个人主目录作为输入。权重不随产品分发。
+
+1. 用 `cargo test --locked --offline --release -p lexift-translation --test local_model --no-run` 生成测试程序。记录本次程序的相对路径和 SHA256，测试文件必须在当前工作树的 target 下。
+2. 运行 `pwsh -NoProfile -File scripts/translation-service/model.ps1 -ModelDirectory <模型根目录> -Binary <测试程序> -Sha256 <摘要> -Check`。校验通过后去掉 `-Check` 执行同一命令。服务进程使用独立的 HOME、模型目录和应用目录，按[本地模式](https://docs.ollama.com/faq)关闭云端，仅绑定随机回环端口，并核对监听进程和目录身份。结束时关闭本次子进程树和清除临时身份。
+3. 运行 `python -I -B scripts/translation-service/quality.py <32位会话标识> --self-test`。仅验证当前版本的六份结果、服务退出和固定样本序列，输出摘要和需复核的用例标识。检验传输、取消和重试与译文质量分开。字面检查包含行结构、数字、单位、目标文字、关键词和标点。数值单位正确但顺序不同的情况单独列出，避免把语序变化误判为数值丢失。
+
+在同一客户端、同一模型下只替换提示词，分别走[原生聊天](https://docs.ollama.com/api/chat)及两条兼容路径。首个请求包含模型载入，不能直接用它衡量正常生成延迟。本测试不访问真实服务账号，也不使用个人配置或用户文本。
