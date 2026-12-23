@@ -1,0 +1,271 @@
+//! One controller, two real services. Copy only after the seal observation.
+use crate::{Case, Test, screen_recording::WindowsScreenRecordingPort};
+use lexift_core::{
+    domain::{geometry, screen_recording as old},
+    ports::screen_recording::{self as api, ScreenRecordingPort},
+};
+use lexift_media::{Artifact, Destination, Export, Format};
+use lexift_recorder::{self as next, Identity, Metrics};
+use std::{
+    fs::{self, File},
+    io,
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::AtomicBool,
+        mpsc::{Receiver, sync_channel},
+    },
+    time::Duration,
+};
+
+static SEALED: Mutex<Option<(old::Identity, PathBuf, Metrics)>> = Mutex::new(None);
+
+pub(crate) fn sealed(id: old::Identity, path: PathBuf, data: Metrics) -> lexift_core::Result<()> {
+    let mut slot = SEALED.lock().unwrap();
+    if slot.is_some() {
+        return Err(lexift_core::Error::new("occupied seal"));
+    }
+    *slot = Some((id, path, data));
+    Ok(())
+}
+
+fn identity(id: old::Identity) -> Identity {
+    Identity {
+        session: id.session,
+        operation: id.operation,
+        request: id.request,
+    }
+}
+
+fn historical(id: Identity) -> old::Identity {
+    old::Identity {
+        session: id.session,
+        operation: id.operation,
+        request: id.request,
+    }
+}
+
+fn rect(r: lexift_capture::Rect) -> geometry::Rect {
+    geometry::Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+pub enum Event {
+    Prepared(Identity),
+    Started(Identity),
+    Progress,
+    Completed(Identity, Box<Product>),
+    Retired(Identity),
+    Failed,
+}
+
+pub enum Product {
+    Old(api::ArtifactInfo),
+    New(Artifact, Metrics),
+}
+
+fn old_event(event: api::Notice, operation: u64) -> Event {
+    use api::Notice::*;
+    match event {
+        Prepared(id) => Event::Prepared(identity(id)),
+        Started(id) => Event::Started(identity(id)),
+        Progress(p) if p.session == 1 && p.operation == operation => Event::Progress,
+        Finished {
+            identity: id,
+            artifact,
+        } => Event::Completed(identity(id), Box::new(Product::Old(artifact))),
+        Retired(id) => Event::Retired(identity(id)),
+        _ => Event::Failed,
+    }
+}
+
+fn new_event(event: next::Notice, operation: u64) -> Event {
+    use next::Notice::*;
+    match event {
+        Prepared(id) => Event::Prepared(id),
+        Started(id) => Event::Started(id),
+        Progress(p) if p.session == 1 && p.operation == operation => Event::Progress,
+        Finished {
+            identity,
+            artifact,
+            metrics,
+        } => Event::Completed(identity, Box::new(Product::New(artifact, metrics))),
+        Retired(id) => Event::Retired(id),
+        _ => Event::Failed,
+    }
+}
+
+pub enum Service {
+    Old(WindowsScreenRecordingPort),
+    New(next::Recorder),
+}
+
+impl Service {
+    pub fn new(legacy: bool, scratch: PathBuf) -> Test<Self> {
+        if legacy {
+            WindowsScreenRecordingPort::new()
+                .map(Self::Old)
+                .map_err(|_| "legacy init")
+        } else {
+            next::Recorder::new(scratch)
+                .map(Self::New)
+                .map_err(|_| "next init")
+        }
+    }
+
+    pub fn prepare(&self, id: Identity, case: Case) -> Test<Receiver<Event>> {
+        let display = case.card.area;
+        let bounds = lexift_capture::Rect::new(
+            display.left,
+            display.top,
+            display.left + 640,
+            display.top + 360,
+        );
+        let (send, inbox) = sync_channel(64);
+        match self {
+            Self::Old(service) => {
+                let video = case.old_video();
+                let request = api::PrepareRequest {
+                    video,
+                    identity: historical(id),
+                    bounds: rect(bounds),
+                    monitor_bounds: rect(display),
+                    excluded_windows: Vec::new(),
+                };
+                service
+                    .prepare(
+                        request,
+                        Arc::new(move |n| {
+                            let _ = send.try_send(old_event(n, id.operation));
+                        }),
+                    )
+                    .map_err(|_| "legacy prepare")?;
+            }
+            Self::New(service) => {
+                let request = next::Prepare {
+                    identity: id,
+                    bounds,
+                    monitor_bounds: display,
+                    video: case.video,
+                    excluded_windows: Vec::new(),
+                };
+                service
+                    .prepare(
+                        request,
+                        Arc::new(move |n| {
+                            let _ = send.try_send(new_event(n, id.operation));
+                        }),
+                    )
+                    .map_err(|_| "next prepare")?;
+            }
+        }
+        Ok(inbox)
+    }
+
+    pub fn control(&self, id: Identity, start: bool) -> Test<()> {
+        match self {
+            Self::Old(service) => service
+                .control(
+                    historical(id),
+                    if start {
+                        api::Control::Start
+                    } else {
+                        api::Control::Finish
+                    },
+                )
+                .map_err(|_| "legacy control"),
+            Self::New(service) => service
+                .control(
+                    id,
+                    if start {
+                        next::Control::Start
+                    } else {
+                        next::Control::Finish
+                    },
+                )
+                .map_err(|_| "next control"),
+        }
+    }
+
+    pub fn release(&self, id: Identity) -> Test<()> {
+        match self {
+            Self::Old(service) => service
+                .release(historical(id))
+                .map_err(|_| "legacy release"),
+            Self::New(service) => service.release(id).map_err(|_| "next release"),
+        }
+    }
+
+    pub fn shutdown(&self) -> Test<()> {
+        let (tx, rx) = sync_channel(1);
+        let done = Box::new(move || {
+            let _ = tx.try_send(());
+        });
+        match self {
+            Self::Old(service) => service.shutdown(done).map_err(|_| "legacy shutdown")?,
+            Self::New(service) => service.shutdown(done).map_err(|_| "next shutdown")?,
+        }
+        rx.recv_timeout(Duration::from_secs(8))
+            .map_err(|_| "shutdown timeout")
+    }
+}
+
+impl Product {
+    pub fn save(self, id: Identity, case: Case, dest: &Path) -> Test<(u64, Duration, Metrics)> {
+        match self {
+            Self::Old(info) => {
+                let (owner, source, metrics) =
+                    SEALED.lock().unwrap().take().ok_or("legacy metrics")?;
+                if historical(id) != owner
+                    || info.interrupted.is_some()
+                    || info.video != case.old_video()
+                    || (info.width, info.height) != (640, 360)
+                    || source.file_name().and_then(|s| s.to_str()) != Some("capture.mp4")
+                {
+                    return Err("legacy identity");
+                }
+                let dir = source.parent().ok_or("legacy directory")?;
+                let data = source.symlink_metadata().map_err(|_| "legacy file")?;
+                if dir.parent() != Some(crate::scratch().map_err(|_| "scratch")?.as_path())
+                    || !crate::regular_dir(dir)
+                    || !data.is_file()
+                    || data.file_attributes() & 0x400 != 0
+                    || data.len() == 0
+                    || data.len() > 32 << 20
+                {
+                    return Err("legacy artifact");
+                }
+                let mut input = File::open(&source).map_err(|_| "legacy open")?;
+                let mut output = fs::File::create_new(dest).map_err(|_| "legacy create")?;
+                if io::copy(&mut input, &mut output).map_err(|_| "legacy copy")? != data.len() {
+                    return Err("short copy");
+                }
+                Ok((info.frames, info.duration, metrics))
+            }
+            Self::New(artifact, metrics) => {
+                let info = artifact.info();
+                if info.interrupted.is_some()
+                    || info.audio != next::AudioMode::Silent
+                    || info.video != case.video
+                    || (info.width, info.height) != (640, 360)
+                    || metrics.audio_samples != 0
+                {
+                    return Err("next artifact");
+                }
+                let edit = artifact.edit();
+                let destination = Destination::new(dest.to_owned(), Format::Mp4, false)
+                    .map_err(|_| "next destination")?;
+                Export::new(artifact, edit, destination)
+                    .map_err(|_| "next export")?
+                    .run(&AtomicBool::new(false), |_| {})
+                    .map_err(|_| "next copy")?;
+                Ok((info.frames, info.duration, metrics))
+            }
+        }
+    }
+}
