@@ -33,7 +33,7 @@
 | W-15 | 旧版 NSIS 当前用户安装，独立产品元数据与本地化 | 重做为单一 Next 安装包，按已确认计划不交付便携包 | 干净账户无管理员权限安装，确认开始菜单、桌面选项、EXE 图标、卸载条目、版本、语言、普通启动、二次启动和退出。核对安装器与可执行文件实际路径，排除错误命中开发版。模型和旧版文件不被误用 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
 | W-16 | 同产品升级与启动项路径变更，旧版降级保护 | 保留独立 Next 升级链 | 用同一 Next 产品 ID 前序测试包先写隔离配置、命令历史和测试凭证，升级后读回。安装目录或权限变化、运行中升级、取消、失败后仍能安全启动原版。禁止把旧 Lexift 当作同一产品卸载。变更前后核对登记项差异 | `packager.toml` `packaging/windows/installer.nsi` `releases/release-checklist.md` | [自动化通过](../m7-results.md)、[原生通过](../m7-results.md) |
 | W-17 | 卸载默认保留数据，明确删除另行选择 | 保留安全默认，限定删除作用域 | 只在隔离安装环境分别卸载新、旧两版，逐次重测另一版启动、配置及快捷键。确认当前版本的程序、卸载键、启动项、快捷方式和对应托盘登记消失。默认保留及明确清除合成数据各测。拒绝空路径、链接越界和目录归属不明时递归删除 | `packaging/windows/installer.nsi` `scripts/verify-release.ps1` 计划 | [原生通过](../m7-results.md)、[自动化通过](../deployment-results.md)、[原生通过](../deployment-results.md)、[环境未覆盖](../m7-results.md)、待验 |
-| W-18 | 正式候选完整性、校验和、许可证与回退 | 重做为可复核的版本对应关系 | 格式、严格 Clippy、单元、集成、实机、Release 各自退出码与跳过数齐备。比对 Cargo、PE、安装与关于版本。按最终安装器字节复算 SHA256、签名状态、第三方许可、禁止数据及构建摘要。仅推送已验证新版提交，保留旧标签与回退包。主分支切换及公开发布单独授权 | `scripts/package-release.ps1` `scripts/sign-windows.ps1` `releases/release-checklist.md` 计划 | [原生通过](../m7-results.md)、[自动化通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
+| W-18 | 正式候选完整性、校验和、许可证与回退 | 重做为可复核的版本对应关系 | 格式、严格 Clippy、单元、集成、实机、Release 各自退出码与跳过数齐备。比对 Cargo、PE、安装与关于版本。按最终安装器字节复算 SHA256、签名状态、第三方许可、禁止数据及构建摘要。仅推送已验证新版提交，保留旧标签与回退包。主分支切换及公开发布单独授权 | `scripts/package-release.ps1` `scripts/sign-windows.ps1` `releases/release-checklist.md` 计划 | [原生通过](../m7-results.md)、[自动化通过](../m7-results.md)、[自动化通过](../deployment-results.md)、[环境未覆盖](../m7-results.md) |
 
 ## 旧版隔离核对
 
