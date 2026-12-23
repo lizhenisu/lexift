@@ -32,4 +32,4 @@ Windows 下 `lexift-picture` 和 `lexift-media` 直接依赖 `lexift-platform` �
 
 授权丢失、身份变化、重解析点、共享冲突或取消会中止提交。没有对不支持所需句柄操作的文件系统执行有损降级。无法确认归属或原对象已被移走时，放弃按名字清理，可能留下被外部移动的暂存文件。此机制不保证系统断电后的文件系统持久性。
 
-[平台测试](../../../../crates/platform/src/export/native/file/tests.rs)涵盖竞争新建、锁冲突、路径重开、取消与同名替换。[图片测试](../../../../crates/picture/tests/io.rs)另覆盖相同内容和时间戳的替换。另见[历史矩阵](../../../work/parity/11-history.md)和[媒体矩阵](../../../work/parity/10-video-editor.md)的设备与版本验收条件。
+[平台测试](../../../../crates/platform/src/export/native/file/tests.rs)涵盖竞争新建、锁冲突、路径重开、取消与同名替换。[图片测试](../../../../crates/picture/tests/io.rs)另覆盖相同内容和时间戳的替换。真实设备与版本边界见[图片专项记录](../../../work/style-save-results.md)及[媒体专项记录](../../../work/media-results.md)。
