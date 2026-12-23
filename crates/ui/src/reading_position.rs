@@ -35,22 +35,32 @@ impl Anchor {
     }
 }
 
+/// Owns the scroll handle for one independent reading surface. An outer
+/// settings page cannot restore the offset of a nested scrolling region.
 #[derive(Default)]
-pub(super) struct ReadingPosition {
-    pub handle: ScrollHandle,
+pub struct ReadingPosition {
+    handle: ScrollHandle,
     anchor: Anchor,
     viewport: Option<(Size<Pixels>, f32, Pixels)>,
 }
 
 impl ReadingPosition {
-    pub fn before_layout(&mut self, window: &Window) {
+    /// Forget a previous page's anchor and any pending scroll-to-end request
+    /// before showing a different form or a validation error at the top.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Attach the returned handle to both the viewport and its scrollbar.
+    /// Normal re-renders leave the current scroll gesture alone.
+    pub fn before_layout(&mut self, window: &Window) -> &ScrollHandle {
         let size = (
             window.viewport_size(),
             window.scale_factor(),
             window.rem_size(),
         );
         if self.viewport.replace(size) == Some(size) {
-            return;
+            return &self.handle;
         }
         self.anchor = self
             .anchor
@@ -60,6 +70,7 @@ impl ReadingPosition {
             Anchor::Offset(value) => self.handle.set_offset(point(px(0.), -value)),
             Anchor::End => self.handle.scroll_to_bottom(),
         }
+        &self.handle
     }
 }
 

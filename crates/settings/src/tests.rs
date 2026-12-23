@@ -12,6 +12,33 @@ use lexift_ui::{Accent, Appearance, Language, Mode};
 use std::{cell::Cell, rc::Rc};
 
 #[gpui_kit::test]
+fn exit_review_is_bound_to_the_same_save_and_releases_on_veto(cx: &mut TestAppContext) {
+    use lexift_service_settings::SaveState;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
+    });
+    let handle = cx.open_window(size(px(820.), px(550.)), |window, cx| {
+        let editor = cx.new(|cx| Settings::new(Page::General, window, cx));
+        editor.update(cx, |view, cx| {
+            assert!(!view.lock_reviewed_exit(SaveState::Committed(7), cx));
+            assert!(!view.exiting());
+            assert!(view.lock_reviewed_exit(SaveState::Idle, cx));
+            assert!(!view.allow_close(window, cx));
+            assert!(view.lock_exit(false, cx));
+            assert!(!view.exiting());
+        });
+        Root::new(editor, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
 fn captions_and_swatches_are_whole_click_targets_in_narrow_windows(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -305,4 +332,38 @@ fn all_default_keys_are_visible_on_both_settings_layouts(cx: &mut TestAppContext
         cx.update_window(window.into(), |_, w, _| w.remove_window())
             .unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn deep_links_release_the_hidden_editor_but_reselecting_the_page_keeps_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
+    });
+    let mut mounted = None;
+    let handle = cx.open_window(size(px(820.), px(550.)), |window, cx| {
+        let editor = cx.new(|cx| Settings::new(Page::General, window, cx));
+        mounted = Some(editor.clone());
+        Root::new(editor, window, cx)
+    });
+    let editor = mounted.unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        editor.update(cx, |view, cx| {
+            let pending_field = cx.focus_handle();
+            pending_field.focus(window, cx);
+            view.show(Page::General, window, cx);
+            assert!(pending_field.is_focused(window));
+            view.show(Page::Guide, window, cx);
+            assert!(view.focus.is_focused(window));
+            assert!(!pending_field.is_focused(window));
+        });
+    })
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
 }

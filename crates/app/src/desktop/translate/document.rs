@@ -146,11 +146,10 @@ impl Controller {
                 if self.pin(value, window, cx).is_ok() {
                     view.update(cx, |doc, cx| doc.set_pinned(value, cx));
                 } else {
-                    let label = cx
-                        .global::<Appearance>()
-                        .language()
-                        .label(Msg::ActionFailed);
-                    window.push_notification(feedback(NotificationType::Error, label), cx);
+                    window.push_notification(
+                        feedback(NotificationType::Error, Msg::ActionFailed),
+                        cx,
+                    );
                 }
             }
             Event::Drag => {
@@ -318,8 +317,7 @@ impl Controller {
 }
 
 fn queue_full(window: &mut Window, cx: &mut App) {
-    let label = cx.global::<Appearance>().language().label(Msg::QueueFull);
-    window.push_notification(feedback(NotificationType::Error, label), cx);
+    window.push_notification(feedback(NotificationType::Error, Msg::QueueFull), cx);
 }
 
 pub(super) struct Destination {

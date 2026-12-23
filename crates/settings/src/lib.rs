@@ -3,7 +3,6 @@ mod appearance;
 mod operations;
 mod pages;
 pub mod panel_preferences;
-mod reading_position;
 pub use operations::{Operation, Resource, SystemState};
 use panel_preferences::{PanelEvent, PanelPreferences, PanelStatus};
 pub mod shortcuts;
@@ -30,7 +29,7 @@ use gpui_kit::{
     },
     *,
 };
-use lexift_ui::{Appearance, Language, Msg};
+use lexift_ui::{Appearance, Language, Msg, ReadingPosition};
 
 actions!(settings, [OpenPanel]);
 
@@ -87,8 +86,9 @@ pub enum SettingsEvent {
 
 pub struct Settings {
     page: Page,
-    reading: reading_position::ReadingPosition,
+    reading: ReadingPosition,
     resetting: bool,
+    exiting: bool,
     focus: FocusHandle,
     shortcuts: Entity<Shortcuts>,
     feature_shortcuts: Vec<Entity<Shortcuts>>,
@@ -242,6 +242,7 @@ impl Settings {
             page,
             reading: Default::default(),
             resetting: false,
+            exiting: false,
             shortcuts,
             feature_shortcuts,
             ocr: None,
@@ -272,7 +273,7 @@ impl Settings {
     }
 
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.resetting && self.page != page {
+        if !self.resetting && !self.exiting && self.page != page {
             self.shortcuts
                 .update(cx, |editor, cx| editor.cancel_recording(cx));
             for editor in &self.feature_shortcuts {
@@ -297,6 +298,12 @@ impl Settings {
                 && let Some(services) = &self.services
             {
                 services.update(cx, |editor, cx| editor.left_page(window, cx));
+            }
+            // A deep link can leave a text field alive on an unmounted page.
+            // Return keyboard routing to the settings window without changing
+            // the draft, activating the OS window, or taking a modal's focus.
+            if !window.has_active_dialog(cx) {
+                self.focus.focus(window, cx);
             }
             self.reading = Default::default();
             self.page = page;
@@ -453,18 +460,22 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = *cx.global::<Appearance>();
         let language = appearance.language();
-        if self.resetting {
+        if self.resetting || self.exiting {
             // Do not leave a focusable editor behind while defaults are
             // being applied. Keep the entities alive for a possible retry.
-            let label = language.label(Msg::RestoringDefaults);
+            let (id, label) = if self.exiting {
+                ("quit-progress", language.text("正在退出…", "Quitting…"))
+            } else {
+                ("reset-progress", language.label(Msg::RestoringDefaults))
+            };
             return v_flex()
                 .size_full()
                 .track_focus(&self.focus)
                 .child(title_bar(cx))
                 .child(
                     h_flex()
-                        .id("reset-progress")
-                        .accessibility_id("reset-progress")
+                        .id(id)
+                        .accessibility_id(id)
                         .role(Role::Status)
                         .aria_label(label)
                         .flex_1()
@@ -607,8 +618,7 @@ impl Render for Settings {
                                 ) {
                                     body.into_any_element()
                                 } else {
-                                    self.reading.before_layout(window);
-                                    let scroll = &self.reading.handle;
+                                    let scroll = self.reading.before_layout(window);
                                     body.id("settings-page")
                                         .track_scroll(scroll)
                                         .overflow_y_scroll()

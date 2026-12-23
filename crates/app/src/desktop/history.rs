@@ -120,8 +120,7 @@ fn failure(error: native::Error) -> Failure {
 }
 fn queue(dispatch: &Dispatch, input: Input, window: &mut Window, cx: &mut App) {
     if dispatch.try_send(ActionRequest::History(input)).is_err() {
-        let message = cx.global::<Appearance>().language().label(Msg::QueueFull);
-        window.push_notification(feedback(NotificationType::Error, message), cx);
+        window.push_notification(feedback(NotificationType::Error, Msg::QueueFull), cx);
     }
 }
 

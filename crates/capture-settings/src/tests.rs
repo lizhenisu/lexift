@@ -11,6 +11,8 @@ use gpui_kit::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+mod reading;
+
 const INPUT: &str = "capture-prefix";
 const EXAMPLE: &str = "capture-prefix-example";
 const SAVE: &str = "capture-prefix-save";

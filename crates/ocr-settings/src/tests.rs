@@ -7,6 +7,8 @@ use gpui_kit::{base::Root, test::TestWindowExt};
 use std::{cell::RefCell, rc::Rc};
 use tempfile::TempDir;
 
+mod reading;
+
 struct Fixture {
     dir: TempDir,
     handle: AnyWindowHandle,

@@ -34,6 +34,7 @@ impl Desktop {
             .background_spawn(async move { service.prepare_shutdown(approved) })
             .await;
         let Err(error) = result else { return Ok(true) };
+        self.unlock_settings_exit(cx);
         busy(false, Some(failure(error)), cx);
         self.open_settings(Some(Page::History), cx).await?;
         if let Some(handle) = self.settings

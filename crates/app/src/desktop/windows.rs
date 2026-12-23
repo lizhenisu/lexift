@@ -148,11 +148,13 @@ impl Desktop {
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         if show_existing(self.settings, false, cx)? {
-            if let (Some(handle), Some(page)) = (self.settings, page) {
-                handle.update(cx, |root, window, cx| {
-                    if let Ok(view) = root.view().clone().downcast::<Settings>() {
-                        view.update(cx, |view, cx| view.show(page, window, cx));
-                    }
+            if let (Some(handle), Some(page)) = (self.settings, page)
+                && let Some(view) = self.editor(cx)
+            {
+                // WindowState reads the component root when resolving a
+                // modal. Release the root lease before changing page focus.
+                AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.show(page, window, cx));
                 })?;
             }
             return Ok(());
@@ -177,7 +179,7 @@ impl Desktop {
                         cx.new(|cx| Settings::new(page.unwrap_or(Page::Appearance), window, cx));
                     window
                         .subscribe(&view, cx, move |view, event: &SettingsEvent, window, cx| {
-                            if view.read(cx).resetting() {
+                            if view.read(cx).resetting() || view.read(cx).exiting() {
                                 return;
                             }
                             let action = match *event {
@@ -218,6 +220,14 @@ impl Desktop {
                             if dispatch.try_send(action).is_ok() {
                                 if matches!(event, SettingsEvent::Operation(Operation::Reset)) {
                                     view.update(cx, |editor, cx| editor.set_resetting(true, cx));
+                                }
+                                if let SettingsEvent::Operation(Operation::QuitConfirmed(
+                                    reviewed,
+                                )) = *event
+                                {
+                                    view.update(cx, |editor, cx| {
+                                        editor.lock_reviewed_exit(reviewed, cx)
+                                    });
                                 }
                                 if let (SettingsEvent::Appearance(new), ActionRequest::Edit(edit)) =
                                     (*event, action)
@@ -262,10 +272,8 @@ impl Desktop {
                                         current.tray_error(),
                                     ));
                                 }
-                                let message =
-                                    cx.global::<Appearance>().language().label(Msg::QueueFull);
                                 window.push_notification(
-                                    feedback(NotificationType::Error, message),
+                                    feedback(NotificationType::Error, Msg::QueueFull),
                                     cx,
                                 );
                             }

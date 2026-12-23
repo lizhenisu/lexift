@@ -24,7 +24,7 @@ use lexift_translation::{
     Provider, Result, Secret, ServiceBinding, SourceLanguage, Store, TargetLanguage,
     validate_prompt,
 };
-use lexift_ui::{Appearance, Language};
+use lexift_ui::{Appearance, Language, ReadingPosition};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -38,6 +38,8 @@ pub struct TranslationServices {
     store: Store,
     committed: Option<ServiceBinding>,
     isolated_copy: Arc<Mutex<Option<Secret>>>,
+    #[cfg(feature = "native-tests")]
+    before_save: Option<Arc<dyn Fn() -> Result<()> + Send + Sync>>,
 }
 
 impl Global for TranslationServices {}
@@ -48,7 +50,27 @@ impl TranslationServices {
             store,
             committed: None,
             isolated_copy: Default::default(),
+            #[cfg(feature = "native-tests")]
+            before_save: None,
         }
+    }
+
+    #[cfg(feature = "native-tests")]
+    pub fn with_isolated_save_gate(
+        mut self,
+        gate: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        assert!(self.store.is_isolated());
+        self.before_save = Some(Arc::new(gate));
+        self
+    }
+
+    fn persist(&self, config: &Config, change: &Change) -> Result<Config> {
+        #[cfg(feature = "native-tests")]
+        if let Some(gate) = &self.before_save {
+            gate()?;
+        }
+        self.store.save(config, change)
     }
 
     /// Only a completed load or a successful durable save may move this
@@ -71,6 +93,17 @@ impl TranslationServices {
 
 pub enum ServiceEvent {
     Saved(Arc<Config>),
+}
+
+/// A save receipt belongs to this editor. It carries neither the edits nor
+/// the stored data. A new save supersedes an older receipt, even on failure.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SaveState {
+    #[default]
+    Idle,
+    Writing(u64),
+    Committed(u64),
+    Failed(u64, Error),
 }
 
 fn language(cx: &App) -> Language {
@@ -121,7 +154,7 @@ pub struct ServiceSettings {
     saved: Option<Arc<Config>>,
     page: Page,
     provider: Provider,
-    scroll: ScrollHandle,
+    scroll: ReadingPosition,
     focus: FocusHandle,
     language: Language,
     source: Option<Picker>,
@@ -133,6 +166,8 @@ pub struct ServiceSettings {
     options: Option<Options>,
     drafts: BTreeMap<(Provider, String), options::Draft>,
     prompt: Option<Prompt>,
+    save_state: SaveState,
+    exit_locked: bool,
     pending: Option<Job>,
     notice: Option<Notice>,
     epoch: u64,
@@ -140,6 +175,7 @@ pub struct ServiceSettings {
 }
 
 impl EventEmitter<ServiceEvent> for ServiceSettings {}
+impl EventEmitter<SaveState> for ServiceSettings {}
 
 impl ServiceSettings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -162,7 +198,7 @@ impl ServiceSettings {
             saved: None,
             page: Page::Overview,
             provider: Provider::DeepL,
-            scroll: ScrollHandle::new(),
+            scroll: ReadingPosition::default(),
             focus: cx.focus_handle(),
             language: language(cx),
             source: None,
@@ -174,6 +210,8 @@ impl ServiceSettings {
             options: None,
             drafts: BTreeMap::new(),
             prompt: None,
+            save_state: SaveState::Idle,
+            exit_locked: false,
             pending: None,
             notice: None,
             epoch: 0,
@@ -195,9 +233,20 @@ impl ServiceSettings {
     }
 
     pub fn is_saving(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|task| task.kind == Kind::Save)
+        matches!(self.save_state, SaveState::Writing(_))
+    }
+
+    pub fn save_state(&self) -> SaveState {
+        self.save_state
+    }
+
+    /// Once the host has decided to close, a late catalog probe must not
+    /// begin a write during the asynchronous history and file drain.
+    pub fn lock_exit(&mut self, locked: bool, cx: &mut Context<Self>) {
+        self.exit_locked = locked;
+        if locked {
+            self.stop_probes(cx);
+        }
     }
 
     /// End transient access. Edits to non-sensitive preferences survive a
@@ -206,11 +255,15 @@ impl ServiceSettings {
         self.hide_key(cx);
         self.stop_probes(cx);
         self.catalog.reset(window, cx);
-        self.scroll.set_offset(Default::default());
+        self.scroll.reset();
         cx.notify();
     }
 
     pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_saving() {
+            return;
+        }
+        self.save_state = SaveState::Idle;
         self.left_page(window, cx);
         self.connection = None;
         self.options = None;
@@ -233,7 +286,7 @@ impl ServiceSettings {
         }
         self.page = page;
         self.notice = None;
-        self.scroll.set_offset(Default::default());
+        self.scroll.reset();
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -300,7 +353,7 @@ impl Render for ServiceSettings {
         } else {
             column = column.child(self.status(cx));
         }
-        let _ = window;
+        let scroll = self.scroll.before_layout(window);
         v_flex()
             .id("translation-services")
             .role(Role::Group)
@@ -310,9 +363,9 @@ impl Render for ServiceSettings {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .track_scroll(&self.scroll)
+            .track_scroll(scroll)
             .overflow_y_scroll()
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(scroll)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     && !window.has_active_dialog(cx)

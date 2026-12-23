@@ -124,7 +124,7 @@ impl ServiceSettings {
 
     pub(super) fn fail(&mut self, error: Error, cx: &mut Context<Self>) {
         self.notice = Some(Notice::Failure(error));
-        self.scroll.set_offset(Default::default());
+        self.scroll.reset();
         cx.notify();
     }
 
@@ -150,9 +150,14 @@ impl ServiceSettings {
     }
 
     pub(super) fn save(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exit_locked || self.pending.is_some() {
+            return;
+        }
         let (Some(saved), Some(services)) = (self.saved.clone(), self.services.clone()) else {
             return;
         };
+        let serial = self.epoch.wrapping_add(1);
+        self.save_state = SaveState::Writing(serial);
         let action = match &change {
             Change::Connection(_) => Saved::Connection,
             Change::SetKey(..) | Change::DeleteKey(..) => Saved::Credentials,
@@ -166,16 +171,19 @@ impl ServiceSettings {
             Kind::Save,
             window,
             cx,
-            move |_| services.store.save(&saved, &change),
+            move |_| services.persist(&saved, &change),
             move |this, result, window, cx| {
                 let snapshot = match result {
                     Ok(data) => Arc::new(data),
                     Err(err) => {
+                        this.save_state = SaveState::Failed(serial, err);
                         this.sync_pickers(window, cx);
                         this.fail(err, cx);
+                        cx.emit(this.save_state);
                         return;
                     }
                 };
+                this.save_state = SaveState::Committed(serial);
                 TranslationServices::publish(&snapshot, cx);
                 this.saved = Some(snapshot.clone());
                 match action {
@@ -206,6 +214,7 @@ impl ServiceSettings {
                 // Select already holds the user's chosen value. Successful
                 // saves preserve control identity, keyboard focus and scroll.
                 cx.emit(ServiceEvent::Saved(snapshot));
+                cx.emit(this.save_state);
             },
         );
     }

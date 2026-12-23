@@ -7,6 +7,8 @@ mod capture_settings;
 mod context;
 mod dispatch;
 mod features;
+#[cfg(test)]
+mod feedback_tests;
 mod history;
 mod idle;
 mod ocr;
@@ -58,6 +60,7 @@ enum ActionRequest {
     Completed(AnyWindowHandle, CommandId),
     Edit(profile::Edit),
     Manage(AnyWindowHandle, Operation),
+    CheckSettingsExit,
     Preference(PreferenceEvent),
     Shortcut(ShortcutEvent),
     Translation(translate::Input),
@@ -84,6 +87,7 @@ use dispatch::{Dispatch, Transition};
 
 struct Desktop {
     settings: Option<WindowHandle<Root>>,
+    settings_exit: preferences::ExitState,
     tray: Option<tray::Active>,
     panel: Option<WindowHandle<Root>>,
     tip: Option<(WindowHandle<Root>, Task<()>)>,
@@ -148,9 +152,11 @@ pub(super) fn run(
     cx: &mut App,
 ) {
     cx.set_global(profile::Pending::default());
-    cx.set_global(lexift_service_settings::TranslationServices::new(
-        profile.translations.clone(),
-    ));
+    let translations =
+        lexift_service_settings::TranslationServices::new(profile.translations.clone());
+    #[cfg(feature = "native-tests")]
+    let translations = preferences::install_save_gate(translations, &profile);
+    cx.set_global(translations);
     cx.set_global(SystemState {
         startup: profile.startup_enabled,
         history_count: profile.recent.as_ref().map(Vec::len),
@@ -169,6 +175,7 @@ pub(super) fn run(
     let shell = shell.map(|native| Connection::attach(native, dispatch.clone(), cx));
     let mut desktop = Desktop {
         settings: None,
+        settings_exit: Default::default(),
         tray: None,
         panel: None,
         tip: None,
@@ -417,11 +424,10 @@ impl Desktop {
                 } else if self.panel.map(Into::into) == Some(owner) {
                     if result.is_err() {
                         let _ = owner.update(cx, |_, window, cx| {
-                            let copy = cx
-                                .global::<Appearance>()
-                                .language()
-                                .label(Msg::HistorySaveFailed);
-                            window.push_notification(feedback(NotificationType::Error, copy), cx);
+                            window.push_notification(
+                                feedback(NotificationType::Error, Msg::HistorySaveFailed),
+                                cx,
+                            );
                         });
                     } else {
                         self.update_recents(cx);
@@ -430,6 +436,7 @@ impl Desktop {
             }
             ActionRequest::Shortcut(event) => self.shortcut(event, cx).await?,
             ActionRequest::Manage(owner, op) => self.manage(owner, op, cx).await?,
+            ActionRequest::CheckSettingsExit => self.resume_settings_exit(cx).await?,
             ActionRequest::Preference(event) => self.panel_preference(event, cx).await,
             ActionRequest::Edit(change) => {
                 self.save(change, cx).await;
@@ -448,6 +455,7 @@ impl Desktop {
                     self.translation.prune(cx);
                     if self.settings.is_some_and(|w| w.read(cx).is_err()) {
                         self.settings = None;
+                        self.settings_exit = Default::default();
                         self.ocr.resources_busy = false;
                         self.folders.closed(cx);
                     }
@@ -493,6 +501,16 @@ impl Desktop {
         id: CommandId,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
+        self.dispatch_command(owner, id, false, cx).await
+    }
+
+    async fn dispatch_command(
+        &mut self,
+        owner: Option<AnyWindowHandle>,
+        id: CommandId,
+        approved: bool,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         if let Some(window) = owner
             && (self.panel.map(Into::into) != Some(window)
                 || !cx.update(|cx| cx.windows().contains(&window)))
@@ -524,9 +542,12 @@ impl Desktop {
             return self.toggle_ocr(Invocation::capture(), cx).await;
         }
         if id == QUIT && self.recording_busy() {
+            if approved {
+                self.unlock_settings_exit(cx);
+            }
             return self.receipt(Msg::FinishRecordingFirst, cx).await;
         }
-        if id == QUIT && self.confirm_quit(cx).await? {
+        if id == QUIT && self.confirm_quit(approved, cx).await? {
             return Ok(());
         }
         let source = Source::App;
@@ -535,9 +556,15 @@ impl Desktop {
             .get(id)
             .is_some_and(|entry| entry.is_available(source))
         {
+            if id == QUIT {
+                self.unlock_settings_exit(cx);
+            }
             return Ok(());
         }
         let Some(request) = self.active.begin(id, source) else {
+            if id == QUIT {
+                self.unlock_settings_exit(cx);
+            }
             return Ok(());
         };
         let result = match id {
@@ -573,6 +600,7 @@ impl Desktop {
             QUIT => {
                 let ready = self.finish_history(cx).await;
                 if !matches!(&ready, Ok(true)) {
+                    self.unlock_settings_exit(cx);
                     self.active.finish(request);
                     return ready.map(|_| ());
                 }
@@ -734,7 +762,7 @@ struct DesktopError;
 
 /// The default toast text is paint-only on Windows. Give every message a
 /// semantic role and a name without rendering the same content twice.
-fn feedback(kind: NotificationType, copy: &'static str) -> Notification {
+fn feedback(kind: NotificationType, message: Msg) -> Notification {
     let role = if matches!(kind, NotificationType::Error) {
         Role::Alert
     } else {
@@ -743,9 +771,13 @@ fn feedback(kind: NotificationType, copy: &'static str) -> Notification {
     Notification::new()
         .id::<DesktopError>()
         .with_type(kind)
-        .content(move |_, _, _| {
+        .content(move |_, _, cx| {
+            // Update the visible text and accessible name together without
+            // replacing the notification or restarting its timeout.
+            let copy = cx.global::<Appearance>().language().label(message);
             div()
                 .id("app-feedback")
+                .test_support()
                 .accessibility_id("app-feedback")
                 .role(role)
                 .aria_label(copy)
@@ -755,9 +787,8 @@ fn feedback(kind: NotificationType, copy: &'static str) -> Notification {
         })
 }
 
-fn notify(cx: &mut AsyncApp, copy: Msg) {
+fn notify(cx: &mut AsyncApp, message: Msg) {
     cx.update(|cx| {
-        let message = cx.global::<Appearance>().language().label(copy);
         if let Some(handle) = cx.active_window() {
             let _ = handle.update(cx, |_, window, cx| {
                 window.push_notification(feedback(NotificationType::Error, message), cx);

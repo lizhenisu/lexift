@@ -4,6 +4,10 @@ use super::*;
 use lexift_platform::ProjectLink;
 use lexift_settings::{Resource, Settings};
 use std::io;
+mod exit;
+pub(super) use exit::ExitState;
+#[cfg(feature = "native-tests")]
+pub(super) use exit::install_save_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
@@ -65,7 +69,7 @@ impl Desktop {
         cx.update(|cx| cx.set_global(self.panel_status().with_error(error)));
     }
 
-    fn editor(&self, cx: &mut AsyncApp) -> Option<Entity<Settings>> {
+    pub(super) fn editor(&self, cx: &mut AsyncApp) -> Option<Entity<Settings>> {
         cx.update(|cx| {
             self.settings?
                 .read(cx)
@@ -75,24 +79,6 @@ impl Desktop {
                 .downcast::<Settings>()
                 .ok()
         })
-    }
-
-    pub(super) async fn confirm_quit(&mut self, cx: &mut AsyncApp) -> anyhow::Result<bool> {
-        let Some(editor) = self.editor(cx) else {
-            return Ok(false);
-        };
-        if !cx.update(|cx| editor.read(cx).has_draft(cx)) {
-            return Ok(false);
-        }
-        self.open_settings(None, cx).await?;
-        if let Some(handle) = self.settings {
-            // An alert updates Kit's Root itself. Do not hold the typed
-            // handle's mutable Root lease while opening the confirmation.
-            AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
-                editor.update(cx, |view, cx| view.request_quit(window, cx))
-            })?;
-        }
-        Ok(true)
     }
 
     fn reset_editors(&self, cx: &mut AsyncApp) {
@@ -116,9 +102,8 @@ impl Desktop {
         {
             return Ok(());
         }
-        if op == Operation::QuitConfirmed {
-            self.reset_editors(cx);
-            return self.command(None, QUIT, cx).await;
+        if matches!(op, Operation::QuitConfirmed(_)) {
+            return self.dispatch_command(None, QUIT, true, cx).await;
         }
         let _ = owner.update(cx, |_, window, cx| {
             window.remove_notification::<DesktopError>(cx);
@@ -134,7 +119,7 @@ impl Desktop {
                 .map_err(|_| Failure::History),
             Operation::Reset => self.reset(cx).await,
             Operation::Open(link) => self.open_link(link, cx).await,
-            Operation::QuitConfirmed => unreachable!(),
+            Operation::QuitConfirmed(_) => unreachable!(),
         };
         if op == Operation::Reset
             && let Some(view) = self.editor(cx)
@@ -143,15 +128,11 @@ impl Desktop {
         }
         self.sync_system(None, cx);
         let _ = owner.update(cx, |_, window, cx| {
-            let lang = cx.global::<Appearance>().language();
             if let Err(error) = reply {
-                window.push_notification(
-                    feedback(NotificationType::Error, lang.label(error.message())),
-                    cx,
-                );
+                window.push_notification(feedback(NotificationType::Error, error.message()), cx);
             } else if let Some(copy) = match op {
-                Operation::ClearRecent => Some(lang.label(Msg::HistoryCleared)),
-                Operation::Reset => Some(lang.label(Msg::DefaultsRestored)),
+                Operation::ClearRecent => Some(Msg::HistoryCleared),
+                Operation::Reset => Some(Msg::DefaultsRestored),
                 _ => None,
             } {
                 window.push_notification(feedback(NotificationType::Success, copy), cx);

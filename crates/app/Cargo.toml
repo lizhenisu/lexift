@@ -12,6 +12,7 @@ workspace = true
 
 [features]
 native-tests = [
+    "lexift-service-settings/native-tests",
     "lexift-platform/native-tests", "lexift-desktop-capture/native-tests",
     "lexift-live-pin/native-tests",
     "lexift-picture-ui/native-tests",

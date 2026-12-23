@@ -194,7 +194,7 @@ impl ServiceSettings {
                 .disabled(page == 0)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.catalog.page = page.saturating_sub(1);
-                    this.scroll.set_offset(Default::default());
+                    this.scroll.reset();
                     cx.notify();
                 })),
             )
@@ -204,7 +204,7 @@ impl ServiceSettings {
                     .disabled(page + 1 >= count)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.catalog.page = page + 1;
-                        this.scroll.set_offset(Default::default());
+                        this.scroll.reset();
                         cx.notify();
                     })),
             )

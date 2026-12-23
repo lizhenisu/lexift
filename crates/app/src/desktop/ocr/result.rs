@@ -169,65 +169,62 @@ impl Desktop {
         // after preparation, or the provisional frame looks like a user resize.
         let ready = std::rc::Rc::new(std::cell::Cell::new(false));
         let mounted = ready.clone();
-        let handle = surface::open(
-            cx,
-            WindowRole::Translation,
-            title,
-            bounds,
-            options(),
-            move |window, cx| {
-                windows::sync_appearance(window, cx);
-                let view = cx.new(|cx| OcrResult::new(initial, window, cx));
-                view.focus_handle(cx).focus(window, cx);
-                let mut state = Layout {
-                    requested: Some((ui::WIDTH, ui::HEIGHT)),
-                };
-                window
-                    .subscribe(
-                        &view,
-                        cx,
-                        move |view, event: &ui::Event, window, cx| match *event {
-                            ui::Event::Drag => {
-                                let _ =
-                                    NativeWindow::from_window(window).and_then(|n| n.start_drag());
-                            }
-                            ui::Event::Resize(h) => {
-                                if mounted.get() {
-                                    let _ = place(&mut state, h, window, cx);
+        let handle =
+            surface::open(
+                cx,
+                WindowRole::Translation,
+                title,
+                bounds,
+                options(),
+                move |window, cx| {
+                    windows::sync_appearance(window, cx);
+                    let view = cx.new(|cx| OcrResult::new(initial, window, cx));
+                    view.focus_handle(cx).focus(window, cx);
+                    let mut state = Layout {
+                        requested: Some((ui::WIDTH, ui::HEIGHT)),
+                    };
+                    window
+                        .subscribe(&view, cx, move |view, event: &ui::Event, window, cx| {
+                            match *event {
+                                ui::Event::Drag => {
+                                    let _ = NativeWindow::from_window(window)
+                                        .and_then(|n| n.start_drag());
+                                }
+                                ui::Event::Resize(h) => {
+                                    if mounted.get() {
+                                        let _ = place(&mut state, h, window, cx);
+                                    }
+                                }
+                                ui::Event::Close => window.remove_window(),
+                                ui::Event::Copy(ticket) => copy(
+                                    &view,
+                                    ticket,
+                                    window,
+                                    cx,
+                                    #[cfg(feature = "native-tests")]
+                                    evidence.clone(),
+                                ),
+                                event => {
+                                    if dispatch
+                                        .try_send(ActionRequest::Ocr(Input::Result(
+                                            window.window_handle(),
+                                            event,
+                                        )))
+                                        .is_err()
+                                    {
+                                        window.push_notification(
+                                            feedback(NotificationType::Error, Msg::QueueFull),
+                                            cx,
+                                        );
+                                    }
                                 }
                             }
-                            ui::Event::Close => window.remove_window(),
-                            ui::Event::Copy(ticket) => copy(
-                                &view,
-                                ticket,
-                                window,
-                                cx,
-                                #[cfg(feature = "native-tests")]
-                                evidence.clone(),
-                            ),
-                            event => {
-                                if dispatch
-                                    .try_send(ActionRequest::Ocr(Input::Result(
-                                        window.window_handle(),
-                                        event,
-                                    )))
-                                    .is_err()
-                                {
-                                    let msg =
-                                        cx.global::<Appearance>().language().label(Msg::QueueFull);
-                                    window.push_notification(
-                                        feedback(NotificationType::Error, msg),
-                                        cx,
-                                    );
-                                }
-                            }
-                        },
-                    )
-                    .detach();
-                view
-            },
-        )
-        .await?;
+                        })
+                        .detach();
+                    view
+                },
+            )
+            .await?;
         handle.update(cx, |root, window, cx| {
             let result = NativeWindow::from_window(window)
                 .and_then(|n| n.configure_translation(ui::MIN_WIDTH, ui::MIN_HEIGHT));

@@ -137,6 +137,8 @@ impl Palette {
     }
 
     fn apply(self, theme: &mut Theme) {
+        // Leave the 44 DIP caption and its native hit targets unobscured.
+        theme.notification.margins.top = px(56.);
         theme.radius = px(8.);
         theme.radius_lg = px(12.);
         theme.font_size = px(16.);

@@ -165,6 +165,12 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::HistoryCleared => "Recent commands cleared.",
         Msg::DefaultsRestored => "Default settings restored.",
         Msg::QueueFull => "Too many requests. Try again shortly.",
+        Msg::TranslationExitTimedOut => {
+            "Exit canceled. Saving took too long. Check Translation and try again."
+        }
+        Msg::TranslationExitSaveFailed => {
+            "Exit canceled. Translation settings weren't saved. Retry on the Translation page."
+        }
         Msg::SettingsReadFailed => {
             "Couldn’t read settings. Using defaults and keeping the original file."
         }

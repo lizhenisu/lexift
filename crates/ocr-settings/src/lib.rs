@@ -13,7 +13,7 @@ use gpui_kit::{
     *,
 };
 use lexift_ocr::{Error, LocalOcr, Pack, Resources, Status};
-use lexift_ui::{Appearance, Language};
+use lexift_ui::{Appearance, Language, ReadingPosition};
 mod dialogs;
 mod jobs;
 mod labels;
@@ -84,7 +84,7 @@ fn feedback(
 /// committed resource operation continues on a different settings page.
 pub struct OcrSettings {
     picker: Picker,
-    scroll: ScrollHandle,
+    scroll: ReadingPosition,
     expanded: [bool; 2],
     resources: Option<Resources>,
     failure: Option<(Operation, Error)>,
@@ -116,7 +116,7 @@ impl OcrSettings {
         });
         Self {
             picker,
-            scroll: ScrollHandle::new(),
+            scroll: ReadingPosition::default(),
             expanded: [false; 2],
             resources: None,
             failure: None,
@@ -133,7 +133,7 @@ impl OcrSettings {
     pub fn left_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.page = self.page.wrapping_add(1);
         if !self.is_busy() {
-            self.scroll.set_offset(Default::default());
+            self.scroll.reset();
         }
         cx.notify();
     }
@@ -198,7 +198,7 @@ impl OcrSettings {
 }
 
 impl Render for OcrSettings {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut column = v_flex()
             .w_full()
             .min_w_0()
@@ -232,6 +232,7 @@ impl Render for OcrSettings {
                 cx,
             ));
         }
+        let scroll = self.scroll.before_layout(window);
         v_flex()
             .id("ocr-viewport")
             .role(Role::Group)
@@ -240,9 +241,9 @@ impl Render for OcrSettings {
             .size_full()
             .min_h_0()
             .min_w_0()
-            .track_scroll(&self.scroll)
+            .track_scroll(scroll)
             .overflow_y_scroll()
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(scroll)
             .child(column)
     }
 }

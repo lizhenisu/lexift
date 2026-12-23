@@ -1,6 +1,7 @@
 //! Window-owned confirmations and operations exposed to the host.
 use super::{Settings, SettingsEvent};
 use gpui_kit::{component::WindowExt, *};
+use lexift_service_settings::SaveState;
 use lexift_ui::{Appearance, Language, Msg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +28,7 @@ pub enum Operation {
     ClearRecent,
     Reset,
     Open(Resource),
-    QuitConfirmed,
+    QuitConfirmed(SaveState),
 }
 
 /// Confirmed host data. None represents an unavailable native service or DB.
@@ -82,6 +83,47 @@ impl Confirmation {
 }
 
 impl Settings {
+    pub fn translation_editor(&self) -> Option<Entity<lexift_service_settings::ServiceSettings>> {
+        self.services.clone()
+    }
+
+    pub fn exiting(&self) -> bool {
+        self.exiting
+    }
+
+    fn translation_state(&self, cx: &App) -> SaveState {
+        self.services
+            .as_ref()
+            .map(|editor| editor.read(cx).save_state())
+            .unwrap_or_default()
+    }
+
+    pub fn lock_reviewed_exit(&mut self, reviewed: SaveState, cx: &mut Context<Self>) -> bool {
+        self.translation_state(cx) == reviewed && self.lock_exit(true, cx)
+    }
+
+    /// Seal the accepted draft before the queued confirmation runs. A save
+    /// which started since the dialog opened must be checked by the host first.
+    pub fn lock_exit(&mut self, locked: bool, cx: &mut Context<Self>) -> bool {
+        if locked && (self.resetting || self.saving_translation(cx)) {
+            return false;
+        }
+        if locked != self.exiting {
+            self.exiting = locked;
+            if let Some(editor) = &self.services {
+                editor.update(cx, |view, cx| view.lock_exit(locked, cx));
+            }
+            cx.notify();
+        }
+        true
+    }
+
+    fn saving_translation(&self, cx: &App) -> bool {
+        self.services
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_saving())
+    }
+
     pub fn resetting(&self) -> bool {
         self.resetting
     }
@@ -135,12 +177,7 @@ impl Settings {
     }
 
     pub(super) fn allow_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.resetting
-            || self
-                .services
-                .as_ref()
-                .is_some_and(|editor| editor.read(cx).is_saving())
-        {
+        if self.resetting || self.exiting || self.saving_translation(cx) {
             return false;
         }
         if window.has_active_dialog(cx) {
@@ -164,6 +201,7 @@ impl Settings {
             return;
         }
         let owner = cx.weak_entity();
+        let reviewed = self.translation_state(cx);
         lexift_ui::Confirmation::open(
             window,
             cx,
@@ -181,13 +219,17 @@ impl Settings {
                 }
             },
             move |window, cx| {
-                let _ = owner.update(cx, |_, cx| {
+                let _ = owner.update(cx, |this, cx| {
                     let operation = match action {
                         Confirmation::ClearRecent => Operation::ClearRecent,
                         Confirmation::Reset => Operation::Reset,
-                        Confirmation::Quit => Operation::QuitConfirmed,
+                        Confirmation::Quit => Operation::QuitConfirmed(reviewed),
                         Confirmation::Close => {
-                            window.remove_window();
+                            if !this.saving_translation(cx)
+                                && this.translation_state(cx) == reviewed
+                            {
+                                window.remove_window();
+                            }
                             return;
                         }
                     };

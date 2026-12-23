@@ -160,6 +160,8 @@ keys! {
     HistoryCleared,
     DefaultsRestored,
     QueueFull,
+    TranslationExitTimedOut,
+    TranslationExitSaveFailed,
     SettingsReadFailed,
 
     // Language

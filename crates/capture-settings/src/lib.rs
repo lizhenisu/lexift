@@ -20,7 +20,7 @@ use lexift_capture::{
     Mode, filename::Prefix, long_capture::EntryMode, polygon::CornerRadius,
     preferences::Preferences,
 };
-use lexift_ui::{Appearance, Language};
+use lexift_ui::{Appearance, Language, ReadingPosition};
 mod labels;
 mod picker;
 pub mod presets;
@@ -92,7 +92,7 @@ enum Section {
 
 pub struct CaptureSettings {
     section: Section,
-    scroll: ScrollHandle,
+    scroll: ReadingPosition,
     input: Entity<InputState>,
     confirmed: Prefix,
     mode: Picker,
@@ -146,7 +146,7 @@ impl CaptureSettings {
         });
         Self {
             section: Section::Saving,
-            scroll: ScrollHandle::new(),
+            scroll: ReadingPosition::default(),
             input,
             confirmed: saved.prefix,
             mode,
@@ -162,7 +162,7 @@ impl CaptureSettings {
     }
 
     pub fn left_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll.set_offset(Default::default());
+        self.scroll.reset();
         self.synchronize(window, cx);
     }
 

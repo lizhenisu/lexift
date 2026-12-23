@@ -235,7 +235,7 @@ impl CaptureSettings {
     }
 }
 impl Render for CaptureSettings {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = v_flex().size_full().min_w_0().min_h_0().gap_4();
         let Some(status) = cx.try_global::<CaptureStatus>().cloned() else {
             return body.child(h_flex().w_full().child(feedback(Label::Unavailable, cx)));
@@ -249,6 +249,7 @@ impl Render for CaptureSettings {
             Section::Selection => self.selection(&status, cx),
             Section::Scrolling => self.scrolling(&status, cx),
         };
+        let scroll = self.scroll.before_layout(window);
         let viewport = v_flex()
             .id("capture-viewport")
             .role(Role::Group)
@@ -258,9 +259,9 @@ impl Render for CaptureSettings {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .track_scroll(&self.scroll)
+            .track_scroll(scroll)
             .overflow_y_scroll()
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(scroll)
             .child(page.flex_shrink_0().pl_1().pr_3().py_1());
         body.child(viewport)
     }

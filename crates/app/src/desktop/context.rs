@@ -454,12 +454,7 @@ impl Session {
                         // when the bounded command dispatcher is saturated.
                         panel.update(cx, |view, cx| view.dispatch_failed(cx));
                         window.push_notification(
-                            feedback(
-                                NotificationType::Error,
-                                cx.global::<Appearance>()
-                                    .language()
-                                    .label(Msg::HistorySaveFailed),
-                            ),
+                            feedback(NotificationType::Error, Msg::HistorySaveFailed),
                             cx,
                         );
                     }

@@ -4,6 +4,7 @@ mod appearance;
 mod confirmation;
 pub use confirmation::Confirmation;
 mod messages;
+mod reading_position;
 mod tip;
 mod transparency;
 pub use appearance::{Accent, Appearance, Mode, Palette};
@@ -12,6 +13,7 @@ use gpui_kit::{
     assets::{Assets, icon_assets},
 };
 pub use messages::Msg;
+pub use reading_position::ReadingPosition;
 use std::borrow::Cow;
 pub use tip::{Receipt, Tip};
 pub use transparency::transparency_grid;

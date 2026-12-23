@@ -14,6 +14,7 @@ pub(super) enum Transition {
     Tray,
     ImageFocus,
     Closed,
+    SettingsExit,
     OcrEnd,
     StudioEnd,
     StudioFocus,
@@ -104,6 +105,27 @@ impl Dispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_exit_receipts_survive_a_full_inbox_without_duplicate_wakes() {
+        let (tx, rx) = Dispatch::channel();
+        for _ in 0..rx.capacity().unwrap() {
+            assert!(tx.try_send(ActionRequest::Suspend).is_ok());
+        }
+        for _ in 0..128 {
+            tx.post(Transition::SettingsExit, ActionRequest::CheckSettingsExit);
+        }
+        tx.post(Transition::Closed, ActionRequest::Closed);
+        let mut pending = tx.on_wake(rx.try_recv().unwrap());
+        assert!(matches!(pending.next(), Some(ActionRequest::Suspend)));
+        assert!(matches!(
+            pending.next(),
+            Some(ActionRequest::CheckSettingsExit)
+        ));
+        assert!(matches!(pending.next(), Some(ActionRequest::Closed)));
+        assert!(pending.next().is_none());
+        assert_eq!(rx.len(), 31);
+    }
+
     #[test]
     fn recording_pins_loss_survives_a_full_inbox_independently_of_studio_close() {
         use super::super::recording::Input;

@@ -9,6 +9,8 @@ use lexift_translation::{Config, Protocol, Provider, Store};
 use lexift_ui::{Appearance, Language};
 use std::{cell::Cell, rc::Rc};
 
+mod reading;
+
 struct Fixture {
     handle: AnyWindowHandle,
     view: Entity<ServiceSettings>,
@@ -101,6 +103,69 @@ impl Fixture {
     fn dirty(&self, cx: &mut TestAppContext) -> bool {
         cx.update(|cx| self.view.read(cx).has_draft(cx))
     }
+}
+
+#[gpui_kit::test]
+fn save_receipts_cover_failed_persistence_retry_and_the_final_exit_lock(cx: &mut TestAppContext) {
+    use super::SaveState;
+    use lexift_translation::{Change, Error};
+    let f = Fixture::open(cx, 610., Language::English);
+    let received = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = received.clone();
+    cx.update(|cx| {
+        App::subscribe(cx, &f.view, move |_, state: &SaveState, _| {
+            seen.borrow_mut().push(*state);
+        })
+        .detach();
+    });
+    let blocked = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(f.dir.path().join("translation.lock"))
+        .unwrap();
+    blocked.try_lock().unwrap();
+    let submit = |cx: &mut TestAppContext| {
+        f.frame(cx, |window, cx| {
+            f.view.update(cx, |view, cx| {
+                view.save(Change::Enabled(Provider::Ollama, false), window, cx);
+                let SaveState::Writing(serial) = view.save_state() else {
+                    panic!("save must be visible before returning to the dispatcher");
+                };
+                view.save(Change::Enabled(Provider::DeepL, false), window, cx);
+                view.left_page(window, cx);
+                assert!(view.is_saving());
+                assert_eq!(view.save_state(), SaveState::Writing(serial));
+            });
+        });
+        cx.run_until_parked();
+    };
+    submit(cx);
+    assert_eq!(received.borrow().len(), 1);
+    let SaveState::Failed(first, Error::Busy) = received.borrow()[0] else {
+        panic!("one failed receipt expected");
+    };
+    assert_eq!(f.saved.get(), 0);
+    drop(blocked);
+    submit(cx);
+    let receipt = cx.update(|cx| f.view.read(cx).save_state());
+    assert!(matches!(receipt, SaveState::Committed(second) if second != first));
+    assert_eq!(received.borrow().len(), 2);
+    assert_eq!(f.saved.get(), 1);
+    assert!(!f.saved().enabled(Provider::Ollama));
+    f.frame(cx, |window, cx| {
+        f.view.update(cx, |view, cx| {
+            view.lock_exit(true, cx);
+            view.save(Change::Enabled(Provider::DeepL, false), window, cx);
+            assert_eq!(view.save_state(), receipt);
+            view.lock_exit(false, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(f.saved().enabled(Provider::DeepL));
+    assert_eq!(received.borrow().len(), 2);
+    assert_eq!(f.saved.get(), 1);
 }
 
 #[gpui_kit::test]
