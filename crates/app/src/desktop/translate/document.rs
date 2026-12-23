@@ -1,6 +1,7 @@
 use super::*;
 use gpui_kit::component::WindowExt;
 use lexift_platform::Speech;
+use lexift_service_settings::TranslationServices;
 use std::sync::Mutex;
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -31,6 +32,7 @@ impl Drop for Work {
 pub(super) struct Controller {
     services: Services,
     _events: Subscription,
+    _settings: Subscription,
     close: Option<(DismissWatcher, Task<()>)>,
     work: Option<Work>,
     copying: Option<Task<()>>,
@@ -55,9 +57,16 @@ impl Controller {
             let events = cx.subscribe_in(view, window, |this, view, event: &Event, window, cx| {
                 this.perform(view, *event, window, cx);
             });
+            let translator = view.downgrade();
+            let settings = cx.observe_global_in::<TranslationServices>(window, move |_, _, cx| {
+                if let Some(current) = cx.global::<TranslationServices>().committed() {
+                    let _ = translator.update(cx, |doc, cx| doc.set_service(current, cx));
+                }
+            });
             Self {
                 services,
                 _events: events,
+                _settings: settings,
                 close: None,
                 work: None,
                 copying: None,
@@ -171,9 +180,8 @@ impl Controller {
             return;
         };
         let Some(permit) = context::Permit::acquire(&ACTIVE, 8) else {
-            let provider = view.read(cx).provider();
             view.update(cx, |view, cx| {
-                view.complete(ticket, provider, Err(service::Error::Busy), window, cx)
+                view.complete(ticket, None, Err(service::Error::Busy), window, cx)
             });
             return;
         };
@@ -209,18 +217,15 @@ impl Controller {
                 }
             }
         });
-        let mut provider = view.read(cx).provider();
         let finish = cx.spawn_in(window, async move |_, cx| {
-            let (outcome, provider) = cx
+            let (outcome, refreshed) = cx
                 .background_spawn(async move {
                     let _permit = permit;
                     let answer = (|| {
                         if signal.is_cancelled() {
                             return Err(service::Error::Cancelled);
                         }
-                        let settings = store.load()?;
-                        provider = settings.provider;
-                        let prepared = store.prepare(&settings)?;
+                        let prepared = ticket.service().prepare(&store)?;
                         if signal.is_cancelled() {
                             return Err(service::Error::Cancelled);
                         }
@@ -234,12 +239,19 @@ impl Controller {
                             }
                         })
                     })();
-                    (answer, provider)
+                    let refreshed = if matches!(answer, Err(service::Error::Conflict))
+                        && !signal.is_cancelled()
+                    {
+                        store.load().ok().map(|current| current.binding())
+                    } else {
+                        None
+                    };
+                    (answer, refreshed)
                 })
                 .await;
             let _ = cx.update(|window, cx| {
                 let _ = weak.update(cx, |view, cx| {
-                    if view.complete(ticket, provider, outcome, window, cx)
+                    if view.complete(ticket, refreshed, outcome, window, cx)
                         && dispatch
                             .try_send(ActionRequest::Translation(Input::Success(
                                 window.window_handle(),

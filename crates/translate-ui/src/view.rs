@@ -74,9 +74,13 @@ impl Translator {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
                         div()
+                            .id("translation-provider")
+                            .role(Role::Status)
+                            .accessibility_id("translation-provider")
+                            .aria_label(self.provider().name())
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(self.provider.name()),
+                            .child(self.provider().name()),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -243,7 +247,7 @@ impl Translator {
         let copied = self.copied == Some(side);
         let usable = match side {
             Side::Source => !self.text.trim().is_empty(),
-            Side::Output => self.status == Status::Done,
+            Side::Output => matches!(self.status, Status::Done(_)),
         };
         h_flex()
             .gap_1()
@@ -278,20 +282,30 @@ impl Translator {
             )
     }
 
+    pub(super) fn submit_label(&self) -> SharedString {
+        let lang = self.view_language;
+        if self.working() {
+            return Label::Stop.get(lang).into();
+        }
+        // A pinned translation still belongs to the original service. Name
+        // the next destination on the command before any text can be sent.
+        let next = self.next_service.provider();
+        if self.provider() != next {
+            return words::translate_with(next, lang);
+        }
+        if matches!(self.status, Status::Failed(..)) {
+            Label::Retry.get(lang).into()
+        } else {
+            Label::Title.get(lang).into()
+        }
+    }
+
     fn submit_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.working();
-        let lang = self.view_language;
-        let name = if active {
-            Label::Stop
-        } else if matches!(self.status, Status::Failed(_)) {
-            Label::Retry
-        } else {
-            Label::Title
-        }
-        .get(lang);
+        let name = self.submit_label();
         let button = Button::new("translate-submit")
             .small()
-            .label(name)
+            .label(name.clone())
             .accessibility_label(name)
             .accessibility_id("translate-submit")
             .h(px(32.))
@@ -313,8 +327,12 @@ impl Translator {
 
     fn output(&self, height: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.view_language;
-        if let Status::Failed(problem) = self.status {
-            let content = lang.text(problem.zh(), problem.en());
+        if let Status::Failed(problem, _) = self.status {
+            let content = if problem == Error::Conflict {
+                Label::SettingsChanged.get(lang)
+            } else {
+                lang.text(problem.zh(), problem.en())
+            };
             let setup = Label::Configure.get(lang);
             return h_flex()
                 .id("translation-error")

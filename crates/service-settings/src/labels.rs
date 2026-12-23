@@ -87,6 +87,7 @@ messages! {
     Options => ("模型参数", "Model options"),
     Streaming => ("流式输出", "Stream translation"),
     Reasoning => ("思考模式", "Reasoning"),
+    ReasoningUnavailable => ("当前模型不支持原思考模式，应用后将关闭思考。", "The saved reasoning mode is unavailable. Apply to turn reasoning off."),
     Temperature => ("温度", "Temperature"),
     TopP => ("Top-P", "Top-p"),
     ModelDefault => ("模型默认", "Model default"),

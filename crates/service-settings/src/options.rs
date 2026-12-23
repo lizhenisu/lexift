@@ -22,6 +22,20 @@ impl Draft {
     }
 }
 
+// Discovery already restricts the list to the active protocol. An empty
+// list means no reasoning field, while a model can require a non-off mode.
+fn supported_mode(mode: String, choices: &[String]) -> String {
+    if choices.contains(&mode) {
+        return mode;
+    }
+    choices
+        .iter()
+        .find(|id| id.as_str() == "off")
+        .or_else(|| choices.first())
+        .cloned()
+        .unwrap_or_else(|| "off".into())
+}
+
 fn decimal(v: u16) -> String {
     format!("{}.{:02}", v / 100, v % 100)
 }
@@ -237,8 +251,11 @@ impl Options {
         cx: &mut Context<ServiceSettings>,
     ) -> Self {
         let p = item.provider;
+        // A draft kept via Back can predate the latest catalog sync too.
+        // Reconcile before deriving the sampling ranges, but keep the
+        // original parameters intact until the user explicitly applies.
         let params = Parameters {
-            reasoning: draft.reasoning.clone(),
+            reasoning: supported_mode(draft.reasoning, &item.model.reasoning),
             ..Default::default()
         };
         let temperature = Number::new(
@@ -259,7 +276,7 @@ impl Options {
             original: item.parameters.clone(),
             original_streaming: item.streaming,
             reasoning: None,
-            mode: draft.reasoning,
+            mode: params.reasoning,
             streaming: draft.streaming,
             temperature,
             top_p,
@@ -412,6 +429,16 @@ impl ServiceSettings {
                 reason.render("model-reasoning", Label::Reasoning, busy, cx),
                 cx,
             ));
+        } else if form.original.reasoning != "off" {
+            let hint = text(cx, Label::ReasoningUnavailable);
+            page = page.child(
+                note(hint, cx)
+                    .id("model-reasoning-unavailable")
+                    .test_support()
+                    .role(Role::Status)
+                    .accessibility_id("model-reasoning-unavailable")
+                    .aria_label(hint),
+            );
         }
         page = page
             .child(
@@ -460,6 +487,20 @@ impl ServiceSettings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mode_uses_latest_capabilities_without_inventing_off_for_required_reasoning() {
+        for (mode, choices, expected) in [
+            ("high", &["low", "off", "high"][..], "high"),
+            ("high", &["low", "off"], "off"),
+            ("high", &[], "off"),
+            ("off", &["medium", "high"], "medium"),
+            ("high", &["on"], "on"),
+        ] {
+            let allowed: Vec<_> = choices.iter().map(|s| (*s).to_owned()).collect();
+            assert_eq!(super::supported_mode(mode.into(), &allowed), expected);
+        }
+    }
+
     #[test]
     fn numbers_are_exact_hundredths() {
         for (sample, expected) in [("0", 0), ("0.1", 10), ("0.95", 95), ("2.00", 200)] {

@@ -10,7 +10,7 @@ mod store;
 mod validation;
 
 pub use client::{Client, Prepared, PreparedConnection};
-pub use config::{Change, Config};
+pub use config::{Change, Config, ServiceBinding};
 pub use error::{Error, Result};
 pub use language::{SourceLanguage, TargetLanguage};
 pub use lexift_platform::Secret;

@@ -5,7 +5,7 @@ use gpui_kit::{
     px, size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
-use lexift_translation::{Config, Provider, Store};
+use lexift_translation::{Config, Protocol, Provider, Store};
 use lexift_ui::{Appearance, Language};
 use std::{cell::Cell, rc::Rc};
 
@@ -331,8 +331,9 @@ fn seed_models(store: &Store) {
     seed_provider(store, Provider::LmStudio);
 }
 
-fn seed_provider(store: &Store, p: Provider) {
-    use lexift_translation::{Cancel, Change, Client};
+fn catalog_server<const N: usize>(
+    replies: [(&'static str, &'static str); N],
+) -> (String, std::thread::JoinHandle<()>) {
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -342,36 +343,37 @@ fn seed_provider(store: &Store, p: Provider) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
-        let since = Instant::now();
-        let (mut socket, _) = loop {
-            if let Ok(conn) = listener.accept() {
-                break conn;
+        for (path, body) in replies {
+            let since = Instant::now();
+            let (mut socket, _) = loop {
+                if let Ok(conn) = listener.accept() {
+                    break conn;
+                }
+                assert!(since.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            // On Windows accept can inherit the listener's nonblocking mode.
+            // A bounded blocking read must also work before the first byte arrives.
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = vec![];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let mut part = [0; 1024];
+                let len = socket.read(&mut part).unwrap();
+                assert!(len > 0 && request.len() < 8192);
+                request.extend_from_slice(&part[..len]);
             }
-            assert!(since.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        // On Windows accept can inherit the listener's nonblocking mode.
-        // A bounded blocking read must also work before the first byte arrives.
-        socket.set_nonblocking(false).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let mut request = vec![];
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            let mut part = [0; 1024];
-            let len = socket.read(&mut part).unwrap();
-            assert!(len > 0 && request.len() < 8192);
-            request.extend_from_slice(&part[..len]);
+            assert!(request.starts_with(format!("GET {path} ").as_bytes()));
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
-        let body = if p == Provider::DeepSeek {
-            assert!(request.starts_with(b"GET /models "));
-            r#"{"data":[{"id":"one"},{"id":"two"}]}"#
-        } else {
-            assert!(request.starts_with(b"GET /api/v1/models "));
-            r#"{"models":[{"key":"one","type":"llm"},{"key":"two","type":"llm"},{"key":"embedding","type":"embedding"}]}"#
-        };
-        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
+    (base, server)
+}
+
+fn discover_at(store: &Store, p: Provider, protocol: Protocol, base: &str) -> Config {
+    use lexift_translation::{Cancel, Change, Client};
     let mut cfg = store.load().unwrap();
     if p == Provider::DeepSeek {
         let key = lexift_translation::Secret::new(b"controlled".to_vec()).unwrap();
@@ -380,7 +382,8 @@ fn seed_provider(store: &Store, p: Provider) {
             .unwrap();
     }
     let mut draft = cfg.draft(p);
-    draft.current_mut().base_url = base;
+    draft.protocol = protocol;
+    draft.current_mut().base_url = base.into();
     cfg = store
         .save(&cfg, &Change::Connection(draft.clone()))
         .unwrap();
@@ -389,13 +392,151 @@ fn seed_provider(store: &Store, p: Provider) {
         .unwrap()
         .discover(&endpoint, &Cancel::new())
         .unwrap();
+    store.save(&cfg, &Change::Catalog(discovered)).unwrap()
+}
+
+fn seed_provider(store: &Store, p: Provider) {
+    use lexift_translation::Change;
+    let reply = if p == Provider::DeepSeek {
+        ("/models", r#"{"data":[{"id":"one"},{"id":"two"}]}"#)
+    } else {
+        (
+            "/api/v1/models",
+            r#"{"models":[{"key":"one","type":"llm"},{"key":"two","type":"llm"},{"key":"embedding","type":"embedding"}]}"#,
+        )
+    };
+    let (base, server) = catalog_server([reply]);
+    let mut cfg = discover_at(store, p, Protocol::Native, &base);
     server.join().unwrap();
-    cfg = store.save(&cfg, &Change::Catalog(discovered)).unwrap();
     for name in ["one", "two"] {
         cfg = store
             .save(&cfg, &Change::ModelEnabled(p, name.into(), true))
             .unwrap();
     }
+}
+
+const REASONING_MODEL: (&str, &str) = (
+    "/api/v1/models",
+    r#"{"models":[{"key":"one","type":"llm","capabilities":{"reasoning":{"allowed_options":["off","high"]}}}]}"#,
+);
+
+fn seed_high(store: &Store, base: &str) {
+    use lexift_translation::{Change, Parameters};
+    let p = Provider::LmStudio;
+    let cfg = discover_at(store, p, Protocol::Native, base);
+    let cfg = store
+        .save(&cfg, &Change::ModelEnabled(p, "one".into(), true))
+        .unwrap();
+    let parameters = Parameters {
+        reasoning: "high".into(),
+        temperature: Some(37),
+        top_p: Some(93),
+    };
+    store
+        .save(&cfg, &Change::Options(p, "one".into(), parameters, true))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn switching_to_responses_can_repair_a_saved_mode_only_on_apply(cx: &mut TestAppContext) {
+    use lexift_translation::Change;
+    let p = Provider::LmStudio;
+    let (base, server) = catalog_server([
+        REASONING_MODEL,
+        (
+            "/models",
+            r#"{"data":[{"id":"one","type":"llm","capabilities":{"reasoning":{"allowed_options":["high"]}}}]}"#,
+        ),
+    ]);
+    let f = Fixture::seed(cx, 456., Language::English, |store| {
+        seed_high(store, &base);
+        let cfg = discover_at(store, p, Protocol::Responses, &base);
+        assert!(!cfg.model(p, "one").unwrap().enabled);
+        store
+            .save(&cfg, &Change::ModelEnabled(p, "one".into(), true))
+            .unwrap();
+    });
+    server.join().unwrap();
+    let original = f.saved();
+    let one = original.model(p, "one").unwrap();
+    assert!(one.model.reasoning.is_empty());
+    assert_eq!(one.parameters.reasoning, "high");
+    assert!(one.parameters.validate(p, &one.model).is_err());
+    f.click("service-lmstudio", cx);
+    f.click_label("Models", cx);
+    f.click("service-model-lmstudio-one-options", cx);
+    assert!(f.dirty(cx));
+    f.frame(cx, |window, _| {
+        let hint = window.find("model-reasoning-unavailable");
+        assert_eq!(
+            hint.label(),
+            Some(super::Label::ReasoningUnavailable.text(Language::English))
+        );
+        assert!(hint.bounds().right() <= px(456.));
+        assert!(
+            !window
+                .find("model-options-apply")
+                .disabled()
+                .unwrap_or(false)
+        );
+    });
+    f.click("model-options-cancel", cx);
+    assert!(!f.dirty(cx));
+    assert!(f.saved() == original);
+    assert_eq!(f.saved.get(), 0);
+    f.click("service-model-lmstudio-one-options", cx);
+    f.click("model-options-apply", cx);
+    let saved = f.saved();
+    let updated = saved.model(p, "one").unwrap();
+    let mut expected = one.parameters.clone();
+    expected.reasoning = "off".into();
+    assert_eq!(updated.parameters, expected);
+    assert!(updated.streaming);
+    updated.parameters.validate(p, &updated.model).unwrap();
+    assert_eq!(f.saved.get(), 1);
+    assert!(!f.dirty(cx));
+}
+
+#[gpui_kit::test]
+fn catalog_refresh_reconciles_the_retained_draft_before_reopening(cx: &mut TestAppContext) {
+    let (base, server) = catalog_server([
+        REASONING_MODEL,
+        (
+            "/api/v1/models",
+            r#"{"models":[{"key":"one","type":"llm","capabilities":{"reasoning":{"allowed_options":["low","off"]}}}]}"#,
+        ),
+    ]);
+    let f = Fixture::seed(cx, 456., Language::English, |store| seed_high(store, &base));
+    f.click("service-lmstudio", cx);
+    f.click_label("Models", cx);
+    f.click("service-model-lmstudio-one-options", cx);
+    assert!(!f.dirty(cx));
+    f.click("model-stream", cx);
+    f.input("model-temperature", "0.62", cx);
+    f.click("services-back", cx);
+    assert!(f.dirty(cx));
+    f.click("service-model-sync", cx);
+    server.join().unwrap();
+    let synced = f.saved();
+    let model = synced.model(Provider::LmStudio, "one").unwrap();
+    assert_eq!(model.model.reasoning, ["low", "off"]);
+    assert_eq!(model.parameters.reasoning, "high");
+    assert_eq!(model.parameters.temperature, Some(37));
+    assert!(model.streaming);
+    f.click("service-model-lmstudio-one-options", cx);
+    f.frame(cx, |window, _| {
+        assert_eq!(window.find("model-temperature").value(), Some("0.62"));
+    });
+    assert!(f.saved() == synced);
+    f.click("model-options-apply", cx);
+    let saved = f.saved();
+    let updated = saved.model(Provider::LmStudio, "one").unwrap();
+    assert_eq!(updated.parameters.reasoning, "off");
+    assert_eq!(updated.parameters.temperature, Some(62));
+    assert_eq!(updated.parameters.top_p, Some(93));
+    assert!(!updated.streaming);
+    assert_eq!(f.saved.get(), 2);
+    assert!(!f.dirty(cx));
 }
 
 #[gpui_kit::test]

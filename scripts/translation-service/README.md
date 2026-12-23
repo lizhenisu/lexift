@@ -25,10 +25,22 @@ DeepL 采用[官方认证与用量端点](https://developers.deepl.com/api-refer
 
 ## 凭据轮换与 M16 显式清除契约
 
-**当前默认卸载保留配置和凭据。以下清除步骤供后续卸载集成使用，本套件没有执行卸载。**
+默认卸载保留配置和凭据。显式清除已接入 [ProfileRemoval](../../crates/translation/src/store/removal.rs) 和[部署事务](../../crates/deploy/src/profile.rs)。[组件验证](../../.agents/work/deployment-results.md)与空白系统整包安装、升级和卸载分开记录。本套件没有执行卸载。
 
 1. 只处理本版本经核验的 %LOCALAPPDATA%\LexiftNext。确认进程已退出，取得本版本的独占权，按安装事务的文件身份检查拒绝非本产品文件、重解析点和链接。不枚举凭据，不读取 %LOCALAPPDATA%\Lexift 或 %APPDATA%\Lexift，不匹配旧版 Lexift/ 路径。任何保留或升级流程都不得清除。
 2. 在已经选择“同时删除数据”的前提下，共用[配置解析](../../crates/translation/src/store/file.rs)与[恢复逻辑](../../crates/translation/src/store/journal.rs)，先取得 translation.lock 的独占锁。正常空锁不含资料，启用、语言切换和首次打开不会写凭据。轮换时它只保存精确引用、变更前后文件 SHA256、版本和 HMAC-SHA256 验证码，最长 32 KiB。只有当前文件摘要、HMAC、引用作用域和活跃集合均正确时才能回收失效引用。出现篡改、版本不兼容、缺少验证密钥或冲突时原样保留并报告，禁止凭猜测继续。
 3. [系统适配器](../../crates/platform/src/windows/credentials.rs)只接受 ServiceKey 并自动加 LexiftNext.Service.v1/。作用域是目录规范路径经 Windows 小写化和 UTF-8 编码后 SHA256 前 32 个小写十六进制字符，复用 scope 函数。仅取已验证 translation.toml 中的服务 key 和各协议 headers.reference。格式为 translation.<provider>.<key 或 header>.<作用域前 12 位><随机 24 位>。provider 仅允许 deepl、ollama、lmstudio、deepseek。禁止用 TOML 传入完整本机凭据名或按前缀批量操作。
 4. 只有首次主动保存密钥或自定义头值才创建独立的 translation.recovery.<32 位作用域> 验证密钥。它不进入 TOML，在删除某项业务密钥后仍保留供同一配置未来轮换使用。待显式清除时先按上述精确引用回收本版本业务密钥，最后清除这个作用域的验证密钥。禁止修改进程或操作系统环境变量。若删除失败保留恢复所需的文件与引用，使后续重试能识别剩余项。
-5. 凭证和文件的显式清除须接入统一回滚事务。精确文件名为 translation.toml、translation.lock，锁文件只能在确认已清空并核对文件身份后退役。保留未知文件与其他应用资料，禁止递归清空。另行验证默认保留、显式清除、中途失败、重试、快照回滚和双方安装顺序，不以单元测试代替安装包共存结论。
+5. 凭证和文件的显式清除通过同一事务回滚。精确文件名为 translation.toml、translation.lock，锁文件只能在确认已清空并核对文件身份后退役。保留未知文件与其他应用资料，禁止递归清空。另行验证默认保留、显式清除、中途失败、重试、快照回滚和双方安装顺序，不以单元测试代替安装包共存结论。
+
+## 连接协议与独立凭据测试
+
+[请求核对](../../crates/translation/tests/provider_routes.rs)通过数字 IPv4、IPv6 回环地址发送合成输入，分别核对 LM Studio 原生和兼容协议的精确模型归属、同名但失效的实例、DeepSeek 非默认参数、重查身份时取消、流式结果与请求路径。没有真实服务或付费额度。IPv6 不可绑定须报告，不能当作该组通过。
+
+[三项请求头回滚](../../crates/translation/src/store/tests/native_headers.rs)是独立的 Windows 测试，默认忽略。只在适合进行系统凭据合成测试的环境运行，使用下列完整选择器。严禁把命令扩大到所有忽略项。
+
+```powershell
+cargo test --release --locked --offline -p lexift-translation --lib -- --ignored --exact store::tests::native_headers::three_headers_recover_after_native_writes_retirement_and_sharing_denial --test-threads=1
+```
+
+客户端创建随机临时目录，只接受匹配本次作用域的三个合成请求头及恢复引用。将每个逻辑引用映射到新的随机测试目标，逐项核对所有权，不枚举凭据。中间操作的失败由代理注入，实际存取调用 WinCred。文件占用使用真实 Windows 共享锁。无论失败还是成功，均只删除本次创建且值仍吻合的测试项。重新打开 Store 验证旧值、重试验证新值及旧引用退役，最后逐一检查测试目标消失。

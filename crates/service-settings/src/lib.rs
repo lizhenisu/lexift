@@ -21,7 +21,8 @@ use labels::Label;
 use lexift_translation::{
     Authentication, Cancel, CatalogModel, Change, Client, Config, ConnectionDraft,
     DEFAULT_TRANSLATION_PROMPT, Error, HeaderDraft, Model, ModelIssue, Parameters, Protocol,
-    Provider, Result, Secret, SourceLanguage, Store, TargetLanguage, validate_prompt,
+    Provider, Result, Secret, ServiceBinding, SourceLanguage, Store, TargetLanguage,
+    validate_prompt,
 };
 use lexift_ui::{Appearance, Language};
 use std::{
@@ -35,6 +36,7 @@ use std::{
 #[derive(Clone)]
 pub struct TranslationServices {
     store: Store,
+    committed: Option<ServiceBinding>,
     isolated_copy: Arc<Mutex<Option<Secret>>>,
 }
 
@@ -44,8 +46,22 @@ impl TranslationServices {
     pub fn new(store: Store) -> Self {
         Self {
             store,
+            committed: None,
             isolated_copy: Default::default(),
         }
+    }
+
+    /// Only a completed load or a successful durable save may move this
+    /// pointer. Individual settings drafts and probes stay window-local.
+    fn publish(config: &Config, cx: &mut App) {
+        let value = Some(config.binding());
+        if cx.global::<Self>().committed != value {
+            cx.global_mut::<Self>().committed = value;
+        }
+    }
+
+    pub fn committed(&self) -> Option<ServiceBinding> {
+        self.committed
     }
 
     pub fn store(&self) -> &Store {

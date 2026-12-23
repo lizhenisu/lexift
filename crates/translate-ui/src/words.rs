@@ -1,4 +1,13 @@
-use super::{Language, Notice};
+use super::{Language, Notice, Provider, SharedString};
+
+pub(super) fn translate_with(provider: Provider, language: Language) -> SharedString {
+    let name = provider.name();
+    match language {
+        Language::SimplifiedChinese => format!("用 {name} 翻译"),
+        Language::English => format!("Translate with {name}"),
+    }
+    .into()
+}
 
 macro_rules! labels {
     ($($id:ident, $zh:literal, $en:literal;)*) => {
@@ -31,6 +40,7 @@ labels! {
     Copied,"已复制","Copied";
     Working,"翻译中…","Translating…";
     Retry,"重试","Retry";
+    SettingsChanged,"翻译设置已更改。请确认服务后重试。","Translation settings changed. Check the service and retry.";
     Stop,"停止","Stop";
     Configure,"设置服务","Set up service";
 }

@@ -1,9 +1,9 @@
-//! Only a dedicated ephemeral IPv4 loopback listener sees these synthetic bodies.
+//! Only dedicated ephemeral loopback listeners see these synthetic bodies.
 use lexift_translation::*;
 use serde_json::Value;
 use std::{
     io::{Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc,
         mpsc::{self, Receiver},
@@ -17,6 +17,9 @@ pub struct Reply {
     mime: &'static str,
     bytes: Vec<u8>,
     pub delay: Duration,
+    /// A fixture can hold the response until the caller has verified that
+    /// this request reached the peer. Always bounded, even on test failure.
+    pub release: Option<Receiver<()>>,
     pub excess: usize,
     pub redirect: bool,
 }
@@ -28,6 +31,7 @@ impl Reply {
             mime: "application/json",
             bytes: body.into(),
             delay: Duration::ZERO,
+            release: None,
             excess: 0,
             redirect: false,
         }
@@ -119,8 +123,10 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(replies: Vec<Reply>) -> Self {
-        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fn new(loopback: IpAddr, replies: Vec<Reply>) -> Self {
+        assert!(loopback.is_loopback());
+        let server =
+            TcpListener::bind((loopback, 0)).expect("required loopback family unavailable");
         let addr = server.local_addr().unwrap();
         let (sender, queue) = mpsc::sync_channel(replies.len().max(1));
         let task = thread::spawn(move || {
@@ -135,6 +141,11 @@ impl Server {
                     return;
                 };
                 if sender.send(request).is_err() {
+                    return;
+                }
+                if let Some(gate) = &reply.release
+                    && gate.recv_timeout(Duration::from_secs(5)).is_err()
+                {
                     return;
                 }
                 let redirect = if reply.redirect {
@@ -220,11 +231,17 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new(replies: Vec<Reply>) -> Self {
-        let server = Server::new(replies);
+        Self::loopback(Ipv4Addr::LOCALHOST.into(), replies)
+    }
+
+    pub fn loopback(address: IpAddr, replies: Vec<Reply>) -> Self {
+        let server = Server::new(address, replies);
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::isolated(dir.path().to_owned())
-            .with_deepl_fixture(server.port())
-            .unwrap();
+        let mut store = Store::isolated(dir.path().to_owned());
+        // The DeepL test endpoint is intentionally fixed to 127.0.0.1.
+        if address == IpAddr::V4(Ipv4Addr::LOCALHOST) {
+            store = store.with_deepl_fixture(server.port()).unwrap();
+        }
         Self {
             _dir: dir,
             config: store.load().unwrap(),

@@ -8,7 +8,9 @@ mod view;
 mod words;
 use gpui_kit::{component::input::TextareaState, *};
 use lexift_commands::{Catalog, Command, CommandId, Intent, RegistrationError, Source};
-use lexift_translation::{Error, Provider, Request, SourceLanguage, TargetLanguage, Translation};
+use lexift_translation::{
+    Config, Error, Provider, Request, ServiceBinding, SourceLanguage, TargetLanguage, Translation,
+};
 use lexift_ui::{Appearance, Language};
 use std::time::Duration;
 pub use toolbar::{SelectionAction, SelectionBar};
@@ -63,6 +65,13 @@ pub enum Side {
 pub struct Ticket {
     entity: EntityId,
     serial: u64,
+    service: ServiceBinding,
+}
+
+impl Ticket {
+    pub fn service(self) -> ServiceBinding {
+        self.service
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,16 +104,32 @@ enum Status {
     #[default]
     Idle,
     Working(Ticket),
-    Done,
-    Failed(Error),
+    Done(Provider),
+    Failed(Error, Provider),
 }
 
 pub struct Document {
-    pub text: String,
-    pub source: SourceLanguage,
-    pub target: TargetLanguage,
-    pub provider: Provider,
-    pub notice: Option<Notice>,
+    text: String,
+    source: SourceLanguage,
+    target: TargetLanguage,
+    service: ServiceBinding,
+    notice: Option<Notice>,
+}
+
+impl Document {
+    pub fn new(config: &Config, text: String, notice: Option<Notice>) -> Self {
+        Self {
+            text,
+            source: config.source,
+            target: config.target,
+            service: config.binding(),
+            notice,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
 }
 
 pub struct Translator {
@@ -113,7 +138,7 @@ pub struct Translator {
     text: SharedString,
     source: SourceLanguage,
     target: TargetLanguage,
-    provider: Provider,
+    next_service: ServiceBinding,
     detected: Option<SourceLanguage>,
     serial: u64,
     status: Status,
@@ -208,7 +233,7 @@ impl Translator {
             text,
             source: initial.source,
             target: initial.target,
-            provider: initial.provider,
+            next_service: initial.service,
             detected: None,
             serial: 0,
             status: Status::Idle,
@@ -280,6 +305,7 @@ impl Translator {
         let ticket = Ticket {
             entity: cx.entity_id(),
             serial: self.serial,
+            service: self.next_service,
         };
         self.status = Status::Working(ticket);
         cx.emit(Event::Start(ticket));
@@ -294,8 +320,21 @@ impl Translator {
         })
     }
 
-    pub fn provider(&self) -> Provider {
-        self.provider
+    /// An in-flight operation and its result keep their original attribution.
+    /// The next request follows saved settings without changing session languages.
+    pub fn set_service(&mut self, service: ServiceBinding, cx: &mut Context<Self>) {
+        if self.next_service != service {
+            self.next_service = service;
+            cx.notify();
+        }
+    }
+
+    fn provider(&self) -> Provider {
+        match self.status {
+            Status::Idle => self.next_service.provider(),
+            Status::Working(ticket) => ticket.service.provider(),
+            Status::Done(provider) | Status::Failed(_, provider) => provider,
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -341,7 +380,7 @@ impl Translator {
     pub fn complete(
         &mut self,
         ticket: Ticket,
-        provider: Provider,
+        refreshed: Option<ServiceBinding>,
         outcome: Result<Translation, Error>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -351,7 +390,7 @@ impl Translator {
         {
             return false;
         }
-        self.provider = provider;
+        let provider = ticket.service.provider();
         match outcome {
             Ok(translated) if !translated.text.trim().is_empty() => {
                 self.detected = translated.detected;
@@ -363,25 +402,35 @@ impl Translator {
                         self.write_result(translated.text, window, cx);
                     }
                 }
-                self.status = Status::Done;
+                self.status = Status::Done(provider);
             }
-            Ok(_) => self.status = Status::Failed(Error::EmptyResult),
+            Ok(_) => self.status = Status::Failed(Error::EmptyResult, provider),
             Err(Error::Cancelled) => self.status = Status::Idle,
-            Err(problem) => self.status = Status::Failed(problem),
+            Err(Error::Conflict) => {
+                // Do not overwrite a newer settings event that arrived while
+                // the worker was returning the corrected on-disk revision.
+                if self.next_service == ticket.service
+                    && let Some(current) = refreshed
+                {
+                    self.next_service = current;
+                }
+                self.status = Status::Failed(Error::Conflict, self.next_service.provider());
+            }
+            Err(problem) => self.status = Status::Failed(problem, provider),
         }
-        if self.status != Status::Done {
+        if !matches!(self.status, Status::Done(_)) {
             self.result.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.measure.dirty = true;
         cx.notify();
-        self.status == Status::Done
+        matches!(self.status, Status::Done(_))
     }
 
     pub fn content(&self, side: Side, cx: &App) -> Option<SharedString> {
         let value = match side {
             Side::Source => self.input.read(cx).value(),
             Side::Output
-                if self.status == Status::Done
+                if matches!(self.status, Status::Done(_))
                     && self.input.read(cx).text() == self.text.as_ref() =>
             {
                 self.result.read(cx).value()

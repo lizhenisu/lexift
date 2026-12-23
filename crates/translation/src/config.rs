@@ -103,7 +103,48 @@ impl Default for Config {
     }
 }
 
+/// The settings that were visible when a translation was submitted. Only
+/// the provider and an opaque file revision are retained, never credentials,
+/// header values, the model list or the prompt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ServiceBinding {
+    provider: Provider,
+    revision: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for ServiceBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceBinding")
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServiceBinding {
+    pub fn provider(self) -> Provider {
+        self.provider
+    }
+
+    /// Resolve on the worker. Never silently adopt a new provider, model,
+    /// endpoint or credential when an old document submits work.
+    pub fn prepare(self, store: &Store) -> Result<Prepared> {
+        let current = store.load()?;
+        if current.binding() != self {
+            return Err(Error::Conflict);
+        }
+        // Store rechecks this revision on both sides of credential access.
+        store.prepare(&current)
+    }
+}
+
 impl Config {
+    pub fn binding(&self) -> ServiceBinding {
+        ServiceBinding {
+            provider: self.provider,
+            revision: self.revision,
+        }
+    }
+
     pub(crate) fn service(&self, provider: Provider) -> &Service {
         &self.services[provider as usize]
     }
@@ -177,5 +218,36 @@ impl std::fmt::Debug for Config {
         f.debug_struct("Config")
             .field("provider", &self.provider)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn queued_request_rejects_even_a_same_provider_revision_before_preparation() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::isolated(directory.path().to_owned());
+        let initial = store.load().unwrap();
+        let submitted = initial.binding();
+        assert_eq!(submitted.prepare(&store).err(), Some(Error::MissingKey));
+        let updated = store
+            .save(&initial, &Change::Prompt("Use {target_language}.".into()))
+            .unwrap();
+        assert_eq!(submitted.provider(), updated.binding().provider());
+        assert_ne!(submitted, updated.binding());
+        assert_eq!(submitted.prepare(&store).err(), Some(Error::Conflict));
+        assert_eq!(
+            updated.binding().prepare(&store).err(),
+            Some(Error::MissingKey)
+        );
+        // A stale provider cannot match simply because it has the same revision.
+        let mut different = updated.clone();
+        different.provider = Provider::Ollama;
+        assert_eq!(
+            different.binding().prepare(&store).err(),
+            Some(Error::Conflict)
+        );
     }
 }

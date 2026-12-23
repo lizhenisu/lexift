@@ -298,7 +298,7 @@ impl Desktop {
             anyhow::bail!("too many pinned translators")
         }
         let bounds = placement::initial(monitor, cursor, &occupied);
-        let manual = document.text.is_empty();
+        let manual = document.is_empty();
         let title = cx.update(|cx| {
             cx.global::<Appearance>()
                 .language()
@@ -363,11 +363,5 @@ impl Desktop {
 }
 
 fn doc(config: &Config, text: String, notice: Option<Notice>) -> Document {
-    Document {
-        text,
-        source: config.source,
-        target: config.target,
-        provider: config.provider,
-        notice,
-    }
+    Document::new(config, text, notice)
 }

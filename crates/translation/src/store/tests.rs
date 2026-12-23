@@ -312,3 +312,6 @@ fn isolated_profiles_never_read_environment_or_contact_hostnames() {
 }
 
 mod removal;
+
+#[cfg(windows)]
+mod native_headers;

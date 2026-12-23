@@ -140,6 +140,7 @@ impl ServiceSettings {
             move |_| store.load(),
             |this, result, window, cx| match result {
                 Ok(snapshot) => {
+                    TranslationServices::publish(&snapshot, cx);
                     this.saved = Some(Arc::new(snapshot));
                     this.sync_pickers(window, cx);
                 }
@@ -175,6 +176,7 @@ impl ServiceSettings {
                         return;
                     }
                 };
+                TranslationServices::publish(&snapshot, cx);
                 this.saved = Some(snapshot.clone());
                 match action {
                     Saved::Credentials => this.hide_key(cx),
