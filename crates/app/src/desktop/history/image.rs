@@ -10,11 +10,23 @@ static WRITERS: AtomicUsize = AtomicUsize::new(0);
 type Preview = Rc<Cell<Option<Handle>>>;
 type Updated = Rc<RefCell<Option<Prepared>>>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Access {
     Closed,
     Browse,
     Full,
+}
+
+impl Access {
+    fn for_workflow(blocked: bool, editing: bool, selecting: bool) -> Self {
+        if blocked || selecting {
+            Self::Closed
+        } else if editing {
+            Self::Browse
+        } else {
+            Self::Full
+        }
+    }
 }
 
 // The dispatcher can be waiting on a different window when the click arrives.
@@ -169,27 +181,20 @@ impl Write {
 
 impl Desktop {
     fn image_history_access(&self, cx: &AsyncApp) -> Access {
-        if self.pictures.publishing()
+        let blocked = self.pictures.publishing()
+            || self.annotation_publishing()
+            || self.recording_screen()
             || self.scrolling.active()
             || cx.update(|cx| {
                 cx.try_global::<lexift_ocr_settings::OcrStatus>()
                     .is_some_and(|s| s.capture_busy())
-            })
-        {
-            return Access::Closed;
-        }
-        if self.studio.active() {
-            return if self.studio.editing(cx) {
-                Access::Browse
-            } else {
-                Access::Closed
-            };
-        }
-        if self.pictures_busy() {
-            Access::Browse
-        } else {
-            Access::Full
-        }
+            });
+        let screenshot = self.studio.editing(cx);
+        Access::for_workflow(
+            blocked,
+            screenshot || self.pictures.editing(),
+            self.studio.active() && !screenshot,
+        )
     }
 
     fn guard_image_history(&mut self, cx: &mut AsyncApp) -> Option<Access> {
@@ -254,14 +259,14 @@ impl Desktop {
         }
     }
 
-    /// Ink planes stay topmost even when mouse input goes through them. Lend
-    /// that layer to the focused image browser only until focus or mode changes.
+    /// Ink and frozen screenshot planes stay topmost. Lend that layer to
+    /// the focused image browser only until focus or mode changes.
     /// Recheck the actual foreground, since activation messages can arrive late.
     pub(in crate::desktop) fn sync_image_layer(&mut self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let Some(handle) = self.history.images else {
             return Ok(());
         };
-        let overlay = self.ink_passthrough(cx);
+        let overlay = self.ink_passthrough(cx) || self.studio.editing(cx);
         let raised = self.history.images_raised;
         if !overlay && !raised {
             return Ok(());
@@ -302,7 +307,7 @@ impl Desktop {
         self.history_closed(cx);
         if self.image_history_access(cx) == Access::Closed {
             self.close_image_history(cx);
-            return Ok(());
+            return Err(lexift_picture::Error::Busy.into());
         }
         let previous = self.auxiliary_source(cx);
         self.history.return_to_ink = self
@@ -388,7 +393,7 @@ impl Desktop {
         self.history.images = Some(handle);
         self.history_images_changed(cx);
         if self.history.images != Some(handle) {
-            return Ok(());
+            return Err(lexift_picture::Error::Busy.into());
         }
         let result = handle.update(cx, |_, window, _| -> std::io::Result<()> {
             let native = NativeWindow::from_window(window)?;
@@ -398,7 +403,7 @@ impl Desktop {
             native.set_capture_exclusion(true)?;
             native.set_topmost(false)?;
             native.show()?;
-            let _ = native.activate_for_edit();
+            native.activate_for_edit()?;
             window.refresh();
             Ok(())
         })?;
@@ -419,13 +424,22 @@ impl Desktop {
             // GPUI retires the HWND after this callback. Waiting for Windows
             // to pick the next foreground can put a topmost source over the
             // toolbar after the last restack. Only hand back focus while this
-            // same browser still owns it and its originating ink session lives.
-            if let Some(origin) = self.history.return_to_ink.take()
-                && self.ink_target(cx) == Some(origin)
+            // same browser still owns it and its originating session lives.
+            let ink = self
+                .history
+                .return_to_ink
+                .take()
+                .filter(|origin| self.ink_target(cx) == Some(*origin))
+                .map(|origin| origin.1);
+            let editor = self
+                .history
+                .images_previous
+                .filter(|target| self.studio.owns_editor(*target, cx));
+            if let Some(origin) = ink.or(editor)
                 && let Some(handle) = self.history.images
             {
                 let _ = handle.update(cx, |_, w, _| {
-                    origin.1.restore_if_owned(&NativeWindow::from_window(w)?)
+                    origin.restore_if_owned(&NativeWindow::from_window(w)?)
                 });
             }
             self.close_image_history(cx);
@@ -582,7 +596,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, ImageEvent, Prepared, Request, Ticket, resized_entry};
+    use super::{Access, Failure, ImageEvent, Prepared, Request, Ticket, resized_entry};
     use lexift_capture::{Image, Rect};
     use lexift_history::images::{History, Kind};
     use lexift_picture::{Document, Origin, Snapshot};
@@ -591,6 +605,19 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
 
+    #[test]
+    fn confirmed_editors_can_browse_but_never_during_acquisition_or_publication() {
+        assert_eq!(Access::for_workflow(false, false, false), Access::Full);
+        assert_eq!(Access::for_workflow(false, true, false), Access::Browse);
+        for editing in [true, false] {
+            for (blocked, selecting) in [(true, true), (true, false), (false, true)] {
+                assert_eq!(
+                    Access::for_workflow(blocked, editing, selecting),
+                    Access::Closed
+                );
+            }
+        }
+    }
     fn ticket() -> Ticket {
         let mut history = History::new();
         let source = history.origin().unwrap();

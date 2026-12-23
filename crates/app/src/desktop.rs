@@ -274,7 +274,10 @@ impl Desktop {
             Target::OcrSettings => self.open_settings(Some(Page::Ocr), cx).await,
             Target::CaptureSettings => self.open_settings(Some(Page::Capture), cx).await,
             Target::HistorySettings => self.open_settings(Some(Page::History), cx).await,
-            Target::ImageHistory => self.open_image_history(cx).await,
+            Target::ImageHistory => match self.open_image_history(cx).await {
+                Err(error) => self.receipt(pictures::import_failure(&error), cx).await,
+                Ok(()) => Ok(()),
+            },
             Target::ClipboardHistory => self.open_text_history(cx).await,
             Target::OpenImage => self.launch_picture(false, cx).await,
             Target::PinImage => self.launch_picture(true, cx).await,

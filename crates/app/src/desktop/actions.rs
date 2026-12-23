@@ -179,7 +179,9 @@ impl Desktop {
         if !self.window_eligible(id) {
             return Ok(());
         }
-        if self.studio.active() || self.scrolling.active() {
+        // The image browser has its own policy. An idle, confirmed
+        // screenshot can share the list but cannot start another output.
+        if id != IMAGES && (self.studio.active() || self.scrolling.active()) {
             self.studio_busy(cx);
             return Ok(());
         }
@@ -215,7 +217,7 @@ impl Desktop {
         }
         if let Err(error) = result {
             let feedback = match id {
-                OPEN | PIN => pictures::import_failure(&error),
+                OPEN | PIN | IMAGES => pictures::import_failure(&error),
                 _ => recovering.map_or(Msg::ActionFailed, |before| {
                     recovery_error(before, self.pictures.passthrough_count())
                 }),

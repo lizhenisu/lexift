@@ -222,6 +222,12 @@ impl Session {
 }
 
 impl Desktop {
+    pub(super) fn annotation_publishing(&self) -> bool {
+        self.annotation
+            .session
+            .as_ref()
+            .is_some_and(|s| s.saving.is_some())
+    }
     pub(super) fn ink_passthrough(&self, cx: &AsyncApp) -> bool {
         self.annotation.session.as_ref().is_some_and(|s| {
             s.paused.is_none() && cx.update(|cx| s.canvas.read(cx).tool() == Tool::Select)

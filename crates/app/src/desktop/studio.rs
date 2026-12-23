@@ -64,6 +64,19 @@ pub(super) struct Hub {
     pub(super) images: lexift_history::images::History,
 }
 impl Hub {
+    pub(super) fn owns_editor(&self, target: Foreground, cx: &mut AsyncApp) -> bool {
+        self.editing(cx)
+            && self.live.as_ref().is_some_and(|group| {
+                group.windows.iter().any(|(handle, _)| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            NativeWindow::from_window(window)
+                                .is_ok_and(|native| Foreground::of_window(&native) == Some(target))
+                        })
+                        .unwrap_or(false)
+                })
+            })
+    }
     pub(super) fn editing(&self, cx: &AsyncApp) -> bool {
         self.pending.is_none()
             && self.write.is_none()
