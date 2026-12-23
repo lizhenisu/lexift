@@ -40,13 +40,15 @@ pub(super) enum Command {
     MonitorError(u64, Option<Error>),
 }
 
+type Register = fn(Arc<Gate>) -> Result<Watch>;
+
 struct Writer {
     preferences: Preferences,
     history: History,
     store: Store,
     gate: Arc<Gate>,
     watch: Option<Watch>,
-    isolated: bool,
+    register: Option<Register>,
     dirty: bool,
     error: Option<Error>,
     output: Sender<Update>,
@@ -56,12 +58,23 @@ impl Writer {
         let epoch = self.gate.receiving_epoch()?;
         self.gate.retry(epoch).map(|(id, _)| Error::ReadFailed(id))
     }
+    fn lost_monitor(&self) -> bool {
+        self.watch.as_ref().is_some_and(Watch::failed)
+    }
     fn publish(&self) {
+        let lost = self.lost_monitor()
+            || (self.preferences.enabled && self.register.is_some() && self.watch.is_none());
         let _ = self.output.force_send(Update {
             snapshot: self.history.snapshot(),
             preferences: self.preferences,
-            recording: self.gate.epoch().is_some(),
-            error: self.error.or_else(|| self.pending_read_error()),
+            recording: self.gate.epoch().is_some() && !lost,
+            error: self.error.or_else(|| {
+                if lost {
+                    Some(Error::Monitoring)
+                } else {
+                    self.pending_read_error()
+                }
+            }),
         });
     }
     fn stop(&mut self) {
@@ -82,7 +95,8 @@ impl Writer {
         if !prefs.valid() {
             return Err(Error::Invalid);
         }
-        if !prefs.enabled {
+        // Retire a failed generation before granting a fresh subscription.
+        if !prefs.enabled || self.lost_monitor() {
             self.stop();
         }
         self.preferences = prefs;
@@ -90,8 +104,8 @@ impl Writer {
         self.flush()?;
         if prefs.enabled && self.gate.epoch().is_none() {
             self.gate.start();
-            if !self.isolated {
-                match Watch::start(self.gate.clone()) {
+            if let Some(register) = self.register {
+                match register(self.gate.clone()) {
                     Ok(watch) => self.watch = Some(watch),
                     Err(error) => {
                         self.stop();
@@ -263,14 +277,14 @@ impl Service {
         if cfg!(any(test, feature = "native-tests")) {
             return Err(Error::Unavailable);
         }
-        Self::start(directory, prefs, false)
+        Self::start(directory, prefs, Some(Watch::start))
     }
     /// Real user-scoped encryption on the caller's isolated test directory.
     /// No OS clipboard listener, clipboard content or injected input.
     pub fn isolated(directory: PathBuf, prefs: Preferences) -> Result<Self> {
-        Self::start(directory, prefs, true)
+        Self::start(directory, prefs, None)
     }
-    fn start(directory: PathBuf, prefs: Preferences, isolated: bool) -> Result<Self> {
+    fn start(directory: PathBuf, prefs: Preferences, register: Option<Register>) -> Result<Self> {
         if !prefs.valid() {
             return Err(Error::Invalid);
         }
@@ -285,7 +299,7 @@ impl Service {
             store,
             gate: gate.clone(),
             watch: None,
-            isolated,
+            register,
             dirty: false,
             error: None,
             output,
@@ -301,7 +315,7 @@ impl Service {
             requests: Mutex::new(()),
             task: Mutex::new(Some(task)),
             #[cfg(any(test, feature = "native-tests"))]
-            isolated,
+            isolated: register.is_none(),
         })
     }
     /// One consumer. A blocked UI always receives the latest complete state.
@@ -414,6 +428,47 @@ mod backlog {
     use super::*;
     use lexift_history::clipboard::{MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
     use std::time::Duration;
+
+    #[test]
+    fn recording_recovers_from_denied_start_and_a_dead_pump_only_on_retry() {
+        fn register(gate: Arc<Gate>) -> Result<Watch> {
+            // A fresh writer owns this entire progression. No test-only
+            // registration has a route to the system clipboard adapter.
+            thread_local! { static STEP:std::cell::Cell<u32>=const{std::cell::Cell::new(0)}; }
+            let step = STEP.get();
+            STEP.set(step + 1);
+            match step {
+                0 => Watch::denied_for_test(gate),
+                1 => Watch::dead_for_test(gate),
+                _ => Watch::ready_for_test(gate),
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferences {
+            enabled: true,
+            limit: 50,
+        };
+        let service = Service::start(dir.path().into(), prefs, Some(register)).unwrap();
+        let snapshot = || {
+            service.flush().unwrap();
+            service.updates().try_recv().unwrap()
+        };
+        let failed = snapshot();
+        assert!(!failed.recording && failed.preferences.enabled);
+        assert_eq!(failed.error, Some(Error::Monitoring));
+        service.retry().unwrap();
+        let lost = snapshot();
+        assert!(!lost.recording && lost.preferences.enabled);
+        assert_eq!(lost.error, Some(Error::Monitoring));
+        service.retry().unwrap();
+        let live = snapshot();
+        assert!(live.recording && live.error.is_none());
+        assert_eq!(live.snapshot.entries().len(), 1);
+        service.configure(Preferences::default()).unwrap();
+        let paused = snapshot();
+        assert!(!paused.recording && paused.error.is_none());
+        service.shutdown().unwrap();
+    }
 
     #[test]
     fn same_preferences_cannot_hide_the_first_retryable_read_error() {

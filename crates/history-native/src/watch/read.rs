@@ -34,6 +34,7 @@ impl Observer {
         self.read_with_owner(gate, retry, version, |_| None, payload)
     }
 
+    #[cfg(test)]
     pub fn read_with_owner(
         &mut self,
         gate: &Gate,
@@ -43,6 +44,21 @@ impl Observer {
         payload: impl FnOnce(u32, usize) -> std::result::Result<Option<String>, clipboard::Error>,
     ) -> Result<()> {
         let epoch = gate.receiving_epoch().ok_or(Error::Cancelled)?;
+        self.read_at(gate, epoch, retry, version, owner, payload)
+    }
+
+    pub fn read_at(
+        &mut self,
+        gate: &Gate,
+        epoch: u64,
+        retry: Option<(EventOrder, Instant)>,
+        version: impl FnOnce() -> Option<u32>,
+        owner: impl FnOnce(u32) -> Option<u32>,
+        payload: impl FnOnce(u32, usize) -> std::result::Result<Option<String>, clipboard::Error>,
+    ) -> Result<()> {
+        if gate.receiving_epoch() != Some(epoch) {
+            return Err(Error::Cancelled);
+        }
         let failed = gate.retry(epoch);
         let expected = if let Some((id, deadline)) = retry {
             let (_, sequence) = failed
