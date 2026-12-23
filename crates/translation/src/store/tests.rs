@@ -219,6 +219,7 @@ fn discovery(config: &Config, ids: &[&str]) -> Change {
             .iter()
             .map(|s| Model {
                 id: (*s).into(),
+                lm_identity: None,
                 aliases: vec![],
                 reasoning: vec![],
                 issue: None,

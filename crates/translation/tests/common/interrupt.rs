@@ -18,6 +18,7 @@ fn cancelled_batch_does_not_start_the_next_model() {
     let mut count = 0;
     let models = ["a", "b"].map(|id| Model {
         id: id.into(),
+        lm_identity: None,
         aliases: vec![],
         reasoning: vec![],
         issue: None,

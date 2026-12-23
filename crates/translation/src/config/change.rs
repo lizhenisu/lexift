@@ -35,6 +35,10 @@ impl Config {
         let mut models = HashSet::new();
         for item in &self.catalog {
             if item.provider == Provider::DeepL
+                || item.model.lm_identity.is_some()
+                    && (item.provider != Provider::LmStudio
+                        || item.available
+                            && self.service(item.provider).protocol == Protocol::Native)
                 || !models.insert((item.provider, &item.model.id))
                 || item.endpoint.len() > 2100
                 || item.available && item.endpoint != self.service(item.provider).endpoint()
@@ -198,12 +202,27 @@ impl Config {
                 return Err(Error::InvalidCatalog);
             }
             if let Ok(entry) = self.lookup(provider, &model.id) {
-                if entry.endpoint != discovery.endpoint {
+                let same_endpoint = entry.endpoint == discovery.endpoint;
+                if same_endpoint
+                    && matches!(entry.model.lm_identity, Some(LmIdentity::Native { .. }))
+                    && !matches!(model.lm_identity, Some(LmIdentity::Native { .. }))
+                {
+                    // A failed/ambiguous native lookup must not downgrade the
+                    // saved owner to a gateway ID, even on an explicit sync.
+                    entry.model.issue = model.issue.or(Some(ModelIssue::Unknown));
+                    entry.available = true;
+                    continue;
+                }
+                let rebound = !entry.model.same_identity(model);
+                if !same_endpoint || rebound {
                     entry.enabled = false;
                 }
                 entry.model.clone_from(model);
                 entry.endpoint.clone_from(&discovery.endpoint);
                 entry.available = true;
+                if rebound && self.selected(provider) == Some(&model.id) {
+                    self.services[provider as usize].selected = None;
+                }
             } else {
                 let mut parameters = Parameters::default();
                 if !model.reasoning.is_empty() && !model.reasoning.contains(&parameters.reasoning) {

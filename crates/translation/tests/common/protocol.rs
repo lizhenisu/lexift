@@ -269,6 +269,7 @@ fn batch_is_serial_non_streaming_and_never_sends_custom_translation_prompt() {
         .unwrap();
     let models = ["a", "b", "c"].map(|id| Model {
         id: id.into(),
+        lm_identity: None,
         aliases: vec![],
         reasoning: vec![],
         issue: None,

@@ -195,6 +195,16 @@ impl Parameters {
     }
 }
 
+/// Evidence for an LM Studio compatibility ID. A gateway that declares its
+/// own text capability cannot stand in for a previously verified native key.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum LmIdentity {
+    Native { key: String },
+    // A struct variant rejects a stray native key instead of ignoring it.
+    Gateway {},
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
@@ -202,6 +212,8 @@ pub struct Model {
     pub aliases: Vec<String>,
     pub reasoning: Vec<String>,
     pub issue: Option<ModelIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lm_identity: Option<LmIdentity>,
 }
 
 pub(crate) fn token(text: &str, max: usize) -> bool {
@@ -212,8 +224,13 @@ pub(crate) fn token(text: &str, max: usize) -> bool {
 }
 
 impl Model {
+    pub(crate) fn same_identity(&self, other: &Self) -> bool {
+        self.id == other.id && self.lm_identity == other.lm_identity
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if !token(&self.id, 256)
+            || matches!(&self.lm_identity, Some(LmIdentity::Native { key }) if !token(key, 256))
             || self.aliases.len() > 64
             || self.reasoning.len() > 32
             || self.aliases.iter().any(|a| !token(a, 256))

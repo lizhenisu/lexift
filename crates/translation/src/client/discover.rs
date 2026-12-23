@@ -2,7 +2,9 @@ use super::{
     Endpoint, PreparedConnection,
     http::{Http, list_path},
 };
-use crate::{Error, Model, ModelIssue, Protocol, Provider, Result, validation::MAX_MODELS};
+use crate::{
+    Error, LmIdentity, Model, ModelIssue, Protocol, Provider, Result, validation::MAX_MODELS,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -133,11 +135,16 @@ impl Http {
                 .filter_map(|instance| instance["id"].as_str().map(str::to_owned))
                 .take(65)
                 .collect();
+            let issue = issue(ep, entry, metadata);
             let model = Model {
                 id: id.to_owned(),
                 aliases,
                 reasoning: reasoning(ep.provider, ep.protocol, metadata),
-                issue: issue(ep, entry, metadata),
+                issue,
+                lm_identity: (ep.provider == Provider::LmStudio
+                    && ep.protocol != Protocol::Native
+                    && issue.is_none())
+                .then_some(LmIdentity::Gateway {}),
             };
             model.validate()?;
             models.push(model);
@@ -162,11 +169,15 @@ impl Http {
                         .iter()
                         .filter(|m| m.id == item.id || m.aliases.contains(&item.id));
                     if let Some(m) = matches.next() {
-                        item.issue = if matches.next().is_some() {
-                            Some(ModelIssue::Unknown)
+                        if matches.next().is_some() {
+                            item.issue = Some(ModelIssue::Unknown);
+                            item.lm_identity = None;
                         } else {
-                            m.issue
-                        };
+                            item.issue = m.issue;
+                            if connection.active.provider == Provider::LmStudio {
+                                item.lm_identity = Some(LmIdentity::Native { key: m.id.clone() });
+                            }
+                        }
                     }
                 }
             }

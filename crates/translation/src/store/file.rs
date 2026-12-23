@@ -48,6 +48,19 @@ pub(super) fn parse(raw: Option<&[u8]>) -> Result<Config> {
     let mut config: Config = value.try_into().map_err(|_| Error::InvalidConfig)?;
     normalize_legacy_deepseek(&mut config)?;
     config.validate().map_err(|_| Error::InvalidConfig)?;
+    // Older compatibility catalogs have no evidence of the owner of an
+    // instance ID. Never infer it from the ID, aliases or display label.
+    let lm = crate::Provider::LmStudio;
+    if config.service(lm).protocol != crate::Protocol::Native {
+        for entry in &mut config.catalog {
+            if entry.provider == lm
+                && entry.model.lm_identity.is_none()
+                && entry.model.issue.is_none()
+            {
+                entry.available = false;
+            }
+        }
+    }
     config.revision = Some(revision(raw));
     Ok(config)
 }

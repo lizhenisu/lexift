@@ -148,6 +148,7 @@ fn non_streaming_payloads_reject_tools_refusals_truncation_and_wrong_roles() {
 fn provider_limits_follow_discovered_model_capabilities() {
     let mut m = Model {
         id: "sample".into(),
+        lm_identity: None,
         aliases: vec![],
         reasoning: vec!["off".into(), "high".into()],
         issue: None,

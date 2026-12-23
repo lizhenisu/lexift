@@ -16,6 +16,7 @@ fn previous(protocol: Protocol) -> Config {
         model: Model {
             id: id.into(),
             aliases: vec![],
+            lm_identity: None,
             reasoning: vec!["off".into(), "none".into(), "high".into()],
             issue: None,
         },

@@ -78,7 +78,7 @@ impl Client {
             let live = http.models(&prepared.connection).await?;
             let model = live
                 .iter()
-                .find(|m| m.id == selection.model.id)
+                .find(|m| m.same_identity(&selection.model))
                 .ok_or(Error::Unavailable)?;
             let mut system = prepared
                 .prompt
@@ -182,7 +182,7 @@ impl Client {
                 let result = async {
                     let model = known
                         .iter()
-                        .find(|m| m.id == requested.id)
+                        .find(|m| m.same_identity(requested))
                         .ok_or(Error::Unavailable)?;
                     if requested.issue.is_some() || model.issue.is_some() {
                         return Err(Error::Unavailable);

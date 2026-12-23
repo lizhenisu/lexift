@@ -1,6 +1,8 @@
 //! Real HTTP requests to numeric loopback peers. Never print captured headers,
 //! bodies or fixture tokens, including on a failed assertion.
 mod common;
+#[path = "provider_routes/lm_ownership.rs"]
+mod lm_ownership;
 
 use common::{Capture, Fixture, Reply, credential, request};
 use lexift_translation::{
