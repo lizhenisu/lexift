@@ -15,6 +15,8 @@ mod pictures;
 mod preferences;
 mod publication;
 mod recording;
+#[cfg(all(windows, feature = "pointer-proof"))]
+pub(crate) use recording::run_pointer_proof;
 mod scrolling;
 mod studio;
 mod translate;

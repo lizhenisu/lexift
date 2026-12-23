@@ -11,10 +11,28 @@ const run = (exe, ...args) => execFileSync(exe, args, { cwd: root, encoding: 'ut
 const workspace = JSON.parse(run('cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'))
 const local = new Set(workspace.packages.map(p => p.name))
 const errors = checkGraph(workspace.packages)
+// Only a deliberately selected test binary can arm the private cursor source.
+const proof = new Map([
+  ['lexift-next', ['native-tests', 'lexift-desktop-capture/pointer-proof']],
+  ['lexift-desktop-capture', ['native-tests']],
+])
+for (const [name, allowed] of proof) {
+  const enabled = workspace.packages.find(pkg => pkg.name === name)?.features?.['pointer-proof']
+  if (enabled?.length !== allowed.length || !allowed.every(feature => enabled.includes(feature))) {
+    errors.push(name + ' has an invalid pointer-proof feature boundary')
+  }
+}
 if (/^name = "(?:i-)?slint(?:-|")/m.test(read('Cargo.lock'))) errors.push('Slint in the dependency graph')
 
 for (const pkg of workspace.packages) {
+  for (const [name, enables] of Object.entries(pkg.features)) {
+    if (name === 'pointer-proof' ? !proof.has(pkg.name) :
+        enables.some(feature => feature === 'pointer-proof' || feature.endsWith('/pointer-proof'))) {
+      errors.push(pkg.name + ' may enable the private cursor outside pointer-proof')
+    }
+  }
   for (const dep of pkg.dependencies) {
+    if (dep.features.includes('pointer-proof')) errors.push(pkg.name + ' unconditionally enables pointer-proof')
     // Use the resolved package name, including renamed, development and
     // platform-specific dependencies. GPUI Kit owns every lower-level import.
     if (/^gpui(?:[-_]|$)/.test(dep.name) && dep.name !== 'gpui-kit') {

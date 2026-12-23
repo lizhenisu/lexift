@@ -240,5 +240,9 @@ impl FrameLayer for Worker {
     }
 }
 
+#[cfg(all(windows, feature = "pointer-proof"))]
+mod pointer;
+#[cfg(all(windows, feature = "pointer-proof"))]
+pub(crate) use pointer::run_pointer_proof;
 #[cfg(test)]
 mod tests;

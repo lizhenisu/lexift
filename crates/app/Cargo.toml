@@ -22,6 +22,7 @@ native-tests = [
 ]
 heap-stats = ["native-tests"]
 recording-images = ["native-tests","gpui-kit/test-support"]
+pointer-proof = ["native-tests", "lexift-desktop-capture/pointer-proof"]
 
 [[bin]]
 name = "lexift-next-probe"

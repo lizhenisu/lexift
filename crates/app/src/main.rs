@@ -13,6 +13,17 @@ use gpui_kit::QuitMode;
 use lexift_ui::LexiftAssets;
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(windows, feature = "pointer-proof"))]
+    {
+        if std::env::args_os().nth(1).as_deref()
+            != Some(std::ffi::OsStr::new("--recording-source-worker"))
+        {
+            // This test binary never falls back to ordinary startup, user
+            // profiles, devices or the shell. The private IPC worker below
+            // still authenticates its parent and synthetic source.
+            std::process::exit(desktop::run_pointer_proof());
+        }
+    }
     if let Some(code) = lexift_live_pin::run_worker() {
         std::process::exit(code);
     }

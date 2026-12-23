@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 native-tests = ["lexift-platform/native-tests"]
+pointer-proof = ["native-tests"]
 
 [dependencies]
 lexift-platform.workspace = true

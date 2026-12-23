@@ -3,6 +3,8 @@
 //! a fixed bound independent of the source frame rate.
 mod controls;
 mod live;
+#[cfg(all(windows, feature = "pointer-proof"))]
+pub(crate) use live::run_pointer_proof;
 mod notices;
 mod overlay;
 mod pins;

@@ -6,7 +6,9 @@ use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
 #[cfg(test)]
 mod fixtures;
-#[cfg(any(test, not(feature = "native-tests")))]
+#[cfg(feature = "pointer-proof")]
+pub(super) mod proof;
+#[cfg(any(test, feature = "pointer-proof", not(feature = "native-tests")))]
 mod recording;
 
 struct Bitmap(HBITMAP);

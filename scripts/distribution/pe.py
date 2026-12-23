@@ -38,6 +38,8 @@ TEST_STRINGS = (
     "scroll-loss-elsewhere", "scroll-loss-unverified", "scroll-loss-read",
     "scroll-loss-stitch",
     "picture-fault", "empty-clipboard", "lexift-pin-reveal", "record-ink", "stroke_bins",
+    "--recording-pointer-proof", "LEXIFT_POINTER_PROOF_ID", "lexift-next-pointer-proof.exe",
+    "pointer-proof-arm-", "pointer-proof-ready", "pointer-proof-clip.mp4", "pointer-proof-complete.json",
     "reject-ink-confirmation", "ink-denied.json", "ink-interrupted.txt",
     "adapter-settings.json", "adapter-both.json", "adapter-panel.json",
     "allocations.jsonl", "committed_regions", "large_bytes",
