@@ -286,3 +286,13 @@ pwsh -NoProfile -File scripts/recorder/host.ps1 -Desktop -Binary $hostImage -Vis
 `-Drawing -ShapedSelection` 使用同一专用验证宿主和两个独立的带孔三角形。先按 G，绘制、撤销、重做、退出录制，检查恢复的 PNG 与原始画笔。第二次通过更多菜单进入，导出完整外接框视频。使用 `-CancelWith Button`、`Escape` 或 `AltF4`，按需添加 `-Audio`。在 [几何检查](shape_checks.py)中独立算出选区覆盖、透明度与笔迹位置，再对视频每一帧核对两处色块。录制源是背后的独立受控窗口，这个测试不能判断桌面合成时其他窗口是否入画。
 
 默认要求六个常驻快捷键和两个录制快捷键全部空闲。`-BusyBindings` 只用于专门的退出、异形和切换器场景，要求开始前 Alt+1、Alt+A 恰好都已被占用，测试配置将标注设为 Alt+F7。真实碰撞和完全空闲必须单列。只在本轮配置检查原有占用、实际登记的五个键以及录制两键，不触发或释放外部快捷键。每个输出按上节说明独立复核，已存在的检查结果可以用 `--audit` 只读重算。
+
+## 音源中断
+
+在 `recording-images` 验证宿主上使用 `-Desktop -Binary <已核对路径> -Audio -SceneProof -AudioProof`，分别指定 `-Language zh` 或 `en`、`-Dpi 96` 或 `120` 和 `-Theme light` 或 `dark`。只允许独立受控的混合音源场景。权限拒绝、未收到采样和封尾时设备断开按顺序注入。核对首次未选中错误来源，启动失败后开始与倒计时均需重新确认。保存前要求预览标题和无障碍名称准确说明中断。使用 `python -B scripts/recorder/host-output.py <本次时间戳>` 逐项检查回执、工具条和标题尺寸、MP4、动态标记与声道。该场景不触及实际设备。
+
+后端走 `-Mode Faults`，再执行 `python -B scripts/recorder/resilience.py <本次时间戳>`。新版要求 38 个可核对的片段、22 次恢复和 18 个具备来源、阶段、故障类型的音频回执。零输出故障不得保留部分媒体。离线检查见 `test_resilience.py` 和 `test_host.py`。
+
+## 性能样本和版本
+
+`python -B scripts/recorder/compare.py <基准一> <当前一> <基准二> <当前二>` 分别读取四个已解码及已通过负例的 80 片矩阵。每组探针和色卡摘要须一致，每条记录独立。UI 点击路径用 `python -B scripts/recorder/host-timing.py <当前96甲> <当前120甲> <当前96乙> <当前120乙> --reference <基准96甲> <基准120甲> <基准96乙> <基准120乙>`。两工具都可用 `--read-only` 复核，默认另存带时间戳的报告。首编码 750 ms、封尾 2 s 及同机退化不超过 10% 同时核查总体和各 DPI、帧率、画质组合。任一组样本不到 20 个，只能观察。绝对达标不能代替有基准的相对门槛。

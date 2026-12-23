@@ -31,7 +31,7 @@
 |---|---|---|---|---|---|
 | R-14 | 无声、系统、麦克风、双声源四种，首开默认无声 | 保留明确选择和设备边界 | 新请求不记上次音频。只在受控、获准环境录真实输入。无声必须无音轨，其余为单条 AAC-LC、48 kHz、双声道。独立声源频率经解码可区分，双源各 50% 混合不削顶。检查开始及暂停不能切换，无自动替换设备 | `domain/recording_audio.rs` `windows/screen_recording/audio_capture.rs` `releases/screen-recording-audio.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
 | R-15 | 设备格式转换、时间戳校正、排空与补齐 | 保留有界音频队列与空闲回环语义 | 单声道、立体声、环绕、设备漂移、乱序、无效时间戳、静默到恢复、脉冲内缺口。500 ms 积压与 8 MiB 预算分别测，回环重排窗 100 ms。麦克风启动或恢复必须有有效 PCM，旧 PCM 清理后再重试。末尾排空后校验 AAC 填充与尾音 | `windows/screen_recording/audio.rs` `windows/screen_recording/audio_convert.rs` `domain/recording_audio.rs` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
-| R-16 | 声音中断应可感知，不能暗降为无声 | 保留已接纳片段与设备级错误分类 | 分别测试无设备、初始化失败、权限拒绝、默认设备改变、录制中断开、音频服务停止和积压。故障注入与物理设备单列。操作必须限于隔离环境，不能更改日常设备或服务。重试不能带上旧采样 | `windows/screen_recording/audio_source.rs` `releases/recording-audio-validation.md` | [自动化通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
+| R-16 | 声音中断应可感知，不能暗降为无声 | 保留已接纳片段与设备级错误分类 | 分别测试无设备、初始化失败、权限拒绝、默认设备改变、录制中断开、音频服务停止和积压。故障注入与物理设备单列。操作必须限于隔离环境，不能更改日常设备或服务。重试不能带上旧采样 | `windows/screen_recording/audio_source.rs` `releases/recording-audio-validation.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
 | R-17 | 长录制及多次暂停后声画仍应一致 | 保留实测同步和测量不确定度 | 1080p60 高清双源，6 段共 10 分钟活动录制，5 次暂停恢复。约 300 个独立闪光与音频脉冲，按真实事件配对，逐段核对边沿、缺包、重复及同步误差。系统声参考上界 ≤50 ms、首尾漂移 ≤20 ms，原始值与校准区间并报。麦克风物理声学需独立声源和时钟 | `windows/screen_recording/audio_visual_fixture.rs` `releases/recording-audio-validation.md` `releases/recording-video-options.md` | [原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
 
 ## 证据边界
