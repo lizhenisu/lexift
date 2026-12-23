@@ -122,9 +122,9 @@ function Assert-ExitValue {
 
 function Wait-ExitFailure {
     $expected=if ($exitCase -eq 'failure') {
-        if ($locale -eq 'zh') {'翻译设置未保存，已取消退出。请在翻译页重试。'}
+        if ($locale -eq 'zh') {'翻译设置未保存。已取消退出，请重试。'}
         else {"Exit canceled. Translation settings weren't saved. Retry on the Translation page."}
-    } elseif ($locale -eq 'zh') {'等待保存超时，已取消退出。请检查翻译设置后重试。'}
+    } elseif ($locale -eq 'zh') {'保存超时，已取消退出。请检查翻译设置。'}
     else {'Exit canceled. Saving took too long. Check Translation and try again.'}
     $watch=[Diagnostics.Stopwatch]::StartNew()
     do {

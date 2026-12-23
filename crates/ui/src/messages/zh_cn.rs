@@ -145,8 +145,8 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::HistoryCleared => "最近记录已清空。",
         Msg::DefaultsRestored => "已恢复默认设置。",
         Msg::QueueFull => "请求过多，请稍后再试。",
-        Msg::TranslationExitTimedOut => "等待保存超时，已取消退出。请检查翻译设置后重试。",
-        Msg::TranslationExitSaveFailed => "翻译设置未保存，已取消退出。请在翻译页重试。",
+        Msg::TranslationExitTimedOut => "保存超时，已取消退出。请检查翻译设置。",
+        Msg::TranslationExitSaveFailed => "翻译设置未保存。已取消退出，请重试。",
         Msg::SettingsReadFailed => "无法读取设置，当前使用默认值。原文件已保留。",
 
         // Language

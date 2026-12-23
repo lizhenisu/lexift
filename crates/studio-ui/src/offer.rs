@@ -89,7 +89,9 @@ impl Question {
                 .width(px(408.))
                 .close_button(false)
                 .title(proposal.title(lang))
-                .child(view.clone())
+                // DialogContent is a clipped scroller. These three actions
+                // belong together in the fixed footer, outside that clip.
+                .footer(view.clone())
         });
         owner.update(cx, |q, _| q.dialog = Some(dialog));
     }
@@ -191,11 +193,13 @@ impl Render for Question {
                 // The Kit dialog's built-in trigger hard-codes its accessible
                 // name. Keep the dialog's plain-text title and its own Cancel
                 // action, including keyboard dispatch and focus restoration.
+                // Place the dismiss target beside the title, above the
+                // footer's 16 px gap and centered on the title line.
                 card.child(
                     gpui_kit::base::DialogClose::new()
                         .absolute()
                         .right_0()
-                        .top_0()
+                        .top(-px(38.))
                         .trigger(|button| {
                             button
                                 .accessibility_id("capture-offer-close")

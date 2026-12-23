@@ -15,20 +15,51 @@ function Select-TestPolygon([int]$Scale) {
     return $pair
 }
 
+function Assert-ModeCloseInk([Pixels]$Frame, $Button, [int]$Scale) {
+    # An accessible and clickable node can still have its SVG clipped.
+    # Require foreground pixels along all four arms in the actual client.
+    $foreground=if($Language -eq 'zh'){'161620'}else{'F0F0F8'}
+    $centerX=[int][Math]::Round($Button.x+$Button.width/2)
+    $centerY=[int][Math]::Round($Button.y+$Button.height/2)
+    $reach=[int][Math]::Ceiling(6*$Scale/96)
+    foreach ($dx in (-$reach),1) {
+        foreach ($dy in (-$reach),1) {
+            $n=$Frame.CountRegion($foreground,98,($centerX+$dx),($centerY+$dy),($reach-1),($reach-1))
+            if($n -lt 2){throw 'mode close icon was clipped or invisible'}
+        }
+    }
+}
+
 function Test-ModeOffer([int]$Scale) {
     $saveTitle=if($Language -eq 'zh'){'Lexift Next · 保存图片'}else{'Lexift Next · Save image'}
     $modeTitle=if($Language -eq 'zh'){'Lexift Next · 截图模式'}else{'Lexift Next · Screenshot mode'}
     $prefs=Join-Path $directory 'capture.toml'
-    foreach($close in 'Escape','Window') {
+    foreach($close in 'Escape','Window','Button') {
         $script:stage="$Scale-mode-$close"
         $before=(Get-FileHash -LiteralPath $prefs).Hash
         $pair=Select-TestPolygon $Scale
         Send-Key $pair.main 83 17
         $preview=Wait-Window $saveTitle
-        [void](Wait-Controls $preview @('capture-offer-keep','capture-offer-reset'))
+        [void](Wait-Controls $preview @('capture-offer-keep','capture-offer-reset','capture-offer-close','capture-offer-silent'))
         [Threading.Thread]::Sleep(210)
-        Save-Client $preview $stage|Out-Null
+        $image=Save-Client $preview $stage
         if ($close -eq 'Window'){[Desktop]::Close($app.Id,$preview)}
+        elseif ($close -eq 'Button'){
+            $tree=Read-Controls $preview
+            $cross=$tree['capture-offer-close']
+            $check=$tree['capture-offer-silent']
+            $label=if($Language -eq 'zh'){'关闭'}else{'Close'}
+            if ($cross.name -cne $label -or $cross.offscreen -or !$cross.enabled -or !$cross.focusable -or
+                $cross.width -lt 18*$Scale/96 -or $cross.height -lt 18*$Scale/96 -or
+                ($cross.y + $cross.height/2) -ge $check.y -or $cross.x -le $check.x){
+                throw 'mode close is not an accessible title-row button'
+            }
+            Assert-ModeCloseInk $image $cross $Scale
+            Invoke-Control $preview 'capture-offer-silent'
+            [Threading.Thread]::Sleep(110)
+            if (!(Read-Controls $preview)['capture-offer-silent'].selected){throw 'mode checkbox did not change'}
+            Invoke-Control $preview 'capture-offer-close'
+        }
         else {Send-Key $preview 27}
         [Threading.Thread]::Sleep(270)
         if((Wait-Window $saveTitle) -ne $preview){throw 'mode close replaced preview'}

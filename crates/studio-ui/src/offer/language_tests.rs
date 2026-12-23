@@ -83,6 +83,8 @@ fn language_switch_keeps_dialog_title_focus_and_cancel_semantics(cx: &mut TestAp
             let close = w.find_by_label(language.text("关闭", "Close"));
             assert_eq!(close.role(), Some(Role::Button));
             assert!(close.visible());
+            let option = w.find_by_label(language.text("不再询问", "Don't ask again"));
+            assert!(close.bounds().bottom() <= option.bounds().top() + px(2.));
             if click {
                 let at = close.bounds().center();
                 w.pointer_down(at, MouseButton::Left, cx);
