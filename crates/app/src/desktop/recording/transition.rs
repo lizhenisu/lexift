@@ -203,7 +203,7 @@ impl Session {
                 let _ = tx.send_blocking(Message::Native(notice));
             }
         });
-        self.recorder.prepare(
+        self.recorder.prepare_with_layer(
             Prepare {
                 identity: id,
                 bounds: self.state.source,
@@ -212,6 +212,7 @@ impl Session {
                 excluded_windows: excluded,
             },
             listener,
+            overlay.tracking.worker(id),
         )?;
         self.owns_backend = true;
         self.latest = Some(id);

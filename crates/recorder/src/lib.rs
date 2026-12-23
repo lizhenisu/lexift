@@ -1,4 +1,6 @@
 //! Physical recording sessions backed by Windows.Graphics.Capture.
+mod layer;
+pub use layer::{FrameLayer, Output as LayerOutput, Sample as LayerSample};
 mod protocol;
 pub mod session;
 pub use protocol::{Control, Listener, Metrics, Notice, Prepare, Progress};

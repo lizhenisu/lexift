@@ -173,6 +173,53 @@ fn render_tiles(
     Ok(ready)
 }
 
+/// Indexed display data for a single authorized recording crop. Conversion
+/// happens off the UI thread. Reuse unchanged tiles, never the raw source.
+pub struct RecordingFrame {
+    source: Arc<lexift_annotation::recording::Frame>,
+    bitmaps: Bitmaps,
+}
+
+impl RecordingFrame {
+    pub fn prepare(
+        source: Arc<lexift_annotation::recording::Frame>,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        let mut bitmaps = Bitmaps::new();
+        for tile in source.tiles() {
+            let area = tile.bounds;
+            let key = (area.left, area.top);
+            if !source.bounds().contains_rect(area) || tile.pixels.len() != area.pixel_bytes()? {
+                return Err(Error::new("Invalid recording display tile"));
+            }
+            let shared = previous.and_then(|old| {
+                let old_tiles = old.source.tiles();
+                let i = old_tiles
+                    .binary_search_by_key(&(area.top, area.left), |t| (t.bounds.top, t.bounds.left))
+                    .ok()?;
+                Arc::ptr_eq(&old_tiles[i], tile)
+                    .then(|| old.bitmaps.get(&key).cloned())
+                    .flatten()
+            });
+            let entry = if let Some(entry) = shared {
+                entry
+            } else {
+                let mut pixels = tile.pixels.clone();
+                for p in pixels.as_chunks_mut::<4>().0 {
+                    p.swap(0, 2);
+                }
+                let data = image::RgbaImage::from_raw(area.width(), area.height(), pixels)
+                    .ok_or(Error::new("Invalid recording tile layout"))?;
+                (area, Arc::new(RenderImage::new([image::Frame::new(data)])))
+            };
+            if bitmaps.insert(key, entry).is_some() {
+                return Err(Error::new("Duplicate recording tile"));
+            }
+        }
+        Ok(Self { source, bitmaps })
+    }
+}
+
 struct Running {
     cancel: Arc<AtomicBool>,
     _task: Task<()>,
@@ -188,6 +235,7 @@ pub struct AnnotationView {
     viewport: Viewport,
     epoch: u64,
     shown: Option<Frame>,
+    live_revision: Option<u64>,
     tiles: Bitmaps,
     desktop: Option<Arc<DesktopInk>>,
     backdrop: Option<Bitmaps>,
@@ -244,6 +292,7 @@ impl AnnotationView {
             },
             epoch: 0,
             shown: None,
+            live_revision: None,
             tiles: BTreeMap::new(),
             desktop: None,
             backdrop: None,
@@ -297,8 +346,54 @@ impl AnnotationView {
         self.viewport.clip = clip;
         self.reset(cx);
     }
+    pub fn recording_failed(&self, revision: u64, cx: &mut Context<Self>) {
+        if self.viewport.recording == Some(RecordingLayer::Ink)
+            && self.canvas.read(cx).revision() == revision
+        {
+            cx.emit(ViewEvent::Failed { revision });
+        }
+    }
+
+    /// Accept only the current document on the dedicated passive ink surface.
+    /// Never expose controls, a stale render or a second copy of the desktop.
+    pub fn present_recording(
+        &mut self,
+        revision: u64,
+        prepared: &RecordingFrame,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.viewport.recording != Some(RecordingLayer::Ink)
+            || self.viewport.display != prepared.source.bounds()
+            || self.paused
+            || self.canvas.read(cx).revision() != revision
+        {
+            return false;
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        self.current = None;
+        self.desktop = None;
+        self.clear_backdrop(cx);
+        self.shown = None;
+        let changed = self.live_revision != Some(revision);
+        self.live_revision = Some(revision);
+        for (key, (_, old)) in std::mem::replace(&mut self.tiles, prepared.bitmaps.clone()) {
+            if !self
+                .tiles
+                .get(&key)
+                .is_some_and(|(_, new)| Arc::ptr_eq(new, &old))
+            {
+                cx.drop_image(old, None);
+            }
+        }
+        if changed {
+            cx.emit(ViewEvent::Ready { revision });
+        }
+        cx.notify();
+        true
+    }
     pub fn revision(&self) -> Option<u64> {
-        self.shown.as_ref().map(|s| s.revision)
+        self.live_revision
+            .or_else(|| self.shown.as_ref().map(|s| s.revision))
     }
     pub fn pixel_count(&self) -> u64 {
         self.bitmaps()
@@ -334,6 +429,7 @@ impl AnnotationView {
         }
     }
     fn clear_tiles(&mut self, cx: &mut App) {
+        self.live_revision = None;
         self.shown = None;
         for (_, (_, tile)) in std::mem::take(&mut self.tiles) {
             cx.drop_image(tile, None);
@@ -348,7 +444,7 @@ impl AnnotationView {
         self.start(cx);
     }
     fn start(&mut self, cx: &mut Context<Self>) {
-        if self.paused {
+        if self.paused || self.live_revision.is_some() {
             return;
         }
         let canvas = self.canvas.read(cx);

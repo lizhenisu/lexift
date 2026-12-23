@@ -9,6 +9,14 @@ impl Recorder {
     pub fn prepare(&self, _: Prepare, _: Listener) -> Result<()> {
         match self.0 {}
     }
+    pub fn prepare_with_layer(
+        &self,
+        _: Prepare,
+        _: Listener,
+        _: Box<dyn crate::FrameLayer>,
+    ) -> Result<()> {
+        match self.0 {}
+    }
     pub async fn update_exclusions<E: From<Error>>(
         &self,
         _: Identity,
@@ -16,6 +24,7 @@ impl Recorder {
     ) -> std::result::Result<(), E> {
         match self.0 {}
     }
+    pub fn refresh_layer(&self, _: Identity) {}
     pub fn control(&self, _: Identity, _: Control) -> Result<()> {
         match self.0 {}
     }

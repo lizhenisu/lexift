@@ -28,6 +28,7 @@ struct Job {
     encoder: Option<Writer>,
     capture: Option<Capture>,
     request: Prepare,
+    layer: Option<crate::layer::Active>,
     listener: Listener,
     phase: Phase,
     clock: Option<Clock>,
@@ -65,6 +66,7 @@ impl Job {
             encoder: None,
             capture: None,
             request,
+            layer: None,
             listener,
             phase: Phase::Preparing,
             clock: None,
@@ -103,6 +105,7 @@ impl Job {
                     self.request.bounds,
                     self.request.monitor_bounds,
                     self.arrival_notice(),
+                    self.layer.is_some(),
                 )
                 .map_err(err)?,
             );
@@ -155,6 +158,7 @@ impl Job {
     }
     fn fail(&mut self, error: Error) {
         self.phase = Phase::Failed;
+        self.layer.take();
         self.capture.take();
         self.audio = audio::Sources::default();
         self.encoder.take();
@@ -344,6 +348,7 @@ impl Job {
         #[cfg(feature = "native-tests")]
         let tail_at = Instant::now();
         let mut closing = self.capture.take();
+        self.layer.take();
         if let Some(producer) = &mut closing {
             let _ = producer.request_exit();
         }
@@ -481,6 +486,9 @@ impl Job {
         ) {
             self.audio.collect()?;
         }
+        if self.phase == Phase::Paused {
+            return self.refresh_pause(gate);
+        }
         if matches!(self.phase, Phase::Pausing | Phase::Finishing) {
             if !self.audio_stopped(Instant::now())? {
                 return Ok(());
@@ -496,7 +504,7 @@ impl Job {
                 self.phase = Phase::Paused;
                 self.progress();
                 (self.listener)(Notice::Paused(self.request.identity));
-                return Ok(());
+                return self.refresh_pause(gate);
             }
         }
         if self.phase == Phase::Finishing && self.capture.is_none() {
@@ -582,8 +590,11 @@ impl Job {
                     while self.frames < target {
                         self.write_pixels()?;
                     }
-                    self.convert_current();
-                    self.pending.copy_from_slice(&self.pixels);
+                    match self.convert_current(gate) {
+                        Ok(true) => self.pending.copy_from_slice(&self.pixels),
+                        Ok(false) => return self.seal(Some(Interruption::CaptureUnavailable)),
+                        Err(error) => return self.layer_failed(error),
+                    }
                     return self.seal(None);
                 }
                 if self.phase == Phase::Starting {
@@ -686,7 +697,11 @@ impl Job {
         // static/late source still advances at the next absolute frame deadline.
         if clock.frame_ready(now, self.frames, self.changed) {
             if self.phase != Phase::Finishing {
-                self.convert_current();
+                match self.convert_current(gate) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(()),
+                    Err(error) => return self.layer_failed(error),
+                }
             }
             self.write_pixels()?;
         }
@@ -695,20 +710,112 @@ impl Job {
         }
         Ok(())
     }
-    fn convert_current(&mut self) {
-        if self.changed {
-            let started = Instant::now();
-            let b = self.request.bounds;
-            nv12(
-                &self.current,
-                (b.right - b.left) as usize,
-                (b.bottom - b.top) as usize,
-                &mut self.pixels,
-            );
-            self.diagnostics.conversion.record(started.elapsed());
-            self.diagnostics.content_updates += 1;
-            self.changed = false;
+    fn refresh_pause(&mut self, gate: &Mutex<Gate>) -> Result<()> {
+        if self.interrupted.is_some() || !self.have_frame {
+            return Ok(());
         }
+        let Some(layer) = &mut self.layer else {
+            return Ok(());
+        };
+        let owner = self.request.identity;
+        let Some(window_epoch) = gate.lock().unwrap().take_repaint(owner) else {
+            return Ok(());
+        };
+        let sample = crate::LayerSample {
+            owner,
+            region: self.request.bounds,
+            window_epoch,
+            source_100ns: self.source_time,
+            changed: false,
+            finishing: false,
+            preview_only: true,
+        };
+        // No media clock advance, device access, cursor read, or writes to
+        // the retained NV12 tail while the user is editing a paused scene.
+        if let Err(error) = layer.render(sample, &self.current, &mut self.next) {
+            return self.layer_failed(error);
+        }
+        Ok(())
+    }
+
+    /// A live render is allowed to use only the current, clean WGC crop.
+    /// Never feed a composed image into a later lens, eraser or mosaic.
+    fn convert_current(&mut self, gate: &Mutex<Gate>) -> Result<bool> {
+        use crate::{LayerOutput, LayerSample};
+        let started = Instant::now();
+        let region = self.request.bounds;
+        let output = if let Some(layer) = &mut self.layer {
+            let owner = self.request.identity;
+            let valid = || gate.lock().unwrap().window_ticket(owner);
+            let epoch = self.window_epoch;
+            if valid()? != Some(epoch) {
+                return Ok(false);
+            }
+            let sample = LayerSample {
+                owner,
+                region,
+                window_epoch: epoch,
+                source_100ns: self.source_time,
+                changed: self.changed,
+                finishing: self.phase == Phase::Finishing,
+                preview_only: false,
+            };
+            // The next WGC receive replaces its full destination. Use that
+            // storage as scratch here instead of keeping a third BGRA image.
+            let source = layer.render(sample, &self.current, &mut self.next)?;
+            if valid()? != Some(epoch) {
+                self.changed = true;
+                return Ok(false);
+            }
+            source
+        } else if self.changed {
+            LayerOutput::Source
+        } else {
+            LayerOutput::Unchanged
+        };
+        let pixels = match output {
+            LayerOutput::Superseded => {
+                self.changed = true;
+                return Ok(false);
+            }
+            LayerOutput::Unchanged => return Ok(true),
+            LayerOutput::Source => &self.current,
+            LayerOutput::Composed => &self.next,
+        };
+        nv12(
+            pixels,
+            (region.right - region.left) as usize,
+            (region.bottom - region.top) as usize,
+            &mut self.pixels,
+        );
+        self.diagnostics.conversion.record(started.elapsed());
+        self.diagnostics.content_updates += 1;
+        self.changed = false;
+        Ok(true)
+    }
+
+    /// A failed mask is a capture interruption, never permission to encode
+    /// the unprocessed frame. Preserve the existing pending video sample.
+    fn layer_failed(&mut self, error: Error) -> Result<()> {
+        if self.frames == 0 {
+            return Err(error);
+        }
+        let reason = Interruption::CaptureUnavailable;
+        if self.phase == Phase::Finishing {
+            return self.seal(Some(reason));
+        }
+        self.capture.take();
+        self.audio.stop();
+        if let Some(clock) = self.clock.as_mut() {
+            clock.stop(self.origin.elapsed());
+        }
+        self.interrupted = Some(reason);
+        self.phase = Phase::Paused;
+        (self.listener)(Notice::Interrupted {
+            identity: self.request.identity,
+            reason,
+        });
+        Ok(())
     }
     fn write_pixels(&mut self) -> Result<()> {
         // Keep one unsubmitted slot so Finish can install the final presented
@@ -935,8 +1042,9 @@ pub(crate) fn run(
         };
         let cancelled = gate.lock().unwrap().cancelling;
         match message {
-            Ok(Message::Prepare(request, listener)) => {
+            Ok(Message::Prepare(request, listener, layer)) => {
                 let mut next = Job::prepare(request, listener, workspace.clone());
+                next.layer = layer;
                 next.wake = Some(sender.clone());
                 if !cancelled && let Err(error) = next.initialize() {
                     next.fail(error);

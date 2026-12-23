@@ -55,9 +55,9 @@ fn measure(frame: &image::RgbaImage) -> Coverage {
         if pixel[3] < 64 {
             continue;
         }
-        // The physical stroke runs from (120, 110) to (380, 228).
-        // Keep the click used to acquire focus in its own small area.
-        let error = (y as i32 - 110) * 260 - (x as i32 - 120) * 118;
+        // The physical stroke runs from (120, 184) to (380, 180).
+        // The focus click is at the stroke origin, outside both frame codes.
+        let error = (y as i32 - 184) * 260 + (x as i32 - 120) * 4;
         if (108..=392).contains(&x) && error.abs() <= 260 * 12 {
             let part = (x.saturating_sub(120) / 65).min(3);
             counts.bins[part as usize] += 1;
@@ -65,7 +65,7 @@ fn measure(frame: &image::RgbaImage) -> Coverage {
             counts.text += 1;
             left = left.min(x);
             right = right.max(x);
-        } else if !(90..115).contains(&x) || !(192..217).contains(&y) {
+        } else {
             counts.outside += 1;
         }
     }
@@ -138,7 +138,7 @@ impl Session {
             let view = root.view().clone().downcast::<AnnotationView>().ok()?;
             let native = NativeWindow::from_window(w).ok()?;
             if view.read(cx).revision() != Some(revision)
-                || native.excluded_from_capture()
+                || !native.excluded_from_capture()
                 || native.bounds().ok()? != placement::native(source)
             {
                 return None;
@@ -183,9 +183,9 @@ mod tests {
         let mut frame = image::RgbaImage::new(640, 360);
         let mark = image::Rgba([255, 0, 0, 255]);
         for x in 120..380 {
-            frame.put_pixel(x, 110 + (x - 120) * 118 / 260, mark);
+            frame.put_pixel(x, 184 - (x - 120) * 4 / 260, mark);
         }
-        frame.put_pixel(102, 204, mark);
+        frame.put_pixel(120, 184, mark);
         frame.put_pixel(10, 10, image::Rgba([255, 0, 0, 63]));
         let before = measure(&frame);
         assert_eq!(before.bins, [65; 4]);
@@ -194,8 +194,9 @@ mod tests {
             frame.put_pixel(x, 260, mark);
         }
         frame.put_pixel(220, 100, mark);
+        frame.put_pixel(102, 204, mark);
         let after = measure(&frame);
         assert_eq!(after.bins, before.bins);
-        assert_eq!((after.text, after.span, after.outside), (80, 79, 1));
+        assert_eq!((after.text, after.span, after.outside), (80, 79, 2));
     }
 }

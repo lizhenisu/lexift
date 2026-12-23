@@ -1,6 +1,6 @@
 //! Two transparent surfaces share one recording copy of the annotation
-//! document. Clean ink participates in capture. Input, edit handles and the
-//! bounds indicator belong to the capture-excluded upper surface.
+//! document. Both windows are excluded. The protected video stream owns
+//! compositing and the display consumes only its transparent ink tiles.
 use super::*;
 use controls::{child, draw, exclude, floating, token, visible};
 mod input;
@@ -9,6 +9,7 @@ use std::{cell::Cell, rc::Rc};
 
 pub(super) struct Overlay {
     pub drawing: bool,
+    pub(super) tracking: live::Tracking,
     canvas: Entity<Canvas>,
     pub ink: Handle,
     plane: Handle,
@@ -69,7 +70,11 @@ impl Overlay {
         })
     }
     pub fn excluded(&self, cx: &mut AsyncApp) -> anyhow::Result<Vec<WindowToken>> {
-        Ok(vec![token(self.plane, cx)?, token(self.tools, cx)?])
+        Ok(vec![
+            token(self.ink, cx)?,
+            token(self.plane, cx)?,
+            token(self.tools, cx)?,
+        ])
     }
     pub fn revision(&self, cx: &AsyncApp) -> u64 {
         cx.update(|cx| self.canvas.read(cx).revision())
@@ -155,7 +160,7 @@ impl Overlay {
                 // admission stays closed through both the style change and the
                 // compositor fence. A failed recheck never reopens the old pool.
                 controls::present(self.plane, cx).await?;
-                for handle in [self.plane, self.tools] {
+                for handle in [self.ink, self.plane, self.tools] {
                     anyhow::ensure!(
                         handle.update(cx, |_, w, _| NativeWindow::from_window(w)
                             .is_ok_and(|n| n.excluded_from_capture()))?,
@@ -265,6 +270,7 @@ impl Session {
         } = scene;
         #[cfg(all(windows, feature = "recording-images"))]
         let desktop_ink = desktop.is_some();
+        let desktop_document = desktop.as_ref().map(|ink| ink.document());
         let title = surface::Title::new("录制标注", "Recording annotations");
         let region = self.state.source;
         let bounds = placement::native(region);
@@ -320,6 +326,7 @@ impl Session {
             ink.update(cx, |_, w, _| {
                 NativeWindow::from_window(w)?.set_passthrough(true)
             })??;
+            exclude(ink, cx)?;
             draw(ink, cx)?;
             let plane_canvas = canvas.clone();
             let tx = self.send.clone();
@@ -392,7 +399,9 @@ impl Session {
             draw(tools, cx)?;
             visible(ink, true, cx)?;
             visible(plane, true, cx)?;
+            let tracking = live::Tracking::attach(self, &canvas, ink, desktop_document, cx)?;
             Ok::<Overlay, anyhow::Error>(Overlay {
+                tracking,
                 drawing: false,
                 #[cfg(all(windows, feature = "recording-images"))]
                 desktop_ink,

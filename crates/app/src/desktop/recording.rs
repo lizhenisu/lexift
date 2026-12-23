@@ -2,6 +2,7 @@
 //! identities pass through Desktop. Both the event mailbox and decoder have
 //! a fixed bound independent of the source frame rate.
 mod controls;
+mod live;
 mod notices;
 mod overlay;
 mod pins;

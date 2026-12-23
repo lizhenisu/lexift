@@ -13,5 +13,5 @@ mod toolbar;
 pub use canvas::{Canvas, CanvasEvent, FontState, Host};
 pub use desktop::{DesktopEvent, DesktopPlane};
 pub use lexift_annotation::{Editor, Key, Settings, Tool};
-pub use surface::{AnnotationView, RecordingLayer, ViewEvent};
+pub use surface::{AnnotationView, RecordingFrame, RecordingLayer, ViewEvent};
 pub use toolbar::{Action, DesktopAction, Toolbar, ToolbarEvent};

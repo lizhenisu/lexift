@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(super) enum Message {
-    Prepare(Prepare, Listener),
+    Prepare(Prepare, Listener, Option<crate::layer::Active>),
     Control(Identity, Control, u64),
     Wake,
 }
@@ -20,9 +20,11 @@ pub(super) struct Gate {
     pub latest: Option<Identity>,
     pub cancelling: bool,
     pub closed: bool,
+    cancel_layer: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub shutdown: Option<Box<dyn FnOnce() + Send>>,
     allowed: Allowed,
     window_epoch: u64,
+    repaint: bool,
     windows: Windows,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -69,6 +71,17 @@ impl Gate {
             Windows::Stable => Ok(Some(self.window_epoch)),
             Windows::Changing => Ok(None),
             Windows::Failed => Err(Error::PermissionDenied),
+        }
+    }
+    pub(super) fn take_repaint(&mut self, id: Identity) -> Option<u64> {
+        let epoch = self.window_ticket(id).ok()??;
+        std::mem::take(&mut self.repaint).then_some(epoch)
+    }
+
+    fn cancel_layer(&mut self) {
+        self.repaint = false;
+        if let Some(cancel) = self.cancel_layer.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
         }
     }
     fn owns(&self, id: Identity) -> bool {
@@ -161,6 +174,26 @@ impl Recorder {
         })
     }
     pub fn prepare(&self, request: Prepare, listener: Listener) -> Result<()> {
+        self.begin(request, listener, None)
+    }
+
+    /// The compositor owns both the recording ink and the system pointer.
+    /// The WGC producer must return clean, pointer-free region pixels.
+    pub fn prepare_with_layer(
+        &self,
+        request: Prepare,
+        listener: Listener,
+        layer: Box<dyn crate::FrameLayer>,
+    ) -> Result<()> {
+        self.begin(request, listener, Some(crate::layer::Active::new(layer)))
+    }
+
+    fn begin(
+        &self,
+        request: Prepare,
+        listener: Listener,
+        layer: Option<crate::layer::Active>,
+    ) -> Result<()> {
         request.validate()?;
         let mut gate = self.gate.lock().unwrap();
         if gate.closed {
@@ -181,7 +214,10 @@ impl Recorder {
             listener(notice)
         });
         let epoch = gate.window_epoch.checked_add(1).ok_or(Error::Unavailable)?;
-        self.send(Message::Prepare(request, observed))?;
+        let stop = layer.as_ref().map(|v| v.cancelled.clone());
+        self.send(Message::Prepare(request, observed, layer))?;
+        gate.cancel_layer = stop;
+        gate.repaint = false;
         gate.window_epoch = epoch;
         gate.windows = Windows::Stable;
         gate.latest = Some(id);
@@ -223,6 +259,24 @@ impl Recorder {
             epoch: gate.window_epoch,
         })
     }
+    /// A paused edit never reopens the capture source. Queue one wake at
+    /// most, keeping all document data outside the command channel.
+    pub fn refresh_layer(&self, owner: Identity) {
+        let mut gate = self.gate.lock().unwrap();
+        if !gate.closed
+            && !gate.cancelling
+            && !gate.repaint
+            && gate.cancel_layer.is_some()
+            && gate
+                .latest
+                .is_some_and(|id| id.operation == owner.operation && id.session == owner.session)
+            && matches!(gate.allowed, Allowed::Paused | Allowed::Waiting)
+        {
+            gate.repaint = true;
+            let _ = self.sender.try_send(Message::Wake);
+        }
+    }
+
     pub fn control(&self, id: Identity, control: Control) -> Result<()> {
         if control == Control::Cancel {
             return self.release(id);
@@ -247,6 +301,7 @@ impl Recorder {
             return Err(Error::Stale);
         }
         gate.latest = Some(id);
+        gate.cancel_layer();
         gate.cancelling = true;
         let _ = self.sender.try_send(Message::Wake);
         Ok(())
@@ -258,6 +313,7 @@ impl Recorder {
         }
         gate.closed = true;
         gate.shutdown = Some(done);
+        gate.cancel_layer();
         gate.cancelling = true;
         let _ = self.sender.try_send(Message::Wake);
         Ok(())

@@ -218,9 +218,18 @@ fn read(pipe: &mut impl Read) -> io::Result<[i64; 3]> {
 }
 
 const MAGIC: [u8; 4] = *b"LXR1";
-fn request(roi: Rect, monitor: Rect, handle: HANDLE, pid: u32, hwnd: isize) -> [u8; 56] {
+// Same bounded request, but the consumer owns pointer composition.
+const CLEAN: [u8; 4] = *b"LXR2";
+fn request(
+    roi: Rect,
+    monitor: Rect,
+    handle: HANDLE,
+    pid: u32,
+    hwnd: isize,
+    clean: bool,
+) -> [u8; 56] {
     let mut data = [0; 56];
-    data[..4].copy_from_slice(&MAGIC);
+    data[..4].copy_from_slice(if clean { &CLEAN } else { &MAGIC });
     data[4..12].copy_from_slice(&(handle as i64).to_le_bytes());
     data[12..16].copy_from_slice(&pid.to_le_bytes());
     data[16..24].copy_from_slice(&(hwnd as i64).to_le_bytes());
@@ -241,6 +250,7 @@ fn request(roi: Rect, monitor: Rect, handle: HANDLE, pid: u32, hwnd: isize) -> [
 }
 
 struct Config {
+    clean: bool,
     section: OwnedHandle,
     roi: Rect,
     monitor: Rect,
@@ -248,7 +258,8 @@ struct Config {
 fn receive_config() -> io::Result<Config> {
     let mut data = [0; 56];
     io::stdin().lock().read_exact(&mut data)?;
-    if data[..4] != MAGIC {
+    let clean = data[..4] == CLEAN;
+    if !clean && data[..4] != MAGIC {
         return denied();
     }
     let raw = i64::from_le_bytes(data[4..12].try_into().unwrap());
@@ -271,6 +282,7 @@ fn receive_config() -> io::Result<Config> {
     let monitor = Rect::new(n(4), n(5), n(6), n(7));
     bytes(roi, monitor)?;
     Ok(Config {
+        clean,
         section,
         roi,
         monitor,
@@ -293,7 +305,7 @@ pub fn serve() -> io::Result<()> {
     }
     let (events, wait) = mpsc::sync_channel(2);
     let mut stdout = io::stdout().lock();
-    let Ok(device) = capture::Device::new(cfg.roi, cfg.monitor) else {
+    let Ok(device) = capture::Device::new(cfg.roi, cfg.monitor, cfg.clean) else {
         return write(&mut stdout, [ERROR, 0, 0]);
     };
     let clock = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
@@ -435,10 +447,16 @@ impl Capture {
         }
         Ok(())
     }
-    pub fn new(roi: Rect, monitor: Rect, notice: Arc<Notice>) -> windows::core::Result<Self> {
-        Self::start(roi, monitor, notice).map_err(|_| windows::core::Error::from_hresult(E_FAIL))
+    pub fn new(
+        roi: Rect,
+        monitor: Rect,
+        notice: Arc<Notice>,
+        clean: bool,
+    ) -> windows::core::Result<Self> {
+        Self::start(roi, monitor, notice, clean)
+            .map_err(|_| windows::core::Error::from_hresult(E_FAIL))
     }
-    fn start(roi: Rect, monitor: Rect, notice: Arc<Notice>) -> io::Result<Self> {
+    fn start(roi: Rect, monitor: Rect, notice: Arc<Notice>, clean: bool) -> io::Result<Self> {
         let len = bytes(roi, monitor)?;
         #[cfg(feature = "native-tests")]
         let (pid, hwnd) = {
@@ -543,7 +561,7 @@ impl Capture {
                 })?,
         );
         let input = source.child.stdin.as_mut().ok_or(ErrorKind::BrokenPipe)?;
-        input.write_all(&request(roi, monitor, mapped, pid, hwnd))?;
+        input.write_all(&request(roi, monitor, mapped, pid, hwnd, clean))?;
         let reply = source
             .updates
             .recv_timeout(Duration::from_secs(5))

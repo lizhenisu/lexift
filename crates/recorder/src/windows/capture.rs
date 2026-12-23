@@ -39,6 +39,7 @@ pub fn qpc_100ns() -> Result<i64> {
 
 /// Device-only preparation cannot open a capture target or acquire a frame.
 pub struct Device {
+    include_cursor: bool,
     staging: ID3D11Texture2D,
     context: ID3D11DeviceContext,
     device: ID3D11Device,
@@ -80,7 +81,7 @@ pub struct Timing {
 }
 
 impl Device {
-    pub fn new(roi: Rect, monitor_bounds: Rect) -> Result<Self> {
+    pub fn new(roi: Rect, monitor_bounds: Rect, clean: bool) -> Result<Self> {
         let dpi = Dpi(unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         });
@@ -163,6 +164,7 @@ impl Device {
             device.CreateTexture2D(&desc, None, Some(&mut staging))?;
         }
         Ok(Self {
+            include_cursor: !clean && !cfg!(feature = "native-tests"),
             staging: staging
                 .ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_FAIL))?,
             context,
@@ -213,7 +215,12 @@ impl Device {
             size,
         )?;
         let session = pool.CreateCaptureSession(&item)?;
-        session.SetIsCursorCaptureEnabled(!cfg!(feature = "native-tests"))?;
+        session.SetIsCursorCaptureEnabled(self.include_cursor)?;
+        if session.IsCursorCaptureEnabled()? != self.include_cursor {
+            return Err(Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
         session.SetIsBorderRequired(false)?;
         if session.MinUpdateInterval().is_ok() {
             session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: 0 })?;
