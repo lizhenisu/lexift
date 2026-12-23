@@ -1,4 +1,6 @@
-use super::{AudioMode, Event, Phase, Presentation, Section, Toolbar, ToolbarEvent, time};
+use super::{
+    AudioMode, Event, Feedback, Phase, Presentation, Section, Toolbar, ToolbarEvent, time,
+};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Focusable, TestAppContext, base::Root, px, size,
     test::TestWindowExt,
@@ -182,9 +184,19 @@ fn shortcut_feedback_keeps_the_clock_visible_and_the_controls_live(cx: &mut Test
         gpui_kit::init(cx);
         super::init(cx);
     });
-    for (language, theme, label) in [
-        (Language::English, Mode::Dark, "Pause shortcut unavailable"),
-        (Language::SimplifiedChinese, Mode::Light, "完成快捷键不可用"),
+    for (language, theme, zh, en) in [
+        (
+            Language::English,
+            Mode::Dark,
+            "暂停快捷键不可用",
+            "Pause shortcut unavailable",
+        ),
+        (
+            Language::SimplifiedChinese,
+            Mode::Light,
+            "完成快捷键不可用",
+            "Finish shortcut unavailable",
+        ),
     ] {
         cx.update(|cx| {
             Appearance::default()
@@ -202,7 +214,7 @@ fn shortcut_feedback_keeps_the_clock_visible_and_the_controls_live(cx: &mut Test
                             presentation(phase).with_time(Duration::from_secs(3661)),
                             cx,
                         );
-                        view.report(label.into(), cx);
+                        view.report(Feedback::new(zh, en), cx);
                         view
                     });
                     view.focus_handle(cx).focus(w, cx);
@@ -222,7 +234,7 @@ fn shortcut_feedback_keeps_the_clock_visible_and_the_controls_live(cx: &mut Test
                     Some(language.text("移动录制控制条", "Move recording controls"))
                 );
                 let alert = w.find("record-feedback");
-                assert_eq!(alert.label(), Some(label));
+                assert_eq!(alert.label(), Some(language.text(zh, en)));
                 let mut edge = px(0.);
                 for id in [
                     "record-drag",
@@ -260,4 +272,72 @@ fn shortcut_feedback_keeps_the_clock_visible_and_the_controls_live(cx: &mut Test
             cx.run_until_parked();
         }
     }
+}
+
+#[gpui_kit::test]
+fn language_switch_relabels_the_current_alert_without_restarting_its_timer(
+    cx: &mut TestAppContext,
+) {
+    use lexift_ui::Language::{English, SimplifiedChinese};
+    use std::time::Duration;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        super::init(cx);
+        Appearance::default().with_language(English).install(cx);
+    });
+    let mut owner = None;
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(620.), px(60.)), |w, cx| {
+            let bar = cx.new(|cx| Toolbar::new(presentation(Phase::Recording), cx));
+            w.activate_window();
+            bar.focus_handle(cx).focus(w, cx);
+            owner = Some(bar.clone());
+            Root::new(bar, w, cx)
+        })
+        .into();
+    let bar = owner.unwrap();
+    let check = |cx: &mut TestAppContext, elapsed, language, expected: Option<&str>| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(elapsed));
+        cx.update(|cx| {
+            cx.global::<Appearance>()
+                .with_language(language)
+                .install(cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            if let Some(expected) = expected {
+                assert_eq!(w.find("record-feedback").label(), Some(expected));
+            } else {
+                assert!(w.try_find("record-feedback").is_none());
+            }
+            assert!(w.find("record-time").visible());
+            assert!(bar.focus_handle(cx).is_focused(w));
+        })
+        .unwrap();
+    };
+    let shortcut = || Feedback::new("暂停快捷键不可用", "Pause shortcut unavailable");
+    bar.update(cx, |b, cx| b.report(shortcut(), cx));
+    check(cx, 0, English, Some("Pause shortcut unavailable"));
+    check(cx, 4, SimplifiedChinese, Some("暂停快捷键不可用"));
+    bar.update(cx, |b, cx| {
+        b.report(
+            Feedback::new("麦克风 · 没有访问权限", "Microphone · Access denied"),
+            cx,
+        )
+    });
+    // Cross the first alert's original deadline, then the replacement's.
+    check(cx, 2, English, Some("Microphone · Access denied"));
+    check(cx, 2, SimplifiedChinese, Some("麦克风 · 没有访问权限"));
+    check(cx, 2, English, None);
+    bar.update(cx, |b, cx| b.report(shortcut(), cx));
+    cx.run_until_parked();
+    let weak = bar.downgrade();
+    drop(bar);
+    cx.update_window(window, |_, w, _| w.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none());
 }

@@ -20,6 +20,7 @@ pub(super) struct Inline {
     request: TextRequest,
     input: Entity<TextareaState>,
     _keys: Subscription,
+    _locale: Subscription,
     error: bool,
 }
 
@@ -94,11 +95,22 @@ impl AnnotationView {
             });
         });
         input.update(cx, |s, cx| s.focus(window, cx));
+        // Mount this observer only while this particular display owns the
+        // editor. A language change must never reconstruct a composing field.
+        let locale = cx.observe_global_in::<lexift_ui::Appearance>(window, |view, window, cx| {
+            if let Some(form) = &view.inline {
+                let hint = Label::EditText.get(cx);
+                form.input
+                    .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+                cx.notify();
+            }
+        });
         self.inline = Some(Inline {
             input,
             request,
             error: false,
             _keys: keys,
+            _locale: locale,
         });
         cx.notify();
     }

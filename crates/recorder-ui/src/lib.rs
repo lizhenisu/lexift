@@ -90,13 +90,35 @@ enum Section {
     Delay,
 }
 
+/// Keep the two short messages for the lifetime of this alert. This also
+/// lets the host render it in the preview without retaining a session.
+pub struct Feedback {
+    zh: SharedString,
+    en: SharedString,
+}
+
+impl Feedback {
+    pub fn new(zh: impl Into<SharedString>, en: impl Into<SharedString>) -> Self {
+        Self {
+            zh: zh.into(),
+            en: en.into(),
+        }
+    }
+    pub fn text(&self, language: lexift_ui::Language) -> SharedString {
+        match language {
+            lexift_ui::Language::SimplifiedChinese => self.zh.clone(),
+            lexift_ui::Language::English => self.en.clone(),
+        }
+    }
+}
+
 pub struct Toolbar {
     focus: FocusHandle,
     presentation: Presentation,
     section: Option<Section>,
     pending: bool,
     confirm_discard: bool,
-    feedback: Option<(SharedString, Task<()>)>,
+    feedback: Option<(Feedback, Task<()>)>,
 }
 impl EventEmitter<ToolbarEvent> for Toolbar {}
 impl Focusable for Toolbar {
@@ -131,7 +153,7 @@ impl Toolbar {
     pub fn is_choosing(&self) -> bool {
         self.section.is_some()
     }
-    pub fn report(&mut self, message: SharedString, cx: &mut Context<Self>) {
+    pub fn report(&mut self, message: Feedback, cx: &mut Context<Self>) {
         let timer = cx.spawn(async move |owner, cx| {
             cx.background_executor().timer(Duration::from_secs(5)).await;
             let _ = owner.update(cx, |bar, cx| {

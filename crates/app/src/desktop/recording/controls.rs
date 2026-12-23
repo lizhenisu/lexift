@@ -146,18 +146,35 @@ impl Session {
             .and_then(|h| child::<bar::Toolbar>(h, cx).ok())
             .is_some_and(|e| cx.update(|cx| e.read(cx).is_choosing()))
     }
-    pub(super) fn report(&self, zh: &'static str, en: &'static str, cx: &mut AsyncApp) {
-        self.report_text(language(cx).text(zh, en).into(), cx);
-    }
-    pub(super) fn report_text(&self, text: gpui_kit::SharedString, cx: &mut AsyncApp) {
+    pub(super) fn report(
+        &self,
+        zh: impl Into<SharedString>,
+        en: impl Into<SharedString>,
+        cx: &mut AsyncApp,
+    ) {
+        let message = bar::Feedback::new(zh, en);
         if let Some(h) = self.view {
             let _ = h.update(cx, |_, w, cx| {
-                w.push_notification(Notification::error(text), cx);
+                let alert = Notification::new()
+                    .id::<bar::Feedback>()
+                    .with_type(NotificationType::Error)
+                    .content(move |_, _, cx| {
+                        let text = message.text(cx.global::<Appearance>().language());
+                        div()
+                            .id("record-preview-feedback")
+                            .accessibility_id("record-preview-feedback")
+                            .role(Role::Alert)
+                            .aria_label(text.clone())
+                            .text_sm()
+                            .child(text)
+                            .into_any_element()
+                    });
+                w.push_notification(alert, cx);
             });
         } else if let Some(h) = self.toolbar
             && let Ok(view) = child::<bar::Toolbar>(h, cx)
         {
-            view.update(cx, |bar, cx| bar.report(text, cx));
+            view.update(cx, |bar, cx| bar.report(message, cx));
         }
     }
     pub(super) async fn prepare_delay(

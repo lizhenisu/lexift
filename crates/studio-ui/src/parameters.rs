@@ -1,4 +1,6 @@
 //! Numeric capture sheet for a new desktop or the active rectangle.
+#[cfg(test)]
+mod language_tests;
 mod model;
 mod view;
 use gpui_kit::{
@@ -28,9 +30,12 @@ pub enum FormEvent {
     Manage(Option<CustomPreferences>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldChoice {
     Current,
+    // Last selection and a built-in size can have the same dimensions.
+    // SelectState matches by value when replacing translated item titles.
+    Latest(u32, u32),
     Builtin(u32, u32),
     Saved(u64),
     Delay(u32),
@@ -54,7 +59,7 @@ fn options(list: &CustomPresets, latest: Option<[u32; 2]>, lang: Language) -> Ve
     )];
     if let Some([w, h]) = latest {
         items.push(Choice(
-            FieldChoice::Builtin(w, h),
+            FieldChoice::Latest(w, h),
             format!("{} · {w} × {h}", lang.text("上次选区", "Last selection")).into(),
         ));
     }
@@ -164,6 +169,15 @@ impl Parameters {
                 }
             }));
         }
+        let mut displayed = lang;
+        events.push(cx.observe_global_in::<Appearance>(w, move |this, w, cx| {
+            let language = cx.global::<Appearance>().language();
+            if displayed != language {
+                displayed = language;
+                this.translate_choices(language, w, cx);
+            }
+            cx.notify();
+        }));
         let view = Self {
             draft,
             fields,
@@ -178,6 +192,17 @@ impl Parameters {
         };
         view.focus_first(w, cx);
         view
+    }
+
+    fn translate_choices(&self, language: Language, w: &mut Window, cx: &mut Context<Self>) {
+        // Preserve both the list cursor and the selected item. Calling
+        // choose() here would apply a preset again and overwrite the draft.
+        self.choices.update(cx, |s, cx| {
+            s.set_items(options(&self.presets, self.last, language), w, cx);
+        });
+        self.delays.update(cx, |s, cx| {
+            s.set_items(delays(language), w, cx);
+        });
     }
     pub fn focus_first(&self, w: &mut Window, cx: &mut App) {
         self.fields[0].update(cx, |f, cx| {
@@ -210,7 +235,7 @@ impl Parameters {
                     self.sync_field(i, w, cx);
                 }
             }
-            FieldChoice::Builtin(width, height) => {
+            FieldChoice::Builtin(width, height) | FieldChoice::Latest(width, height) => {
                 self.draft.fields[0] = width.to_string();
                 self.draft.fields[1] = height.to_string();
                 self.draft.fixed_size = true;

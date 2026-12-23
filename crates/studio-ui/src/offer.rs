@@ -12,6 +12,8 @@ use gpui_kit::{
 };
 use lexift_capture::{Mode, preferences::Preferences};
 use lexift_ui::{Appearance, Language};
+#[cfg(test)]
+mod language_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Proposal {
@@ -85,6 +87,7 @@ impl Question {
             dialog
                 .centered()
                 .width(px(408.))
+                .close_button(false)
                 .title(proposal.title(lang))
                 .child(view.clone())
         });
@@ -120,6 +123,7 @@ impl Render for Question {
         let reset = lang.text("使用矩形", "Use rectangle");
         let keep = lang.text("继续使用", "Keep mode");
         v_flex()
+            .relative()
             .w_full()
             .gap_4()
             .track_focus(&self.focus)
@@ -183,6 +187,28 @@ impl Render for Question {
                             .on_click(cx.listener(|q, _, w, cx| q.finish(Some(true), w, cx))),
                     ),
             )
+            .when(self.modal, |card| {
+                // The Kit dialog's built-in trigger hard-codes its accessible
+                // name. Keep the dialog's plain-text title and its own Cancel
+                // action, including keyboard dispatch and focus restoration.
+                card.child(
+                    gpui_kit::base::DialogClose::new()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .trigger(|button| {
+                            button
+                                .accessibility_id("capture-offer-close")
+                                .accessibility_label(close)
+                                .size_6()
+                                .rounded(cx.theme().radius)
+                                .hover(|s| s.bg(cx.theme().accent))
+                                .active(|s| s.bg(cx.theme().muted))
+                                .focus_visible(|s| s.border_1().border_color(cx.theme().ring))
+                                .child(Icon::default().path(IconName::X.path()).size_4())
+                        }),
+                )
+            })
             .on_key_down(cx.listener(|q, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" && !e.is_held {
                     q.finish(None, w, cx);

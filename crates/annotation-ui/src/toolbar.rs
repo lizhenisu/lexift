@@ -168,7 +168,10 @@ impl Toolbar {
                 this.resize(cx);
             },
         );
-        let theme = cx.observe_global::<Appearance>(|_, cx| cx.notify());
+        let theme = cx.observe_global_in::<Appearance>(window, |this, window, cx| {
+            this.translate_field(window, cx);
+            cx.notify();
+        });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.moving = None;

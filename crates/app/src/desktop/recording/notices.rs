@@ -1,10 +1,19 @@
 //! The capture service tags messages with the last admitted command, whereas
 //! the pure session advances after every acknowledgement. Keep both identities
 //! so a late callback cannot act on a replacement or a new countdown.
-use super::{controls::language, *};
+use super::*;
 use lexift_recorder::Interruption;
+use lexift_ui::Language;
 
 impl Session {
+    fn report_audio_failure(&self, failure: lexift_media::AudioFailure, cx: &mut AsyncApp) {
+        self.report(
+            video::audio_failure(failure, Language::SimplifiedChinese),
+            video::audio_failure(failure, Language::English),
+            cx,
+        );
+    }
+
     pub(super) fn hotkey(&self, finish: bool, host: &Desktop, cx: &mut AsyncApp) -> Option<Event> {
         if !self.keys_armed
             || (finish && self.shortcuts.1.is_none())
@@ -111,7 +120,7 @@ impl Session {
                         {
                             self.proof.audio_alert = Some("audio-denied");
                         }
-                        self.report_text(video::audio_failure(failure, language(cx)), cx);
+                        self.report_audio_failure(failure, cx);
                         Event::AudioConfigurationFailed
                     }
                     _ => {
@@ -156,7 +165,7 @@ impl Session {
                     {
                         self.proof.audio_alert = Some("audio-timeout");
                     }
-                    self.report_text(video::audio_failure(failure, language(cx)), cx);
+                    self.report_audio_failure(failure, cx);
                 } else {
                     self.report(
                         "录制未能开始，请检查音源和存储空间",

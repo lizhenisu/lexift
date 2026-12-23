@@ -12,6 +12,16 @@ pub(super) enum Form {
     Template,
     Choice,
 }
+
+impl Form {
+    fn placeholder(self, cx: &App) -> Option<&'static str> {
+        match self {
+            Self::Font => Some(Label::SearchFonts.get(cx)),
+            Self::Template => Some(Label::Template.get(cx)),
+            _ => None,
+        }
+    }
+}
 pub(super) struct Field {
     pub property: Property,
     pub form: Form,
@@ -115,6 +125,21 @@ impl Field {
 }
 
 impl Toolbar {
+    pub(super) fn translate_field(&self, window: &mut Window, cx: &mut App) {
+        let Some(field) = &self.field else { return };
+        let Some(hint) = field.form.placeholder(cx) else {
+            return;
+        };
+        match &field.input {
+            FieldInput::Line(input) => {
+                input.update(cx, |v, cx| v.set_placeholder(hint, window, cx))
+            }
+            FieldInput::Template(input) => {
+                input.update(cx, |v, cx| v.set_placeholder(hint, window, cx))
+            }
+        }
+    }
+
     pub(super) fn step_number(
         &mut self,
         p: Property,
@@ -157,11 +182,7 @@ impl Toolbar {
         } else if p == Property::Template {
             initial = self.watermark.clone().unwrap_or_default();
         }
-        let placeholder = match form {
-            Form::Font => Label::SearchFonts.get(cx),
-            Form::Template => Label::Template.get(cx),
-            _ => "",
-        };
+        let placeholder = form.placeholder(cx).unwrap_or_default();
         let (input, mut events) = FieldInput::create(form, initial, placeholder, window, cx);
         let slider = range
             .filter(|_| p != Property::Number)

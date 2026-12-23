@@ -352,6 +352,7 @@ impl Toolbar {
                 .child(divider(cx));
         }
         if let Some((feedback, _)) = &self.feedback {
+            let feedback = feedback.text(lang);
             row = row
                 .child(icon(IconName::TriangleAlert).text_color(cx.theme().danger))
                 .child(
@@ -364,7 +365,7 @@ impl Toolbar {
                         .flex_1()
                         .min_w_0()
                         .text_xs()
-                        .child(feedback.clone()),
+                        .child(feedback),
                 )
                 .when(ready, |r| {
                     r.child(
