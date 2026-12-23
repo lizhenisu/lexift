@@ -281,7 +281,11 @@ impl Desktop {
                 Ok(above)
             })??;
         if raised && !self.history.images_raised {
-            self.history.return_to_ink = None;
+            // Editing a history item temporarily hides the drawing. The
+            // original session remains the return target until it retires.
+            if !self.pictures.editing() {
+                self.history.return_to_ink = None;
+            }
             self.restore_ink_order(cx);
         }
         Ok(())

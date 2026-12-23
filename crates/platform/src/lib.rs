@@ -85,7 +85,11 @@ impl WindowRole {
     pub const fn passive(self) -> bool {
         matches!(
             self,
-            Self::Hint | Self::SelectionToolbar | Self::ImagePin | Self::ClipboardHistory
+            Self::Hint
+                | Self::SelectionToolbar
+                | Self::AnnotationToolbar
+                | Self::ImagePin
+                | Self::ClipboardHistory
         )
     }
     pub const fn resizable_popup(self) -> bool {

@@ -66,6 +66,9 @@ pub(super) fn passive(hwnd: HWND) -> bool {
 pub(super) fn toolbar(hwnd: HWND) -> bool {
     role(hwnd) == BAR
 }
+pub(super) fn annotation(hwnd: HWND) -> bool {
+    role(hwnd) == ANNOTATION
+}
 
 impl NativeWindow<'_> {
     /// Unlike the translation surface this popup must never become the

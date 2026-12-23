@@ -14,7 +14,11 @@ impl NativeWindow<'_> {
     pub fn begin_recording_drag(&self) -> Result<()> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
         let style = self.style(GWL_EXSTYLE)?;
-        if style & WS_EX_TOOLWINDOW == 0 || style & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) != 0 {
+        if style & WS_EX_TOOLWINDOW == 0
+            || style & WS_EX_TRANSPARENT != 0
+            || (style & WS_EX_NOACTIVATE != 0
+                && !(self.is_foreground() && super::popup::annotation(self.hwnd)))
+        {
             return Err(ErrorKind::PermissionDenied.into());
         }
         let (x, y) = crate::Monitor::cursor_position()?;

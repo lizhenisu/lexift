@@ -112,6 +112,7 @@ fn roles_are_assigned_before_showing_and_do_not_own_the_window() -> Result<()> {
                 role,
                 WindowRole::Hint
                     | WindowRole::SelectionToolbar
+                    | WindowRole::AnnotationToolbar
                     | WindowRole::ImagePin
                     | WindowRole::ClipboardHistory
             )
