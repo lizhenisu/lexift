@@ -1,6 +1,6 @@
 use super::*;
 use controls::{button, icon_button, note};
-use lexift_platform::clipboard;
+use lexift_platform::{Foreground, NativeWindow, clipboard};
 
 pub(super) enum KeyView {
     Hidden,
@@ -50,8 +50,18 @@ impl ServiceSettings {
         }
         self.key_focus.focus(window, cx);
         let isolated = services.store.is_isolated();
-        let version = if copy && !isolated {
-            clipboard::version()
+        let destination = if copy && !isolated {
+            let destination = NativeWindow::from_window(window)
+                .ok()
+                .and_then(|native| Foreground::of_window(&native))
+                .filter(|owner| window.is_window_active() && Foreground::capture() == Some(*owner))
+                .zip(clipboard::version());
+            if destination.is_none() {
+                self.notice = Some(Notice::CopyFailed);
+                cx.notify();
+                return;
+            }
+            destination
         } else {
             None
         };
@@ -80,11 +90,13 @@ impl ServiceSettings {
                     }
                     *slot = Some(key);
                     true
-                } else if let Some(version) = version {
+                } else if let Some((owner, version)) = destination {
                     let value =
                         std::str::from_utf8(key.expose()).map_err(|_| Error::InvalidSecret)?;
-                    !cancel.is_cancelled()
-                        && clipboard::write_secret_if_current(version, value).is_ok()
+                    clipboard::write_secret_if_checked(version, value, owner, || {
+                        !cancel.is_cancelled()
+                    })
+                    .is_ok()
                 } else {
                     false
                 };

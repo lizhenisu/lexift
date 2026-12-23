@@ -11,7 +11,9 @@ use std::{
 use windows_sys::{
     Win32::{
         System::{
-            DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener},
+            DataExchange::{
+                AddClipboardFormatListener, GetClipboardOwner, RemoveClipboardFormatListener,
+            },
             Threading::GetCurrentThreadId,
         },
         UI::WindowsAndMessaging::*,
@@ -32,12 +34,46 @@ struct Retry {
     reply: mpsc::SyncSender<Result<()>>,
 }
 
+fn owner_of(sequence: u32) -> Option<u32> {
+    super::read::stable_owner(sequence, clipboard::version, || {
+        let mut pid = 0;
+        // SAFETY: Read only the scalar owner identity. The HWND never
+        // leaves this function and an unavailable owner grants nothing.
+        unsafe {
+            let hwnd = GetClipboardOwner();
+            if hwnd.is_null()
+                || GetWindowThreadProcessId(hwnd, &mut pid) == 0
+                || GetClipboardOwner() != hwnd
+            {
+                return None;
+            }
+        }
+        Some(pid)
+    })
+}
+
+pub(crate) fn current_owner() -> Option<(u32, Option<u32>)> {
+    let sequence = clipboard::version()?;
+    Some((sequence, owner_of(sequence)))
+}
+
 fn sample(gate: &Gate, observer: &mut Observer) {
-    if let Some(epoch) = gate.receiving_epoch()
-        && let Err(error) = observer.read(gate, None, clipboard::version, clipboard::history_text)
-        && error != Error::Cancelled
-    {
-        gate.report(epoch, error);
+    let Some(epoch) = gate.receiving_epoch() else {
+        return;
+    };
+    let prior = gate.retry(epoch);
+    match observer.read_with_owner(
+        gate,
+        None,
+        clipboard::version,
+        owner_of,
+        clipboard::history_text,
+    ) {
+        Err(error) if error != Error::Cancelled => gate.report(epoch, error),
+        // Empty, protected or superseded data may resolve a previous error
+        // without ever sending a text sample to the writer.
+        _ if prior.is_some() && gate.retry(epoch).is_none() => gate.notify_monitor(epoch, None),
+        _ => {}
     }
 }
 
@@ -88,10 +124,11 @@ impl Watch {
                                 let request =
                                     pending.lock().unwrap_or_else(|e| e.into_inner()).take();
                                 if let Some(request) = request {
-                                    let result = observer.read(
+                                    let result = observer.read_with_owner(
                                         &gate,
                                         Some((request.id, request.deadline)),
                                         clipboard::version,
+                                        owner_of,
                                         clipboard::history_text,
                                     );
                                     let _ = request.reply.send(result);

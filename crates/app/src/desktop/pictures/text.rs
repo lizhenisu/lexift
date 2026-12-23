@@ -241,9 +241,10 @@ impl Desktop {
             let history = cx.update(|cx| history::temporary_provider(cx));
             cx.background_spawn(async move {
                 let scope = history.upgrade().map(|service| service.begin_temporary());
-                let sequence = clipboard::write_text_if_checked(destination.version, &text, || {
-                    destination.current(&stop)
-                });
+                let sequence =
+                    clipboard::write_private_text_if_checked(destination.version, &text, || {
+                        destination.current(&stop)
+                    });
                 if let Some(scope) = scope {
                     scope.finish(sequence.as_ref().ok().copied(), None);
                 }

@@ -5,7 +5,11 @@ mod read;
 #[cfg(all(windows, not(any(test, feature = "native-tests"))))]
 mod windows;
 #[cfg(all(windows, not(any(test, feature = "native-tests"))))]
-pub(super) use windows::Watch;
+pub(super) use windows::{Watch, current_owner};
+#[cfg(any(not(windows), test, feature = "native-tests"))]
+pub(super) fn current_owner() -> Option<(u32, Option<u32>)> {
+    None
+}
 
 #[cfg(any(not(windows), test, feature = "native-tests"))]
 pub(super) struct Watch;

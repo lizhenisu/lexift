@@ -81,7 +81,12 @@ pub(super) fn write(
     ];
     let owner = restore::Owner::new()?;
     let mut clipboard = Open::acquire(owner.0)?;
-    restore::write_if(&mut clipboard, expected, &mut items, check)
+    let result = restore::write_if(&mut clipboard, expected, &mut items, check);
+    if result.is_err() {
+        super::private::finish(clipboard, owner.0, result, None)
+    } else {
+        result
+    }
 }
 
 #[cfg(test)]

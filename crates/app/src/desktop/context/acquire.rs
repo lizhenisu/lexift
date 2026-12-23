@@ -46,7 +46,9 @@ impl Action {
         let history = self
             .history
             .upgrade()
-            .map(|service| service.begin_temporary());
+            .map(|service| service.begin_selection(self.version, self.pid))
+            .transpose()
+            .map_err(|_| Msg::CopyManually)?;
         let confirmed = match self.target.request(&backup, self.version) {
             Ok(()) => true,
             Err(selection::Error::CopyUnconfirmed) => false,
@@ -63,7 +65,15 @@ impl Action {
                 });
             }
         };
-        let version = wait_for_copy(self.version, self.pid)?;
+        let version = match wait_for_copy(self.version, self.pid) {
+            Ok(version) => version,
+            Err(error) => {
+                if let Some(scope) = history {
+                    scope.finish_unattributed();
+                }
+                return Err(error);
+            }
+        };
         if let Some(scope) = &history {
             scope.exclude(version);
         }
@@ -76,7 +86,13 @@ impl Action {
         // empty text must give the original formats back to their owner.
         let restored = backup.restore_if_current(version, self.pid);
         if let Some(scope) = history {
-            scope.finish(Some(version), restored.as_ref().ok().copied());
+            if let Ok(sequence) = &restored {
+                scope.finish(Some(version), Some(*sequence));
+            } else {
+                // The temporary sequence was already excluded. Preserve
+                // proven external changes while fencing a partial restore.
+                scope.finish_unattributed();
+            }
         }
         restored.map_err(|e| match e {
             clipboard::Error::Changed => Msg::SourceChanged,

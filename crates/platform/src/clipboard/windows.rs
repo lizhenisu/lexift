@@ -20,6 +20,7 @@ pub use destination::{destination_paste, local_output_directory};
 mod native;
 #[cfg(any(test, not(feature = "native-tests")))]
 mod pin;
+mod private;
 mod publish_image;
 mod restore;
 #[cfg(test)]
@@ -186,7 +187,7 @@ impl Drop for Open {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Text,
     Png,
@@ -461,51 +462,53 @@ pub fn write_image_if_checked(
     }
 }
 
-/// Explicit copy from a focused credential editor. The exclusion formats
-/// precede the text so that a failed metadata write can never expose a key.
-/// Tests use their isolated vault and never publish credentials to USER32.
-pub fn write_secret_if_current(expected: u32, text: &str) -> Result<u32, Error> {
+fn validate_secret(text: &str) -> Result<(), Error> {
+    if text.is_empty() || text.len() > 2560 || text.contains('\0') {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
+/// The requester captures its own window and clipboard sequence on click.
+/// Keep the smaller credential bound independent of the text pin limit.
+pub fn write_secret_if_checked(
+    expected: u32,
+    text: &str,
+    owner: crate::Foreground,
+    check: impl Fn() -> bool,
+) -> Result<u32, Error> {
+    validate_secret(text)?;
+    write_private_text_if_checked(expected, text, || {
+        owner.identity().1 == std::process::id()
+            && crate::Foreground::capture() == Some(owner)
+            && check()
+    })
+}
+
+/// Explicit private copy only. Exclusion formats must be committed before
+/// text, even when our own history listener isn't running. A live operation
+/// and the original destination are required again after delayed rendering.
+pub fn write_private_text_if_checked(
+    expected: u32,
+    text: &str,
+    check: impl Fn() -> bool,
+) -> Result<u32, Error> {
     #[cfg(feature = "native-tests")]
     {
-        let _ = (expected, text);
+        let _ = (expected, text, check);
         Err(Error::Unavailable)
     }
     #[cfg(not(feature = "native-tests"))]
     {
-        let foreground = crate::Foreground::capture()
-            .filter(|front| front.identity().1 == std::process::id())
-            .ok_or(Error::Changed)?;
-        let mut items = private_text(text)?;
+        if !check() {
+            return Err(Error::Changed);
+        }
+        let (receipt, mut items) = private::stage(text)?;
         let owner = restore::Owner::new()?;
         let mut guard = Open::acquire(owner.0)?;
-        restore::write_if(&mut guard, expected, &mut items, || {
-            crate::Foreground::capture() == Some(foreground)
-        })
+        let result = private::publish(&mut guard, expected, receipt, &mut items, check);
+        private::finish(guard, owner.0, result, Some(text))
     }
-}
-
-#[cfg(any(not(feature = "native-tests"), test))]
-fn private_text(text: &str) -> Result<Vec<Prepared>, Error> {
-    use windows_sys::core::w;
-    if text.is_empty() || text.len() > 2560 || text.contains('\0') {
-        return Err(Error::Invalid);
-    }
-    let mut staged = Vec::with_capacity(4);
-    for (name, value) in [
-        (w!("ExcludeClipboardContentFromMonitorProcessing"), 1u32),
-        (w!("CanIncludeInClipboardHistory"), 0),
-        (w!("CanUploadToCloudClipboard"), 0),
-    ] {
-        // SAFETY: The static names are NUL-terminated. Registration does not
-        // read or modify the contents of the clipboard.
-        let id = unsafe { RegisterClipboardFormatW(name) };
-        if id < 0xc000 {
-            return Err(Error::Unavailable);
-        }
-        staged.push(Prepared::global(id, &value.to_le_bytes())?);
-    }
-    staged.push(restore::unicode(text)?);
-    Ok(staged)
 }
 
 /// Revalidate the active window after any delayed clipboard rendering,
@@ -537,6 +540,8 @@ fn write_plain_text(expected: u32, text: &str, check: impl FnOnce() -> bool) -> 
     if let Ok(stamp) = result {
         return live::close_sample(guard, owner.0, stamp);
     }
+    #[cfg(not(feature = "native-tests"))]
+    let result = private::finish(guard, owner.0, result, Some(text));
     result
 }
 
@@ -546,6 +551,10 @@ fn capture(guard: &impl Access, expected: u32) -> Result<Backup, Error> {
     if list.iter().any(|(_, kind)| *kind == Kind::Unknown) {
         return Err(Error::Unsupported);
     }
+    detach(guard, expected, list)
+}
+
+fn detach(guard: &impl Access, expected: u32, list: Vec<(u32, Kind)>) -> Result<Backup, Error> {
     let mut entries = Vec::with_capacity(list.len());
     let mut remaining = 192 * 1024 * 1024;
     for (id, kind) in list {

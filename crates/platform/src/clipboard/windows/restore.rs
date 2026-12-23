@@ -58,11 +58,16 @@ impl Drop for Owner {
 }
 
 pub(super) trait Writer: Access {
+    fn private(&self) -> &super::private::Last;
     fn clear(&mut self) -> Result<(), Error>;
     fn put(&mut self, block: &mut Prepared) -> Result<(), Error>;
 }
 
 impl Writer for Open {
+    fn private(&self) -> &super::private::Last {
+        static LAST: super::private::Last = super::private::Last::empty();
+        &LAST
+    }
     fn clear(&mut self) -> Result<(), Error> {
         // SAFETY: A writer opens with a live, non-null message-only HWND.
         if unsafe { EmptyClipboard() } == 0 {
@@ -96,7 +101,65 @@ pub(in crate::clipboard) fn restore(
     super::live::after_restore(&lock, owner.0, stamp)?;
     #[cfg(feature = "native-tests")]
     let stamp = super::live::close_sample(lock, owner.0, stamp)?;
+    #[cfg(not(feature = "native-tests"))]
+    let stamp = finish_restoration(lock, owner.0, stamp)?;
     Ok(stamp)
+}
+
+// Used only to attribute the sequence of a completed restoration to the
+// temporary history scope. It never grants a right to write again.
+#[cfg(not(feature = "native-tests"))]
+fn finish_restoration(lock: Open, owner: HWND, stamp: u32) -> Result<u32, Error> {
+    let original = lock.formats();
+    drop(lock);
+    let after = super::raw_stamp().ok_or(Error::Unavailable)?;
+    if after == stamp {
+        return Ok(after);
+    }
+    let reopened = Open::raw_acquire(null_mut())?;
+    // SAFETY: The private message-only owner is alive on this thread.
+    confirm_restoration(&reopened, after, &original?, || unsafe {
+        windows_sys::Win32::System::DataExchange::GetClipboardOwner() == owner
+    })?;
+    drop(reopened);
+    if super::raw_stamp() != Some(after) {
+        return Err(Error::Changed);
+    }
+    Ok(after)
+}
+
+#[cfg(any(not(feature = "native-tests"), test))]
+pub(super) fn confirm_restoration(
+    current: &impl Access,
+    after: u32,
+    original: &[(u32, super::Kind)],
+    owns: impl Fn() -> bool,
+) -> Result<(), Error> {
+    use windows_sys::Win32::System::Ole::{
+        CF_BITMAP, CF_DIB, CF_DIBV5, CF_LOCALE, CF_OEMTEXT, CF_PALETTE, CF_TEXT, CF_UNICODETEXT,
+    };
+    if !owns() {
+        return Err(Error::Changed);
+    }
+    current.check(after)?;
+    let published = current.formats()?;
+    let text = [CF_TEXT, CF_UNICODETEXT, CF_OEMTEXT].map(u32::from);
+    let image = [CF_DIB, CF_DIBV5, CF_BITMAP].map(u32::from);
+    let has_text = original.iter().any(|(id, _)| text.contains(id));
+    let has_image = original.iter().any(|(id, _)| image.contains(id));
+    let equivalent = |record: &(u32, super::Kind)| {
+        let id = record.0;
+        original.contains(record)
+            || (has_text && (text.contains(&id) || id == u32::from(CF_LOCALE)))
+            || (has_image && (image.contains(&id) || id == u32::from(CF_PALETTE)))
+    };
+    if !published.iter().all(equivalent)
+        || !original.iter().all(|record| published.contains(record))
+        || !owns()
+    {
+        return Err(Error::Changed);
+    }
+    current.check(after)
 }
 
 pub(super) fn replace(
@@ -116,11 +179,20 @@ pub(super) fn replace(
 }
 
 pub(super) fn publish_saved(lock: &mut impl Writer, backup: &Backup) -> Result<u32, Error> {
+    publish_saved_impl(lock, backup, None)
+}
+
+fn publish_saved_impl(
+    lock: &mut impl Writer,
+    backup: &Backup,
+    protected: Option<super::private::Receipt>,
+) -> Result<u32, Error> {
     let mut held = backup.prepared.try_lock().map_err(|_| Error::Busy)?;
     if held.is_none() {
         return Err(Error::Changed);
     }
     lock.clear().map_err(|_| Error::RestoreFailed)?;
+    lock.private().replace(None);
     let prepared = held.take().ok_or(Error::RestoreFailed)?;
     drop(held);
     let mut failed = false;
@@ -128,13 +200,22 @@ pub(super) fn publish_saved(lock: &mut impl Writer, backup: &Backup) -> Result<u
         // A failed SetClipboardData keeps ownership with us. One retry is
         // safe while still holding the same lock. Report even partial failure.
         if lock.put(&mut block).is_err() && lock.put(&mut block).is_err() {
+            // Never continue to the text after losing a private marker.
+            if protected.is_some() {
+                return Err(Error::RestoreFailed);
+            }
             failed = true;
         }
     }
     if failed {
         return Err(Error::RestoreFailed);
     }
-    lock.stamp().ok_or(Error::RestoreFailed)
+    let version = lock.stamp().ok_or(Error::RestoreFailed)?;
+    if let Some(mut receipt) = protected {
+        receipt.version = version;
+        lock.private().replace(Some(receipt));
+    }
+    Ok(version)
 }
 
 pub(super) fn unicode(text: &str) -> Result<Prepared, Error> {
@@ -173,24 +254,25 @@ pub(super) fn write_if(
 ) -> Result<u32, Error> {
     // Stage a complete rollback, including GDI media. Enumerating or
     // materializing delayed data may itself change the version.
-    let original = super::capture(lock, expected)?;
+    let (original, protected) = super::private::original(lock, expected)?;
     lock.check(expected)?;
     if !still_active() {
         return Err(Error::Changed);
     }
     lock.clear()?;
+    lock.private().replace(None);
     for item in items {
         if lock.put(item).is_err() {
             // Never drop the lock and then attempt to roll back an unrelated
             // writer. Already transferred handles now belong to Windows.
-            publish_saved(lock, &original)?;
+            publish_saved_impl(lock, &original, protected)?;
             return Err(Error::WriteFailed);
         }
     }
     if let Some(stamp) = lock.stamp() {
         Ok(stamp)
     } else {
-        publish_saved(lock, &original)?;
+        publish_saved_impl(lock, &original, protected)?;
         Err(Error::WriteFailed)
     }
 }

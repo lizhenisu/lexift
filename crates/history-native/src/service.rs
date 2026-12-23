@@ -37,7 +37,7 @@ pub(super) enum Command {
     #[cfg(feature = "native-tests")]
     SlowWrite(mpsc::SyncSender<()>),
     #[cfg(all(windows, any(test, not(feature = "native-tests"))))]
-    MonitorError(u64, Error),
+    MonitorError(u64, Option<Error>),
 }
 
 struct Writer {
@@ -52,12 +52,16 @@ struct Writer {
     output: Sender<Update>,
 }
 impl Writer {
+    fn pending_read_error(&self) -> Option<Error> {
+        let epoch = self.gate.receiving_epoch()?;
+        self.gate.retry(epoch).map(|(id, _)| Error::ReadFailed(id))
+    }
     fn publish(&self) {
         let _ = self.output.force_send(Update {
             snapshot: self.history.snapshot(),
             preferences: self.preferences,
             recording: self.gate.epoch().is_some(),
-            error: self.error,
+            error: self.error.or_else(|| self.pending_read_error()),
         });
     }
     fn stop(&mut self) {
@@ -103,7 +107,9 @@ impl Writer {
             Request::Configure(prefs) => self.configure(prefs),
             Request::Retry => self.configure(self.preferences),
             Request::RetryRead(id) => {
-                if self.error != Some(Error::ReadFailed(id)) || !self.preferences.enabled {
+                if self.pending_read_error() != Some(Error::ReadFailed(id))
+                    || !self.preferences.enabled
+                {
                     return Err(Error::Cancelled);
                 }
                 self.watch.as_ref().ok_or(Error::Cancelled)?.retry(id)
@@ -185,7 +191,7 @@ impl Writer {
                 Command::Request(request, tx) => {
                     let result = self.request(request);
                     if result != Err(Error::Cancelled) {
-                        self.error = result.err();
+                        self.error = result.err().filter(|e| !matches!(e, Error::ReadFailed(_)));
                         self.publish();
                     }
                     let _ = tx.send(result);
@@ -214,7 +220,19 @@ impl Writer {
                 #[cfg(all(windows, any(test, not(feature = "native-tests"))))]
                 Command::MonitorError(epoch, error) => {
                     if self.gate.epoch() == Some(epoch) {
-                        self.error = Some(error);
+                        // A read token belongs to the observer. Do not make
+                        // a queued failure outlive its exact clipboard version.
+                        if !matches!(
+                            self.error,
+                            Some(
+                                Error::Storage
+                                    | Error::DeleteFailed
+                                    | Error::ClearFailed
+                                    | Error::Corrupt
+                            )
+                        ) {
+                            self.error = error.filter(|e| !matches!(e, Error::ReadFailed(_)));
+                        }
                         self.publish();
                     }
                 }
@@ -289,6 +307,11 @@ impl Service {
     /// One consumer. A blocked UI always receives the latest complete state.
     pub fn updates(&self) -> Receiver<Update> {
         self.stream.clone()
+    }
+    /// One explicit held selection. Do not dispatch a copy if another
+    /// acquisition still owns the observer's attribution window.
+    pub fn begin_selection(&self, previous: u32, source_pid: u32) -> Result<TempScope> {
+        self.gate.begin_selection(previous, source_pid)
     }
     pub fn begin_temporary(&self) -> TempScope {
         self.gate.begin()
@@ -391,6 +414,40 @@ mod backlog {
     use super::*;
     use lexift_history::clipboard::{MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
     use std::time::Duration;
+
+    #[test]
+    fn same_preferences_cannot_hide_the_first_retryable_read_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferences {
+            enabled: true,
+            limit: 50,
+        };
+        let service = Service::isolated(dir.path().into(), prefs).unwrap();
+        let epoch = service.gate.epoch().unwrap();
+        let id = EventOrder::mark();
+        let error = Error::ReadFailed(id);
+        assert!(service.gate.set_retry(epoch, 82, Some(id)));
+        service.gate.report(epoch, error);
+        service.configure(prefs).unwrap();
+        let state = service.updates().recv_blocking().unwrap();
+        assert_eq!(state.error, Some(error));
+        service.flush().unwrap();
+        service
+            .configure(Preferences {
+                limit: 100,
+                ..prefs
+            })
+            .unwrap();
+        assert_eq!(
+            service.updates().recv_blocking().unwrap().error,
+            Some(error)
+        );
+        service.configure(Preferences::default()).unwrap();
+        let state = service.updates().recv_blocking().unwrap();
+        assert_eq!(state.error, None);
+        assert_eq!(service.retry_read(id), Err(Error::Cancelled));
+        service.shutdown().unwrap();
+    }
 
     #[test]
     fn late_exit_preflight_cannot_close_the_active_writer_after_a_timeout() {

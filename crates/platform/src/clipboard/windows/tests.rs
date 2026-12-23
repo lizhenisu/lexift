@@ -110,6 +110,10 @@ fn history_accepts_padded_allocations_but_never_truncates_utf16_or_utf8() {
 fn history_and_image_writes_are_closed_to_interactive_tests() {
     assert_eq!(history_text(77, 20).err(), Some(Error::Unavailable));
     assert_eq!(
+        write_private_text_if_checked(77, "synthetic", || panic!()).err(),
+        Some(Error::Unavailable)
+    );
+    assert_eq!(
         write_text_if_checked(77, "synthetic", || panic!()).err(),
         Some(Error::Unavailable)
     );
@@ -185,6 +189,7 @@ fn native_file_drop_bytes_round_trip_after_original_allocation_is_freed() {
 }
 
 struct Fixture {
+    private: private::Last,
     stamp: Cell<Option<u32>>,
     pid: Option<u32>,
     items: Vec<Item>,
@@ -200,6 +205,7 @@ struct Fixture {
 impl Fixture {
     fn new(items: Vec<Item>) -> Self {
         Self {
+            private: private::Last::empty(),
             stamp: Cell::new(Some(77)),
             pid: Some(PID),
             items,
@@ -267,6 +273,9 @@ impl Access for Fixture {
     }
 }
 impl restore::Writer for Fixture {
+    fn private(&self) -> &private::Last {
+        &self.private
+    }
     fn clear(&mut self) -> Result<(), Error> {
         if self.fail_clear {
             return Err(Error::WriteFailed);
@@ -719,7 +728,7 @@ fn native_detached_gdi_bitmap_and_palette_survive_source_release() {
 
 #[test]
 fn private_copy_prepares_all_exclusions_before_any_credential_bytes() {
-    let mut staged = private_text("only a fixture").unwrap();
+    let (receipt, mut staged) = private::stage("only a fixture").unwrap();
     assert_eq!(staged.len(), 4);
     let ids = staged.iter().map(|b| b.id).collect::<Vec<_>>();
     assert!(ids[..3].iter().all(|&id| id >= 0xc000));
@@ -729,20 +738,24 @@ fn private_copy_prepares_all_exclusions_before_any_credential_bytes() {
     let mut memory = Fixture::new(rich());
     restore::write(&mut memory, 77, &mut staged).unwrap();
     memory.assert_equivalent(&[
-        (ids[0], Kind::Excluded, 1u32.to_le_bytes().to_vec()),
+        (ids[0], Kind::Excluded, receipt.tag.to_vec()),
         (ids[1], Kind::Permission, 0u32.to_le_bytes().to_vec()),
         (ids[2], Kind::Permission, 0u32.to_le_bytes().to_vec()),
         text("only a fixture"),
     ]);
+    assert_eq!(validate_secret(&"a".repeat(2560)), Ok(()));
     for invalid in ["", "in\0valid", &"x".repeat(2561)] {
-        assert!(matches!(private_text(invalid), Err(Error::Invalid)));
+        assert_eq!(validate_secret(invalid), Err(Error::Invalid));
+    }
+    for invalid in ["", "in\0valid"] {
+        assert!(matches!(private::stage(invalid), Err(Error::Invalid)));
     }
 }
 
 #[test]
 fn private_copy_failure_in_each_format_rolls_back_without_exposing_text() {
     for index in 0..4 {
-        let mut staged = private_text("synthetic").unwrap();
+        let (_, mut staged) = private::stage("synthetic").unwrap();
         let mut memory = Fixture::new(rich());
         memory.fail_item_once = Some(staged[index].id);
         assert_eq!(
@@ -751,4 +764,252 @@ fn private_copy_failure_in_each_format_rolls_back_without_exposing_text() {
         );
         memory.assert_equivalent(&rich());
     }
+}
+
+// Registering the three public names and allocating movable HGLOBALs
+// does not open or replace any system clipboard contents.
+#[test]
+fn private_text_pin_blocks_fresh_history_listeners_even_for_long_input() {
+    let payload = "汉字AB".repeat(8192);
+    assert_eq!(payload.len(), 64 * 1024);
+    let (_, mut output) = private::stage(&payload).unwrap();
+    let mut incoming = Fixture::new(rich());
+    let stamp = restore::write_if(&mut incoming, 77, &mut output, || true).unwrap();
+    assert_eq!(incoming.items.len(), 4);
+    for (format, kind, _) in &mut incoming.items {
+        *kind = format_kind(*format).unwrap();
+    }
+    assert_eq!(incoming.items[0].1, Kind::Excluded);
+    assert_eq!(incoming.items[1].1, Kind::Permission);
+    assert_eq!(incoming.items[2].1, Kind::Permission);
+    assert_eq!(incoming.items[3].1, Kind::Text);
+    assert!(incoming.items[3].2.starts_with(&text(&payload).2));
+    // No in-process temporary sequence or service survives in this reader.
+    incoming.reads.set(0);
+    incoming.fail_on = Some(UNICODE);
+    assert_eq!(
+        history_bytes(&incoming, stamp, 65536).err(),
+        Some(Error::Sensitive)
+    );
+    assert_eq!(incoming.reads.get(), 0);
+    incoming.fail_on = None;
+    incoming.publish(vec![text("replacement")], Some(PID));
+    let next = incoming.stamp().unwrap();
+    assert_ne!(next, stamp);
+    assert!(
+        history_decode(history_bytes(&incoming, next, 65536).unwrap(), 65536)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn private_copy_cancellation_or_competing_writer_never_clears_the_original() {
+    let mut delayed = Fixture::new(rich());
+    let (_, mut output) = private::stage("synthetic private sample").unwrap();
+    assert_eq!(
+        restore::write_if(&mut delayed, 77, &mut output, || false),
+        Err(Error::Changed)
+    );
+    assert!(delayed.reads.get() > 0);
+    assert_eq!(delayed.clears, 0);
+    delayed.assert_equivalent(&rich());
+    delayed.changed_on = Some(UNICODE);
+    assert_eq!(
+        restore::write_if(&mut delayed, 77, &mut output, || panic!("version changed")),
+        Err(Error::Changed)
+    );
+    assert_eq!(delayed.clears, 0);
+    delayed.publish(vec![text("replacement")], Some(341));
+    assert_eq!(
+        restore::write_if(&mut delayed, 77, &mut output, || true),
+        Err(Error::Changed)
+    );
+    assert_eq!(delayed.clears, 0);
+    delayed.assert_equivalent(&[text("replacement")]);
+}
+
+fn classify_publication(station: &mut Fixture) {
+    for (id, kind, _) in &mut station.items {
+        *kind = format_kind(*id).unwrap();
+    }
+}
+
+fn replace_with_private(station: &mut Fixture, text: &str) -> u32 {
+    let before = station.stamp().unwrap();
+    let (receipt, mut blocks) = private::stage(text).unwrap();
+    let current = private::publish(station, before, receipt, &mut blocks, || true).unwrap();
+    classify_publication(station);
+    current
+}
+
+#[test]
+fn only_explicit_replacement_can_back_up_our_own_private_text() {
+    let mut station = Fixture::new(rich());
+    let mut last = None;
+    for payload in ["first", "first", "another window"] {
+        let stamp = replace_with_private(&mut station, payload);
+        let receipt = station.private.get(stamp).unwrap();
+        assert_ne!(last, Some(receipt.tag));
+        last = Some(receipt.tag);
+        assert_eq!(capture(&station, stamp).err(), Some(Error::Sensitive));
+        assert_eq!(read(&station, stamp).err(), Some(Error::Sensitive));
+        assert_eq!(
+            history_bytes(&station, stamp, 1024).err(),
+            Some(Error::Sensitive)
+        );
+        assert_eq!(
+            destination::read::capture(&station, stamp).err(),
+            Some(Error::Sensitive)
+        );
+        assert!(station.items[3].2.starts_with(&text(payload).2));
+    }
+    let stamp = station.stamp().unwrap();
+    station.items.push((
+        CF_LOCALE.into(),
+        Kind::Global,
+        1033u32.to_le_bytes().to_vec(),
+    ));
+    station.items.push((CF_TEXT.into(), Kind::Global, vec![0]));
+    station
+        .items
+        .push((CF_OEMTEXT.into(), Kind::Global, vec![0]));
+    let mut public = [restore::unicode("ordinary").unwrap()];
+    let new = restore::write(&mut station, stamp, &mut public).unwrap();
+    assert!(station.private.get(stamp).is_none() && station.private.get(new).is_none());
+    station.assert_equivalent(&[text("ordinary")]);
+}
+
+#[test]
+fn foreign_replays_and_unknown_formats_are_rejected_before_plaintext_reads() {
+    for case in 0..6 {
+        let mut station = Fixture::new(rich());
+        let version = replace_with_private(&mut station, "prior");
+        let clears = station.clears;
+        match case {
+            0 => station.items[0].2[8] ^= 1,
+            1 => station.items[1].2[0] = 1,
+            2 => station.items[2].2[0] = 1,
+            3 => station.items.push((PIC, Kind::Png, vec![1])),
+            4 => station.bump(),
+            _ => station.private.replace(None),
+        }
+        let now = station.stamp().unwrap();
+        assert!(case != 4 || now != version);
+        station.fail_on = Some(UNICODE);
+        let mut output = [restore::unicode("do not publish").unwrap()];
+        assert_eq!(
+            restore::write(&mut station, now, &mut output),
+            Err(Error::Sensitive)
+        );
+        assert_eq!(station.clears, clears);
+    }
+}
+
+#[test]
+fn protected_rollback_reissues_its_receipt_and_stops_on_lost_marker() {
+    let mut station = Fixture::new(rich());
+    let stamp = replace_with_private(&mut station, "first");
+    let original = station.items.clone();
+    station.fail_item_once = Some(UNICODE);
+    let mut next = [restore::unicode("ordinary").unwrap()];
+    assert_eq!(
+        restore::write(&mut station, stamp, &mut next),
+        Err(Error::WriteFailed)
+    );
+    classify_publication(&mut station);
+    station.assert_equivalent(&original);
+    let restored = station.stamp().unwrap();
+    assert_ne!(restored, stamp);
+    assert!(station.private.get(restored).is_some());
+    assert_eq!(
+        history_bytes(&station, restored, 1024).err(),
+        Some(Error::Sensitive)
+    );
+    let stamp = replace_with_private(&mut station, "second");
+    // Fail the replacement and both attempts to recover its exclusion tag.
+    station.fail_writes = 3;
+    assert_eq!(
+        restore::write(&mut station, stamp, &mut next),
+        Err(Error::RestoreFailed)
+    );
+    assert!(station.private.get(stamp).is_none());
+    assert!(station.items.is_empty());
+}
+
+#[test]
+fn close_alias_reconciliation_requires_the_same_owner_data_and_version() {
+    for protected in [false, true] {
+        let mut station = Fixture::new(vec![text("original")]);
+        let stamp = if protected {
+            replace_with_private(&mut station, "original")
+        } else {
+            77
+        };
+        let receipt = station.private.get(stamp);
+        station.items.push((CF_TEXT.into(), Kind::Global, vec![1]));
+        station.bump();
+        let after = station.stamp().unwrap();
+        let validate = |owner: &dyn Fn() -> bool, value: &str| {
+            private::verify_release(&station, after, owner, receipt, Some(value))
+        };
+        assert_eq!(validate(&|| true, "original"), Ok(()));
+        station.reads.set(0);
+        assert_eq!(validate(&|| false, "original"), Err(Error::Changed));
+        assert_eq!(station.reads.get(), 0);
+        assert_eq!(validate(&|| true, "changed"), Err(Error::Changed));
+        let active = Cell::new(true);
+        assert_eq!(
+            validate(&|| active.replace(false), "original"),
+            Err(Error::Changed)
+        );
+        assert_eq!(
+            private::verify_release(&station, stamp, || true, receipt, Some("original")),
+            Err(Error::Changed)
+        );
+        station.changed_on = Some(UNICODE);
+        assert_eq!(
+            private::verify_release(&station, after, || true, receipt, Some("original")),
+            Err(Error::Changed)
+        );
+    }
+}
+
+#[test]
+fn restored_aliases_are_for_attribution_only_and_must_keep_the_owner() {
+    let mut station = Fixture::new(vec![text("original")]);
+    let original = station.formats().unwrap();
+    station.fail_on = Some(UNICODE);
+    station
+        .items
+        .push((CF_LOCALE.into(), Kind::Global, vec![0; 4]));
+    station.items.push((CF_TEXT.into(), Kind::Global, vec![0]));
+    station.bump();
+    let seq = station.stamp().unwrap();
+    assert!(restore::confirm_restoration(&station, seq, &original, || true).is_ok());
+    assert_eq!(
+        restore::confirm_restoration(&station, seq, &original, || false),
+        Err(Error::Changed)
+    );
+    assert_eq!(
+        restore::confirm_restoration(&station, 77, &original, || true),
+        Err(Error::Changed)
+    );
+    let prior = Cell::new(true);
+    assert_eq!(
+        restore::confirm_restoration(&station, seq, &original, || prior.replace(false)),
+        Err(Error::Changed)
+    );
+    station.items.push((PIC, Kind::Png, vec![0]));
+    assert_eq!(
+        restore::confirm_restoration(&station, seq, &original, || true),
+        Err(Error::Changed)
+    );
+    station.items = vec![(CF_LOCALE.into(), Kind::Global, vec![0; 4])];
+    assert_eq!(
+        restore::confirm_restoration(&station, seq, &original, || true),
+        Err(Error::Changed)
+    );
+    assert_eq!(station.clears, 0);
+    assert_eq!(station.reads.get(), 0);
 }

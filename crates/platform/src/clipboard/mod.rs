@@ -11,8 +11,9 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{
     backup, copied_text, copied_version, destination_paste, history_text, image_for_pin,
-    local_output_directory, snapshot, version, write_image_if_checked, write_secret_if_current,
-    write_text_if_active, write_text_if_checked, write_text_if_current,
+    local_output_directory, snapshot, version, write_image_if_checked,
+    write_private_text_if_checked, write_secret_if_checked, write_text_if_active,
+    write_text_if_checked, write_text_if_current,
 };
 
 /// Maximum UTF-16 code units before the terminating NUL.
@@ -168,7 +169,17 @@ pub fn version() -> Option<u32> {
 }
 
 #[cfg(not(windows))]
-pub fn write_secret_if_current(_: u32, _: &str) -> Result<u32, Error> {
+pub fn write_secret_if_checked(
+    _: u32,
+    _: &str,
+    _: crate::Foreground,
+    _: impl Fn() -> bool,
+) -> Result<u32, Error> {
+    Err(Error::Unavailable)
+}
+
+#[cfg(not(windows))]
+pub fn write_private_text_if_checked(_: u32, _: &str, _: impl Fn() -> bool) -> Result<u32, Error> {
     Err(Error::Unavailable)
 }
 

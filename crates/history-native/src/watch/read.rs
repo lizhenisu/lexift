@@ -1,91 +1,108 @@
-//! Sequence numbers stay on the observer thread. A settings action refers
-//! only to the particular failed read it was offered.
+//! Sequence numbers stay within the observer and admission gate. Settings refer
+//! only to the particular failed read they were offered.
 use crate::{Error, Result, gate::Gate};
 use lexift_history::{EventOrder, clipboard::MAX_ENTRY_BYTES};
 use lexift_platform::clipboard;
 use std::time::Instant;
 
-#[derive(Clone, Copy)]
-struct Failure {
-    id: EventOrder,
-    epoch: u64,
-    sequence: u32,
+pub(super) fn stable_owner(
+    expected: u32,
+    mut version: impl FnMut() -> Option<u32>,
+    owner: impl FnOnce() -> Option<u32>,
+) -> Option<u32> {
+    if !clipboard::version_matches(expected, version()) {
+        return None;
+    }
+    let pid = owner().filter(|pid| *pid != 0)?;
+    clipboard::version_matches(expected, version()).then_some(pid)
 }
 
 #[derive(Default)]
 pub(super) struct Observer {
     completed: Option<u32>,
-    failed: Option<Failure>,
 }
 
 impl Observer {
-    pub(super) fn read(
+    #[cfg(test)]
+    pub fn read(
         &mut self,
         gate: &Gate,
         retry: Option<(EventOrder, Instant)>,
         version: impl FnOnce() -> Option<u32>,
         payload: impl FnOnce(u32, usize) -> std::result::Result<Option<String>, clipboard::Error>,
     ) -> Result<()> {
+        self.read_with_owner(gate, retry, version, |_| None, payload)
+    }
+
+    pub fn read_with_owner(
+        &mut self,
+        gate: &Gate,
+        retry: Option<(EventOrder, Instant)>,
+        version: impl FnOnce() -> Option<u32>,
+        owner: impl FnOnce(u32) -> Option<u32>,
+        payload: impl FnOnce(u32, usize) -> std::result::Result<Option<String>, clipboard::Error>,
+    ) -> Result<()> {
         let epoch = gate.receiving_epoch().ok_or(Error::Cancelled)?;
+        let failed = gate.retry(epoch);
         let expected = if let Some((id, deadline)) = retry {
-            let prior = self
-                .failed
-                .filter(|f| f.id == id && f.epoch == epoch)
+            let (_, sequence) = failed
+                .filter(|(token, _)| *token == id)
                 .ok_or(Error::Changed)?;
             if Instant::now() >= deadline {
                 return Err(Error::ReadFailed(id));
             }
-            Some(prior.sequence)
+            Some(sequence)
         } else {
             None
         };
         let current = version();
-        if expected.is_some_and(|seq| !clipboard::version_matches(seq, current)) {
-            self.failed = None;
+        if let Some(seq) = expected
+            && !clipboard::version_matches(seq, current)
+        {
+            gate.set_retry(epoch, seq, None);
             return Err(Error::Changed);
         }
         let Some(sequence) = current.filter(|s| *s != 0) else {
             return Ok(());
         };
         if self.completed == Some(sequence)
-            || retry.is_none()
-                && self
-                    .failed
-                    .is_some_and(|f| f.epoch == epoch && f.sequence == sequence)
+            || retry.is_none() && failed.is_some_and(|(_, seq)| seq == sequence)
         {
             return Ok(());
         }
-        if !gate.allows_read(epoch, sequence) {
+        if !gate.observe(epoch, sequence, owner) {
             return Err(Error::Cancelled);
         }
         // The platform checks again under the clipboard lock, before and
         // after examining exclusion formats and materializing Unicode.
         let data = payload(sequence, MAX_ENTRY_BYTES);
-        if let Some((id, deadline)) = retry
-            && Instant::now() >= deadline
-        {
+        let revoked = !gate.allows_read(epoch, sequence);
+        if revoked || retry.is_some_and(|(_, deadline)| Instant::now() >= deadline) {
             if let Ok(Some(text)) = data {
                 drop(zeroize::Zeroizing::new(text));
             }
-            return Err(Error::ReadFailed(id));
+            return Err(match retry {
+                Some((id, _)) if !revoked => Error::ReadFailed(id),
+                _ => Error::Cancelled,
+            });
         }
-        self.failed = None;
-        match data {
-            Ok(Some(text)) => gate.deliver(epoch, sequence, text)?,
-            Ok(None) | Err(clipboard::Error::Sensitive) => {}
-            Err(clipboard::Error::Changed) if retry.is_none() => {}
-            Err(clipboard::Error::Changed) => return Err(Error::Changed),
-            Err(clipboard::Error::TooLarge) => return Err(Error::TooLarge),
-            Err(_) => {
-                let id = EventOrder::mark();
-                self.failed = Some(Failure {
-                    id,
-                    epoch,
-                    sequence,
-                });
-                return Err(Error::ReadFailed(id));
-            }
+        let result = match data {
+            Ok(Some(text)) => gate.deliver(epoch, sequence, text),
+            Ok(None) | Err(clipboard::Error::Sensitive) => Ok(()),
+            Err(clipboard::Error::Changed) if retry.is_none() => Ok(()),
+            Err(clipboard::Error::Changed) => Err(Error::Changed),
+            Err(clipboard::Error::TooLarge) => Err(Error::TooLarge),
+            Err(_) => Err(Error::ReadFailed(EventOrder::mark())),
+        };
+        let token = if let Err(Error::ReadFailed(id)) = result {
+            Some(id)
+        } else {
+            None
+        };
+        if !gate.set_retry(epoch, sequence, token) {
+            return Err(Error::Cancelled);
         }
+        result?;
         self.completed = Some(sequence);
         Ok(())
     }
@@ -118,6 +135,164 @@ mod tests {
     }
 
     #[test]
+    fn owner_is_usable_only_between_equal_nonzero_versions() {
+        for start in [None, Some(0), Some(4)] {
+            assert_eq!(
+                stable_owner(5, || start, || panic!("invalid version")),
+                None
+            );
+        }
+        for (last, pid, expected) in [
+            (None, Some(22), None),
+            (Some(6), Some(22), None),
+            (Some(5), None, None),
+            (Some(5), Some(0), None),
+            (Some(5), Some(22), Some(22)),
+        ] {
+            let mut versions = [Some(5), last].into_iter();
+            assert_eq!(
+                stable_owner(5, || versions.next().unwrap(), || pid),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn uncertain_acquisition_preserves_proven_foreign_copies_and_original_sequence() {
+        let (queue, inbox) = async_channel::bounded(4);
+        let gate = Gate::new(queue);
+        gate.start();
+        let app = std::process::id();
+        let target = app + 1;
+        let foreign = app + 2;
+        let scope = gate.begin_selection(5, target).unwrap();
+        assert!(matches!(gate.begin_selection(5, target), Err(Error::Busy)));
+        let mut observer = Observer::default();
+        for (sequence, owner, data) in [
+            (5, None, "original"),
+            (6, Some(target), "pending"),
+            (7, Some(foreign), "same"),
+            (8, Some(app), "own"),
+            (9, Some(target), "same"),
+            (10, Some(0), "invalid"),
+            (11, None, "missing"),
+            (12, Some(foreign), "other"),
+        ] {
+            observer
+                .read_with_owner(
+                    &gate,
+                    None,
+                    || Some(sequence),
+                    |_| owner,
+                    |_, _| Ok(Some(data.into())),
+                )
+                .unwrap();
+        }
+        assert!(inbox.is_empty());
+        scope.finish_unattributed();
+        assert_eq!(inbox.len(), 1);
+        let rows = gate.drain();
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows[0].text.as_str() == "original"
+                && rows[1].text.as_str() == "same"
+                && rows[2].text.as_str() == "other"
+        );
+        gate.begin_selection(12, target).unwrap().finish(None, None);
+    }
+
+    #[test]
+    fn ownership_and_current_session_must_both_survive_a_delayed_read() {
+        let app = std::process::id();
+        let target = app + 1;
+        let foreign = app + 2;
+        for (owner, stop, allowed) in [
+            (None, false, false),
+            (Some(target), false, false),
+            (Some(app), false, false),
+            (Some(foreign), true, false),
+            (Some(foreign), false, true),
+        ] {
+            let (queue, inbox) = async_channel::bounded(4);
+            let gate = Gate::new(queue);
+            gate.start();
+            let mut observer = Observer::default();
+            let scope = gate.begin_selection(11, target).unwrap();
+            let result = observer.read_with_owner(
+                &gate,
+                None,
+                || Some(12),
+                |_| owner,
+                |_, _| {
+                    if stop {
+                        gate.stop();
+                        gate.start();
+                    }
+                    scope.finish_unattributed();
+                    Ok(Some("delayed".into()))
+                },
+            );
+            assert_eq!(result.is_ok(), allowed);
+            assert_eq!(inbox.len(), usize::from(allowed));
+            assert_eq!(gate.drain().len(), usize::from(allowed));
+            if !stop {
+                let duplicate =
+                    observer.read(&gate, None, || Some(12), |_, _| panic!("late repeat"));
+                assert_eq!(duplicate.is_ok(), allowed);
+            }
+        }
+    }
+
+    #[test]
+    fn retry_for_an_unresolved_sample_cannot_outlive_its_copy() {
+        let (queue, inbox) = async_channel::bounded(4);
+        let gate = Gate::new(queue);
+        gate.start();
+        let epoch = gate.receiving_epoch().unwrap();
+        let mut observer = Observer::default();
+        let scope = gate.begin_selection(11, 17).unwrap();
+        let token = rejected(&mut observer, &gate, 12);
+        assert_eq!(gate.retry(epoch), Some((token, 12)));
+        scope.finish_unattributed();
+        assert!(gate.retry(epoch).is_none());
+        assert!(
+            matches!(inbox.try_recv(),Ok(crate::service::Command::MonitorError(e,None)) if e==epoch)
+        );
+        assert!(
+            observer
+                .read(
+                    &gate,
+                    retry(token),
+                    || Some(12),
+                    |_, _| panic!("unresolved")
+                )
+                .is_err()
+        );
+        assert!(inbox.is_empty());
+    }
+
+    #[test]
+    fn abandoned_copy_cancels_its_pending_notification_before_publication() {
+        let (queue, inbox) = async_channel::bounded(4);
+        let gate = Gate::new(queue);
+        let mut observer = Observer::default();
+        gate.start();
+        let scope = gate.begin();
+        let result = observer.read(
+            &gate,
+            None,
+            || Some(42),
+            |_, _| {
+                drop(scope);
+                Ok(Some("temporary".into()))
+            },
+        );
+        assert!(inbox.is_empty());
+        assert_eq!(result, Err(Error::Cancelled));
+        assert!(gate.drain().is_empty());
+    }
+
+    #[test]
     fn retry_is_bound_to_the_observer_generation_and_failed_version() {
         for mode in [
             "next",
@@ -143,7 +318,13 @@ mod tests {
                     gate.stop();
                     gate.start();
                 }
-                "guarded" => gate.begin().finish(Some(81), None),
+                "guarded" => {
+                    gate.begin().finish(Some(81), None);
+                    assert!(matches!(
+                        inbox.try_recv(),
+                        Ok(crate::service::Command::MonitorError(_, None))
+                    ));
+                }
                 "superseded" => {
                     rejected(&mut observer, &gate, 82);
                 }
