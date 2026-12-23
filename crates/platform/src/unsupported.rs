@@ -205,6 +205,9 @@ impl SourceFocus {
 }
 
 impl Foreground {
+    pub fn covered_pins(self, _: &[Self]) -> Vec<usize> {
+        match self.0 {}
+    }
     pub fn of_window(_: &NativeWindow<'_>) -> Option<Self> {
         None
     }

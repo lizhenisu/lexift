@@ -10,8 +10,9 @@ use windows_sys::Win32::{
     UI::{
         Input::KeyboardAndMouse::IsWindowEnabled,
         WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-            SetForegroundWindow,
+            GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+            WS_EX_TOPMOST,
         },
     },
 };
@@ -56,6 +57,46 @@ impl Foreground {
     /// Obtain a comparable identity for an owned window without taking focus.
     pub fn of_window(window: &NativeWindow<'_>) -> Option<Self> {
         Self::read(window.hwnd)
+    }
+
+    /// Return indices of the application's visible pinned windows below the
+    /// restored topmost source, from back to front. No title, class, process
+    /// or content of a window outside the supplied set is collected.
+    pub fn covered_pins(self, candidates: &[Self]) -> Vec<usize> {
+        let mut order = Vec::new();
+        if candidates.is_empty() || Self::capture() != Some(self) {
+            return order;
+        }
+        let mut hwnd = self.hwnd.get() as HWND;
+        // SAFETY: Read-only z-order queries. The walk is bounded even if
+        // Windows concurrently changes the order or removes an HWND.
+        unsafe {
+            if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
+                return order;
+            }
+            for _ in 0..1024 {
+                hwnd = GetWindow(hwnd, GW_HWNDNEXT);
+                if hwnd.is_null() || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
+                    break;
+                }
+                if let Some(i) = candidates
+                    .iter()
+                    .position(|id| id.hwnd.get() == hwnd as isize)
+                    && candidates[i].process == std::process::id()
+                    && Self::read(hwnd) == Some(candidates[i])
+                    && IsWindowVisible(hwnd) != 0
+                    && IsIconic(hwnd) == 0
+                    && !order.contains(&i)
+                {
+                    order.push(i);
+                    if order.len() == candidates.len() {
+                        break;
+                    }
+                }
+            }
+        }
+        order.reverse();
+        order
     }
 
     /// Use on keyboard dismissal, before destroying the current window.

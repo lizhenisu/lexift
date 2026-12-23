@@ -39,6 +39,45 @@ pub(super) fn apply(
 }
 
 impl Desktop {
+    /// Keep visible, pinned results reachable when a focus handoff raises
+    /// the original application. Never promote a normal or hidden pin.
+    pub(in crate::desktop) fn restore_pin_order(&self, source: Foreground, cx: &mut AsyncApp) {
+        let (handles, owners): (Vec<_>, Vec<_>) = self
+            .pictures
+            .entries
+            .values()
+            .filter_map(|entry| {
+                let pin = entry.pin?;
+                let state = self.pictures.pins.get(pin)?.state();
+                (state.topmost && state.visible() && self.pictures.pins.editing() != Some(pin))
+                    .then_some(entry.handle)
+            })
+            .chain(self.pictures.text.values().filter_map(|entry| {
+                (entry.topmost && !entry.hidden && !entry.suspended).then_some(entry.handle)
+            }))
+            .filter_map(|handle| {
+                let owner = handle
+                    .update(cx, |_, w, _| {
+                        Foreground::of_window(&NativeWindow::from_window(w).ok()?)
+                    })
+                    .ok()??;
+                Some((handle, owner))
+            })
+            .unzip();
+        for i in source.covered_pins(&owners) {
+            if Foreground::capture() != Some(source) {
+                break;
+            }
+            let _ = handles[i].update(cx, |_, window, _| -> std::io::Result<()> {
+                let native = NativeWindow::from_window(window)?;
+                if Foreground::of_window(&native) == Some(owners[i]) {
+                    native.set_topmost(true)?;
+                }
+                Ok(())
+            });
+        }
+    }
+
     // Keep the captured visibility and the user's visibility independent.
     // No GPUI state or pin command is enabled during this transient reveal.
     fn refresh_pin_targets(&self) -> impl Iterator<Item = (Handle, bool)> + '_ {
@@ -462,8 +501,10 @@ impl Desktop {
                 // Reactivating a pinned source can raise it above the ink
                 // toolbar. Reassert the passive layers without moving focus.
                 self.restore_ink_order(cx);
-                if let Some(entry) = self.pictures.entries.get(&menu.owner) {
-                    self.raise_exported_pin(entry.source.origin, cx);
+                if let Some(source) = menu.foreground
+                    && !self.ink_passthrough(cx)
+                {
+                    self.restore_pin_order(source, cx);
                 }
             }
         }

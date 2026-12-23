@@ -251,10 +251,11 @@ impl Desktop {
         // An always-on-top source can rise above both ink and its toolbar on
         // reactivation. Only restack for that very source, without focusing it.
         if let Some(s) = &self.annotation.session
-            && s.previous.is_some()
-            && s.previous == Foreground::capture()
+            && let Some(source) = s.previous
+            && Some(source) == Foreground::capture()
             && self.ink_passthrough(cx)
         {
+            self.restore_pin_order(source, cx);
             let _ = s.restack(cx);
         }
     }
