@@ -144,3 +144,23 @@ Windows 软件编码器在任一边不超过 32 像素时可能拒绝输入。�
 
 - `pwsh -NoProfile -File scripts/media/run.ps1 -Minimum -Measure` 使用已独立复核的 320×192 合成源，30 和 60 Hz 各检查 8 种区域，还包括最小 16×16、仅宽或仅高不足 34、32 与 34 的边界、非整宏块尺寸。部分选区右侧、下侧紧贴红色画面，预览和成品的所选部分应该全蓝。额外关闭解码裁剪检查隐藏的编码像素，不能出现相邻的红色。另测黑白交替编号、原速、双倍速、保留 AAC、去掉音轨及 GIF。使用 `-NativeOnly` 时另运行 `python -B scripts/media/minimum.py <时间戳>`。
 - `pwsh -NoProfile -File scripts/media/run.ps1 -MinimumInput -Measure` 直接把合成的极小 NV12 输入交给 Windows 录制 writer。检查原生媒体类型协商、封尾、Windows 解码器选帧、原片另存、时间裁剪成 MP4 和 GIF，包含 2×2、16×16 与单边较窄的画面。使用 `-NativeOnly` 时另运行 `python -B scripts/media/minimum.py <时间戳> --input`。该项不采集显示器，由 [录制验证](../recorder/README.md) 的独立宿主场景检查实际区域选择。
+
+## 真实时间预览回执
+
+`pwsh -NoProfile -File scripts/media/run.ps1 -PreviewClock -Measure` 重新生成 320×192、60 Hz、十分钟、300 对闪光与脉冲的合成片。随后保留真实时钟和解码器，静音播放完整区间，逐次确认预览通知，记录本次收到的源编号、像素内的十位编号、PTS、确认前后微秒和闪光状态。记录采用有界缓冲写到本次 `preview-clock.csv`，不会在内存保留全部画面。原片保存后由 FFmpeg 和 ffprobe 单独解码全部 36,000 帧及两条合成声道。
+
+只运行原生部分时使用 `-NativeOnly`，随后执行 `python -B scripts/media/preview-clock.py <时间戳>`。核对编号单调性、所有已呈现的闪光边沿、不低于 54 Hz 的平均回执频率、整段时长，以及每个闪光回执和原文件声音脉冲时刻的差。把首帧和事件回执前后时点、PCM 采样周期及三个检测阈值的差异计入区间，最大偏差上界 50 ms，首末漂移上界 20 ms。即使少量跳号符合更新率，也保留实际帧数、缺失数量和最大编号间距。用 `python -B scripts/media/test_clock.py` 对时序判据做内存复核。
+
+这里的接收端不含真实 GPUI 窗口、刷新缓冲、实际声卡、桌面回环、屏幕发光或物理声学。其结论只限于真实打点的解码和回执相对同源文件音频时间线。
+
+## 极小画面的动态细节
+
+运行 `pwsh -NoProfile -File scripts/media/run.ps1 -Details -Measure`。使用 `-NativeOnly` 分段时，随后运行 `python -B scripts/media/details.py <时间戳>`。独立解码器逐帧读取 18 个 2×4 色块，核对时间编号、H.264 可见尺寸、High、BT.709、有限范围和帧率。任一色块均值与中性灰 127.5 的距离低于 52 或编号错误即判失败。结果写入本次目录下的 `details.json`，保留首败数据，不覆写旧测量。
+
+覆盖 16×16 和 34×34、30 与 60 fps、标准与高清，以及原片和裁去首尾各一帧的成品，共 16 份、2,144 帧。按面积换算的码率太低时，原片在 30 fps 保留 64 / 96 kbit/s 的下限，60 fps 下相应翻倍。转码保留每帧 3,200 bit 的下限。正常尺寸继续按原有画质规则计算。文件实际平均码率随画面内容而变。
+
+## Windows 媒体基础设施
+
+[媒体加载决策](../../.agents/notes/implemented/architecture/2026-12-20-windows-media-loading.md)列出主程序启动与可选系统组件的边界。普通应用的 PE 导入表和延迟导入表都不得要求 `mfplat.dll` 或 `mfreadwrite.dll`。动态函数名和模块名仍出现在文件中，另以首次请求前后的实际模块状态核验。不得替换、改名或删除系统目录下的组件来模拟故障。
+
+`cargo test --locked --release -j 2 -p lexift-media --lib codec::foundation` 定向核对两种缺失模块、十个缺失入口、并发首次请求、空接口返回值及真实工厂反复创建和释放。应用联动验证使用 [受控录制说明](../recorder/README.md) 的 `-MissingMedia`。在 Windows N 未安装媒体功能包时，还需另做安装、冷启动、截图和录屏准备实测。

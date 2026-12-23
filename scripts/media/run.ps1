@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([switch]$SkipBuild,[switch]$NativeOnly,[switch]$Long,[switch]$Palette,[switch]$Limits,[switch]$Storage,[switch]$Motion,[switch]$Minimum,[switch]$MinimumInput,[switch]$MotionMatrix,[switch]$Measure)
-if (@($Long,$Palette,$Limits,$Storage,$Motion,$MotionMatrix,$Minimum,$MinimumInput | Where-Object {$_}).Count -gt 1){throw 'run each media fixture separately'}
+param([switch]$SkipBuild,[switch]$NativeOnly,[switch]$Long,[switch]$Palette,[switch]$Limits,[switch]$Storage,[switch]$Motion,[switch]$Minimum,[switch]$MinimumInput,[switch]$MotionMatrix,[switch]$PreviewClock,[switch]$Details,[switch]$Measure)
+if (@($Long,$Palette,$Limits,$Storage,$Motion,$MotionMatrix,$Minimum,$MinimumInput,$PreviewClock,$Details | Where-Object {$_}).Count -gt 1){throw 'run each media fixture separately'}
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if (-not $IsWindows) {throw 'Media Foundation requires Windows'}
@@ -31,12 +31,14 @@ $start.RedirectStandardOutput=$true
 $start.RedirectStandardError=$true
 $start.ArgumentList.Add($stamp)
 if ($Long) {$start.ArgumentList.Add('--long')}
+if ($PreviewClock) {$start.ArgumentList.Add('--preview-clock')}
 if ($Palette) {$start.ArgumentList.Add('--palette')}
 if ($Limits) {$start.ArgumentList.Add('--limits')}
 if ($Storage) {$start.ArgumentList.Add('--storage')}
 if ($Motion) {$start.ArgumentList.Add('--motion')}
 if ($Minimum) {$start.ArgumentList.Add('--minimum')}
 if ($MinimumInput) {$start.ArgumentList.Add('--minimum-input')}
+if ($Details) {$start.ArgumentList.Add('--details')}
 if ($MotionMatrix) {$start.ArgumentList.Add('--motion-matrix')}
 $started=$false
 try {
@@ -46,7 +48,7 @@ try {
     $process.StandardInput.Close()
     $output=$process.StandardOutput.ReadToEndAsync()
     $errorOutput=$process.StandardError.ReadToEndAsync()
-    $deadline=if($Long){720000}else{120000}
+    $deadline=if($Long -or $PreviewClock){720000}else{120000}
     if ($Measure) {
         # Sample only our own live child. Keep a fixed-size summary regardless
         # of clip duration. Decoder subprocesses start after this child exits.
@@ -116,6 +118,16 @@ if ($Storage) {
     Test-InterruptedRecording 'sealed'
 }
 if ($NativeOnly) {Write-Host 'native export only, independent decode pending';return}
+if ($PreviewClock) {
+    python -B (Join-Path $PSScriptRoot 'preview-clock.py') $stamp
+    if ($LASTEXITCODE -ne 0){throw 'independent playback verification failed'}
+    return
+}
+if ($Details) {
+    python -B (Join-Path $PSScriptRoot 'details.py') $stamp
+    if ($LASTEXITCODE -ne 0){throw 'independent detail verification failed'}
+    return
+}
 $review=if($Long){'long.py'}elseif($Palette){'palette.py'}elseif($Limits){'limits.py'}elseif($Storage){'storage.py'}elseif($Minimum -or $MinimumInput){'minimum.py'}elseif($Motion -or $MotionMatrix){'motion.py'}else{'verify.py'}
 [string[]]$options=if ($MotionMatrix){'--matrix'}elseif($MinimumInput){'--input'}else{@()}
 python -B (Join-Path $PSScriptRoot $review) $stamp @options
