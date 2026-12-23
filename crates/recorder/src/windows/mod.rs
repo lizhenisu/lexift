@@ -7,6 +7,7 @@ mod audio;
 mod audio_capture;
 #[cfg(any(test, not(feature = "native-tests")))]
 mod audio_convert;
+mod audio_failure;
 #[cfg(not(feature = "native-tests"))]
 mod audio_source;
 #[cfg(feature = "native-tests")]

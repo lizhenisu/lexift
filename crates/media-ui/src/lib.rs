@@ -8,6 +8,8 @@ use lexift_media::{
 use lexift_ui::{Appearance, Confirmation};
 use std::{cell::Cell, rc::Rc, sync::Arc};
 mod interaction;
+mod interruption;
+pub use interruption::audio_failure;
 mod playback;
 mod pointer;
 mod presentation;

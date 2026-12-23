@@ -68,7 +68,11 @@ impl Editor {
             "{width} × {height}    {} fps",
             self.info.video.frame_rate.get()
         );
-        let name = if self.info.interrupted.is_some() {
+        let detail = self
+            .info
+            .interrupted
+            .map(|reason| interruption::interruption(reason, l));
+        let name = if detail.is_some() {
             l.text("录制已中断", "Recording interrupted")
         } else {
             l.text("录制预览", "Recording preview")
@@ -77,13 +81,30 @@ impl Editor {
             .w_full()
             .px_2()
             .gap_2()
-            .child(icon(I::Clapperboard).text_color(cx.theme().primary))
+            .child(if detail.is_some() {
+                icon(I::TriangleAlert).text_color(cx.theme().danger)
+            } else {
+                icon(I::Clapperboard).text_color(cx.theme().primary)
+            })
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
+            .when_some(detail, |r, reason| {
+                r.child(
+                    div()
+                        .id("video-interruption")
+                        .test_support()
+                        .accessibility_id("video-interruption")
+                        .role(Role::Alert)
+                        .aria_label(format!("{name} · {reason}"))
+                        .min_w_0()
+                        .text_xs()
+                        .child(reason),
+                )
+            })
             .when(wide, |r| {
                 r.child(
                     div()

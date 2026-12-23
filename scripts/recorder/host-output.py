@@ -351,6 +351,23 @@ def interaction_proof(setup, events, reference=None):
     def rows(name):
         return [e for e in events if e["step"] == name]
 
+    if setup.get("audio_proof"):
+        rejection = rows("audio-rejection")
+        require(setup.get("audio") and setup.get("scene_proof") and setup.get("synthetic_input") == "Mixed"
+                and len(rejection) == 1 and 5000 <= rejection[0]["timeout_ms"] <= 8500,
+                "incomplete microphone startup test")
+        require(rejection[0] == dict(step="audio-rejection", source="Microphone", access_denied=True,
+                retired=True, retry_source_required=True, timeout_ms=rejection[0]["timeout_ms"])
+                and rows("audio-interruption") == [dict(step="audio-interruption", source="Microphone",
+                cause="disconnected", save_enabled=True)], "missing audio recovery alerts")
+        require(rows("audio-toggle") == [dict(step="audio-toggle", checked=4, selected=["record-silent"])],
+                "denied endpoint replaced the selected input")
+        observed = [row["step"] for row in events if row["step"] in {
+            "audio-rejection", "audio-selection", "started", "preview", "audio-interruption"}]
+        require(observed == ["audio-rejection", "audio-selection", "started", "preview", "audio-interruption"],
+                "stale audio recovery events")
+    else:
+        require(not rows("audio-rejection") and not rows("audio-interruption"), "unrequested fault")
     locked = setup.get("preview_lock", "None")
     require(locked in ("None", "Direct", "Retry"), "preview mode")
     phases, released = [], []
@@ -625,6 +642,19 @@ def review(stamp, audit=False):
     events = [json.loads(line) for line in (folder / "review.jsonl").read_text(encoding="utf8").splitlines()]
     reference = system_reference(folder, audit) if setup.get("missing_media") else None
     interaction_proof(setup, events, reference)
+    if setup.get("audio_proof"):
+        # The preview includes a native resize frame outside the GPUI client.
+        # Use the Win32 client measurement independently checked against the
+        # complete first-frame image. The floating toolbar is borderless.
+        dpi = setup["dpi"]
+        require(box["y"] == 40 * dpi // 96 and box["x"] == 0
+                and box["client_width"] == box["width"], "unexpected preview title geometry")
+        toolbar = (620 * dpi // 96, 60 * dpi // 96)
+        for phase, expected in (("denied", toolbar), ("timeout", toolbar),
+                                ("preview", (box["client_width"], 32 * dpi // 96))):
+            meta = probe(folder / f"record-1-audio-{phase}.png", "-show_streams")["streams"][0]
+            actual = (meta["width"], meta["height"])
+            require(actual == expected, "audio alert image dimensions")
     if setup.get("missing_media"):
         feedback = next(event for event in events if event["step"] == "missing-media")
         picture = folder / "missing-media.png"

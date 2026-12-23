@@ -1,6 +1,7 @@
 //! Apartment-owned shared-mode WASAPI endpoint. Initialization never records;
 //! Start/Stop and every buffer operation remain on the creating source thread.
 use super::audio_convert::MAX_NATIVE_PACKET_BYTES;
+use crate::AudioFault;
 use lexift_media::audio::MAX_QUEUE_FRAMES;
 use std::collections::VecDeque;
 use windows::{
@@ -81,7 +82,7 @@ impl Endpoint {
             let native_rate = (*format).nSamplesPerSec;
             if native_rate == 0 || block_align == 0 || (*format).cbSize > 256 {
                 CoTaskMemFree(Some(format.cast()));
-                return Err(Error::new(E_FAIL, "Unsupported recording audio format"));
+                return Err(Error::from_hresult(AUDCLNT_E_UNSUPPORTED_FORMAT));
             }
             let converter = super::audio_convert::Converter::new(format);
             let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -149,7 +150,10 @@ impl Endpoint {
         }
         Ok(())
     }
-    pub fn watch(&mut self, changed: std::sync::Arc<dyn Fn() + Send + Sync>) -> Result<()> {
+    pub fn watch(
+        &mut self,
+        changed: std::sync::Arc<dyn Fn(AudioFault) + Send + Sync>,
+    ) -> Result<()> {
         let callback: IMMNotificationClient = Watcher {
             identity: self.identity.clone(),
             flow: self.flow,
@@ -168,14 +172,16 @@ impl Endpoint {
     }
     pub fn validate_device(&self) -> Result<()> {
         unsafe {
-            if self.device.GetState()? != DEVICE_STATE_ACTIVE
-                || device_id(
-                    &self
-                        .enumerator
-                        .GetDefaultAudioEndpoint(self.flow, eConsole)?,
-                )? != self.identity
+            if self.device.GetState()? != DEVICE_STATE_ACTIVE {
+                return Err(Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED));
+            }
+            if device_id(
+                &self
+                    .enumerator
+                    .GetDefaultAudioEndpoint(self.flow, eConsole)?,
+            )? != self.identity
             {
-                return Err(Error::new(E_FAIL, "Recording audio endpoint changed"));
+                return Err(Error::from_hresult(AUDCLNT_E_RESOURCES_INVALIDATED));
             }
         }
         Ok(())
@@ -393,7 +399,7 @@ impl Endpoint {
         self.input_frames += u64::from(count);
         for (_, frames) in self.converter.input(&bytes, count, qpc)? {
             if frames.len() > MAX_QUEUE_FRAMES {
-                return Err(Error::new(E_FAIL, "Converted audio backlog exceeded 500ms"));
+                return Err(Error::from_hresult(AUDCLNT_E_BUFFER_TOO_LARGE));
             }
             let position = self.converted_position;
             // Preserve the device's measured QPC drift: an MFT is allowed
@@ -513,17 +519,19 @@ impl Drop for WatchRegistration {
 struct Watcher {
     identity: String,
     flow: EDataFlow,
-    changed: std::sync::Arc<dyn Fn() + Send + Sync>,
+    changed: std::sync::Arc<dyn Fn(AudioFault) + Send + Sync>,
 }
 impl Watcher {
     fn owns(&self, id: &PCWSTR) -> bool {
-        unsafe { id.to_string().is_ok_and(|id| id == self.identity) }
+        // The default endpoint notification accepts a null ID when the
+        // last device disappears. Never read it as a UTF-16 buffer.
+        !id.is_null() && unsafe { id.to_string().is_ok_and(|id| id == self.identity) }
     }
 }
 impl IMMNotificationClient_Impl for Watcher_Impl {
     fn OnDeviceStateChanged(&self, id: &PCWSTR, state: DEVICE_STATE) -> Result<()> {
         if self.owns(id) && state != DEVICE_STATE_ACTIVE {
-            (self.changed)();
+            (self.changed)(AudioFault::DeviceDisconnected);
         }
         Ok(())
     }
@@ -532,13 +540,17 @@ impl IMMNotificationClient_Impl for Watcher_Impl {
     }
     fn OnDeviceRemoved(&self, id: &PCWSTR) -> Result<()> {
         if self.owns(id) {
-            (self.changed)();
+            (self.changed)(AudioFault::DeviceDisconnected);
         }
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, id: &PCWSTR) -> Result<()> {
         if flow == self.flow && role == eConsole && !self.owns(id) {
-            (self.changed)();
+            (self.changed)(if id.is_null() {
+                AudioFault::DeviceDisconnected
+            } else {
+                AudioFault::DeviceChanged
+            });
         }
         Ok(())
     }
@@ -547,7 +559,7 @@ impl IMMNotificationClient_Impl for Watcher_Impl {
             && key.fmtid == PKEY_AudioEngine_DeviceFormat.fmtid
             && key.pid == PKEY_AudioEngine_DeviceFormat.pid
         {
-            (self.changed)();
+            (self.changed)(AudioFault::DeviceChanged);
         }
         Ok(())
     }

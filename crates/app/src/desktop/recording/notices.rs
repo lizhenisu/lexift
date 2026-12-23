@@ -1,7 +1,7 @@
 //! The capture service tags messages with the last admitted command, whereas
 //! the pure session advances after every acknowledgement. Keep both identities
 //! so a late callback cannot act on a replacement or a new countdown.
-use super::*;
+use super::{controls::language, *};
 use lexift_recorder::Interruption;
 
 impl Session {
@@ -106,6 +106,14 @@ impl Session {
                 self.state.audio_devices = devices;
                 match result {
                     Ok(mode) if Some(mode) == self.state.pending_audio => Event::AudioConfigured,
+                    Err(Error::AudioCapture(failure)) => {
+                        #[cfg(all(windows, feature = "recording-images"))]
+                        {
+                            self.proof.audio_alert = Some("audio-denied");
+                        }
+                        self.report_text(video::audio_failure(failure, language(cx)), cx);
+                        Event::AudioConfigurationFailed
+                    }
                     _ => {
                         self.report(
                             "音源不可用，请检查权限或选择其他音源",
@@ -140,14 +148,22 @@ impl Session {
                 }
                 Event::Started
             }
-            Notice::StartRejected { .. } => {
+            Notice::StartRejected { error, .. } => {
                 self.disarm(host, cx).await;
                 self.restore_drawing(cx).await?;
-                self.report(
-                    "录制未能开始，请检查音源和存储空间",
-                    "Couldn’t start. Check audio and available space.",
-                    cx,
-                );
+                if let Error::AudioCapture(failure) = error {
+                    #[cfg(all(windows, feature = "recording-images"))]
+                    {
+                        self.proof.audio_alert = Some("audio-timeout");
+                    }
+                    self.report_text(video::audio_failure(failure, language(cx)), cx);
+                } else {
+                    self.report(
+                        "录制未能开始，请检查音源和存储空间",
+                        "Couldn’t start. Check audio and available space.",
+                        cx,
+                    );
+                }
                 Event::StartRejected
             }
             Notice::Paused(_) => Event::Paused,

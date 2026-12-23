@@ -4,33 +4,66 @@ import re
 import statistics
 import sys
 from pathlib import Path
+from fractions import Fraction
 import numpy as np
 from verify import ROOT, FINAL, PAUSED, probe, require, video_stream, audio_stream
 
 
+PREPARATION = {"AudioUnavailable": "MissingEndpoint", "AudioDenied": "PermissionDenied",
+               "AudioInitialization": "InitializationFailed", "AudioFormat": "UnsupportedFormat"}
+START = {"AudioStartTimeout": "InitializationFailed", "AudioNoSamples": "NoSamples"}
+INTERRUPTIONS = {
+    # step, affected endpoint, failure class, admitted track, retry track
+    "PauseTail": ("pause", "Microphone", "DeviceDisconnected", "Mixed", "System"),
+    "FinishTail": ("finish", "Microphone", "DeviceDisconnected", "Mixed", "System"),
+    "ResumeTimeout": ("resume", "Microphone", "InitializationFailed", "Microphone", "System"),
+    "ResumeNoSamples": ("resume", "Microphone", "NoSamples", "Microphone", "System"),
+    "DeviceChanged": ("record", "System", "DeviceChanged", "Mixed", "Microphone"),
+    "DeviceDisconnected": ("record", "Microphone", "DeviceDisconnected", "Mixed", "System"),
+    "ServiceStopped": ("record", "System", "ServiceUnavailable", "Mixed", "Microphone"),
+    "AudioBacklog": ("record", "Microphone", "Backlog", "Mixed", "System"),
+}
+VIDEO = {"Write", "Finalize", "DisplayChanged", "SourceClosed", "CaptureLost",
+         "Delay100", "Delay50", "Delay20"}
+
+
+def fault_receipts(lines):
+    errors = [f"audio-error {tag} configure {input_name} {kind}" for tag, kind in PREPARATION.items()
+              for input_name in ("System", "Microphone")]
+    errors.extend(f"audio-error {tag} start Microphone {kind}" for tag, kind in START.items())
+    errors.extend(f"audio-error {tag} {step} {endpoint} {kind}"
+                  for tag, (step, endpoint, kind, _, _) in INTERRUPTIONS.items())
+    require(sorted(line for line in lines if line.startswith("audio-error ")) == sorted(errors),
+            "missing or mismatched audio failure")
+    retry = {tag: "Silent" for tag in VIDEO}
+    retry.update({tag: "Mixed" for tag in PREPARATION})
+    retry.update({tag: "Microphone" for tag in START})
+    retry.update({tag: data[4] for tag, data in INTERRUPTIONS.items()})
+    require(sorted(line for line in lines if line.startswith("recovered ")) ==
+            sorted("recovered " + tag for tag in retry), "failed or duplicate retry")
+    outputs = {"held": "Microphone", "paused": "System"}
+    outputs.update({"retry-" + tag: mode for tag, mode in retry.items()})
+    outputs.update({tag: "Silent" for tag in VIDEO - {"Write", "Finalize"}})
+    outputs.update({tag: data[3] for tag, data in INTERRUPTIONS.items()})
+    return outputs
+
+
 def faults(folder, lines, record):
-    expected = {
-        "AudioUnavailable", "AudioDenied", "Write", "Finalize",
-        "DeviceChanged", "ServiceStopped", "AudioBacklog", "DisplayChanged",
-        "SourceClosed", "CaptureLost", "Delay100", "Delay50", "Delay20",
-    }
-    tags = {line.split()[1] for line in lines if line.startswith("recovered ")}
-    require(tags == expected, "failed retry")
-    outputs = {"held", "paused"} | {"retry-" + tag for tag in expected}
-    outputs |= expected - {"AudioUnavailable", "AudioDenied", "Write", "Finalize"}
-    require({p.stem for p in (folder / "clips").glob("*.mp4")} == outputs, "partial artifact policy")
+    outputs = fault_receipts(lines)
+    require({p.stem for p in (folder / "clips").glob("*.mp4")} == set(outputs), "partial artifact policy")
     seen = set()
     for line in lines:
         if not line.startswith("artifact "):
             continue
         _, tag, count, audio, elapsed = line.split()
-        require(tag not in seen and tag in outputs, "duplicate result")
+        require(tag not in seen and tag in outputs and audio == outputs[tag], "duplicate result or wrong audio")
         seen.add(tag)
         path = folder / "clips" / (tag + ".mp4")
         meta = probe(path, "-show_streams")["streams"]
         require(len(meta) == 1 + (audio != "Silent"), "interrupted tracks")
         video = next(t for t in meta if t["codec_type"] == "video")
-        require(video["codec_name"] == "h264" and int(video["nb_frames"]) == int(count),
+        require(video["codec_name"] == "h264" and int(video["nb_frames"]) == int(count) and
+                Fraction(video["avg_frame_rate"]) == 60 and abs(int(elapsed)/1e6-int(count)/60) < 2e-6,
                 "unsealed video")
         ids, ignored = video_stream(path)
         require(len(ids) == int(count) and PAUSED not in ids, "frame continuity")
@@ -41,10 +74,14 @@ def faults(folder, lines, record):
         if tag == "paused":
             require(1.15 < int(elapsed)/1e6 < 1.5, "pause accounting")
         if audio != "Silent":
-            audio_stream(path, audio, len(ids), 60)
+            track = next(t for t in meta if t["codec_type"] == "audio")
+            require(track["codec_name"] == "aac" and track["profile"] == "LC" and
+                    int(track["sample_rate"]) == 48000 and track["channels"] == 2, "fault AAC policy")
+            audio_stream(path, audio, len(ids), 60, recovery=True)
         record({"tag": tag, "frames": len(ids), "audio": audio})
-    require(seen == outputs, "missing results")
-    record({"artifacts": len(outputs), "retry_passes": len(tags)})
+    require(seen == set(outputs), "missing results")
+    record({"artifacts": len(outputs), "retry_passes": sum(s.startswith("retry-") for s in seen),
+            "audio_errors": sum(s.startswith("audio-error ") for s in lines)})
 
 
 def resources(folder, lines, record):

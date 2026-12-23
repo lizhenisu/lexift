@@ -103,6 +103,28 @@ pub use preview::{Preview, PreviewListener, PreviewNotice, View};
 pub use timeline::{ExportAudio, FrameCrop, Range, Selection as Edit, Speed};
 pub use video::{ArtifactId, FrameRate, Identity, Interruption, Quality, Video};
 
+/// A bounded capture error. Source identifies the affected logical input,
+/// never an endpoint ID. Mixed denotes a joint output or timing failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioFailure {
+    pub source: AudioMode,
+    pub kind: AudioFault,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioFault {
+    MissingEndpoint,
+    InitializationFailed,
+    PermissionDenied,
+    DeviceChanged,
+    DeviceDisconnected,
+    ServiceUnavailable,
+    UnsupportedFormat,
+    Backlog,
+    NoSamples,
+    Timing,
+}
+
 /// Diagnostic values deliberately exclude filenames, device IDs, media
 /// samples and strings supplied by the OS or external providers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +141,7 @@ pub enum Error {
     Decode,
     Encode,
     Audio,
+    AudioCapture(AudioFailure),
     Finalize,
     Io(std::io::ErrorKind),
     Exists,

@@ -22,6 +22,33 @@ check_gain = review["check_gain"]
 
 
 class HostEvidence(unittest.TestCase):
+    def test_access_denial_timeout_and_interruption_belong_to_one_retry(self):
+        setup = dict(audio_proof=True, scene_proof=True, audio=True, synthetic_input="Mixed")
+        rows = [
+            dict(step="audio-toggle", checked=4, selected=["record-silent"]),
+            dict(step="audio-rejection", source="Microphone", access_denied=True, timeout_ms=5070,
+                 retry_source_required=True, retired=True),
+            dict(step="audio-selection", selected="Mixed", initial="Silent"),
+            dict(step="started"), dict(step="preview"),
+            dict(step="audio-interruption", source="Microphone", cause="disconnected", save_enabled=True),
+        ]
+        interaction_proof(setup, rows)
+        for edits in [dict(checked=3), dict(selected=["record-mic"])]:
+            with self.assertRaises(AssertionError):
+                interaction_proof(setup, [dict(rows[0], **edits)] + rows[1:])
+        for edits in [dict(retired=False), dict(retry_source_required=False), dict(timeout_ms=4999),
+                      dict(timeout_ms=8501), dict(access_denied=False)]:
+            with self.assertRaises(AssertionError):
+                interaction_proof(setup, [rows[0], dict(rows[1], **edits)] + rows[2:])
+        for edits in [dict(source="System"), dict(cause="busy"), dict(save_enabled=False)]:
+            with self.assertRaises(AssertionError):
+                interaction_proof(setup, rows[:-1] + [dict(rows[-1], **edits)])
+        for damaged in (rows[:-1], rows + rows[-1:], rows[:-2] + rows[-2:][::-1]):
+            with self.assertRaises(AssertionError):
+                interaction_proof(setup, damaged)
+        with self.assertRaises(AssertionError):
+            interaction_proof(dict(setup, audio_proof=False), rows)
+
     def test_rectangular_video_keeps_the_cutout_and_the_unselected_corner(self):
         from shape_checks import check_frame
         image = np.full((360, 640, 3), (51, 85, 170), np.uint8)

@@ -216,6 +216,58 @@ function Assert-LockedRecordingOptions([IntPtr]$Toolbar,[ValidateSet('running','
     if ($mutable.Count){throw 'recording choices available during recording'}
 }
 
+function Confirm-AudioAlert([IntPtr]$Window,[string]$Code,[string]$Caption,[string]$Id='record-feedback'){
+    $alert=Wait-RecordControl $Window $Id ('^'+[regex]::Escape($Caption)+'$') -Timeout 8500
+    $client=[Desktop]::Client($app.Id,$Window)
+    if ($alert.x -lt $client.Left -or $alert.x+$alert.width -gt $client.Right+1 -or
+        $alert.y -lt $client.Top -or $alert.y+$alert.height -gt $client.Bottom+1) {
+        throw 'audio alert overflows'
+    }
+    $name=Join-Path $directory "record-1-audio-$Code.png"
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    while (!(Test-Path -LiteralPath $name -PathType Leaf)){
+        if ($watch.ElapsedMilliseconds -gt 3000 -or ![Desktop]::Owned($app.Id,$Window)) {
+            throw 'missing rendered audio feedback'
+        }
+        [Threading.Thread]::Sleep(15)
+    }
+}
+
+function Test-AudioFaults([IntPtr]$Toolbar){
+    $script:stage='audio-access'
+    Invoke-RecordControl $Toolbar 'record-audio'
+    Invoke-RecordControl $Toolbar 'record-mic'
+    $denied=if ($Language -ceq 'zh'){'麦克风 · 没有访问权限'}else{'Microphone · Access denied'}
+    Confirm-AudioAlert $Toolbar 'denied' $denied
+    Wait-RecordControl $Toolbar 'record-start'|Out-Null
+    Assert-RecordReleased
+    Invoke-RecordControl $Toolbar 'record-audio'
+    Assert-RecordingAudioChoice $Toolbar 'record-silent'
+    Invoke-RecordControl $Toolbar 'record-mic'
+    Wait-RecordControl $Toolbar 'record-audio' ' (麦克风|Microphone)$'|Out-Null
+    $script:stage='audio-timeout'
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    Invoke-RecordControl $Toolbar 'record-start'
+    $unavailable=if ($Language -ceq 'zh'){'麦克风 · 未收到音频数据'}else{'Microphone · No audio received'}
+    Confirm-AudioAlert $Toolbar 'timeout' $unavailable
+    $elapsed=$timer.ElapsedMilliseconds
+    if ($elapsed -lt 5000 -or $elapsed -gt 8500) {throw 'wrong startup deadline'}
+    Wait-RecordControl $Toolbar 'record-start' -Disabled|Out-Null
+    Wait-RecordControl $Toolbar 'record-timer' -Disabled|Out-Null
+    Wait-RecorderHotkeys $true
+    Assert-RecordReleased
+    Write-Record 'review.jsonl' @{step='audio-rejection';source='Microphone';access_denied=$true;
+        timeout_ms=$elapsed;retry_source_required=$true;retired=$true}
+}
+
+function Assert-InterruptedPreview([IntPtr]$Preview) {
+    $script:stage='audio-interruption'
+    $reason=if ($Language -ceq 'zh'){'录制已中断 · 麦克风 · 设备已断开'}else{'Recording interrupted · Microphone · Device disconnected'}
+    Confirm-AudioAlert $Preview 'preview' $reason 'video-interruption'
+    Wait-RecordControl $Preview 'video-save'|Out-Null
+    Write-Record 'review.jsonl' @{step='audio-interruption';source='Microphone';cause='disconnected';save_enabled=$true}
+}
+
 function Start-Recording([IntPtr]$Toolbar){
     $script:stage='encoding-options'
     Wait-RecordControl $Toolbar 'record-audio' '(无声|Silent)$'|Out-Null
@@ -236,6 +288,7 @@ function Start-Recording([IntPtr]$Toolbar){
         Invoke-RecordControl $Toolbar "record-$FrameRate"
         Wait-RecordControl $Toolbar 'record-start'|Out-Null
     }
+    if ($AudioProof){Test-AudioFaults $Toolbar}
     if ($Audio) {
         $script:stage='audio-options'
         Invoke-RecordControl $Toolbar 'record-audio'

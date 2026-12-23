@@ -44,6 +44,7 @@ param(
     [ValidateSet('lavender','lake','teal','amber','rose','graphite')][string]$Accent='lavender',
     [switch]$Desktop,
     [switch]$Audio,
+    [switch]$AudioProof,
     [ValidateSet('Mixed','System','Microphone')][string]$SyntheticInput='Mixed',
     [switch]$FinishPaused,
     [switch]$Edited,
@@ -81,6 +82,13 @@ param(
     [switch]$SceneProof
 )
 $hostOptionNames=@($PSBoundParameters.Keys)
+if ($AudioProof -and (!$Audio -or !$SceneProof -or $SyntheticInput -ne 'Mixed' -or
+    @($hostOptionNames | Where-Object {
+        $_ -notin 'Binary','Desktop','Dpi','FrameRate','Standard','Language','Theme','Accent','Audio',
+            'AudioProof','SyntheticInput','SceneProof'
+    }).Count)) {
+    throw 'Audio proof requires its own mixed-source recording with -Audio and -SceneProof'
+}
 if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$ShellProof) {
     throw 'busy bindings require a dedicated recording, rollback or shell test'
 }
@@ -253,6 +261,7 @@ if ($RejectSwitch){
         [IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None).Dispose()
 }
 if ($MissingMedia){New-OwnedRoot (Join-Path $directory 'record-missing-media')}
+if ($AudioProof){New-OwnedRoot (Join-Path $directory 'record-audio-proof')}
 if ($VisibleSeconds){New-OwnedRoot (Join-Path $directory "observe-$VisibleSeconds")}
 $executableHash=(Get-FileHash -LiteralPath $executable).Hash
 $configuration=Join-Path $directory 'config.toml'
@@ -328,7 +337,7 @@ try{
     }
     Write-Record 'setup.json' @{sha256=$executableHash;language=$Language;theme=$mode;accent=$Accent;dpi=$Dpi;profile=$identity;
         busy_bindings=[bool]$BusyBindings;external_keys=$externalBindings;host_keys=$recordingHostKeys;
-        source='guarded synthetic rear HWND';fixture_version=2;audio=[bool]$Audio;countdown=[bool]$Delay;delay_seconds=$DelaySeconds;edited=[bool]$Edited;gif=[bool]$Gif;keys=[bool]$Hotkeys;conflict=$Conflict;
+        source='guarded synthetic rear HWND';fixture_version=2;audio=[bool]$Audio;audio_proof=[bool]$AudioProof;countdown=[bool]$Delay;delay_seconds=$DelaySeconds;edited=[bool]$Edited;gif=[bool]$Gif;keys=[bool]$Hotkeys;conflict=$Conflict;
         shell=[bool]$ShellProof;history=[bool]$HistoryProof;quit_during=$QuitDuring;drawing=[bool]$Drawing;cancel_with=$CancelWith;check_locks=$true;pointer_probe=[bool]$PointerProbe;scene_proof=[bool]$SceneProof;cycles=$Cycles;fps=$FrameRate;
         odd_selection=[bool]$OddSelection;shaped=[bool]$ShapedSelection;save_minimum=[bool]$SaveMinimum;tiny_record=[bool]$TinyRecord;fine_lines=[bool]$FineLines;
         cycle_interruptions=[bool]$CycleInterruptions;timing_matrix=[bool]$TimingMatrix;
@@ -353,6 +362,7 @@ try{
     if ($Drawing){$controls=Test-InkCancel $controls}
     Test-Delay $controls
     $preview=Start-Recording $controls
+    if ($AudioProof){Assert-InterruptedPreview $preview}
     if ($QuitDuring -ne 'None'){Confirm-QuitRecordingSeal}
     if ($ShellProof) {
         $stage='shell-preview'
@@ -429,7 +439,7 @@ try{
         if ($null -ne $cursor){[Desktop]::Move($cursor.X,$cursor.Y)}
         if ($null -ne $previous){[Desktop]::RestoreCoordinates($previous)}
         foreach ($image in Get-ChildItem -LiteralPath $directory -Filter 'record-*.png' -File){
-            if ($image.Name -cmatch '^record-[12]-(?:ready|pause|active|countdown|menu-[1-4])\.png$' -and
+            if ($image.Name -cmatch '^record-[12]-(?:ready|pause|active|countdown|menu-[1-4]|audio-denied|audio-timeout|audio-preview)\.png$' -and
                -not ($image.Attributes -band [IO.FileAttributes]::ReparsePoint)){
                 Copy-Item -LiteralPath $image.FullName -Destination (Join-Path $evidence $image.Name)
             }

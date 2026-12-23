@@ -5,7 +5,10 @@ use std::mem::ManuallyDrop;
 use windows::{
     Win32::{
         Foundation::*,
-        Media::{Audio::WAVEFORMATEX, MediaFoundation::*},
+        Media::{
+            Audio::{AUDCLNT_E_BUFFER_TOO_LARGE, WAVEFORMATEX},
+            MediaFoundation::*,
+        },
         System::Com::*,
     },
     core::*,
@@ -142,10 +145,7 @@ impl Converter {
             && let Some(&last) = frames.last()
         {
             if self.converted - before + gap as u64 > lexift_media::audio::MAX_QUEUE_FRAMES as u64 {
-                return Err(Error::new(
-                    E_FAIL,
-                    "Recording audio conversion exceeded 500ms",
-                ));
+                return Err(Error::from_hresult(AUDCLNT_E_BUFFER_TOO_LARGE));
             }
             frames
                 .try_reserve_exact(gap)
@@ -188,10 +188,7 @@ impl Converter {
                 }
                 output_frames += length / 8;
                 if output_frames > lexift_media::audio::MAX_QUEUE_FRAMES {
-                    return Err(Error::new(
-                        E_FAIL,
-                        "Recording audio conversion exceeded 500ms",
-                    ));
+                    return Err(Error::from_hresult(AUDCLNT_E_BUFFER_TOO_LARGE));
                 }
                 let time = sample.GetSampleTime()?;
                 if time < 0 {

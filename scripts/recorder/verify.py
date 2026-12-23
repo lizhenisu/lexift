@@ -147,12 +147,41 @@ def motion_field(path, ids):
     return stats
 
 
-def audio_stream(path, mode, expected, fps):
+def check_recovery_spectra(peaks, mode):
+    # [100 ms window, 440/660 Hz, left/right]. Reject silent windows, a
+    # missing channel or residual mixed samples in a single-input retry.
+    require(peaks.ndim == 3 and peaks.shape[1:] == (2, 2) and len(peaks) >= 8 and
+            np.isfinite(peaks).all() and np.min(peaks) >= 0, "recovery tone coverage")
+    system, mic = peaks[:, 0], peaks[:, 1]
+    if mode == "Mixed":
+        ratio = system / np.maximum(mic, 1e-9)
+        require(np.min(peaks) > .009 and np.min(ratio) > .7 and np.max(ratio) < 1.4,
+                "recovery mixed PCM")
+    elif mode == "System":
+        require(np.min(system) > .018 and np.max(mic) < .006, "recovery system PCM")
+    elif mode == "Microphone":
+        require(np.min(mic) > .018 and np.max(system) < .006, "recovery microphone PCM")
+    else:
+        raise AssertionError("unknown recovery input")
+
+
+def audio_stream(path, mode, expected, fps, *, recovery=False):
     levels = []
     count = 0
     tones = []
+    stable = []
+    if recovery:
+        require(fps <= expected <= 4*fps, "short fault segment duration")
     for data in stream(path, 8, 48000, "-map", "0:a:0", "-vn", "-f", "f32le"):
         pcm = np.frombuffer(data, "<f4").reshape(-1, 2)
+        if recovery:
+            # Bound the review and avoid encoder delay and tail padding.
+            require(count + len(pcm) <= expected * 48000 // fps + 1024, "extra recovery PCM")
+            for i in range(0, len(pcm) - 4799, 4800):
+                if count+i >= 4800 and count+i+9600 <= expected * 48000 // fps:
+                    # Both fixture tones have an integer cycle count in 100 ms.
+                    spectrum = abs(np.fft.rfft(pcm[i:i+4800], axis=0)) / 4800
+                    stable.append(spectrum[[44, 66]])
         count += len(pcm)
         require(np.isfinite(pcm).all() and np.max(abs(pcm)) < 0.95, "clipping")
         x = pcm[:, 0]
@@ -163,7 +192,10 @@ def audio_stream(path, mode, expected, fps):
             spectrum = abs(np.fft.rfft(x)) / len(x)
             tones.append([float(np.max(spectrum[h-2:h+3])) for h in (440, 660)])
     require(abs(count - expected * 48000 / fps) <= 1024, "audio padding")
+    if recovery:
+        check_recovery_spectra(np.asarray(stable), mode)
     if expected >= fps:
+        require(tones, "missing full spectrum")
         magnitude = np.median(tones, axis=0)
         if mode == "Mixed":
             require(min(magnitude) > 0.009 and 0.7 < magnitude[0] / magnitude[1] < 1.4, "mixed PCM")

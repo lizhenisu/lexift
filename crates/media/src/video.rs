@@ -56,7 +56,7 @@ pub struct Identity {
 pub struct ArtifactId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interruption {
-    AudioUnavailable,
+    Audio(crate::AudioFailure),
     LayoutChanged,
     CaptureClosed,
     CaptureUnavailable,

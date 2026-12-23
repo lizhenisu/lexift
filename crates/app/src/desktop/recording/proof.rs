@@ -10,13 +10,17 @@ pub(super) struct Scenes {
     jobs: BTreeMap<&'static str, Task<()>>,
     section: usize,
     choosing: bool,
+    pub(super) audio_alert: Option<&'static str>,
 }
 impl Session {
     pub(super) fn capture_controls(&mut self, profile: &Profile, cx: &mut AsyncApp) {
         let Some(dir) = profile.evidence.as_deref() else {
             return;
         };
-        if !profile.test_selection || !approved(dir) || self.proof.jobs.len() >= 10 {
+        // Four menus, ready/countdown/active/pause, two audio rejections
+        // and the interrupted preview title. At most one image per label.
+        const MAX_SCENES: usize = 4 + 4 + 2 + 1;
+        if !profile.test_selection || !approved(dir) || self.proof.jobs.len() >= MAX_SCENES {
             return;
         }
         let choosing = self.choosing(cx);
@@ -32,7 +36,17 @@ impl Session {
                 4 => "menu-4",
                 _ => return,
             },
-            Phase::Ready => "ready",
+            Phase::Ready => self.proof.audio_alert.take().unwrap_or("ready"),
+            Phase::PendingSave
+                if self.artifact.as_ref().is_some_and(|a| {
+                    matches!(
+                        a.info().interrupted,
+                        Some(lexift_media::Interruption::Audio(_))
+                    )
+                }) =>
+            {
+                "audio-preview"
+            }
             Phase::CountingDown => "countdown",
             Phase::Recording => "active",
             Phase::Paused => "pause",
@@ -45,7 +59,9 @@ impl Session {
         {
             return;
         }
-        let handle = if name == "countdown" {
+        let handle = if name == "audio-preview" {
+            self.view
+        } else if name == "countdown" {
             self.countdown
         } else {
             self.toolbar
@@ -55,13 +71,30 @@ impl Session {
             if controls::child::<bar::Countdown>(handle, cx).is_err() {
                 return;
             }
+        } else if name == "audio-preview" {
+            if controls::child::<video::Editor>(handle, cx).is_err() {
+                return;
+            }
         } else if controls::child::<bar::Toolbar>(handle, cx).is_err() {
             return;
         }
         let target = dir.join(format!("record-{}-{name}.png", self.id()));
         let Ok(Ok(frame)) = AnyWindowHandle::from(handle).update(cx, |_, w, cx| {
             w.draw(cx).clear(cx);
-            w.render_to_image()
+            let mut image = w.render_to_image()?;
+            if name == "audio-preview" {
+                // Return only the title strip from this synthetic preview.
+                let height = (f32::from(w.rem_size()) * 2.0 * w.scale_factor()).floor() as u32;
+                image = image::imageops::crop_imm(
+                    &image,
+                    0,
+                    0,
+                    image.width(),
+                    height.min(image.height()),
+                )
+                .to_image();
+            }
+            Ok::<_, anyhow::Error>(image)
         }) else {
             return;
         };

@@ -15,8 +15,8 @@ pub use windows::guarded::{Fault, inject_recording_fault_for_test, restrict_reco
 #[cfg(not(windows))]
 mod unsupported;
 pub use lexift_media::{
-    ArtifactId, AudioMode, Devices, Error, FrameRate, Identity, Interruption, Quality, Result,
-    Video,
+    ArtifactId, AudioFailure, AudioFault, AudioMode, Devices, Error, FrameRate, Identity,
+    Interruption, Quality, Result, Video,
 };
 pub use session::{
     Action, Command, Event, FinishReason, Phase, State, capture_bytes, recording_bounds as region,

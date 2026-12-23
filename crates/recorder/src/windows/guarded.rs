@@ -115,7 +115,13 @@ pub enum Fault {
     None,
     AudioUnavailable,
     AudioDenied,
+    AudioInitialization,
+    AudioFormat,
+    AudioStartTimeout,
+    AudioNoSamples,
+    AudioTail,
     DeviceChanged,
+    DeviceDisconnected,
     ServiceStopped,
     AudioBacklog,
     SourceClosed,
@@ -297,4 +303,54 @@ fn both_markers_must_match_at_the_sealed_ink_tail() {
     assert_eq!(card_marker(&slot), None);
     slot.fill(235);
     assert_eq!(card_marker(&slot), None);
+}
+
+/// The editor-host fixture exercises three stages in one recording. The
+/// standalone probe owns its own faults and never opts into this sequence.
+pub(super) struct AudioProof {
+    next: u8,
+    armed: Fault,
+}
+
+impl AudioProof {
+    pub(super) fn new(workspace: &std::path::Path, request: &crate::Prepare) -> Option<Self> {
+        (request.identity.session == 1
+            && diagnostic_folder(workspace, request, "record-audio-proof").is_some())
+        .then_some(Self {
+            next: 0,
+            armed: Fault::None,
+        })
+    }
+    pub(super) fn action(&mut self, control: crate::Control) -> Result<()> {
+        use crate::{AudioMode, Control};
+        let (next, fault) = match (self.next, control) {
+            (0, Control::ConfigureAudio(AudioMode::Microphone)) => (1, Fault::AudioDenied),
+            (1, Control::ConfigureAudio(AudioMode::Microphone)) => (2, Fault::None),
+            (2, Control::Start) => (3, Fault::AudioNoSamples),
+            (3, Control::ConfigureAudio(AudioMode::Mixed)) => (4, Fault::None),
+            (4, Control::Finish) => (5, Fault::AudioTail),
+            _ => return Ok(()),
+        };
+        FAULT
+            .compare_exchange(
+                self.armed as u8,
+                fault as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|_| Error::Stale)?;
+        self.next = next;
+        self.armed = fault;
+        Ok(())
+    }
+}
+impl Drop for AudioProof {
+    fn drop(&mut self) {
+        let _ = FAULT.compare_exchange(
+            self.armed as u8,
+            Fault::None as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
 }

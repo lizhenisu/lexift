@@ -147,7 +147,9 @@ impl Session {
             .is_some_and(|e| cx.update(|cx| e.read(cx).is_choosing()))
     }
     pub(super) fn report(&self, zh: &'static str, en: &'static str, cx: &mut AsyncApp) {
-        let text = language(cx).text(zh, en);
+        self.report_text(language(cx).text(zh, en).into(), cx);
+    }
+    pub(super) fn report_text(&self, text: gpui_kit::SharedString, cx: &mut AsyncApp) {
         if let Some(h) = self.view {
             let _ = h.update(cx, |_, w, cx| {
                 w.push_notification(Notification::error(text), cx);
@@ -155,7 +157,7 @@ impl Session {
         } else if let Some(h) = self.toolbar
             && let Ok(view) = child::<bar::Toolbar>(h, cx)
         {
-            view.update(cx, |bar, cx| bar.report(text.into(), cx));
+            view.update(cx, |bar, cx| bar.report(text, cx));
         }
     }
     pub(super) async fn prepare_delay(

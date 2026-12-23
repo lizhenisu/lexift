@@ -1,8 +1,9 @@
 //! Endpoint ownership and asynchronous preparation. Configuration acknowledges
 //! only initialized devices, and never starts a capture stream.
+use super::audio_failure::failure;
 use super::audio_source::Source;
 use lexift_media::{
-    Error, Result,
+    AudioFault, Error, Result,
     audio::{Mode, SAMPLE_RATE, Stream, mix},
 };
 
@@ -49,25 +50,27 @@ impl Sources {
         }
         Ok(())
     }
-    pub fn prepared(&self, mode: Mode) -> Result<bool> {
-        if (mode.system() && self.system.is_none())
-            || (mode.microphone() && self.microphone.is_none())
-        {
-            return Err(Error::new("Recording audio unavailable"));
+    // Keep checking the other input while one is pending so its explicit
+    // error takes precedence over a later timeout.
+    fn pending(&self, mode: Mode, ready: impl Fn((bool, bool)) -> bool) -> Result<Option<Mode>> {
+        let mut pending = None;
+        for (input, enabled, source) in [
+            (Mode::System, mode.system(), &self.system),
+            (Mode::Microphone, mode.microphone(), &self.microphone),
+        ] {
+            if enabled {
+                let source = source
+                    .as_ref()
+                    .ok_or_else(|| failure(input, AudioFault::MissingEndpoint))?;
+                if !ready(source.status()?) {
+                    pending.get_or_insert(input);
+                }
+            }
         }
-        let mut ready = true;
-        for source in [
-            mode.system().then_some(self.system.as_ref()).flatten(),
-            mode.microphone()
-                .then_some(self.microphone.as_ref())
-                .flatten(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            ready &= source.status()?.0;
-        }
-        Ok(ready)
+        Ok(pending)
+    }
+    pub fn preparing(&self, mode: Mode) -> Result<Option<Mode>> {
+        self.pending(mode, |(ready, _)| ready)
     }
     pub fn retain(&mut self, mode: Mode) {
         if !mode.system() {
@@ -97,17 +100,8 @@ impl Sources {
             source.stop();
         }
     }
-    pub fn running(&self) -> Result<bool> {
-        if (self.mode.system() && self.system.is_none())
-            || (self.mode.microphone() && self.microphone.is_none())
-        {
-            return Err(Error::new("Recording audio unavailable"));
-        }
-        let mut running = true;
-        for source in [&self.system, &self.microphone].into_iter().flatten() {
-            running &= source.status()?.1;
-        }
-        Ok(running)
+    pub fn starting(&self) -> Result<Option<Mode>> {
+        self.pending(self.mode, |(_, running)| running)
     }
     pub fn stopped(&self) -> Result<bool> {
         let mut stopped = true;
@@ -127,25 +121,33 @@ impl Sources {
             .enumerate()
         {
             if let Some(source) = source {
+                let input = super::audio_failure::source(index == 0);
                 for packet in source.drain()? {
                     if index == 0
                         && let Some(committed) = self.system_silence_committed
                         && crosses_silence(committed, packet.qpc, &packet.frames)
                     {
-                        return Err(Error::new(
-                            "Recording audio arrived after its committed silence interval",
-                        ));
+                        return Err(failure(input, AudioFault::Timing));
                     }
-                    if packet.silence_gap {
-                        stream.push_after_silence(packet.position, packet.qpc, packet.frames)?;
-                        continue;
-                    }
-                    stream.push(
-                        packet.position,
-                        packet.qpc,
-                        packet.frames,
-                        packet.discontinuity,
-                    )?;
+                    let result = if packet.silence_gap {
+                        stream.push_after_silence(packet.position, packet.qpc, packet.frames)
+                    } else {
+                        stream.push(
+                            packet.position,
+                            packet.qpc,
+                            packet.frames,
+                            packet.discontinuity,
+                        )
+                    };
+                    result.map_err(|e| {
+                        failure(
+                            input,
+                            match e {
+                                Error::Invalid("Audio queue exceeded 500ms") => AudioFault::Backlog,
+                                _ => AudioFault::Timing,
+                            },
+                        )
+                    })?;
                 }
             }
         }

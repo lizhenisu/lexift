@@ -3,15 +3,37 @@ use super::*;
 use std::io::{self, Write};
 
 fn event(rx: &Receiver<Notice>) -> Result<Notice> {
+    let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let e = rx
-            .recv_timeout(Duration::from_secs(12))
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| Error::new("event timeout"))?;
         if !matches!(e, Notice::Progress(_)) {
             return Ok(e);
         }
     }
 }
+
+fn fault_video() -> Video {
+    Video {
+        frame_rate: FrameRate::Fps60,
+        quality: Quality::High,
+    }
+}
+
+fn cause(source: AudioMode, kind: AudioFault) -> AudioFailure {
+    AudioFailure { source, kind }
+}
+
+fn observed(tag: &str, step: &str, fault: AudioFailure) {
+    println!(
+        "audio-error {tag} {step} {:?} {:?}",
+        fault.source, fault.kind
+    );
+}
+
+// Keep a full second clear of the AAC priming/tail for both channels.
+const SOUND_SEGMENT: Duration = Duration::from_millis(1350);
 
 fn checkpoint(sequence: usize, tag: &str) -> Result<()> {
     println!("retired {sequence} {tag}");
@@ -25,20 +47,9 @@ fn checkpoint(sequence: usize, tag: &str) -> Result<()> {
 }
 impl Camera {
     fn awake(&mut self, index: usize, mode: AudioMode) -> Result<(Identity, Receiver<Notice>)> {
-        let (mut id, rx) = self.prepare(
-            index,
-            Video {
-                frame_rate: FrameRate::Fps60,
-                quality: Quality::High,
-            },
-            false,
-        )?;
+        let (mut id, rx) = self.prepare(index, fault_video(), false)?;
         if mode != AudioMode::Silent {
-            self.host
-                .control(next(&mut id), Control::ConfigureAudio(mode))?;
-            if !matches!(event(&rx)?, Notice::AudioConfigured{result:Ok(m),..} if m==mode) {
-                return Err(Error::Audio);
-            }
+            self.select_audio(&mut id, &rx, mode)?;
         }
         self.host.control(next(&mut id), Control::Start)?;
         if !matches!(receive(&rx,"start")?,Notice::Started(i) if i==id) {
@@ -133,14 +144,166 @@ impl Camera {
         self.persist(artifact, tag)
     }
 
-    fn retry(&mut self, tag: &str) -> Result<()> {
-        let (mut id, rx) = self.awake(0, AudioMode::Silent)?;
-        wait_for(&rx, Duration::from_millis(130))?;
+    fn select_audio(
+        &self,
+        id: &mut Identity,
+        rx: &Receiver<Notice>,
+        mode: AudioMode,
+    ) -> Result<Devices> {
+        self.host.control(next(id), Control::ConfigureAudio(mode))?;
+        match event(rx)? {
+            Notice::AudioConfigured {
+                identity,
+                result: Ok(actual),
+                devices,
+            } if identity == *id
+                && mode == actual
+                && devices.system.is_some() == mode.system()
+                && devices.microphone.is_some() == mode.microphone() =>
+            {
+                Ok(devices)
+            }
+            _ => Err(Error::Audio),
+        }
+    }
+
+    fn save_retry(
+        &self,
+        tag: &str,
+        mut id: Identity,
+        rx: Receiver<Notice>,
+        mode: AudioMode,
+    ) -> Result<()> {
+        let wait = if mode == AudioMode::Silent {
+            Duration::from_millis(130)
+        } else {
+            SOUND_SEGMENT
+        };
+        wait_for(&rx, wait)?;
         self.command(0, 3)?;
         self.finish(&mut id, &rx, None, &format!("retry-{tag}"))?;
         self.dispose(id, rx)?;
         println!("recovered {tag}");
         Ok(())
+    }
+
+    fn retry(&mut self, tag: &str, mode: AudioMode) -> Result<()> {
+        let (id, rx) = self.awake(0, mode)?;
+        self.save_retry(tag, id, rx, mode)
+    }
+
+    fn prepare_failure(&mut self, fault: Fault, kind: AudioFault) -> Result<()> {
+        let tag = format!("{fault:?}");
+        let (mut id, rx) = self.prepare(0, fault_video(), false)?;
+        let mut previous = Devices::default();
+        for (mode, input) in [
+            (AudioMode::System, AudioMode::System),
+            (AudioMode::Mixed, AudioMode::Microphone),
+        ] {
+            let expected = cause(input, kind);
+            inject_recording_fault_for_test(fault)?;
+            self.host
+                .control(next(&mut id), Control::ConfigureAudio(mode))?;
+            let outcome = event(&rx)?;
+            inject_recording_fault_for_test(Fault::None)?;
+            if !matches!(outcome, Notice::AudioConfigured {
+                identity, result: Err(Error::AudioCapture(error)), devices,
+            } if identity == id && error == expected && devices == previous)
+            {
+                return Err(Error::new("unconfirmed audio preparation failure"));
+            }
+            observed(&tag, "configure", expected);
+            let devices = self.select_audio(&mut id, &rx, mode)?;
+            if mode == AudioMode::Mixed && devices.system != previous.system {
+                return Err(Error::new("working audio input was replaced"));
+            }
+            previous = devices;
+        }
+        self.host.control(next(&mut id), Control::Start)?;
+        if !matches!(event(&rx)?, Notice::Started(identity) if identity == id) {
+            return Err(Error::new("audio configuration retry"));
+        }
+        self.save_retry(&tag, id, rx, AudioMode::Mixed)
+    }
+
+    fn start_failure(&mut self, fault: Fault, kind: AudioFault) -> Result<()> {
+        let tag = format!("{fault:?}");
+        let (mut id, rx) = self.prepare(0, fault_video(), false)?;
+        let mode = AudioMode::Microphone;
+        let original = self.select_audio(&mut id, &rx, mode)?;
+        let expected = cause(mode, kind);
+        inject_recording_fault_for_test(fault)?;
+        self.host.control(next(&mut id), Control::Start)?;
+        let rejected = event(&rx)?;
+        inject_recording_fault_for_test(Fault::None)?;
+        if !matches!(rejected, Notice::StartRejected { identity, error: Error::AudioCapture(error) }
+            if identity == id && error == expected)
+        {
+            return Err(Error::new("unconfirmed start rejection"));
+        }
+        observed(&tag, "start", expected);
+        if self.select_audio(&mut id, &rx, mode)? == original {
+            return Err(Error::new("startup reused a retired source"));
+        }
+        self.host.control(next(&mut id), Control::Start)?;
+        if !matches!(event(&rx)?, Notice::Started(identity) if identity == id) {
+            return Err(Error::new("start retry failed"));
+        }
+        self.save_retry(&tag, id, rx, mode)
+    }
+
+    fn boundary_failure(
+        &mut self,
+        tag: &str,
+        command: Control,
+        fault: Fault,
+        kind: AudioFault,
+    ) -> Result<()> {
+        let input = if command == Control::Resume {
+            AudioMode::Microphone
+        } else {
+            AudioMode::Mixed
+        };
+        let (mut id, rx) = self.awake(1, input)?;
+        wait_for(&rx, SOUND_SEGMENT)?;
+        if command == Control::Resume {
+            self.host.control(next(&mut id), Control::Pause)?;
+            if !matches!(event(&rx)?, Notice::Paused(identity) if identity == id) {
+                return Err(Error::Stale);
+            }
+        }
+        let expected = cause(AudioMode::Microphone, kind);
+        let reason = Interruption::Audio(expected);
+        inject_recording_fault_for_test(fault)?;
+        self.host.control(next(&mut id), command)?;
+        let outcome = event(&rx)?;
+        inject_recording_fault_for_test(Fault::None)?;
+        match outcome {
+            Notice::Interrupted {
+                identity,
+                reason: actual,
+            } if command != Control::Finish && identity == id && actual == reason => {
+                self.finish(&mut id, &rx, Some(reason), tag)?;
+            }
+            Notice::Finished {
+                identity, artifact, ..
+            } if command == Control::Finish
+                && identity == id
+                && artifact.info().interrupted == Some(reason) =>
+            {
+                self.persist(artifact, tag)?;
+            }
+            _ => return Err(Error::new("lost accepted audio at boundary")),
+        }
+        let step = match command {
+            Control::Finish => "finish",
+            Control::Pause => "pause",
+            Control::Resume => "resume",
+            _ => return Err(Error::Stale),
+        };
+        observed(tag, step, expected);
+        self.dispose(id, rx)?;
+        self.retry(tag, AudioMode::System)
     }
 
     pub(super) fn faults(&mut self) -> Result<()> {
@@ -162,29 +325,40 @@ impl Camera {
         self.finish(&mut id, &rx, None, "paused")?;
         self.dispose(id, rx)?;
 
-        for failure in [Fault::AudioUnavailable, Fault::AudioDenied] {
-            let (mut id, rx) = self.prepare(0, Video::default(), false)?;
-            inject_recording_fault_for_test(failure)?;
-            self.host
-                .control(next(&mut id), Control::ConfigureAudio(AudioMode::System))?;
-            if !matches!(event(&rx)?, Notice::AudioConfigured { result: Err(_), .. }) {
-                return Err(Error::Audio);
-            }
-            inject_recording_fault_for_test(Fault::None)?;
-            self.host
-                .control(next(&mut id), Control::ConfigureAudio(AudioMode::Mixed))?;
-            if !matches!(
-                event(&rx)?,
-                Notice::AudioConfigured {
-                    result: Ok(AudioMode::Mixed),
-                    ..
-                }
-            ) {
-                return Err(Error::Audio);
-            }
-            self.dispose(id, rx)?;
-            self.retry(&format!("{failure:?}"))?;
+        for (fault, kind) in [
+            (Fault::AudioUnavailable, AudioFault::MissingEndpoint),
+            (Fault::AudioDenied, AudioFault::PermissionDenied),
+            (Fault::AudioInitialization, AudioFault::InitializationFailed),
+            (Fault::AudioFormat, AudioFault::UnsupportedFormat),
+        ] {
+            self.prepare_failure(fault, kind)?;
         }
+        self.start_failure(Fault::AudioStartTimeout, AudioFault::InitializationFailed)?;
+        self.start_failure(Fault::AudioNoSamples, AudioFault::NoSamples)?;
+        self.boundary_failure(
+            "PauseTail",
+            Control::Pause,
+            Fault::AudioTail,
+            AudioFault::DeviceDisconnected,
+        )?;
+        self.boundary_failure(
+            "FinishTail",
+            Control::Finish,
+            Fault::AudioTail,
+            AudioFault::DeviceDisconnected,
+        )?;
+        self.boundary_failure(
+            "ResumeTimeout",
+            Control::Resume,
+            Fault::AudioStartTimeout,
+            AudioFault::InitializationFailed,
+        )?;
+        self.boundary_failure(
+            "ResumeNoSamples",
+            Control::Resume,
+            Fault::AudioNoSamples,
+            AudioFault::NoSamples,
+        )?;
         for failure in [Fault::Write, Fault::Finalize] {
             let (mut id, rx) = self.awake(0, AudioMode::Silent)?;
             wait_for(&rx, Duration::from_millis(200))?;
@@ -203,12 +377,25 @@ impl Camera {
             }
             inject_recording_fault_for_test(Fault::None)?;
             self.dispose(id, rx)?;
-            self.retry(&format!("{failure:?}"))?;
+            self.retry(&format!("{failure:?}"), AudioMode::Silent)?;
         }
         for (fault, expected) in [
-            (Fault::DeviceChanged, Interruption::AudioUnavailable),
-            (Fault::ServiceStopped, Interruption::AudioUnavailable),
-            (Fault::AudioBacklog, Interruption::AudioUnavailable),
+            (
+                Fault::DeviceChanged,
+                Interruption::Audio(cause(AudioMode::System, AudioFault::DeviceChanged)),
+            ),
+            (
+                Fault::DeviceDisconnected,
+                Interruption::Audio(cause(AudioMode::Microphone, AudioFault::DeviceDisconnected)),
+            ),
+            (
+                Fault::ServiceStopped,
+                Interruption::Audio(cause(AudioMode::System, AudioFault::ServiceUnavailable)),
+            ),
+            (
+                Fault::AudioBacklog,
+                Interruption::Audio(cause(AudioMode::Microphone, AudioFault::Backlog)),
+            ),
             (Fault::DisplayChanged, Interruption::LayoutChanged),
             (Fault::SourceClosed, Interruption::CaptureClosed),
             (Fault::CaptureLost, Interruption::CaptureUnavailable),
@@ -216,23 +403,42 @@ impl Camera {
             (Fault::Delay50, Interruption::CaptureUnavailable),
             (Fault::Delay20, Interruption::CaptureUnavailable),
         ] {
-            let mode = if expected == Interruption::AudioUnavailable {
+            let mode = if matches!(expected, Interruption::Audio(_)) {
                 AudioMode::Mixed
             } else {
                 AudioMode::Silent
             };
             let (mut id, rx) = self.awake(1, mode)?;
-            wait_for(&rx, Duration::from_millis(240))?;
+            wait_for(
+                &rx,
+                if mode == AudioMode::Mixed {
+                    SOUND_SEGMENT
+                } else {
+                    Duration::from_millis(240)
+                },
+            )?;
             inject_recording_fault_for_test(fault)?;
             let outcome = event(&rx)?;
             inject_recording_fault_for_test(Fault::None)?;
-            if !matches!(outcome,Notice::Interrupted{reason,..} if reason==expected) {
+            if !matches!(outcome,Notice::Interrupted{identity,reason} if identity == id && reason==expected)
+            {
                 return Err(Error::new("missing interruption"));
             }
             let tag = format!("{fault:?}");
             self.finish(&mut id, &rx, Some(expected), &tag)?;
             self.dispose(id, rx)?;
-            self.retry(&tag)?;
+            let retry = match expected {
+                Interruption::Audio(error) => {
+                    observed(&tag, "record", error);
+                    if error.source == AudioMode::System {
+                        AudioMode::Microphone
+                    } else {
+                        AudioMode::System
+                    }
+                }
+                _ => AudioMode::Silent,
+            };
+            self.retry(&tag, retry)?;
         }
         Ok(())
     }

@@ -1,5 +1,7 @@
 //! One bounded capture state machine. A single pending video slot remains replaceable until the last presentation fence.
+use super::audio_failure::failure;
 use super::*;
+use crate::{AudioFailure, AudioFault, AudioMode};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Preparing,
@@ -15,6 +17,8 @@ enum Phase {
 }
 struct Job {
     workspace: PathBuf,
+    #[cfg(feature = "native-tests")]
+    audio_proof: Option<guarded::AudioProof>,
     runtime: Option<Runtime>,
     estimated_texture_bytes: u64,
     wake: Option<SyncSender<Message>>,
@@ -32,7 +36,6 @@ struct Job {
     window_epoch: u64,
     frames: u64,
     audio_target: u64,
-    audio_wait_failed: bool,
     sequence: u64,
     current: Vec<u8>,
     next: Vec<u8>,
@@ -49,6 +52,8 @@ struct Job {
 impl Job {
     fn prepare(request: Prepare, listener: Listener, workspace: PathBuf) -> Self {
         Self {
+            #[cfg(feature = "native-tests")]
+            audio_proof: None,
             workspace,
             runtime: None,
             estimated_texture_bytes: 0,
@@ -67,7 +72,6 @@ impl Job {
             window_epoch: 0,
             frames: 0,
             audio_target: 0,
-            audio_wait_failed: false,
             sequence: 0,
             current: Vec::new(),
             next: Vec::new(),
@@ -125,6 +129,10 @@ impl Job {
             Runtime::missing_for_test()?;
             return Err(Error::Stale);
         }
+        #[cfg(feature = "native-tests")]
+        {
+            self.audio_proof = guarded::AudioProof::new(&self.workspace, &self.request);
+        }
         self.runtime = Some(Runtime::start()?);
         let b = self.request.bounds;
         let (w, h) = ((b.right - b.left) as u32, (b.bottom - b.top) as u32);
@@ -181,6 +189,10 @@ impl Job {
             return Ok(());
         }
         self.request.identity = id;
+        #[cfg(feature = "native-tests")]
+        if let Some(proof) = self.audio_proof.as_mut() {
+            proof.action(action)?;
+        }
         if let Control::Interrupt(reason) = action {
             self.diagnostics.stopping = Some(Instant::now());
             self.audio.stop();
@@ -249,8 +261,8 @@ impl Job {
                 }
                 let b = self.request.bounds;
                 let started = (|| -> Result<()> {
-                    if !self.audio.prepared(self.audio.mode)? {
-                        return Err(Error::Audio);
+                    if let Some(input) = self.audio.preparing(self.audio.mode)? {
+                        return Err(failure(input, AudioFault::InitializationFailed));
                     }
                     exclusions(&self.request)?;
                     self.encoder = Some(Writer::new(
@@ -401,15 +413,16 @@ impl Job {
     }
     fn tick(&mut self, gate: &Mutex<Gate>) -> Result<()> {
         if let Some((mode, identity, since)) = self.audio_configuration {
-            let result = self.audio.prepared(mode).and_then(|ready| {
-                if ready {
-                    Ok(Some(mode))
-                } else if since.elapsed() > Duration::from_secs(5) {
-                    Err(Error::new("Recording audio unavailable"))
-                } else {
-                    Ok(None)
-                }
-            });
+            let result = self
+                .audio
+                .preparing(mode)
+                .and_then(|pending| match pending {
+                    None => Ok(Some(mode)),
+                    Some(input) if since.elapsed() >= Duration::from_secs(5) => {
+                        Err(failure(input, AudioFault::InitializationFailed))
+                    }
+                    Some(_) => Ok(None),
+                });
             match result {
                 Ok(None) => return Ok(()),
                 Ok(Some(mode)) => {
@@ -441,37 +454,25 @@ impl Job {
                 | Phase::Paused
                 | Phase::Resuming
                 | Phase::Finishing
-        ) && let Err(error) = self.audio.collect()
-        {
-            return self.audio_interrupted(error);
+        ) {
+            self.audio.collect()?;
         }
-        if self.phase == Phase::Pausing {
-            let stopped = match self.audio.stopped() {
-                Ok(stopped) => stopped,
-                Err(error) => return self.audio_interrupted(error),
-            };
-            if stopped {
-                self.audio.collect()?;
+        if matches!(self.phase, Phase::Pausing | Phase::Finishing) {
+            if !self.audio.stopped()? {
+                return Ok(());
+            }
+            // Stop publishes tail PCM before its stopped flag. Observe the
+            // flag before the second drain. Both drains and both transitions
+            // go through the same interruption handler.
+            self.audio.collect()?;
+            if self.phase == Phase::Pausing {
                 self.write_audio_to(
                     self.frames * 48_000 / u64::from(self.request.video.frame_rate.get()),
                 )?;
                 self.phase = Phase::Paused;
                 self.progress();
                 (self.listener)(Notice::Paused(self.request.identity));
-            }
-            return Ok(());
-        }
-        if self.phase == Phase::Finishing {
-            match self.audio.stopped() {
-                Ok(false) => return Ok(()),
-                Err(error) => return self.audio_interrupted(error),
-                Ok(true) => {
-                    // Stop publishes tail PCM before its stopped flag. Drain
-                    // again after observing that flag, closing the queue race.
-                    if let Err(error) = self.audio.collect() {
-                        return self.audio_interrupted(error);
-                    }
-                }
+                return Ok(());
             }
         }
         if self.phase == Phase::Finishing && self.capture.is_none() {
@@ -483,44 +484,14 @@ impl Job {
         if matches!(
             self.phase,
             Phase::Starting | Phase::Resuming | Phase::Recording
-        ) {
-            match self.audio.running() {
-                Ok(false) if self.phase == Phase::Starting || self.phase == Phase::Resuming => {
-                    return Ok(());
-                }
-                Err(error) if self.phase == Phase::Starting => {
-                    return self.audio_interrupted(error);
-                }
-                Err(_) => {
-                    self.audio.stop();
-                    self.audio.retire_sources();
-                    self.capture.take();
-                    self.interrupted = Some(Interruption::AudioUnavailable);
-                    if let Some(clock) = &mut self.clock {
-                        clock.stop(self.origin.elapsed());
-                    }
-                    self.phase = Phase::Paused;
-                    (self.listener)(Notice::Interrupted {
-                        identity: self.request.identity,
-                        reason: Interruption::AudioUnavailable,
-                    });
-                    return Ok(());
-                }
-                _ => {}
-            }
+        ) && !self.audio_started(Instant::now())?
+        {
+            return Ok(());
         }
         if !matches!(
             self.phase,
             Phase::Starting | Phase::Recording | Phase::Resuming | Phase::Finishing
         ) {
-            return Ok(());
-        }
-        if matches!(self.phase, Phase::Starting | Phase::Resuming) && !self.audio.media_ready() {
-            if Instant::now() >= self.start_deadline {
-                return self.audio_interrupted(Error::new(
-                    "Recording microphone has no valid startup samples",
-                ));
-            }
             return Ok(());
         }
         let capture = self
@@ -791,8 +762,7 @@ impl Job {
             return Ok(());
         }
         if self.audio_target.saturating_sub(self.audio.written) > 24_000 {
-            self.audio_wait_failed = true;
-            return Err(Error::new("Recording audio backlog exceeded 500ms"));
+            return Err(failure(self.audio.mode, AudioFault::Backlog));
         }
         let now = qpc_100ns().map_err(err)?;
         while self.audio.written < self.audio_target {
@@ -805,7 +775,28 @@ impl Job {
         }
         Ok(())
     }
-    fn audio_interrupted(&mut self, error: Error) -> Result<()> {
+    fn audio_started(&self, now: Instant) -> Result<bool> {
+        if let Some(input) = self.audio.starting()? {
+            if self.phase == Phase::Recording {
+                return Err(failure(input, AudioFault::DeviceDisconnected));
+            }
+            if now >= self.start_deadline {
+                return Err(failure(input, AudioFault::InitializationFailed));
+            }
+            return Ok(false);
+        }
+        if self.phase != Phase::Recording && !self.audio.media_ready() {
+            if now >= self.start_deadline {
+                return Err(failure(AudioMode::Microphone, AudioFault::NoSamples));
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    // Returning a reason means Finish was already requested and must seal
+    // immediately. Other phases wait for the host's next request identity.
+    fn audio_interrupted(&mut self, cause: AudioFailure) -> Option<Interruption> {
         self.audio.stop();
         self.audio.retire_sources();
         self.capture.take();
@@ -816,43 +807,26 @@ impl Job {
             self.encoder.take();
 
             self.phase = Phase::Ready;
-            let message = error.to_string();
-            let error = if [
-                "Recording audio unavailable",
-                "Recording audio permission denied",
-                "Recording audio device changed",
-                "Recording audio service unavailable",
-                "Recording audio format unsupported",
-                "Recording audio queue is full",
-                "Recording audio timing failed",
-            ]
-            .contains(&message.as_str())
-            {
-                error
-            } else if message.contains("500ms") {
-                Error::new("Recording audio queue is full")
-            } else {
-                Error::new("Recording audio timing failed")
-            };
             (self.listener)(Notice::StartRejected {
                 identity: self.request.identity,
-                error,
+                error: Error::AudioCapture(cause),
             });
-            return Ok(());
+            return None;
         }
         if let Some(clock) = &mut self.clock {
             clock.stop(self.origin.elapsed());
         }
+        let reason = Interruption::Audio(cause);
+        self.interrupted = Some(reason);
         if self.phase == Phase::Finishing {
-            return self.seal(Some(Interruption::AudioUnavailable));
+            return Some(reason);
         }
-        self.interrupted = Some(Interruption::AudioUnavailable);
         self.phase = Phase::Paused;
         (self.listener)(Notice::Interrupted {
             identity: self.request.identity,
-            reason: Interruption::AudioUnavailable,
+            reason,
         });
-        Ok(())
+        None
     }
     fn observe_encoded(&mut self) {
         if self.diagnostics.first_encoded.is_some()
@@ -960,8 +934,10 @@ pub(crate) fn run(
         } else if let Some(current) = job.as_mut()
             && let Err(error) = current.tick(&gate)
         {
-            if std::mem::take(&mut current.audio_wait_failed) {
-                if let Err(e) = current.audio_interrupted(error) {
+            if let Error::AudioCapture(cause) = error {
+                if let Some(reason) = current.audio_interrupted(cause)
+                    && let Err(e) = current.seal(Some(reason))
+                {
                     current.fail(e)
                 }
             } else {
@@ -982,3 +958,6 @@ pub(crate) fn run(
         }
     }
 }
+
+#[cfg(all(test, not(feature = "native-tests")))]
+mod audio_tests;
