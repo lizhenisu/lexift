@@ -2,6 +2,42 @@ use super::{Admission, Next, SaveState, admission, outcome};
 use lexift_translation::Error;
 
 #[test]
+fn an_early_timer_cannot_consume_the_only_settings_deadline() {
+    use super::{Duration, Instant, WAIT, await_deadline};
+    use std::cell::Cell;
+
+    let start = Instant::now();
+    let end = start + WAIT;
+    let now = Cell::new(start);
+    let mut delays = Vec::new();
+    futures_lite::future::block_on(await_deadline(
+        end,
+        || now.get(),
+        |delay| {
+            delays.push(delay);
+            now.set(match delays.len() {
+                1 => end - Duration::from_millis(6),
+                2 => end - Duration::from_micros(70),
+                3 => end,
+                _ => panic!("timer scheduled after the deadline"),
+            });
+            std::future::ready(())
+        },
+    ));
+    assert_eq!(
+        delays,
+        [WAIT, Duration::from_millis(6), Duration::from_millis(1)]
+    );
+    for at in [end, end + WAIT] {
+        futures_lite::future::block_on(await_deadline(
+            end,
+            || at,
+            |_| -> std::future::Ready<()> { panic!("expired wait must post immediately") },
+        ));
+    }
+}
+
+#[test]
 fn only_the_original_durable_commit_can_continue_quit() {
     let receipt = SaveState::Committed(8);
     assert_eq!(outcome(8, SaveState::Writing(8), false), Next::Waiting);

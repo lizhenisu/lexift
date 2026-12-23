@@ -162,10 +162,7 @@ impl Desktop {
             Input::Success(window) => {
                 if self.profile.record(ui::TRANSLATE, cx).await.is_err() {
                     let _ = window.update(cx, |_, window, cx| {
-                        window.push_notification(
-                            feedback(NotificationType::Error, Msg::HistorySaveFailed),
-                            cx,
-                        );
+                        feedback::show(NotificationType::Error, Msg::HistorySaveFailed, window, cx);
                     });
                 } else {
                     self.update_recents(cx);

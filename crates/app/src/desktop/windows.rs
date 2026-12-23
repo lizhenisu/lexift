@@ -272,10 +272,7 @@ impl Desktop {
                                         current.tray_error(),
                                     ));
                                 }
-                                window.push_notification(
-                                    feedback(NotificationType::Error, Msg::QueueFull),
-                                    cx,
-                                );
+                                feedback::show(NotificationType::Error, Msg::QueueFull, window, cx);
                             }
                         })
                         .detach();

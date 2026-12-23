@@ -122,10 +122,10 @@ function Assert-ExitValue {
 
 function Wait-ExitFailure {
     $expected=if ($exitCase -eq 'failure') {
-        if ($locale -eq 'zh') {'翻译设置未保存。已取消退出，请重试。'}
-        else {"Exit canceled. Translation settings weren't saved. Retry on the Translation page."}
-    } elseif ($locale -eq 'zh') {'保存超时，已取消退出。请检查翻译设置。'}
-    else {'Exit canceled. Saving took too long. Check Translation and try again.'}
+        if ($locale -eq 'zh') {'翻译设置未保存，已取消退出。'}
+        else {"Quit canceled. Translation settings couldn’t be saved."}
+    } elseif ($locale -eq 'zh') {'翻译设置保存超时，已取消退出。'}
+    else {'Quit canceled. Timed out saving translation settings.'}
     $watch=[Diagnostics.Stopwatch]::StartNew()
     do {
         if ($app.HasExited -or ![Desktop]::Owned($app.Id,$settings)) {throw 'settings lost during protected quit'}
@@ -138,11 +138,28 @@ function Wait-ExitFailure {
             # Check the settled notification as well as the first accessible
             # text. Kit slides the toast into view after UIA can see it.
             [Threading.Thread]::Sleep(390)
-            $shown=(Wait-Controls $settings @('app-feedback'))['app-feedback']
+            $notice=Wait-Controls $settings @('app-feedback','app-feedback-close')
+            $shown=$notice['app-feedback']
+            $close=$notice['app-feedback-close']
+            $name=if ($locale -eq 'zh') {'关闭通知'} else {'Dismiss notification'}
+            $client=[Desktop]::Client($app.Id,$settings)
             if ($shown.name -cne $expected -or $shown.y -lt 44*$requestedDpi/96) {
                 throw 'notification overlaps the native caption'
             }
+            if ($close.role -cne 'ControlType.Button' -or $close.name -cne $name -or
+                !$close.enabled -or !$close.focusable -or $close.offscreen -or
+                $close.x -lt $shown.x+$shown.width-1 -or $close.x+$close.width -gt $client.Width -or
+                $close.y -lt 44*$requestedDpi/96 -or $close.y+$close.height -gt $client.Height) {
+                throw 'notification close action is missing, clipped or not localized'
+            }
+            $scale=$requestedDpi/96
+            if ($client.Width -le 700*$scale -and (
+                $shown.x -lt 344*$scale -or ($shown.y+$shown.height) -gt 106*$scale -or
+                ($close.y+$close.height) -gt 106*$scale)){
+                throw 'narrow notification overlaps the page title or first setting'
+            }
             Save-Client $settings "$exitCase-notice" | Out-Null
+            Write-Record 'checks.jsonl' @{test='exit-notice-close';case=$exitCase;locale=$locale;dpi=$requestedDpi;accessible=$true}
             return
         }
         [Threading.Thread]::Sleep(42)
@@ -179,6 +196,7 @@ function Test-ExitWrite {
     Send-Key $settings 115 18
     Assert-MainWindow $settings
     [void](Wait-Services @('services-progress'))
+    $quitWatch=[Diagnostics.Stopwatch]::StartNew()
     Invoke-ExitCommand
     Wait-ExitMarker 'exit-waiting-for-settings' -PidMarker
     Assert-MainWindow $settings
@@ -188,7 +206,12 @@ function Test-ExitWrite {
         Assert-MainWindow $settings
     }
     if ($exitCase -eq 'during') {New-ExitDraft}
-    if ($exitCase -eq 'timeout') {Wait-ExitFailure}
+    if ($exitCase -eq 'timeout') {
+        Wait-ExitFailure
+        $elapsed=$quitWatch.ElapsedMilliseconds
+        if ($elapsed -lt 8000) {throw 'protected quit timed out too early'}
+        Write-Record 'checks.jsonl' @{test='timeout-settled';command_to_settled_ms=$elapsed}
+    }
     if ([IO.File]::Exists($file) -or $app.HasExited) {throw 'quit or write preceded release'}
     if ([IO.File]::Exists((Join-Path $directory 'recent.sqlite3'))) {Assert-History}
     $script:stage="$exitCase/release"

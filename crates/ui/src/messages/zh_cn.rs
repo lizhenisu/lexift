@@ -140,13 +140,13 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::ResetShortcutUnavailable => "无法注册默认快捷键，原设置已保留。",
         Msg::ResetWriteFailed => "设置未能重置。请检查写入权限后重试。",
         Msg::HistoryClearFailed => "无法清空最近记录，请稍后重试。",
-        Msg::OpenLinkFailed => "无法打开链接，请检查默认浏览器后重试。",
+        Msg::OpenLinkFailed => "无法打开链接，请检查默认浏览器。",
         Msg::StartupRollbackFailed => "未能完整恢复登录启动项，请在通用页检查。",
         Msg::HistoryCleared => "最近记录已清空。",
         Msg::DefaultsRestored => "已恢复默认设置。",
         Msg::QueueFull => "请求过多，请稍后再试。",
-        Msg::TranslationExitTimedOut => "保存超时，已取消退出。请检查翻译设置。",
-        Msg::TranslationExitSaveFailed => "翻译设置未保存。已取消退出，请重试。",
+        Msg::TranslationExitTimedOut => "翻译设置保存超时，已取消退出。",
+        Msg::TranslationExitSaveFailed => "翻译设置未保存，已取消退出。",
         Msg::SettingsReadFailed => "无法读取设置，当前使用默认值。原文件已保留。",
 
         // Language

@@ -106,7 +106,7 @@ impl Desktop {
             return self.dispatch_command(None, QUIT, true, cx).await;
         }
         let _ = owner.update(cx, |_, window, cx| {
-            window.remove_notification::<DesktopError>(cx);
+            feedback::clear(window, cx);
         });
         self.sync_system(Some(op), cx);
         let reply = match op {
@@ -129,13 +129,13 @@ impl Desktop {
         self.sync_system(None, cx);
         let _ = owner.update(cx, |_, window, cx| {
             if let Err(error) = reply {
-                window.push_notification(feedback(NotificationType::Error, error.message()), cx);
+                feedback::show(NotificationType::Error, error.message(), window, cx);
             } else if let Some(copy) = match op {
                 Operation::ClearRecent => Some(Msg::HistoryCleared),
                 Operation::Reset => Some(Msg::DefaultsRestored),
                 _ => None,
             } {
-                window.push_notification(feedback(NotificationType::Success, copy), cx);
+                feedback::show(NotificationType::Success, copy, window, cx);
             }
         });
         Ok(())

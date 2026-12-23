@@ -1,5 +1,4 @@
 use super::*;
-use gpui_kit::component::WindowExt;
 use lexift_platform::Speech;
 use lexift_service_settings::TranslationServices;
 use std::sync::Mutex;
@@ -146,10 +145,7 @@ impl Controller {
                 if self.pin(value, window, cx).is_ok() {
                     view.update(cx, |doc, cx| doc.set_pinned(value, cx));
                 } else {
-                    window.push_notification(
-                        feedback(NotificationType::Error, Msg::ActionFailed),
-                        cx,
-                    );
+                    feedback::show(NotificationType::Error, Msg::ActionFailed, window, cx);
                 }
             }
             Event::Drag => {
@@ -317,7 +313,7 @@ impl Controller {
 }
 
 fn queue_full(window: &mut Window, cx: &mut App) {
-    window.push_notification(feedback(NotificationType::Error, Msg::QueueFull), cx);
+    feedback::show(NotificationType::Error, Msg::QueueFull, window, cx);
 }
 
 pub(super) struct Destination {

@@ -453,10 +453,7 @@ impl Session {
                         // Never lock the panel in a permanent "closing" state
                         // when the bounded command dispatcher is saturated.
                         panel.update(cx, |view, cx| view.dispatch_failed(cx));
-                        window.push_notification(
-                            feedback(NotificationType::Error, Msg::HistorySaveFailed),
-                            cx,
-                        );
+                        feedback::show(NotificationType::Error, Msg::HistorySaveFailed, window, cx);
                     }
                 });
             });

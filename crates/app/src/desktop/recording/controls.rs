@@ -154,22 +154,10 @@ impl Session {
     ) {
         let message = bar::Feedback::new(zh, en);
         if let Some(h) = self.view {
-            let _ = h.update(cx, |_, w, cx| {
-                let alert = Notification::new()
-                    .id::<bar::Feedback>()
-                    .with_type(NotificationType::Error)
-                    .content(move |_, _, cx| {
-                        let text = message.text(cx.global::<Appearance>().language());
-                        div()
-                            .id("record-preview-feedback")
-                            .accessibility_id("record-preview-feedback")
-                            .role(Role::Alert)
-                            .aria_label(text.clone())
-                            .text_sm()
-                            .child(text)
-                            .into_any_element()
-                    });
-                w.push_notification(alert, cx);
+            // The feedback layer is owned by Root. Borrow the window without
+            // also holding a mutable borrow of its root during lookup.
+            let _ = AnyWindowHandle::from(h).update(cx, |_, w, cx| {
+                feedback::preview(message, w, cx);
             });
         } else if let Some(h) = self.toolbar
             && let Ok(view) = child::<bar::Toolbar>(h, cx)

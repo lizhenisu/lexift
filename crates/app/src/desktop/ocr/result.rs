@@ -212,8 +212,10 @@ impl Desktop {
                                         )))
                                         .is_err()
                                     {
-                                        window.push_notification(
-                                            feedback(NotificationType::Error, Msg::QueueFull),
+                                        feedback::show(
+                                            NotificationType::Error,
+                                            Msg::QueueFull,
+                                            window,
                                             cx,
                                         );
                                     }

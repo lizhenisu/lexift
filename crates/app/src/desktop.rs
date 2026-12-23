@@ -7,8 +7,7 @@ mod capture_settings;
 mod context;
 mod dispatch;
 mod features;
-#[cfg(test)]
-mod feedback_tests;
+mod feedback;
 mod history;
 mod idle;
 mod ocr;
@@ -28,10 +27,7 @@ use crate::{
 };
 use gpui_kit::{
     base::Root,
-    component::{
-        ActiveTheme, WindowExt,
-        notification::{Notification, NotificationType},
-    },
+    component::{ActiveTheme, WindowExt, notification::NotificationType},
     *,
 };
 use lexift_commands::{
@@ -151,6 +147,7 @@ pub(super) fn run(
     standalone: bool,
     cx: &mut App,
 ) {
+    feedback::install(cx);
     cx.set_global(profile::Pending::default());
     let translations =
         lexift_service_settings::TranslationServices::new(profile.translations.clone());
@@ -424,8 +421,10 @@ impl Desktop {
                 } else if self.panel.map(Into::into) == Some(owner) {
                     if result.is_err() {
                         let _ = owner.update(cx, |_, window, cx| {
-                            window.push_notification(
-                                feedback(NotificationType::Error, Msg::HistorySaveFailed),
+                            feedback::show(
+                                NotificationType::Error,
+                                Msg::HistorySaveFailed,
+                                window,
                                 cx,
                             );
                         });
@@ -758,40 +757,11 @@ impl Desktop {
     }
 }
 
-struct DesktopError;
-
-/// The default toast text is paint-only on Windows. Give every message a
-/// semantic role and a name without rendering the same content twice.
-fn feedback(kind: NotificationType, message: Msg) -> Notification {
-    let role = if matches!(kind, NotificationType::Error) {
-        Role::Alert
-    } else {
-        Role::Status
-    };
-    Notification::new()
-        .id::<DesktopError>()
-        .with_type(kind)
-        .content(move |_, _, cx| {
-            // Update the visible text and accessible name together without
-            // replacing the notification or restarting its timeout.
-            let copy = cx.global::<Appearance>().language().label(message);
-            div()
-                .id("app-feedback")
-                .test_support()
-                .accessibility_id("app-feedback")
-                .role(role)
-                .aria_label(copy)
-                .text_sm()
-                .child(copy)
-                .into_any_element()
-        })
-}
-
 fn notify(cx: &mut AsyncApp, message: Msg) {
     cx.update(|cx| {
         if let Some(handle) = cx.active_window() {
             let _ = handle.update(cx, |_, window, cx| {
-                window.push_notification(feedback(NotificationType::Error, message), cx);
+                feedback::show(NotificationType::Error, message, window, cx);
             });
         }
     });

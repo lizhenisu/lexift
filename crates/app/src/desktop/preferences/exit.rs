@@ -74,6 +74,22 @@ fn admission(
     }
 }
 
+// A relative timer can wake just before our monotonic deadline. Posting
+// the only timeout then would leave a still-writing receipt with no wake.
+async fn await_deadline<F: Future<Output = ()>>(
+    deadline: Instant,
+    now: impl Fn() -> Instant,
+    mut timer: impl FnMut(Duration) -> F,
+) {
+    loop {
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            return;
+        }
+        timer(remaining.max(Duration::from_millis(1))).await;
+    }
+}
+
 impl Wait {
     fn start(
         owner: AnyWindowHandle,
@@ -96,9 +112,10 @@ impl Wait {
         }
         let wake = dispatch.clone();
         let timeout = cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(deadline.saturating_duration_since(Instant::now()))
-                .await;
+            await_deadline(deadline, Instant::now, |delay| {
+                cx.background_executor().timer(delay)
+            })
+            .await;
             wake.post(Transition::SettingsExit, ActionRequest::CheckSettingsExit);
         });
         Self {
@@ -137,7 +154,7 @@ impl Desktop {
                 } else {
                     Msg::TranslationExitSaveFailed
                 };
-                window.push_notification(feedback(NotificationType::Error, message), cx);
+                feedback::show(NotificationType::Error, message, window, cx);
             })?;
         }
         Ok(())
