@@ -1,7 +1,17 @@
 //! Compiled exclusively in tests. No USER32, real clipboard or UIA handle.
 use super::*;
 use std::cell::{Cell, RefCell};
+#[cfg(test)]
+use std::sync::Arc;
 use zeroize::Zeroizing;
+
+#[cfg(test)]
+enum Handoff {
+    Replace(u32),
+    Blur,
+    Close(Arc<AtomicBool>),
+    CloseDuringVersionCheck(Arc<AtomicBool>),
+}
 
 pub(super) struct Target {
     version: Cell<u32>,
@@ -13,6 +23,10 @@ pub(super) struct Target {
     lose_before_write: bool,
     copied: RefCell<Zeroizing<String>>,
     pastes: Cell<u8>,
+    #[cfg(test)]
+    handoff: Option<Handoff>,
+    #[cfg(test)]
+    attempts: Cell<u8>,
 }
 
 impl Target {
@@ -42,6 +56,10 @@ impl Target {
             lose_before_write: false,
             copied: RefCell::new(Zeroizing::new(String::new())),
             pastes: Cell::new(0),
+            #[cfg(test)]
+            handoff: None,
+            #[cfg(test)]
+            attempts: Cell::new(0),
         }
     }
 }
@@ -51,6 +69,12 @@ impl Endpoint for Target {
         self.active.get()
     }
     fn current(&self) -> Option<u32> {
+        #[cfg(test)]
+        if self.identities.get() == 3
+            && let Some(Handoff::CloseDuringVersionCheck(stop)) = &self.handoff
+        {
+            stop.store(true, Ordering::Release);
+        }
         Some(self.version.get())
     }
     fn captured(&self) -> u32 {
@@ -78,7 +102,21 @@ impl Endpoint for Target {
         self.version.set(11);
         Ok(11)
     }
-    fn paste(&self) -> Result<()> {
+    fn paste(&self, check: impl FnOnce() -> Result<()>) -> Result<()> {
+        #[cfg(test)]
+        {
+            self.attempts.set(self.attempts.get() + 1);
+            match &self.handoff {
+                Some(Handoff::Replace(version)) => {
+                    self.version.set(*version);
+                    *self.copied.borrow_mut() = Zeroizing::new("newer".to_owned());
+                }
+                Some(Handoff::Blur) => self.active.set(false),
+                Some(Handoff::Close(stop)) => stop.store(true, Ordering::Release),
+                _ => {}
+            }
+        }
+        check()?;
         self.pastes.set(self.pastes.get() + 1);
         Ok(())
     }
@@ -88,6 +126,16 @@ impl Endpoint for Target {
 mod tests {
     use super::*;
     const SAMPLE: &str = "  早上好🙂\r\nsecond line  ";
+    #[test]
+    fn closure_during_the_publication_focus_check_disallows_the_write() {
+        let cancel = AtomicBool::new(false);
+        assert!(!publication_allowed(&cancel, || {
+            cancel.store(true, Ordering::Release);
+            true
+        }));
+        assert!(!publication_allowed(&cancel, || panic!("retired owner")));
+    }
+
     #[test]
     fn aperture_remains_closed_until_both_identity_checks_and_final_commit_guard_pass() {
         for index in 0..7 {
@@ -121,6 +169,34 @@ mod tests {
         }
     }
     #[test]
+    fn the_last_handoff_rejects_changed_state_without_injection_or_replay() {
+        for case in 0..5 {
+            let mut test = Target::new(true);
+            let stop = Arc::new(AtomicBool::new(false));
+            let (fault, expected) = match case {
+                0 => (Handoff::Replace(12), Error::Changed),
+                1 => (Handoff::Replace(0), Error::Changed),
+                2 => (Handoff::Blur, Error::UnsupportedTarget),
+                3 => (Handoff::Close(stop.clone()), Error::Cancelled),
+                _ => (
+                    Handoff::CloseDuringVersionCheck(stop.clone()),
+                    Error::Cancelled,
+                ),
+            };
+            test.handoff = Some(fault);
+            let result = perform(&test, Action::Paste, SAMPLE, &stop);
+            assert_eq!(result, Err(expected));
+            assert_eq!(test.identities.get(), 3);
+            assert_eq!(test.attempts.get(), 1);
+            assert_eq!(test.pastes.get(), 0);
+            // Publication preceded this race. Never roll it back onto a newer
+            // owner, nor treat an aborted paste as a second copy request.
+            let retained = if case < 2 { "newer" } else { SAMPLE };
+            assert!(test.copied.borrow().as_str() == retained);
+        }
+    }
+
+    #[test]
     fn copy_and_paste_have_distinct_single_use_side_effects() {
         for action in [Action::Copy, Action::Paste] {
             assert!(matches!(Transfer::capture(action), Err(Error::Unavailable)));
@@ -128,6 +204,7 @@ mod tests {
             perform(&test, action, SAMPLE, &AtomicBool::new(false)).unwrap();
             assert_eq!(test.version.get(), 11);
             assert_eq!(test.pastes.get(), u8::from(action == Action::Paste));
+            assert_eq!(test.attempts.get(), test.pastes.get());
             assert!(test.copied.borrow().as_str() == SAMPLE);
             assert!(perform(&test, action, SAMPLE, &AtomicBool::new(false)).is_err());
         }

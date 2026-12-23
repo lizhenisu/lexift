@@ -279,6 +279,7 @@ fn decorated_history_and_pin_reopen_exactly_once_and_release_the_desktop() {
             .map_or(area, |e| e.bounds(area).unwrap());
         let pixels = Arc::new(lexift_annotation::render(&session, &desktop, area, &LIVE).unwrap());
         assert_eq!(pixels.bounds, expected);
+        let unrounded = desktop.crop(area).unwrap();
         let snapshot =
             DocumentSnapshot::from_session(desktop, session, Source::Screenshot).unwrap();
         let asset =
@@ -295,6 +296,13 @@ fn decorated_history_and_pin_reopen_exactly_once_and_release_the_desktop() {
                 if effect.is_some() { 0 } else { 8 }
             );
             assert_eq!(reopened.snapshot().render(&LIVE).unwrap(), *pixels);
+            let ocr = reopened.snapshot().ocr(&LIVE).unwrap();
+            if effect.is_some() {
+                assert_eq!(ocr, *pixels);
+            } else {
+                assert_ne!(ocr, *pixels);
+                assert_eq!(ocr, unrounded);
+            }
         }
     }
 }
@@ -322,6 +330,7 @@ fn masked_screen_retains_only_the_published_area_at_negative_origins() {
     let restored = item.reopen().unwrap();
     assert_eq!(restored.full(), area);
     assert!(restored.session().image_mask.is_some());
+    assert_eq!(restored.snapshot().ocr(&LIVE).unwrap(), *pixels);
 }
 
 #[test]
@@ -344,6 +353,33 @@ fn l_shaped_monitor_layout_retains_white_gaps_and_dpi() {
     assert!(clipped.frozen().frames().iter().any(|f| f.dpi() == 120));
 }
 
+fn detached_magnifier(sample: Rect, output: Rect) -> Object {
+    let bounds = |r: Rect| {
+        Bounds::from_corners(
+            (r.left as f32, r.top as f32),
+            (r.right as f32, r.bottom as f32),
+        )
+    };
+    Object {
+        image_basis: Default::default(),
+        erased: Vec::new(),
+        id: Default::default(),
+        kind: lexift_annotation::Kind::Magnifier,
+        bounds: bounds(sample),
+        points: Vec::new(),
+        style: Default::default(),
+        extra: Extra::Magnifier {
+            output: bounds(output),
+            zoom: 2.,
+            ellipse: false,
+            antialias: false,
+            erase_annotations: false,
+            shadow: false,
+            connector: lexift_annotation::MagnifierConnector::None,
+        },
+    }
+}
+
 #[test]
 fn detached_magnifier_sample_survives_without_retaining_its_surroundings() {
     let full = Rect::new(-64, -40, 96, 120);
@@ -356,24 +392,8 @@ fn detached_magnifier_sample_survives_without_retaining_its_surroundings() {
     .unwrap();
     let mut s = Session::new();
     s.image_source = Some(area);
-    s.objects.push(Object {
-        image_basis: Default::default(),
-        erased: Vec::new(),
-        id: Default::default(),
-        kind: lexift_annotation::Kind::Magnifier,
-        bounds: Bounds::from_corners((-20., -10.), (-12., -2.)),
-        points: Vec::new(),
-        style: Default::default(),
-        extra: Extra::Magnifier {
-            output: Bounds::from_corners((4., 4.), (20., 20.)),
-            zoom: 2.,
-            ellipse: false,
-            antialias: false,
-            erase_annotations: false,
-            shadow: false,
-            connector: lexift_annotation::MagnifierConnector::None,
-        },
-    });
+    s.objects
+        .push(detached_magnifier(sample, Rect::new(4, 4, 20, 20)));
     let original = DocumentSnapshot::from_session(frames, s, Source::Screenshot).unwrap();
     let before = original.render(&LIVE).unwrap();
     let clipped = compact::capture(&original, &LIVE).unwrap();
@@ -388,4 +408,91 @@ fn detached_magnifier_sample_survives_without_retaining_its_surroundings() {
         original.session().objects[0].id
     );
     assert_eq!(clipped.session().history_bytes(), 0);
+}
+
+#[test]
+fn packing_detached_samples_never_retains_the_desktop_between_them() {
+    // A 120 DPI screen provides disjoint samples for a 96 DPI selection.
+    // All source pixels, including the private space between samples, are
+    // opaque and position-dependent. Nothing comes from the live desktop.
+    fn color(x: i32, y: i32) -> [u8; 4] {
+        [(x + 144) as u8, (y + 144) as u8, 91, 255]
+    }
+    let monitor = Rect::new(-144, -144, 0, 0);
+    let visible = Rect::new(8, -92, 172, 72);
+    let base = [15, 51, 127, 255];
+    // The published rectangle is one additional piece. The 63rd piece
+    // switches to per-monitor packing, leaving room for two gap corners.
+    for (count, expected_frames) in [(61, 62), (62, 2)] {
+        let pixels = (-144..0)
+            .flat_map(|y| (-144..0).flat_map(move |x| color(x, y)))
+            .collect();
+        let frames = Frozen::new(vec![
+            Frame::new(monitor, 120, Arc::new(pixels)).unwrap(),
+            source(Rect::new(0, -100, 180, 80), base, 96),
+        ])
+        .unwrap();
+        let desktops = frames
+            .frames()
+            .iter()
+            .map(|f| Arc::downgrade(&f.shared_rgba()))
+            .collect::<Vec<_>>();
+        let mut session = Session::new();
+        session.image_source = Some(visible);
+        let mut samples = Vec::new();
+        for i in 0..count {
+            let (column, row) = (i % 8, i / 8);
+            let (x, y) = (-136 + column * 16, -136 + row * 16);
+            let sample = Rect::new(x, y, x + 8, y + 8);
+            samples.push(sample);
+            let (x, y) = (12 + column * 20, -88 + row * 20);
+            session
+                .objects
+                .push(detached_magnifier(sample, Rect::new(x, y, x + 16, y + 16)));
+        }
+        let original = DocumentSnapshot::from_session(frames, session, Source::Screenshot).unwrap();
+        let output = Arc::new(original.render(&LIVE).unwrap());
+        let item = Prepared::new(Kind::Screenshot, original, output.clone(), false, &LIVE).unwrap();
+        assert!(desktops.iter().all(|frame| frame.upgrade().is_none()));
+        let restored = item.reopen().unwrap().snapshot();
+        assert_eq!(restored.visible(), visible);
+        assert_eq!(restored.session().objects.len(), samples.len());
+        assert_eq!(restored.frozen().frames().len(), expected_frames);
+        assert!(restored.render(&LIVE).unwrap() == *output);
+
+        // Inspect every stored channel. An alpha-only mask or a visually
+        // correct export with an uncropped source must fail this check.
+        let mut kept = 0;
+        let mut gaps = 0;
+        for frame in restored.frozen().frames() {
+            let r = frame.bounds();
+            if r == visible {
+                assert_eq!(frame.dpi(), 96);
+                let (pixels, trailing) = frame.rgba().as_chunks::<4>();
+                assert!(trailing.is_empty());
+                assert!(pixels.iter().all(|&rgba| rgba == base));
+                continue;
+            }
+            assert!(monitor.contains_rect(r));
+            assert_eq!(frame.dpi(), 120);
+            for y in r.top..r.bottom {
+                for x in r.left..r.right {
+                    let point = Point { x, y };
+                    let expected = if samples.iter().any(|sample| sample.contains(point)) {
+                        kept += 1;
+                        color(x, y)
+                    } else {
+                        gaps += 1;
+                        [0; 4]
+                    };
+                    assert!(
+                        frame.pixel(point) == Some(expected),
+                        "sample {count} at {x},{y}"
+                    );
+                }
+            }
+        }
+        assert_eq!(kept, count * 64);
+        assert_eq!(gaps, if count == 61 { 0 } else { 120 * 120 - kept });
+    }
 }

@@ -91,10 +91,10 @@ impl<F: FnOnce() -> Result<()>> Endpoint for Probe<F> {
     fn publish(&self, text: &str, check: impl Fn() -> bool) -> Result<u32> {
         self.memory.publish(text, check)
     }
-    fn paste(&self) -> Result<()> {
+    fn paste(&self, check: impl FnOnce() -> Result<()>) -> Result<()> {
         if !self.focus.can_paste() {
             return Err(Error::UnsupportedTarget);
         }
-        self.memory.paste()
+        self.memory.paste(check)
     }
 }

@@ -36,7 +36,7 @@ impl Endpoint for Target {
             _ => Error::Clipboard,
         })
     }
-    fn paste(&self) -> Result<()> {
+    fn paste(&self, check: impl FnOnce() -> Result<()>) -> Result<()> {
         if !self.focus.can_paste() {
             return Err(Error::UnsupportedTarget);
         }
@@ -56,6 +56,7 @@ impl Endpoint for Target {
             key(VK_V, true),
             key(VK_CONTROL, true),
         ];
+        check()?;
         // SAFETY: One non-retried user-requested chord to the verified active
         // editor. Each INPUT is fully initialized with a keyboard payload.
         let sent = unsafe { SendInput(4, keys.as_ptr(), size_of::<INPUT>() as i32) };

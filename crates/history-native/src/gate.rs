@@ -1,6 +1,9 @@
 //! Coordinate clipboard notifications with Lexift's own temporary copy.
 //! The sequence number, not the text or its owner application, is the key.
-use crate::{Error, Result, service::Command};
+use crate::{
+    Error, Result,
+    service::{Command, Request},
+};
 use async_channel::Sender;
 use lexift_history::{
     EventOrder,
@@ -107,6 +110,9 @@ impl Pending {
 }
 pub(super) struct Gate {
     active: AtomicBool,
+    // Pause admission immediately while preserving the previous epoch for a
+    // Capture token already in front of the pause command.
+    pausing: AtomicBool,
     epoch: AtomicU64,
     pending: Mutex<Pending>,
     queue: Sender<Command>,
@@ -116,11 +122,13 @@ impl Gate {
         Arc::new(Self {
             queue,
             active: AtomicBool::new(false),
+            pausing: AtomicBool::new(false),
             epoch: AtomicU64::new(1),
             pending: Mutex::default(),
         })
     }
     pub fn start(&self) {
+        self.pausing.store(false, Ordering::Release);
         self.active.store(true, Ordering::Release)
     }
     /// Serialize admissions with sample delivery. At most one capture token
@@ -131,12 +139,25 @@ impl Gate {
         if self.queue.is_closed() {
             return Err(Error::Cancelled);
         }
+        // Ordinary requests are serialized through their replies. Only exit
+        // preflights can time out, leaving several abandoned tokens ahead of
+        // a committed pause. Always reserve its control slot in that case.
+        let preflight = matches!(&command, Command::Request(Request::Finish(..), _));
+        let reserve = usize::from(!pending.signalled) + usize::from(preflight);
         if self
             .queue
             .capacity()
-            .is_some_and(|limit| self.queue.len() + usize::from(!pending.signalled) >= limit)
+            .is_some_and(|limit| self.queue.len() + reserve >= limit)
         {
             return Err(Error::Busy);
+        }
+        if let Command::Request(Request::Configure(prefs), _) = &command
+            && prefs.valid()
+            && !prefs.enabled
+        {
+            // Serialized with observe/deliver. An in-flight read may return,
+            // but it can no longer join a previously queued sample batch.
+            self.pausing.store(true, Ordering::Release);
         }
         self.queue.try_send(command).map_err(|_| Error::Cancelled)
     }
@@ -210,10 +231,11 @@ impl Gate {
         let epoch = self.epoch.load(Ordering::Acquire);
         self.active.load(Ordering::Acquire).then_some(epoch)
     }
-    /// Shutdown closes admission immediately, while the writer can still
-    /// drain the last accepted epoch until its command queue becomes empty.
+    /// A pause or shutdown ends admission before the writer drains the last
+    /// accepted batch. Only a new start can grant fresh read permission.
     pub fn receiving_epoch(&self) -> Option<u64> {
-        self.epoch().filter(|_| !self.queue.is_closed())
+        self.epoch()
+            .filter(|_| !self.pausing.load(Ordering::Acquire) && !self.queue.is_closed())
     }
     /// Start a read before the (possibly delayed) provider is consulted.
     /// The metadata closure may only perform non-blocking scalar checks.

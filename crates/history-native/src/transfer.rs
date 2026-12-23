@@ -81,7 +81,17 @@ trait Endpoint {
     fn captured(&self) -> u32;
     fn identity(&self) -> Result<Self::Identity>;
     fn publish(&self, text: &str, check: impl Fn() -> bool) -> Result<u32>;
-    fn paste(&self) -> Result<()>;
+    /// Run the one-shot guard *after* preparing input and immediately before
+    /// committing it. This must not initiate a second publication or retry.
+    fn paste(&self, check: impl FnOnce() -> Result<()>) -> Result<()>;
+}
+
+#[cfg(any(windows, test, feature = "native-tests"))]
+fn publication_allowed(cancel: &AtomicBool, active: impl FnOnce() -> bool) -> bool {
+    if cancel.load(Ordering::Acquire) {
+        return false;
+    }
+    active() && !cancel.load(Ordering::Acquire)
 }
 
 #[cfg(any(windows, test, feature = "native-tests"))]
@@ -91,7 +101,7 @@ fn perform(
     text: &str,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let active = || !cancel.load(Ordering::Acquire) && endpoint.active();
+    let active = || publication_allowed(cancel, || endpoint.active());
     let verify = |expected| {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
@@ -101,6 +111,10 @@ fn perform(
         }
         if !lexift_platform::clipboard::version_matches(expected, endpoint.current()) {
             return Err(Error::Changed);
+        }
+        // The passive history window can be closed during the native queries.
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
         }
         Ok(())
     };
@@ -125,6 +139,5 @@ fn perform(
     if endpoint.identity()? != first {
         return Err(Error::UnsupportedTarget);
     }
-    verify(stamp)?;
-    endpoint.paste()
+    endpoint.paste(|| verify(stamp))
 }

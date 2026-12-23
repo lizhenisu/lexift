@@ -62,12 +62,15 @@ impl Writer {
         self.watch.as_ref().is_some_and(Watch::failed)
     }
     fn publish(&self) {
-        let lost = self.lost_monitor()
+        // The observer can exit normally while the writer is still draining
+        // a batch that preceded a committed pause. Do not offer a restart.
+        let receiving = self.gate.receiving_epoch().is_some();
+        let lost = (receiving && self.lost_monitor())
             || (self.preferences.enabled && self.register.is_some() && self.watch.is_none());
         let _ = self.output.force_send(Update {
             snapshot: self.history.snapshot(),
             preferences: self.preferences,
-            recording: self.gate.epoch().is_some() && !lost,
+            recording: receiving && !lost,
             error: self.error.or_else(|| {
                 if lost {
                     Some(Error::Monitoring)
@@ -233,7 +236,7 @@ impl Writer {
                 }
                 #[cfg(all(windows, any(test, not(feature = "native-tests"))))]
                 Command::MonitorError(epoch, error) => {
-                    if self.gate.epoch() == Some(epoch) {
+                    if self.gate.receiving_epoch() == Some(epoch) {
                         // A read token belongs to the observer. Do not make
                         // a queued failure outlive its exact clipboard version.
                         if !matches!(
@@ -746,7 +749,49 @@ mod backlog {
     }
 
     #[test]
-    fn monitor_error_flood_allows_both_sample_and_disable_in_either_order() {
+    fn a_queued_pause_revokes_admission_before_the_pending_capture_drains() {
+        // The writer is deliberately parked until after both deliveries.
+        // A pre-existing Capture token must not absorb post-consent data.
+        let (queue, inbox) = async_channel::bounded(4);
+        let gate = Gate::new(queue);
+        gate.start();
+        let old = gate.receiving_epoch().unwrap();
+        gate.deliver(old, 1, "before".into()).unwrap();
+        assert!(gate.observe(old, 2, |_| None));
+        assert!(gate.set_retry(old, 2, Some(EventOrder::mark())));
+        gate.post(Command::Request(
+            Request::Configure(Preferences::default()),
+            mpsc::sync_channel(1).0,
+        ))
+        .unwrap();
+        gate.deliver(old, 2, "delayed".into()).unwrap();
+        gate.deliver(old, 3, "after".into()).unwrap();
+        assert!(matches!(inbox.try_recv(), Ok(Command::Capture)));
+        let rows = gate.drain();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].text.as_str() == "before");
+        assert_eq!(Some(rows[0].epoch), gate.epoch());
+        assert!(gate.receiving_epoch().is_none());
+        assert!(!gate.allows_read(old, 2));
+        assert!(!gate.observe(old, 3, |_| None));
+        assert!(gate.retry(old).is_none());
+        assert!(matches!(inbox.try_recv(), Ok(Command::Request(..))));
+        gate.stop();
+        gate.start();
+        let next = gate.receiving_epoch().unwrap();
+        assert_ne!(next, old);
+        gate.deliver(old, 4, "retired".into()).unwrap();
+        gate.deliver(next, 5, "resumed".into()).unwrap();
+        assert!(matches!(inbox.try_recv(), Ok(Command::Capture)));
+        assert!(inbox.is_empty());
+        let rows = gate.drain();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].text.as_str() == "resumed");
+        assert_eq!(rows[0].epoch, next);
+    }
+
+    #[test]
+    fn monitor_error_flood_preserves_the_pause_boundary_in_either_order() {
         for capture_first in [false, true] {
             let (queue, inbox) = async_channel::bounded(4);
             let gate = Gate::new(queue);
@@ -768,22 +813,82 @@ mod backlog {
             if !capture_first {
                 gate.deliver(epoch, 1, "accepted".into()).unwrap();
             }
-            assert_eq!(inbox.len(), 4);
+            assert_eq!(inbox.len(), 3 + usize::from(capture_first));
             gate.close();
             assert!(matches!(inbox.try_recv(), Ok(Command::MonitorError(..))));
             assert!(matches!(inbox.try_recv(), Ok(Command::MonitorError(..))));
-            let first = inbox.try_recv().unwrap();
-            let second = inbox.try_recv().unwrap();
-            let (capture, command) = if capture_first {
-                (first, second)
-            } else {
-                (second, first)
-            };
-            assert!(matches!(capture, Command::Capture));
+            if capture_first {
+                assert!(matches!(inbox.try_recv(), Ok(Command::Capture)));
+            }
             assert!(matches!(
-                command,
+                inbox.try_recv().unwrap(),
                 Command::Request(Request::Configure(_), _)
             ));
+            assert!(inbox.is_empty());
+            assert_eq!(gate.drain().len(), usize::from(capture_first));
+        }
+    }
+
+    #[test]
+    fn a_rejected_pause_or_a_limit_change_cannot_cancel_live_reads() {
+        let (queue, inbox) = async_channel::bounded(4);
+        let gate = Gate::new(queue);
+        gate.start();
+        let epoch = gate.receiving_epoch().unwrap();
+        let failed = EventOrder::mark();
+        assert!(gate.set_retry(epoch, 5, Some(failed)));
+        for prefs in [
+            Preferences {
+                enabled: false,
+                limit: 0,
+            },
+            Preferences {
+                enabled: true,
+                limit: 200,
+            },
+        ] {
+            gate.post(Command::Request(
+                Request::Configure(prefs),
+                mpsc::sync_channel(1).0,
+            ))
+            .unwrap();
+            assert_eq!(gate.receiving_epoch(), Some(epoch));
+            assert_eq!(gate.retry(epoch), Some((failed, 5)));
+            assert!(matches!(inbox.try_recv(), Ok(Command::Request(..))));
+        }
+    }
+
+    #[test]
+    fn abandoned_exit_requests_never_consume_the_pause_slot() {
+        for capture_first in [false, true] {
+            let (queue, inbox) = async_channel::bounded(4);
+            let gate = Gate::new(queue);
+            gate.start();
+            let epoch = gate.receiving_epoch().unwrap();
+            if capture_first {
+                gate.deliver(epoch, 5, "kept".into()).unwrap();
+            }
+            let preflight = || {
+                Command::Request(
+                    Request::Finish(Arc::new(std::sync::atomic::AtomicBool::new(true)), None),
+                    mpsc::sync_channel(1).0,
+                )
+            };
+            gate.post(preflight()).unwrap();
+            gate.post(preflight()).unwrap();
+            assert_eq!(gate.post(preflight()), Err(Error::Busy));
+            if !capture_first {
+                gate.deliver(epoch, 5, "kept".into()).unwrap();
+            }
+            gate.post(Command::Request(
+                Request::Configure(Preferences::default()),
+                mpsc::sync_channel(1).0,
+            ))
+            .unwrap();
+            assert_eq!(inbox.len(), 4);
+            assert!(gate.receiving_epoch().is_none());
+            gate.deliver(epoch, 6, "late".into()).unwrap();
+            assert_eq!(gate.drain().len(), 1);
         }
     }
 
