@@ -1,4 +1,5 @@
 use super::*;
+mod deepseek;
 mod recovery;
 use std::{
     fs,

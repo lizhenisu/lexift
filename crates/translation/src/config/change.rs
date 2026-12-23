@@ -159,7 +159,10 @@ impl Config {
                     return Err(Error::Unavailable);
                 }
                 parameters.validate(*provider, &item.model)?;
-                item.parameters.clone_from(parameters);
+                item.parameters = Parameters {
+                    reasoning: provider.reasoning_mode(&parameters.reasoning).into(),
+                    ..*parameters
+                };
                 item.streaming = *streaming;
             }
         }

@@ -1,4 +1,4 @@
-use crate::{Config, Error, Result};
+use crate::{Config, Error, Provider, Result};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -46,9 +46,47 @@ pub(super) fn parse(raw: Option<&[u8]>) -> Result<Config> {
         return Err(Error::FutureVersion);
     }
     let mut config: Config = value.try_into().map_err(|_| Error::InvalidConfig)?;
+    normalize_legacy_deepseek(&mut config)?;
     config.validate().map_err(|_| Error::InvalidConfig)?;
     config.revision = Some(revision(raw));
     Ok(config)
+}
+
+// Version 1 discovery exposed both "off" and the equivalent wire value
+// "none". Normalize the in-memory snapshot only. The revision must still
+// identify the original bytes until the user saves an actual change.
+fn normalize_legacy_deepseek(config: &mut Config) -> Result<()> {
+    for entry in &mut config.catalog {
+        if entry.provider != Provider::DeepSeek
+            || (entry.parameters.reasoning != "none"
+                && !entry.model.reasoning.iter().any(|mode| mode == "none"))
+        {
+            continue;
+        }
+        // Never let de-duplication make a malformed model pass validation.
+        entry.model.validate().map_err(|_| Error::InvalidConfig)?;
+        let mut has_off = false;
+        entry.model.reasoning.retain_mut(|mode| {
+            if entry.provider.reasoning_mode(mode) != "off" {
+                return true;
+            }
+            *mode = "off".into();
+            !std::mem::replace(&mut has_off, true)
+        });
+        let p = &mut entry.parameters;
+        if p.reasoning == "none" {
+            p.reasoning = "off".into();
+            // Only the old thinking range could have been saved here.
+            // Preserve supported overrides and reject other invalid values.
+            if p.temperature.is_none()
+                && matches!(p.top_p, Some(95..=100))
+                && p.top_p_min_for(entry.provider, &entry.model).is_none()
+            {
+                p.top_p = None;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn encode(config: &Config) -> Result<Vec<u8>> {

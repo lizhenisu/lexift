@@ -234,6 +234,50 @@ fn expect_bearer(sent: &Capture, key: &Secret) {
 }
 
 #[test]
+fn deepseek_none_is_one_off_choice_with_off_sampling_on_the_wire() {
+    for protocol in [Protocol::Native, Protocol::ChatCompletions] {
+        let list = || {
+            Reply::json(json!({"data":[
+                {"id":"sample","effort":{"supported_levels":["none","low","high","off","none"]}}
+            ]}))
+        };
+        let mut f = Fixture::new(vec![list(), list(), chat_answer()]);
+        f.connect(DS, protocol);
+        f.save(Change::SetKey(DS, credential()));
+        f.select(DS, "sample");
+        let item = f.config.model(DS, "sample").unwrap();
+        assert_eq!(item.model.reasoning, ["off", "low", "high"]);
+        assert_eq!(item.parameters.reasoning, "off");
+        let mut settings = Parameters {
+            reasoning: "none".into(),
+            temperature: None,
+            top_p: Some(95),
+        };
+        let options = |values| Change::Options(DS, "sample".into(), values, false);
+        assert_eq!(
+            f.store.save(&f.config, &options(settings.clone())).err(),
+            Some(Error::InvalidParameters)
+        );
+        settings.temperature = Some(47);
+        settings.top_p = None;
+        f.save(options(settings));
+        let saved = f.store.load().unwrap();
+        assert_eq!(
+            saved.model(DS, "sample").unwrap().parameters.reasoning,
+            "off"
+        );
+        assert!(f.translate().unwrap().text == "OK");
+        for _ in 0..2 {
+            assert!(f.server.take().method == "GET");
+        }
+        let sent = f.server.take();
+        assert!(sent.method == "POST" && sent.body["reasoning_effort"] == "none");
+        assert!(sent.body["temperature"] == 0.47 && sent.body.get("top_p").is_none());
+        f.server.no_extra();
+    }
+}
+
+#[test]
 fn deepseek_native_and_chat_send_only_supported_nondefault_sampling_fields() {
     for protocol in [Protocol::Native, Protocol::ChatCompletions] {
         let prefix = if protocol == Protocol::Native {

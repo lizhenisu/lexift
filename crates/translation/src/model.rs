@@ -43,6 +43,15 @@ labels!(ModelIssue,
 );
 
 impl Provider {
+    /// DeepSeek calls the disabled mode "none" on the wire. Other providers
+    /// may use that same label for one of their own model-specific options.
+    pub(crate) fn reasoning_mode(self, mode: &str) -> &str {
+        match (self, mode) {
+            (Self::DeepSeek, "none") => "off",
+            _ => mode,
+        }
+    }
+
     pub const fn name(self) -> &'static str {
         self.en()
     }
@@ -127,10 +136,14 @@ impl Default for Parameters {
 }
 
 impl Parameters {
+    fn off(&self, provider: Provider) -> bool {
+        provider.reasoning_mode(&self.reasoning) == "off"
+    }
+
     pub fn temperature_max(&self, provider: Provider) -> Option<u16> {
         match provider {
             Provider::DeepL => None,
-            Provider::DeepSeek if self.reasoning != "off" => None,
+            Provider::DeepSeek if !self.off(provider) => None,
             Provider::LmStudio => Some(100),
             _ => Some(200),
         }
@@ -139,7 +152,7 @@ impl Parameters {
     pub fn top_p_min(&self, provider: Provider) -> Option<u16> {
         match provider {
             Provider::DeepL => None,
-            Provider::DeepSeek if self.reasoning == "off" => None,
+            Provider::DeepSeek if self.off(provider) => None,
             Provider::DeepSeek => Some(95),
             _ => Some(1),
         }
@@ -147,7 +160,7 @@ impl Parameters {
 
     pub fn top_p_min_for(&self, provider: Provider, model: &Model) -> Option<u16> {
         if provider == Provider::DeepSeek && model.id == "deepseek-v4-pro" {
-            return (self.reasoning == "off").then_some(1);
+            return self.off(provider).then_some(1);
         }
         self.top_p_min(provider)
     }
@@ -169,9 +182,13 @@ impl Parameters {
 
     pub fn validate(&self, provider: Provider, model: &Model) -> Result<()> {
         self.validate_range(provider, model)?;
-        if model.reasoning.is_empty() && self.reasoning != "off"
-            || !model.reasoning.is_empty() && !model.reasoning.contains(&self.reasoning)
-        {
+        let mode = provider.reasoning_mode(&self.reasoning);
+        let supported = if model.reasoning.is_empty() {
+            self.reasoning == "off"
+        } else {
+            model.reasoning.iter().any(|s| s == mode)
+        };
+        if !supported {
             return Err(Error::Reasoning);
         }
         Ok(())

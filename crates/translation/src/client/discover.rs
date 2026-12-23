@@ -33,7 +33,7 @@ fn reasoning(p: Provider, profile: Protocol, entry: &Value) -> Vec<String> {
         let label = match value {
             Value::Bool(true) if p == Provider::Ollama => "on",
             Value::Bool(false) if p == Provider::Ollama => "off",
-            Value::String(s) => s,
+            Value::String(s) => p.reasoning_mode(s),
             _ => continue,
         };
         if seen.insert(label) {
