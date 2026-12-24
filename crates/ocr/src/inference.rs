@@ -23,7 +23,18 @@ pub(crate) struct Engine {
     batch_limit: usize,
 }
 
-pub(crate) const INTRA_SPIN: bool = false;
+// On small or constrained machines keep the two-thread profile. On larger
+// CPUs allow up to one quarter of the advertised parallelism, capped at four.
+// This is per operator, including the calling thread. Runs stay serialized.
+fn worker_count(available: usize) -> usize {
+    (available / 4).clamp(2, 4)
+}
+
+fn inference_workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| worker_count(n.get()))
+}
+
+pub(crate) const INTRA_SPIN: bool = true;
 
 #[cfg(test)]
 thread_local! {
@@ -39,9 +50,9 @@ fn session(root: &Path, pack: Pack, name: &str, cancel: &AtomicBool) -> Result<S
     #[cfg(not(test))]
     let allow_spin = INTRA_SPIN;
     #[cfg(test)]
-    let workers = TRIAL_THREADS.get().unwrap_or(2);
+    let workers = TRIAL_THREADS.get().unwrap_or_else(inference_workers);
     #[cfg(not(test))]
-    let workers = 2;
+    let workers = inference_workers();
     // The pool's constructor controls whether threads may spin at all.
     // The session switch alone cannot undo a zero spin count. Keep the
     // stop-between-runs request independent of that construction choice.
@@ -274,6 +285,23 @@ fn compose_lines(regions: &[(u32, u32, u32, u32, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thread_budget_is_bounded_by_the_host_and_the_model_limit() {
+        for (available, expected) in [
+            (1, 2),
+            (4, 2),
+            (8, 2),
+            (11, 2),
+            (12, 3),
+            (15, 3),
+            (16, 4),
+            (32, 4),
+            (usize::MAX, 4),
+        ] {
+            assert_eq!(worker_count(available), expected);
+        }
+    }
+
     #[test]
     fn intersecting_crop_margins_share_glyph_context_without_combining_rows_or_columns() {
         let a = (2, 10, 90, 44);
