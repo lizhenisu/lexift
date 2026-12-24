@@ -1,5 +1,6 @@
 //! Chromium can attach its virtual Document only after the initial root
-//! probe. Resolve a single visible document inside that exact native window.
+//! probe. Resolve one selection owner inside that exact native window.
+mod nested;
 use super::{Error, SelectionSnapshot, SelectionTarget, classify, screen, selection, still_active};
 use std::{thread, time::Duration};
 use windows::Win32::{
@@ -24,11 +25,17 @@ pub(super) fn supported(target: SelectionTarget) -> bool {
         && (target.focus == target.root || class(target.focus) == "Chrome_RenderWidgetHostHWND")
 }
 
+struct Document {
+    element: IUIAutomationElement,
+    mirror: Option<IUIAutomationElement>,
+}
+
 fn document(
+    automation: &IUIAutomation,
     root: &IUIAutomationElement,
     condition: &IUIAutomationCondition,
     target: SelectionTarget,
-) -> Result<Option<IUIAutomationElement>, Error> {
+) -> Result<Option<Document>, Error> {
     // SAFETY: Request only Document nodes within this verified source root.
     // No text is read during candidate selection.
     unsafe {
@@ -40,7 +47,7 @@ fn document(
             return Err(Error::Unavailable);
         }
         let frame = root.CurrentBoundingRectangle().map_err(classify)?;
-        let mut chosen = None;
+        let mut visible = Vec::with_capacity(count as usize);
         for index in 0..count {
             let doc = docs.GetElement(index).map_err(classify)?;
             if doc.CurrentProcessId().map_err(classify)? as u32 != target.process
@@ -55,12 +62,23 @@ fn document(
                 continue;
             }
             screen(&doc, target)?;
-            if chosen.is_some() {
-                return Err(Error::Unavailable);
-            }
-            chosen = Some(doc);
+            visible.push(doc);
         }
-        Ok(chosen)
+        if visible.is_empty() {
+            return Ok(None);
+        }
+        let (index, mirror) = if visible.len() == 1 {
+            (0, None)
+        } else {
+            let Some((outer, inner)) = nested::resolve(automation, &visible, target)? else {
+                return Ok(None);
+            };
+            (outer, Some(visible[inner].clone()))
+        };
+        Ok(Some(Document {
+            element: visible.swap_remove(index),
+            mirror,
+        }))
     }
 }
 
@@ -118,22 +136,43 @@ pub(super) fn read(
             if !still_active(target, owner, geometry) {
                 return Err(Error::Stale);
             }
-            if let Some(doc) = document(root, &condition, target)? {
+            if let Some(Document {
+                element: doc,
+                mirror,
+            }) = document(automation, root, &condition, target)?
+            {
                 verify_path(automation, doc.clone(), root, target)?;
                 let pattern = doc
                     .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                     .map_err(classify)?;
                 let text = selection(&pattern, geometry, |range| {
-                    let enclosing = range.GetEnclosingElement().map_err(classify)?;
-                    verify_path(automation, enclosing, &doc, target)?;
+                    if let Some(peer) = &mirror {
+                        nested::verify(automation, range, &doc, peer, target)?;
+                    } else {
+                        let enclosing = range.GetEnclosingElement().map_err(classify)?;
+                        verify_path(automation, enclosing, &doc, target)?;
+                    }
                     still_active(target, owner, geometry)
                         .then_some(())
                         .ok_or(Error::Stale)
                 })?;
-                let current = document(root, &condition, target)?.ok_or(Error::Stale)?;
+                let current =
+                    document(automation, root, &condition, target)?.ok_or(Error::Stale)?;
+                match (&mirror, &current.mirror) {
+                    (None, None) => (),
+                    (Some(a), Some(b))
+                        if automation
+                            .CompareElements(a, b)
+                            .map_err(classify)?
+                            .as_bool() =>
+                    {
+                        verify_path(automation, current.element.clone(), root, target)?;
+                    }
+                    _ => return Err(Error::Stale),
+                }
                 if !still_active(target, owner, geometry)
                     || !automation
-                        .CompareElements(&doc, &current)
+                        .CompareElements(&doc, &current.element)
                         .map_err(classify)?
                         .as_bool()
                 {

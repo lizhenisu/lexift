@@ -11,6 +11,8 @@ foreach ($scriptFile in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1'
     [void][Parser]::ParseFile($scriptFile.FullName,[ref]$null,[ref]$parseErrors)
     if ($parseErrors.Count) { throw $parseErrors[0] }
 }
+. (Join-Path $PSScriptRoot 'browser-cases.ps1')
+Test-BrowserFixtures
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
 . (Join-Path $PSScriptRoot 'inspect.ps1')
 . (Join-Path $PSScriptRoot 'fixture.ps1')

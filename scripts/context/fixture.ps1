@@ -139,7 +139,7 @@ function Assert-ContextHistory {
         $bytes = [IO.File]::ReadAllBytes($file)
         foreach ($encoding in [Text.Encoding]::UTF8,[Text.Encoding]::Unicode) {
             $text = $encoding.GetString($bytes)
-            if ($text.Contains($selectionToken) -or $text.Contains($clipboardToken) -or
+            if ($text.Contains($selectionToken) -or $text.Contains('SEL-7K3') -or $text.Contains($clipboardToken) -or
                 $text.Contains('Lexift demo') -or $text.Contains('示例 文本') -or $text.Contains('测试 β')) {
                 throw 'source text persisted'
             }

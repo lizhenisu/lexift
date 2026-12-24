@@ -4,7 +4,8 @@ using namespace System.Windows.Automation
 # All windows come from a new child. Never enumerate tabs, attach to an
 # existing browser profile, read its contents, or ask for an explicit copy.
 function Start-SelectionOwner {
-    param([Diagnostics.Process]$Child, [string]$Signal, [string]$Title, [switch]$IdentifyEdit)
+    param([Diagnostics.Process]$Child, [string]$Signal, [string]$Title, [switch]$IdentifyEdit,
+        [switch]$UseBrowserCase)
     $start = $Child.StartInfo
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -22,16 +23,37 @@ function Start-SelectionOwner {
         }
         if ($IdentifyEdit) { $start.ArgumentList.Add('-IdentifyEdit') }
     } else {
-        $start.FileName = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
-        if (-not [IO.File]::Exists($start.FileName)) { throw 'Chrome is unavailable' }
+        $edge=$UseBrowserCase -and $BrowserProduct -eq 'Edge'
+        if ($edge) {
+            $relative='Microsoft/Edge/Application/msedge.exe'
+            $start.FileName=Join-Path ${env:ProgramFiles(x86)} $relative
+            if (![IO.File]::Exists($start.FileName)) {$start.FileName=Join-Path $env:ProgramFiles $relative}
+            $expectedProduct='Microsoft Edge'
+            $privateMode='--inprivate'
+        } else {
+            $start.FileName=Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+            $expectedProduct='Google Chrome'
+            $privateMode='--incognito'
+        }
+        if (![IO.File]::Exists($start.FileName) -or
+            [Diagnostics.FileVersionInfo]::GetVersionInfo($start.FileName).ProductName -cne $expectedProduct) {
+            throw 'controlled browser is unavailable'
+        }
         $sandbox = Join-Path $evidence $Title
+        if ($UseBrowserCase) {Assert-NewBrowserSandbox $sandbox $Title}
         New-Item -ItemType Directory -Path $sandbox | Out-Null
         $script:browserSandbox = $sandbox
         $page = Join-Path $sandbox 'selection.html'
         $browserProfile = Join-Path $sandbox 'profile'
-        # This local page selects only the synthetic text between two guards.
-        # Its random title confirms that the intended tab has run the selection.
-        $markup = @"
+        if ($UseBrowserCase) {
+            $page=New-BrowserDocument $sandbox $browserProfile $Title $BrowserCase
+            foreach ($arg in '--disable-component-update','--disable-default-apps','--no-pings') {
+                $start.ArgumentList.Add($arg)
+            }
+        } else {
+            # This local page selects only the synthetic text between two guards.
+            # Its random title confirms that the intended tab has run the selection.
+            $markup = @"
 <!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-$Title'">
 <main tabindex="0">AA$($selectionToken)BB</main>
@@ -48,14 +70,15 @@ selected.addRange(range);
 if (selected.toString() === text.data.slice(2, -2)) document.title = '$Title';
 </script>
 "@
-        [IO.File]::WriteAllText($page,$markup)
+            [IO.File]::WriteAllText($page,$markup)
+        }
         foreach ($option in "--user-data-dir=$browserProfile",'--no-first-run','--no-default-browser-check',
             '--disable-background-networking','--disable-background-mode','--disable-sync','--disable-extensions',
-            '--host-resolver-rules=MAP * ~NOTFOUND','--incognito',
+            '--host-resolver-rules=MAP * ~NOTFOUND',$privateMode,
             "--app=$([Uri]::new($page).AbsoluteUri)") { $start.ArgumentList.Add($option) }
         if ($ForceAccessibility) { $start.ArgumentList.Add('--force-renderer-accessibility') }
         Write-Record 'checks.jsonl' @{
-            test='browser'; version=[Diagnostics.FileVersionInfo]::GetVersionInfo($start.FileName).FileVersion
+            test='browser'; product=$expectedProduct; version=[Diagnostics.FileVersionInfo]::GetVersionInfo($start.FileName).FileVersion
             isolated=$true; forced_accessibility=[bool]$ForceAccessibility
         }
     }
@@ -177,9 +200,9 @@ function Write-BrowserSelectionDiagnostic {
     Write-Record 'checks.jsonl' $summary
 }
 
-function Invoke-NativeSelection {
-    param([Diagnostics.Process]$Child, [IntPtr]$Window)
-    $script:scene = "native-$NativeSelection"
+function Open-NativeSelection {
+    param([Diagnostics.Process]$Child, [IntPtr]$Window,[string]$Label)
+    $script:scene = $Label
     $script:stage = "$scene/open"
     $script:anchor = $null
     if ($app.HasExited -or [IO.File]::ReadAllText((Join-Path $directory 'ready')) -cne [string]$app.Id -or
@@ -199,10 +222,15 @@ function Invoke-NativeSelection {
             test='owned-focus'; before=(Get-BrowserFocusFlags $before); after=(Get-BrowserFocusFlags $after)
             same=$before.Handle -eq $after.Handle
         }
+        return $before
     }
+}
+
+function Assert-NativeRange {
+    param([Diagnostics.Process]$Child,[IntPtr]$Window)
     try { Wait-ContextState 'selection-available' -Rows $selectionRows -Selected $selectionRow -Headers text }
     catch {
-        if ($NativeSelection -eq 'Browser') { Write-BrowserSelectionDiagnostic $Child $Window }
+        if ($NativeSelection -eq 'Browser' -and !$expandedBrowser) { Write-BrowserSelectionDiagnostic $Child $Window }
         throw
     }
     if ($BrowserDiagnostic) { Write-BrowserSelectionDiagnostic $Child $Window }
@@ -210,10 +238,21 @@ function Invoke-NativeSelection {
     Wait-ContextState 'selected-range' -Rows $selectionRows -Selected $selectionRow -Headers text -Preview selection
     Send-Key $panel 27
     Wait-ContextState 'hidden-again' -Rows $selectionRows -Selected $selectionRow -Headers text
+}
+
+function Close-NativeSelection {
+    param([Diagnostics.Process]$Child,[IntPtr]$Window)
     Send-Key $panel 27
     Wait-Window 'Lexift Next' -Closed
     if ($Child.HasExited -or -not [Desktop]::Owned($Child.Id,$Window) -or
         [Desktop]::GetForegroundWindow() -ne $Window) { throw 'did not restore original source' }
+}
+
+function Invoke-NativeSelection {
+    param([Diagnostics.Process]$Child,[IntPtr]$Window)
+    $before=Open-NativeSelection $Child $Window "native-$NativeSelection"
+    Assert-NativeRange $Child $Window
+    Close-NativeSelection $Child $Window
     Write-Record 'checks.jsonl' @{
         test=$scene; locale=$locale; source_dpi=$origin.Dpi; panel_dpi=$display.Dpi
         restored=$true; exact_range=$true; uia=$true; clipboard=$false
@@ -235,8 +274,12 @@ function Test-ContextSelection {
     $script:browserSandbox = $null
     $window = [IntPtr]::Zero
     try {
-        $window = Start-SelectionOwner $child $signal $title -IdentifyEdit:($NativeSelection -eq 'Edit')
-        Invoke-NativeSelection $child $window
+        $window = Start-SelectionOwner $child $signal $title -IdentifyEdit:($NativeSelection -eq 'Edit') -UseBrowserCase:$expandedBrowser
+        if ($expandedBrowser) {
+            Test-BrowserSelection $child $window $title
+        } else {
+            Invoke-NativeSelection $child $window
+        }
         [void]$finished.Set()
         if ($NativeSelection -eq 'Browser') { [Desktop]::Close($child.Id,$window) }
         if (-not $child.WaitForExit(5000) -or $child.ExitCode -ne 0) { throw 'source shutdown failed' }
@@ -254,5 +297,6 @@ function Test-ContextSelection {
         }
     }
     Close-PreferenceProcess $settings
-    Assert-ContextHistory 'native-after-quit' @('context.preview','app.quit')
+    $expected=if ($expandedBrowser -and $BrowserCase -in 'Password','Empty','Frames') {@('app.quit')} else {@('context.preview','app.quit')}
+    Assert-ContextHistory 'native-after-quit' $expected
 }

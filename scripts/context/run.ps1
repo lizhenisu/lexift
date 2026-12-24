@@ -10,6 +10,29 @@ using namespace Lexift.Background
     All input targets are owned test windows. Synthetic context is supplied by
     the native-tests profile, without reading or changing the real clipboard.
     Evidence in target/context contains only metadata and checked app clients.
+
+    The optional BrowserCase matrix exercises P-12 and passive P-15.
+    Run each case in a fresh PowerShell process on an exclusive desktop.
+    Each language/DPI combination launches a private Chrome or Edge app,
+    local file, new user-data directory and isolated native-tests profile.
+    The two monitors must be 96 and 120 DPI. Do not use an existing browser
+    session, a personal profile, accessibility overrides or prior UIA probes.
+
+    Article, Code, Input and Textarea require exact selections, including
+    whitespace. Empty verifies the opt-in entry without activating it.
+    Password requires no selection or acquisition entry. Focus checks two
+    controls in order, then switches to another test process. Frames
+    requires two selected sibling documents to stay private. Pdf requires
+    the built-in viewer and an exact full line. Chrome uses Ctrl+A. Edge
+    uses a guarded triple-click on the synthetic paragraph. A missing
+    viewer, incomplete result or ambiguous document is never a pass.
+
+    HTML guards reject copy/cut/paste events or the associated keydowns.
+    Pdf has no script or DOM counter. No case observes system clipboard
+    contents, versions or formats, triggers active acquisition, measures
+    physical selection rectangles or certifies a provider's clipboard path.
+    Keep the first failed result and its stage. Timings include the panel
+    and observation cost, not just the native text provider.
 .EXAMPLE
     pwsh -NoProfile -File scripts/context/run.ps1 -Binary target/m6/lexift-next-native.exe
 .EXAMPLE
@@ -20,6 +43,15 @@ using namespace Lexift.Background
     pwsh -NoProfile -File scripts/context/run.ps1 -NativeSelection Edit
 .EXAMPLE
     pwsh -NoProfile -File scripts/context/run.ps1 -NativeSelection Browser
+.EXAMPLE
+    pwsh -NoProfile -File scripts/context/run.ps1 -NativeSelection Browser -BrowserCase Code -Binary $exe -Sha256 $hash
+.EXAMPLE
+    pwsh -NoProfile -File scripts/context/run.ps1 -NativeSelection Browser -BrowserCase Article -BrowserProduct Edge -Binary $exe -Sha256 $hash
+.EXAMPLE
+    foreach ($case in 'Article','Code','Input','Textarea','Empty','Password','Focus','Frames','Pdf') {
+        pwsh -NoProfile -File scripts/context/run.ps1 -NativeSelection Browser -BrowserCase $case -Binary $exe -Sha256 $hash
+        if ($LASTEXITCODE) { Write-Warning "Review evidence for $case" }
+    }
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +61,9 @@ param(
     [ValidateSet(96,120)][int[]]$Dpi = @(96,120),
     [ValidateRange(0,500)][int]$Samples = 0,
     [ValidateSet('None','Edit','Browser')][string]$NativeSelection = 'None',
+    [ValidateSet('Plain','Article','Code','Input','Textarea','Empty','Password','Focus','Frames','Pdf')][string]$BrowserCase='Plain',
+    [ValidateSet('Chrome','Edge')][string]$BrowserProduct='Chrome',
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$Sha256,
     [switch]$ForceAccessibility,
     [switch]$BrowserDiagnostic
 )
@@ -37,6 +72,11 @@ $ErrorActionPreference = 'Stop'
 if ($Samples -and $NativeSelection -ne 'None') { throw 'run the two probes separately' }
 if ($Suite -ne 'All' -and ($Samples -or $NativeSelection -ne 'None')) { throw 'suite applies to synthetic tests only' }
 if (($ForceAccessibility -or $BrowserDiagnostic) -and $NativeSelection -ne 'Browser') { throw 'browser diagnostic only' }
+$expandedBrowser=$BrowserCase -ne 'Plain'
+if ($BrowserProduct -eq 'Edge' -and !$expandedBrowser) {throw 'Edge requires a controlled browser case'}
+if ($expandedBrowser -and ($NativeSelection -ne 'Browser' -or $ForceAccessibility -or $BrowserDiagnostic -or !$Sha256)) {
+    throw 'additional cases require -NativeSelection Browser, -Sha256 and default accessibility without diagnostics'
+}
 if ($Samples) {
     . (Join-Path $PSScriptRoot '../resident/load.ps1')
     Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Pixels.cs')
@@ -48,7 +88,11 @@ if ($Samples) {
 . (Join-Path $PSScriptRoot 'tools.ps1')
 if ($NativeSelection -ne 'None') { . (Join-Path $PSScriptRoot 'selection.ps1') }
 elseif (-not $Samples) { . (Join-Path $PSScriptRoot 'preview.ps1') }
-if ($BrowserDiagnostic) { . (Join-Path $PSScriptRoot 'browser-focus.ps1') }
+if ($BrowserDiagnostic -or $expandedBrowser) { . (Join-Path $PSScriptRoot 'browser-focus.ps1') }
+if ($expandedBrowser) {
+    . (Join-Path $PSScriptRoot 'browser-cases.ps1')
+    . (Join-Path $PSScriptRoot 'browser-runtime.ps1')
+}
 
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $executable = [IO.Path]::GetFullPath($Binary,$root)
@@ -76,10 +120,12 @@ try {
     $cursor = [Desktop]::Cursor()
     $displays = @([Desktop]::Displays() | Sort-Object Primary -Descending)
     $digest = (Get-FileHash -LiteralPath $executable).Hash
+    if ($Sha256 -and $digest -ine $Sha256) { throw 'unexpected application build' }
     Write-Record 'session.json' @{
         release_sha256=$digest; languages=$Languages; dpis=$Dpi; native_windows=$true
         synthetic=($NativeSelection -eq 'None'); selection=$NativeSelection; samples=$Samples; suite=$Suite
         system_clipboard=$false; real_ime=$false
+        browser_case=$BrowserCase; forced_accessibility=[bool]$ForceAccessibility
     }
     foreach ($requestedDpi in $Dpi) {
         if ($displays.Dpi -notcontains $requestedDpi) { throw 'requested display unavailable' }

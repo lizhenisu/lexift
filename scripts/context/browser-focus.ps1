@@ -16,6 +16,27 @@ namespace Lexift.Context {
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flag);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int size);
+        [StructLayout(LayoutKind.Sequential)] struct Location { public int X,Y; }
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Location pointer);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+
+        // A PDF viewer can host a separate Chromium renderer child. Only
+        // the test app's own, visible renderer under the verified point
+        // can accept this gesture. Never bind to an arbitrary hit HWND.
+        public static IntPtr PageAt(int child, IntPtr root, int x, int y) {
+            var target = WindowFromPoint(new Location { X=x, Y=y });
+            if (target == IntPtr.Zero || root != GetForegroundWindow() ||
+                GetWindowThreadProcessId(root, out uint parent) == 0 || parent != child ||
+                GetWindowThreadProcessId(target, out uint owner) == 0 || owner != child ||
+                !IsWindowVisible(target) || GetAncestor(target,2) != root)
+                throw new InvalidOperationException("unowned PDF card");
+            var kind = new StringBuilder(96);
+            if (GetClassNameW(target,kind,kind.Capacity) <= 0 ||
+                !(kind.ToString() == "Chrome_RenderWidgetHostHWND" ||
+                  target == root && kind.ToString().StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal)))
+                throw new InvalidOperationException("unverified PDF renderer");
+            return target;
+        }
         public readonly IntPtr Handle;
         public readonly bool Own, Rooted, Visible;
         public readonly string Kind = "none";
