@@ -24,7 +24,7 @@
 | W-11 | Windows 剪贴板文本、图像、文件及敏感排除标记 | 保留版本检查、所有权与格式边界 | 普通文本 UTF-16、DIBV5 方向与 Alpha、单文件路径、剪贴板忙、无效头部、序列变化。敏感项标记和模拟获取恢复由面板与历史两矩阵交叉复测。白名单夹具以外不读取或打印正文，不在真实用户剪贴板做破坏性试验 | `windows/clipboard.rs` `windows/clipboard/image.rs` `windows/clipboard_selection.rs` | [自动化通过](../system-results.md)、[原生通过](../m6-results.md)、[环境未覆盖](../system-results.md)、待验 |
 | W-12 | 系统凭证管理器，普通配置仅保存引用 | 保留平台凭证服务，隔离命名空间 | 用随机测试引用和非真实凭证，在隔离用户内读写、删除、缺失、不可用及事务恢复。拒绝越界引用，凭证值不出现在错误、日志或数据库中。卸载保留数据时仍可用，明确清除时仅清本安装所属引用 | `credential/windows.rs` `lexift-app/src/llm_credentials.rs` | [原生通过](../m3-results.md)、[自动化通过](../deployment-results.md)、[原生通过](../deployment-results.md)、待验 |
 | W-13 | Windows 语音、浏览器入口、用户级配置、日志与崩溃诊断 | 保留各自故障隔离及最小记录 | 无语音包或浏览器失败可恢复。只有明确点击才打开固定 URL。诊断用类型、耗时与计数，禁止写原文、图片、个人路径、密钥。检查普通、错误与崩溃路径、日志轮转和磁盘不可用时不阻塞 UI。旧版滚动日志最多 5 份 | `windows/speech.rs` `windows/browser.rs` `lexift-observability/src/tracing.rs` `lexift-observability/src/panic.rs` | [自动化通过](../system-results.md)、[原生通过](../system-results.md)、待验 |
-| W-14 | 窗口、模型、截图、编码和播放的原生生命周期 | 保留平台抽象，按实际退出顺序验收 | 设置、贴图管理、录制、导出、播放、模型下载中分别退出。撤销托盘、热键、输入桥、订阅及任务。临时文件和锁释放。记录退出码及遗留线程、进程、GPU、句柄归属。不能通过杀掉应用或让工作集变小判定正常退出 | `lexift-app/src/bootstrap.rs` `releases/pin-exit-stability.md` `releases/recording-preview-validation.md` | [原生通过](../system-results.md)、[实际失败](../media-results.md)、[原生通过](../media-results.md)、待验 |
+| W-14 | 窗口、模型、截图、编码和播放的原生生命周期 | 保留平台抽象，按实际退出顺序验收 | 设置、贴图管理、录制、导出、播放、模型下载中分别退出。撤销托盘、热键、输入桥、订阅及任务。临时文件和锁释放。记录退出码及遗留线程、进程、GPU、句柄归属。不能通过杀掉应用或让工作集变小判定正常退出 | `lexift-app/src/bootstrap.rs` `releases/pin-exit-stability.md` `releases/recording-preview-validation.md` | [原生通过](../system-results.md)、[实际失败](../media-results.md)、[原生通过](../media-results.md)、[原生通过](../scrolling-picture-results.md)、待验 |
 
 ## 安装、升级、卸载和切换
 

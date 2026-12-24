@@ -396,3 +396,12 @@ GDI+ 读取首张标注，独立脚本检查矩形四条边的中心线、限定
 ## 桌面标注期间的导入失败
 
 [真实桌面验收](live.ps1)的 `annotationReveal` 在验证宿主的私有测试目录申请首次贴图显示失败。与 `annotationEmpty` 的无图分支分开运行，后续都使用同一身份移走故障标记并重试。检查真实前台、提示文案、画布与工具条的 HWND、撤销重做、右键菜单、历史行数、中心命中和受控复制输出。允许用 `-AnnotationShortcut Alt+F7` 在本次配置重映射启动按键，默认仍用 Alt+A。只在验证进程启动前可用、启动后已注册的条件下按下对应键，退出后再次核对。
+
+## 工作进程退出与再次取景
+
+使用同一版的 Release 原生测试宿主及 `desktop_probe`。先核对构建和摘要。每组单独运行，确认没有人在操作，Alt+Space、Alt+S、Alt+W 可用。测试只在独立配置和合成窗口中操作，使用受控复制出口，保持原有剪贴板不变。
+
+- `pwsh -NoProfile -File scripts/picture-ui/live.ps1 -Binary <验证宿主> -Language en -Dpi 96 -Theme dark -Cases mixedDrain -Settle` 在同一进程关闭贴图后观测 5 秒和 62 秒，再打开新取景，等待像素刷新并退出。去掉 `-Settle` 仍会检查关闭和再次取景。
+- `-Cases mixedTrayEdit` 和 `-Cases mixedTrayPreview` 在处理中使用通知区图标退出。英语用键盘，简中用鼠标。必须能核验系统托盘、真实图标、17 行双语菜单、目标窗口和进程。无需打开其他托盘项。测试独立存放单链接的屏幕源副本，只有本轮已核实的两个源窗口可以移到底层。
+- 用 `python -I -B scripts/picture-ui/retirement.py <时间编号> <验证宿主SHA256>` 复核 `target/m12/live-ui/` 中的进程回执、控件事件、取消、窗口退役和计数器。先跑 `python -I -B scripts/picture-ui/test_retirement.py` 可离线验证解析器。每个托盘用例各跑 `zh` 和 `en` 的 96、120 DPI，清退用例也应调换缩放与主题。
+- GPU 对象计数按目标 PID 归属，并分别记录宿主、WGC 子进程、观察者及来源。进程句柄保留到验证结束。PDH 无实例和有实例但读数为零分开记录。应答超时、被迫关闭 Job、活动源不再更新、退出前未取得正常退出回执都视为失败。程序退出后的计数与应用驻留期间的开销分开报告。
