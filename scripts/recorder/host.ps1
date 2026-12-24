@@ -378,7 +378,7 @@ try{
         shell=[bool]$ShellProof;history=[bool]$HistoryProof;quit_during=$QuitDuring;drawing=[bool]$Drawing;cancel_with=$CancelWith;check_locks=$true;pointer_probe=[bool]$PointerProbe;scene_proof=[bool]$SceneProof;cycles=$Cycles;fps=$FrameRate;
         odd_selection=[bool]$OddSelection;shaped=[bool]$ShapedSelection;save_minimum=[bool]$SaveMinimum;tiny_record=[bool]$TinyRecord;fine_lines=[bool]$FineLines;
         cycle_interruptions=[bool]$CycleInterruptions;timing_matrix=[bool]$TimingMatrix;
-        speed=$PlaybackRate;sound=$OutputSound;replay=[bool]$Replay;measure_idle=[bool]$MeasureIdle;
+        speed=$PlaybackRate;sound=$OutputSound;replay=[bool]$Replay;measure_idle=[bool]$MeasureIdle;idle_transition=[int][bool]$MeasureIdle;
         keep_playing=[bool]$KeepPlaying;playback_probe=[bool]$PlaybackProbe;publish_one=[bool]$PublishOne;
         timeline=[bool]$TimelineProbe;crop_probe=[bool]$CropProbe;capture_loss=[bool]$CaptureLoss;helper_exit=[bool]$HelperExitProbe;abort_host=$AbortHost;
         swap_keys=[bool]$SwapHotkeys;external_focus=[bool]$ExternalFocus;input_probe=[bool]$InputProbe;standard=[bool]$Standard;

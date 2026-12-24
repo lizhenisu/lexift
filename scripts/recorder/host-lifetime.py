@@ -11,7 +11,40 @@ def read(folder, name):
     return json.loads((folder / name).read_text(encoding="utf8"))
 
 
-def review(stamp):
+def page_changes(events, before, after):
+    """Use process counters in the gap between the two distinct markers."""
+    checkpoints = [event for event in events if event.get("step") in ("headless", "pages")]
+    require([event["step"] for event in checkpoints] == ["headless", "pages"], "phase order")
+    start, stop = [event["elapsed_ms"] for event in checkpoints]
+    sample = before["elapsed_ms"]
+    require(all(type(t) is int for t in (start, sample, stop)) and
+            0 < start < sample < stop and 1500 <= sample-start <= 3500 and
+            4000 <= stop-start <= 8500, "idle checkpoint timing")
+    changes = {}
+    for field in ("private_bytes", "working_set_bytes", "handles", "threads", "visible"):
+        a, b = before[field], after[field]
+        require(all(type(x) is int and 0 <= x < 2**63 for x in (a, b)), "idle process sample")
+        require((a == b == 0) if field == "visible" else min(a, b) > 0, "idle process occupancy")
+        changes[field] = b - a
+    return dict(before=before, delta=changes, headless_ms=start, pages_ms=stop)
+
+
+def check_idle(interval):
+    wall, cpu, cores = interval["wall_ms"], interval["cpu_ms"], interval["processors"]
+    require(type(cores) is int and cores > 0 and type(wall) in (int, float) and
+            14950 <= wall < 120000 and type(cpu) in (int, float) and 0 <= cpu <= wall * cores,
+            "CPU counters")
+    ratio = interval["percent_machine"]
+    require(type(ratio) in (int, float) and abs(ratio - 100 * cpu / wall / cores) < 1e-6, "idle CPU rate")
+
+
+def compare_summary(actual, stored):
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    require(canonical(actual) == canonical(stored), "changed host report")
+
+
+def review(stamp, audit=False):
     require(re.fullmatch(r"\d{8}T\d{6}\.\d{7}Z", stamp), "run ID")
     folder = ROOT / "host" / stamp
     setup = read(folder, "setup.json")
@@ -57,6 +90,12 @@ def review(stamp):
         require(idle["visible"] == 0 and idle["wall_ms"] >= 14950, "idle interval")
         require(idle["cpu_ms"] >= 0 and idle["processors"] > 0, "CPU counters")
         report["after_suspension"] = idle
+        before = folder / "before-pages.json"
+        if "idle_transition" in setup or before.exists():
+            require(type(setup.get("idle_transition")) is int and setup["idle_transition"] == 1,
+                    "idle observation version")
+            check_idle(idle)
+            report["release"] = page_changes(events, read(folder, "before-pages.json"), idle)
     for key in ("handles", "windows", "threads", "gdi", "user", "private_bytes",
                 "working_set_bytes", "gpu_instances", "gpu_committed_bytes",
                 "gpu_shared_bytes", "gpu_dedicated_bytes"):
@@ -73,10 +112,15 @@ def review(stamp):
             entry.update(early_median=median(values[start:start+n]),
                          late_median=median(values[-n:]), last_half_slope=slope, peak=max(values))
         report[key] = entry
-    with (folder / "lifetime-review.json").open("x", encoding="utf8") as out:
-        json.dump(report, out, indent=2)
+    if audit:
+        compare_summary(report, read(folder, "lifetime-review.json"))
+    else:
+        with (folder / "lifetime-review.json").open("x", encoding="utf8") as out:
+            json.dump(report, out, indent=2, allow_nan=False)
     print(json.dumps(report))
 
 
 if __name__ == "__main__":
-    review(sys.argv[1])
+    require(len(sys.argv) == 2 or (len(sys.argv) == 3 and sys.argv[2] == "--audit"),
+            "expected run ID and optional --audit")
+    review(sys.argv[1], len(sys.argv) == 3)

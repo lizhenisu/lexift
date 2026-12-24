@@ -153,6 +153,26 @@ function Test-IdleRecording($Gpu) {
         }until ([IO.File]::Exists($file) -and [IO.File]::GetLastWriteTimeUtc($file) -gt $origin -and
             [IO.File]::ReadAllText($file) -ceq [string]$app.Id)
         Write-Record 'review.jsonl' @{step=$name;elapsed_ms=$watch.ElapsedMilliseconds}
+        if ($name -eq 'headless'){
+            # Same grace period as the resident test. Leave the foreground
+            # untouched and take the memory reading before the pages marker.
+            [Threading.Thread]::Sleep(1600)
+            $pending=Join-Path $directory 'pages'
+            $app.Refresh()
+            $before=@{
+                elapsed_ms=$watch.ElapsedMilliseconds
+                private_bytes=$app.PrivateMemorySize64
+                working_set_bytes=$app.WorkingSet64
+                handles=$app.HandleCount
+                threads=$app.Threads.Count
+                visible=[Lexift.Lifecycle.Desktop]::Count($app.Id).Visible
+            }
+            if ($before.visible -or $app.HasExited -or
+                ([IO.File]::Exists($pending) -and [IO.File]::GetLastWriteTimeUtc($pending) -gt $origin)){
+                throw 'not in the headless grace period'
+            }
+            Write-Record 'before-pages.json' $before
+        }
     }
     $app.Refresh()
     $start=$app.TotalProcessorTime

@@ -438,3 +438,9 @@ python -B scripts/recorder/host-output.py <本次时间戳>
 在独占前台的测试桌面，使用带诊断的宿主副本运行 `./scripts/recorder/host.ps1 -Desktop -Binary $exe -ReadOnlyScene -SceneEnd PreviewRetry -Language en -Dpi 96`。按 Finish、PreviewRetry、SourceClosed × en、zh × 96、120 串行取 12 份报告。执行 `python -B scripts/recorder/scene.py --sha256 <宿主大写摘要> <12个时间戳>` 检查每一组的窗口归属、层级、交互、取消、恢复和丢弃结果。受控后窗提供画面，验证范围不包括显示器实际合成或最终视频中的桌面笔迹。脚本不应生成截图或视频文件。
 
 含停止检查点的两次 Matrix 均经 verify.py 解码后，执行 `python -B scripts/recorder/sealing.py <时间戳1> <时间戳2>`。每个片段的检查点须有序、封尾时间与独立字段一致。按真实 P95 样本分解阶段，避免相加不同时刻的分位数。保留 compare.py 的完整分组门槛。用 `python -B scripts/recorder/test_scene.py` 和 `python -B scripts/recorder/test_sealing.py` 运行离线负例。
+
+### 录制服务退役前后的进程读数
+
+`host.ps1 -Cycles 100 -Hotkeys -Audio -MeasureIdle` 仍使用合成画面与受控声源。在最后一次关闭预览后等待图形会话自动退出。检测到 `headless` 后 1.6 秒采集一次计数并确认尚未收到 `pages`，再等到进程确认内存操作结束，静置 15 秒后取得原有的空闲读数。确认过早、进程退出或仍有可见窗口则失败。读取的都是测试进程自身的计数器。
+
+先对最终片段运行 [host-output.py](host-output.py)，然后用 [host-lifetime.py](host-lifetime.py) 复核整段运行。对运行编号追加 `--audit` 会从原始记录复算并核对已保存报告。报告的 `release.delta` 为本次静置完成减去确认前读数，包含系统和后台线程在这段时间的变化。正数代表增加。旧记录缺少操作前的采样时不计算差值。[离线检查](test_idle_pages.py)覆盖工作集下降但私有字节增加、计数异常、时序错误与漏信号。
