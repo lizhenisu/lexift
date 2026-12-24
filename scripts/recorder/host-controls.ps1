@@ -131,7 +131,11 @@ function Wait-RecordControl([IntPtr]$Window,[string]$Id,[string]$Match='',[switc
     $script:lastButtons=@{}
     $prior=''
     do {
-        try {$script:lastButtons=Read-RecordControls $Window}catch [ElementNotAvailableException] {}
+        try {$script:lastButtons=Read-RecordControls $Window}
+        catch [ElementNotAvailableException] {
+            if ($app.HasExited -or ![Desktop]::Owned($app.Id,$Window)) {throw}
+            $script:lastButtons=@{}
+        }
         $item=$lastButtons[$Id]
         if ($InkProbe -ne 'None' -and $stage -eq 'drawing-keys' -and $lastButtons.ContainsKey('record-status')){
             $change=switch -Regex ($lastButtons['record-status'].name) {

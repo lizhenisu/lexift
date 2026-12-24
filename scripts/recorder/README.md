@@ -304,6 +304,10 @@ pwsh -NoProfile -File scripts/recorder/host.ps1 -Desktop -Binary $hostImage -Vis
 
 `python -B scripts/recorder/compare.py <基准一> <当前一> <基准二> <当前二>` 分别读取四个已解码及已通过负例的 80 片矩阵。每组探针和色卡摘要须一致，每条记录独立。UI 点击路径用 `python -B scripts/recorder/host-timing.py <当前96甲> <当前120甲> <当前96乙> <当前120乙> --reference <基准96甲> <基准120甲> <基准96乙> <基准120乙>`。两工具都可用 `--read-only` 复核，默认另存带时间戳的报告。首编码 750 ms、封尾 2 s 及同机退化不超过 10% 同时核查总体和各 DPI、帧率、画质组合。任一组样本不到 20 个，只能观察。绝对达标不能代替有基准的相对门槛。
 
+### 预览不可用时的恢复
+
+两语都用 `-Hotkeys -PreviewReadLock Direct -ExportReadLock` 和 `-Hotkeys -PreviewReadLock Retry -ExportReadLock`。重试可叠加 `-KeyboardProbe` 检查 Tab 和 Enter。先核对标题、恢复提示、可聚焦按钮及其相互位置，再在跨屏窄窗分开核对主操作和时间轴。预览不可用时另存仍显示强调色，时间轴处于禁用状态。重试成功后恢复时间轴及相应颜色。以 `recovery.jsonl` 核对实际 UIA 流程。首次写入成片审核后用 `python -B scripts/recorder/host-output.py <时间戳> --audit` 只读复核。
+
 ## R-04 私有指针与录制笔迹
 
 `pwsh -NoProfile -File scripts/recorder/pointer.ps1 -Check` 仅校验握手和合成帧。真实成片检查使用同一工作树编译的专用测试程序。必须在上述双屏环境中单独运行，FFmpeg 与 ffprobe 均须支持可寻址的 `fd:` 输入。
@@ -321,6 +325,27 @@ pwsh -NoProfile -File scripts/recorder/pointer.ps1 -Desktop -Binary $test -Sha25
 测试程序只接受专用命令和通过父进程认证的内部录制工作进程。脚本要求 `target` 下的单链接测试副本，核对摘要及测试标记，逐屏新建 `target/m3/profiles/<随机编号>`。先用错误授权码和另一屏的 HWND 分别验证退出码 71，目录必须保持原样。通过授权后，WGC 仅采集本次创建的非激活色卡窗口，以其左上角 640 × 360 物理像素为输入。私有 HCURSOR 仅用于内存解码，不读取或安装系统光标，不启用音频、键鼠、剪贴板或窗口激活。
 
 成片使用真实录制笔迹合成器与编码器。独立解码按帧序检查初始底图、移动、反色、四边裁剪、隐藏还原及仅在末帧出现的新位置，核对原色、透明与半透明叠加、双行时间码、帧率、时长和无音轨。每屏结果和失败记录保存在 `target/m14/pointer/<UTC 时间戳>`，合成成片和空工作目录保留于对应测试目录。只有两屏均成功才写入 `complete.json`。这项检查不覆盖真实系统指针、显示器采集或前台交互。
+
+## 录制预览的真实超时通知
+
+使用同一新版工作树的 Windows Release `native-tests` 宿主，单独复制为 `target/m14/bin/host-<SHA256 大写前 12 位>.exe`。运行前确认受控双屏桌面独占，分别覆盖 `zh`、`en` 和 96、120 DPI，浅深主题交替。每次取宿主打印的 UTC 目录名执行成片核对。
+
+```powershell
+python -I -B scripts/recorder/test_delay.py
+pwsh -NoProfile -File scripts/recorder/host.ps1 -Desktop -Binary $exe -SlowPreview -Language zh -Dpi 96 -Theme light -FrameRate 30
+python -B scripts/recorder/host-output.py <本次时间戳>
+```
+
+`-SlowPreview` 只允许现有受控色卡、静音 MP4、默认操作和可选的独立冲突分组。Alt+1 与 Alt+A 同时被外部占用时用 `-BusyBindings`。仅 Alt+A 被占用时用 `-BusyAnnotation`，仍需核对 Alt+1 正常注册与释放。后者也适用于 `-Hotkeys -PreviewReadLock Direct` 或 `Retry` 搭配 `-ExportReadLock` 的独立恢复测试。两种冲突分组不能同时使用。本轮不使用读锁。读取失败时的 `video-issue` 仍由 `-PreviewReadLock` 验证。测试宿主只在真实首帧解码成功后、提交呈现之前暂缓当前预览，保留原有 8 秒定时器和 `record-preview-feedback` 通知。等待有 20 秒上限，撤销或关闭沿原解码器条件变量唤醒，过期视为失败。
+
+
+`preview_notice_revision = 2` 分开检查手动关闭和恢复时自动撤回。每次超时均核对预览窗前台、工具窗仍存活、可直接保存状态、通知正文和关闭按钮的双语 UIA 摘要。等待提示显示本身不能夺取焦点。
+
+1. 第一窗仍在等待首帧时，如录制工具窗重叠，则在原显示器工作区内移动预览窗，保持尺寸，不能移动或隐藏上层工具窗。无足够空间时中止。经原有遮挡检查保存 `preview-delay-visible.png`，点击关闭提示后保存 `preview-delay-cleared.png`，两图都要求解码仍被暂缓。随后关闭并确认丢弃，核对取消标记、窗口和临时视频回收。
+2. 第二窗首帧已被暂缓才发出第一窗的迟到释放信号，确认第二次超时独立到达。用 UIA 将焦点移到本窗的提示关闭按钮，不触发操作。放行首帧后要求提示在 1500 ms 内自动撤回，工具窗在 2700 ms 内实际销毁。两次撤回均须在各自预览出现后 4500 ms 内完成，排除普通的五秒自动关闭。
+3. 在工具窗退役后，重新执行全客户区遮挡检查，保存 `preview-delay-resumed.png`。独立核对首帧编号以及恢复后保持暂停时通知区域的像素。无需点击编辑器，空格应能直接控制播放。继续检查时间线、另存和成片解码。保留两组一次性标记目录用于复算。
+
+没有通知版本标识的旧报告仍按原先在首帧显示后手动关闭的流程复算，不计入自动撤回验收。所有生成文件和失败证据均留在 `target` 内。
 
 ## 只读场景与停止分段
 

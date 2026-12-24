@@ -106,6 +106,29 @@ class HostEvidence(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_bindings({}, status)
 
+    def test_preview_conflict_preserves_exactly_the_preexisting_chords(self):
+        from quit_checks import check_bindings
+
+        for two, ours, other in ((False, [32, 49, 83, 84, 88, 118], [65]),
+                                 (True, [32, 83, 84, 88, 118], [49, 65])):
+            setup = dict(busy_bindings=two, busy_annotation=not two, host_keys=ours,
+                         external_keys=other, slow_preview=True)
+            status = dict(released_keys=ours, external_keys_preserved=other,
+                          host_keys_released=len(ours), record_keys_released=2)
+            self.assertEqual(check_bindings(setup, status), len(ours))
+            for wrong in (dict(busy_annotation=two), dict(busy_annotation=1), dict(slow_preview=False),
+                          dict(host_keys=ours+[65]), dict(external_keys=[])):
+                with self.assertRaises(AssertionError):
+                    check_bindings(setup | wrong, status)
+            with self.assertRaises(AssertionError):
+                check_bindings(setup, status | dict(external_keys_preserved=[]))
+            if not two:
+                for mode in ("Retry", "Direct"):
+                    held = setup | dict(slow_preview=False, preview_lock=mode, keys=True, export_lock=True)
+                    self.assertEqual(check_bindings(held, status), 6)
+                    with self.assertRaises(AssertionError):
+                        check_bindings(held | dict(export_lock=False), status)
+
     def test_guarded_quit_keeps_the_session_then_releases_the_owner_and_worker(self):
         from copy import deepcopy
         from quit_checks import check_quit

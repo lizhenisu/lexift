@@ -25,6 +25,7 @@ param(
     [switch]$MissingMedia,
     [ValidateSet('None','Lazy','Linked')][string]$MediaModules='None',
     [ValidateSet('None','Retry','Direct')][string]$PreviewReadLock='None',
+    [switch]$SlowPreview,
     [switch]$ExportReadLock,
     [ValidateSet('None','Capture','Choosing')][string]$AbortHost='None',
     [switch]$OverwriteProbe,
@@ -77,6 +78,7 @@ param(
     [switch]$CycleInterruptions,
     [ValidateSet('None','Recording','Playing','Export')][string]$QuitDuring='None',
     [switch]$BusyBindings,
+    [switch]$BusyAnnotation,
     [switch]$HistoryProof,
     [switch]$ShellProof,
     [switch]$ReadOnlyScene,
@@ -93,7 +95,15 @@ if ($AudioProof -and (!$Audio -or !$SceneProof -or $SyntheticInput -ne 'Mixed' -
     throw 'Audio proof requires its own mixed-source recording with -Audio and -SceneProof'
 }
 if (!$ReadOnlyScene -and 'SceneEnd' -in $hostOptionNames){throw 'SceneEnd requires the dedicated read-only scene'}
-if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$ShellProof -and !$ReadOnlyScene -and !$DynamicInk) {
+if ($SlowPreview -and @($hostOptionNames | Where-Object {
+    $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyBindings','BusyAnnotation','SlowPreview'
+}).Count) {throw 'use the isolated silent preview timeout run'}
+if ($BusyAnnotation -and ($BusyBindings -or (!$SlowPreview -and ($PreviewReadLock -eq 'None' -or
+    !$ExportReadLock -or !$Hotkeys -or @($hostOptionNames | Where-Object {
+        $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyAnnotation',
+            'Hotkeys','PreviewReadLock','ExportReadLock','KeyboardProbe'
+    }).Count)))) {throw 'single annotation conflict requires an isolated preview case'}
+if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$ShellProof -and !$ReadOnlyScene -and !$DynamicInk -and !$SlowPreview) {
     throw 'busy bindings require a dedicated recording, rollback or shell test'
 }
 # Without -Desktop this only checks script loading and the two C# fixtures.
@@ -101,6 +111,7 @@ if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$Shel
 . (Join-Path $PSScriptRoot '../recognition/session.ps1')
 . (Join-Path $PSScriptRoot '../screenshot/client.ps1')
 . (Join-Path $PSScriptRoot 'host-controls.ps1')
+if ($SlowPreview) {. (Join-Path $PSScriptRoot 'host-delay.ps1')}
 . (Join-Path $PSScriptRoot 'host-recovery.ps1')
 . (Join-Path $PSScriptRoot 'host-cases.ps1')
 . (Join-Path $PSScriptRoot 'host-options.ps1')
@@ -281,6 +292,7 @@ if ($MissingMedia){New-OwnedRoot (Join-Path $directory 'record-missing-media')}
 if ($AudioProof){New-OwnedRoot (Join-Path $directory 'record-audio-proof')}
 if ($VisibleSeconds){New-OwnedRoot (Join-Path $directory "observe-$VisibleSeconds")}
 $executableHash=(Get-FileHash -LiteralPath $executable).Hash
+if ($SlowPreview) {Confirm-DelayedBinary}
 if ($ReadOnlyScene) {Confirm-SceneBinary}
 if ($DynamicInk) {Confirm-EffectBinary}
 $configuration=Join-Path $directory 'config.toml'
@@ -326,10 +338,10 @@ $source=$app=$cards=$desktopSource=$cursor=$previous=$null
 $leases=[Collections.Generic.List[IDisposable]]::new()
 $lastButtons=$lastTree=@{}
 $lastRequest=$null
-$bindings=New-TestBindings -BusyBindings:$BusyBindings
+$bindings=New-TestBindings -BusyBindings:$BusyBindings -BusyAnnotation:$BusyAnnotation
 $recordingHostKeys=$bindings.required
 $externalBindings=$bindings.external
-if ($BusyBindings) {
+if ($BusyBindings -or $BusyAnnotation) {
     [IO.File]::AppendAllText($configuration,[Environment]::NewLine+"annotation_hotkey = `"$($bindings.chord)`"")
 }
 $stage='init'
@@ -357,7 +369,7 @@ try{
         Test-ProductShell 'before-record' 'absent'
     }
     $setup=@{sha256=$executableHash;language=$Language;theme=$mode;accent=$Accent;dpi=$Dpi;profile=$identity;
-        busy_bindings=[bool]$BusyBindings;external_keys=$externalBindings;host_keys=$recordingHostKeys;
+        busy_bindings=[bool]$BusyBindings;busy_annotation=[bool]$BusyAnnotation;external_keys=$externalBindings;host_keys=$recordingHostKeys;
         source='guarded synthetic rear HWND';fixture_version=2;audio=[bool]$Audio;audio_proof=[bool]$AudioProof;countdown=[bool]$Delay;delay_seconds=$DelaySeconds;edited=[bool]$Edited;gif=[bool]$Gif;keys=[bool]$Hotkeys;conflict=$Conflict;
         shell=[bool]$ShellProof;history=[bool]$HistoryProof;quit_during=$QuitDuring;drawing=[bool]$Drawing;cancel_with=$CancelWith;check_locks=$true;pointer_probe=[bool]$PointerProbe;scene_proof=[bool]$SceneProof;cycles=$Cycles;fps=$FrameRate;
         odd_selection=[bool]$OddSelection;shaped=[bool]$ShapedSelection;save_minimum=[bool]$SaveMinimum;tiny_record=[bool]$TinyRecord;fine_lines=[bool]$FineLines;
@@ -376,6 +388,10 @@ try{
         clock_sha256=$ClockSha256;missing_media=[bool]$MissingMedia;media_modules=$MediaModules;ink_probe=$InkProbe;
         switch_proof=[bool]$SwitchProof;repeat_drawing=[bool]$RepeatDrawing;reject_switch=[bool]$RejectSwitch}
     if ($ReadOnlyScene -or $InkProbe -ne 'None'){$setup.ink_affinity=17}
+    if ($SlowPreview) {
+        $setup.slow_preview=$true
+        $setup.preview_notice_revision=2
+    }
     if ($DynamicInk){
         $setup.fixture_version=3
         $setup.dynamic_ink=$true
@@ -388,6 +404,7 @@ try{
     if ($Cycles){Test-RecordCycles $Cycles}
     if ($ReadOnlyScene) {Invoke-ReadOnlyRecordingScene;return}
     if ($DynamicInk) {Invoke-DynamicInk;return}
+    if ($SlowPreview) {Test-DelayedDiscard}
     $controls=Open-RecordToolbar
     if ($OptionsProbe){Test-RecordingOptions $controls}
     if ($Drawing){$controls=Test-InkCancel $controls}
@@ -403,6 +420,7 @@ try{
     else{Test-Preview $preview}
     if ($InkProbe -ne 'None'){Write-InkEvidence}
     Save-Recording $preview
+    if ($SlowPreview) {Confirm-DelayedRetirement}
     if ($HistoryProof){Test-HistoryAfterRecording 'after'}
     if ($ShellProof) {
         $stage='shell-retired'

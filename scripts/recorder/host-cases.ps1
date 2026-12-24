@@ -479,6 +479,7 @@ function Start-Recording([IntPtr]$Toolbar){
             active_lower_ms=$activeLower;active_upper_ms=($activeUpper+$timer.ElapsedMilliseconds)}
     }
     if ($PreviewReadLock -ne 'None'){$preview=Test-PreviewReadLock $candidate}
+    elseif ($SlowPreview){$preview=Resume-DelayedPreview $Toolbar $timer}
     else{$preview=Wait-HostWindow $previewTitle 12000}
     Wait-RecordControl $preview 'video-play' -Disabled:($PreviewReadLock -eq 'Direct')|Out-Null
     Wait-RecordControl $preview 'video-save'|Out-Null
@@ -554,7 +555,12 @@ function Test-Preview([IntPtr]$Preview){
     Save-Client $Preview 'first'|Out-Null
     if ($VisiblePasses){Test-VisiblePlayback $Preview $sourceFrames}
     $script:stage='play'
-    Invoke-RecordControl $Preview 'video-play'
+    if ($SlowPreview) {
+        # No click in the editor since the wait alert was withdrawn. Space
+        # only toggles playback when the editor really owns keyboard focus.
+        Confirm-DelayedFocus $Preview
+        Send-Key $Preview 32
+    } else {Invoke-RecordControl $Preview 'video-play'}
     Wait-RecordControl $Preview 'video-play' '暂停|Pause'|Out-Null
     [Threading.Thread]::Sleep(370)
     if ($QuitDuring -eq 'Playing'){Test-RecordingQuitGuard $Preview}
@@ -563,6 +569,10 @@ function Test-Preview([IntPtr]$Preview){
     Wait-RecordControl $Preview 'video-play' '播放|Play'|Out-Null
     $paused=Wait-RecordControl $Preview 'video-position'
     if ($paused.name -ceq $initial.name){throw 'no displayed progress'}
+    if ($SlowPreview) {
+        Confirm-DelayedFocus $Preview
+        Write-Record 'review.jsonl' @{step='delayed-playback';keyboard=$true;advanced=$true;feedback=$false}
+    }
     if ($QuitDuring -eq 'Playing'){Wait-RecordingQuitNotice}
     if ($TimelineProbe){Test-SeekGestures $Preview $sourceFrames}
     $script:stage='seek-last'

@@ -27,16 +27,24 @@ def gone(row, pid):
 def check_bindings(setup, status):
     """A separate conflict run must account for every chord on both sides."""
     if "busy_bindings" not in setup:
-        require(not any(k in setup for k in ("host_keys", "external_keys")) and
+        require(not any(k in setup for k in ("host_keys", "external_keys", "busy_annotation")) and
                 not any(k in status for k in ("released_keys", "external_keys_preserved")),
                 "missing keyboard mode")
         return 6
     busy = setup["busy_bindings"]
     require(type(busy) is bool and (not busy or setup.get("shaped") is True or
-            setup.get("shell") is True or setup.get("quit_during") in ("Recording", "Playing", "Export")),
+            setup.get("shell") is True or setup.get("slow_preview") is True or
+            setup.get("quit_during") in ("Recording", "Playing", "Export")),
             "unexpected keyboard mode")
+    single = setup.get("busy_annotation", False)
+    recovery = (setup.get("keys") is True and setup.get("preview_lock") in ("Retry", "Direct")
+                and setup.get("export_lock") is True)
+    require(type(single) is bool and not (single and busy) and
+            (not single or setup.get("slow_preview") is True or recovery), "unexpected shortcut conflict")
     held = [49, 65] if busy else []
     ours = [32, 83, 84, 88, 118] if busy else [32, 49, 65, 83, 84, 88]
+    if single:
+        held, ours = [65], [32, 49, 83, 84, 88, 118]
     require(setup["external_keys"] == status["external_keys_preserved"] == held and
             setup["host_keys"] == status["released_keys"] == ours and
             status["host_keys_released"] == len(ours) and status["record_keys_released"] == 2,

@@ -12,6 +12,7 @@ import sys
 import numpy as np
 
 from check_result import checked
+import delay_checks
 from verify import FLAGS, ROOT, probe, require, stream, check_colors, audio_stream
 import visible
 import tone_segments
@@ -695,6 +696,7 @@ def review(stamp, audit=False):
     events = [json.loads(line) for line in (folder / "review.jsonl").read_text(encoding="utf8").splitlines()]
     reference = system_reference(folder, audit) if setup.get("missing_media") else None
     interaction_proof(setup, events, reference)
+    delayed = delay_checks.receipts(setup, events)
     if setup.get("audio_proof"):
         # The preview includes a native resize frame outside the GPUI client.
         # Use the Win32 client measurement independently checked against the
@@ -864,6 +866,38 @@ def review(stamp, audit=False):
                   fixture_version=version, speed=float(speed), mixed_rms=rms if mode == "Mixed" else None)
     if setup.get("busy_bindings"):
         report["busy_bindings"] = dict(external=setup["external_keys"], released=status["released_keys"])
+    if delayed:
+        delay_checks.markers(setup)
+        revised = setup.get("preview_notice_revision") == 2
+        shown = delayed[1] if revised else delayed[3]
+        release = delayed[4] if revised else delayed[3]
+        deadlines = (delayed[0], delayed[3] if revised else delayed[2])
+        pictures = []
+        stems = ["preview-delay-visible", "preview-delay-cleared"]
+        if revised:
+            stems += ["preview-delay-resumed", "first"]
+        for stem in stems:
+            card = folder / (stem + ".png")
+            meta = probe(card, "-show_streams")["streams"][0]
+            width, height = meta["width"], meta["height"]
+            require((width, height) == (box["client_width"], box["client_height"]), "notice window size")
+            decoded = list(pixels(card, width, height))
+            require(len(decoded) == 1, "notice screenshot")
+            theme_pixels(decoded[0], setup)
+            pictures.append(decoded[0])
+        resumed = "preview-delay-resumed" if revised else "preview-delay-cleared"
+        require(displayed_frame(folder, box, resumed, True, setup) == first,
+                "resumed after another frame")
+        report["slow_preview"] = dict(
+            **delay_checks.appearance(shown, *pictures[:2], setup["dpi"]),
+            visible_ms=[row["visible_ms"] for row in deadlines],
+            toolbar_intersects=[row["toolbar_intersects"] for row in deadlines],
+            cancelled=True, resumed=True, keyboard=True)
+        if revised:
+            report["slow_preview"].update(
+                delay_checks.recovered(release, pictures[0], pictures[2], pictures[3]),
+                auto_withdrawn=True, focused_close=True, manual_close_ms=shown["clear_ms"],
+                auto_close_ms=release["clear_ms"], retired_ms=release["retired_ms"])
     if setup.get("shaped"):
         report["shape"] = check_shape(folder, setup, events)
     if stationary:
