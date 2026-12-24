@@ -14,6 +14,16 @@ python -B scripts/recorder/verify.py <本次时间戳>
 
 各次输出在 `target/m14/<UTC 时间戳>`。使用各次对应的时间戳，原始校验结果采用排他新建，保留失败证据。不要提交任何录制文件、截屏、临时目录或个人路径。
 
+### 独立验证像素转换和尾帧
+
+在 Windows 上用 `cargo test --release --locked -p lexift-recorder --lib` 复核窄行、非对齐行、原始及合成画面、过期与失败图层。对照实现与正式路径逐字节比较。x86-64 在运行时核实 AVX2，低于 16 个像素的行和不足一组的行尾由标量路径完成。另在空闲时单独测量。
+
+```powershell
+cargo test --release --locked -p lexift-recorder --lib -- --exact pixels::tests::nv12_release_cost --ignored --nocapture --test-threads=1
+```
+
+每个尺寸预热 4 次，交错运行两条转换路径各 80 次。每轮比较图像全部字节，只报告中位数和 P95。记录处理器分派状态，未启用 AVX2 时两边都走标量转换。此项不包含采集、用户操作、编码或磁盘耗时。成片仍按下表实测。
+
 | 模式 | 真实操作 | 后置验证 |
 | --- | --- | --- |
 | Smoke | 两个设备比例，静音和双声源，第二段含暂停恢复 | `verify.py` |
