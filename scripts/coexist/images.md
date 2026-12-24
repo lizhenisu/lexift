@@ -33,3 +33,15 @@ python -I -B scripts/coexist/compare_images.py $oldRun $newRun $hash $nextHash
 ```
 
 旧端用贴图菜单的首个可用项及独立编辑器下方或上方的复制按钮。检查同一进程、GUI 线程、窗口角色、工具栏物理尺寸与鼠标命中。菜单的捕获排除读数必须为 17，不把空白截图用作菜单视觉证据。旧版普通截图键在图片编辑态不可用。新版贴图菜单由键盘选“复制图片”，编辑器按 Ctrl+C。分别记录返回焦点、配置身份、窗口尺寸与销毁。核对旧端原始文件，使用独立 PNG 检查器和 FFmpeg 核查新版的输入及接收器文件，按相同预乘规则比较所有像素。报告中不包含图像正文。
+
+### 缩放后旋转并复制
+
+分两轮桌面操作，仍用上文的摘要和同一受控图片。将这两轮各自的 UTC 目录号代入最后一行。
+
+```powershell
+& ./scripts/coexist/images.ps1 -Archive $archive -Sha256 $hash -Cases rotate -Languages en,zh -Dpi 96,120
+& ./scripts/picture-ui/run.ps1 -Binary $testApp -Cases turnPin -Languages en,zh -Dpi 96,120
+python -I -B scripts/coexist/compare_images.py $oldRun $newRun $hash $nextHash --rotate
+```
+
+旧端从菜单尾部向上导航，避开识别选项可用性造成的索引变化。新端用无障碍控件选择缩放和方向，键盘执行复制。两端都要核对源焦点、窗口身份和显示尺寸。50% 缩放后内容为 200 × 120，顺时针旋转后为 120 × 200。旧端另计每边 8 DIP 的阴影。检查旧端预乘格式的 240 × 400 结果。按原图逐点计算落点，再由新版 PNG 检查器独立反算来源并使用 FFmpeg 解码，检查透明孔、半透明边条、完整色块和每个像素。

@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$Sha256,
     [ValidateSet('en','zh')][string[]]$Languages=@('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi=@(96,120),
-    [ValidateSet('pin','editor')][string[]]$Cases=@('pin','editor'),
+    [ValidateSet('pin','editor','rotate')][string[]]$Cases=@('pin','editor'),
     [switch]$Check
 )
 Set-StrictMode -Version Latest
@@ -17,7 +17,7 @@ $companion=Join-Path $base 'build/release/lexift-image-rc18.exe'
 $stamp=Confirm-LegacyImageBuild $Archive $Sha256
 $validator=Join-Path $PSScriptRoot 'image_output.py'
 $test=python -I -B $validator --check | ConvertFrom-Json
-if ($LASTEXITCODE -or $test.negative -ne 5){throw 'independent image checks failed'}
+if ($LASTEXITCODE -or $test.negative -ne 6){throw 'independent image checks failed'}
 if ($Check) {
     [void][Lexift.Background.Source].Assembly
     [void][Lexift.Appearance.Desktop].Assembly
@@ -71,6 +71,10 @@ function Save-ImageClient([IntPtr]$Window,[string]$Sample) {
     $green=$pixels.Count('1FA688',4)
     $orange=$pixels.Count('F4B245',4)
     Write-Step 'raster' @{blue=$blue;green=$green;orange=$orange}
+    if ($Sample -in 'half','right') {
+        if ($blue -lt 9500 -or $green -lt 9650 -or $orange -lt 875) {throw 'scaled colors missing'}
+        return
+    }
     if ($blue -lt 39500 -or $green -lt 40300 -or $orange -lt 3750) {throw 'image colors missing'}
 }
 
@@ -91,7 +95,8 @@ function Open-ImageComparison {
     $theme=if (($lang -eq 'en') -eq ($dpiCase -eq 96)){'light'}else{'dark'}
     $x=[int]($display.Work.Left+$display.Work.Width/2)
     $y=[int]($display.Work.Top+$display.Work.Height/2)
-    [IO.File]::WriteAllText((Join-Path $oldDirectory 'image-mode'),"$mode $lang $theme $x $y")
+    $entryMode=if ($mode -eq 'rotate'){'pin'}else{$mode}
+    [IO.File]::WriteAllText((Join-Path $oldDirectory 'image-mode'),"$entryMode $lang $theme $x $y")
     Write-Step 'source' @{id=$pairId;target=$mode;lang=$lang;dpi=$dpiCase;theme=$theme}
     [Lexift.Appearance.Desktop]::Move($x,$y)
     $script:legacy=New-PairProcess legacy
@@ -114,13 +119,14 @@ function Open-ImageComparison {
 
 function Wait-ImageProduct {
     $script:stage='image-pixels'
-    $file=Join-Path $oldDirectory 'pixels/00-copy-400-240.rgba'
+    $size=if ($operation -eq 'rotate'){'240-400'}else{'400-240'}
+    $file=Join-Path $oldDirectory "pixels/00-copy-$size.rgba"
     $watch=[Diagnostics.Stopwatch]::StartNew()
     do{
         Assert-ImageOwner
         Assert-LocalArtifact $file
         if ([IO.File]::Exists($file) -and [IO.FileInfo]::new($file).Length -eq 384000) {
-            $proof=python -I -B $validator --session $pairId --channel copy |ConvertFrom-Json
+            $proof=python -I -B $validator --session $pairId --channel copy --operation $operation |ConvertFrom-Json
             if ($LASTEXITCODE -or $proof.pixels -ne 96000) {throw 'pixel check'}
             Write-Step 'copied' @{pixels=$proof.pixels;rgba=$proof.premultiplied_sha256}
             return
@@ -168,6 +174,54 @@ function Open-LegacyPinActions([IntPtr]$Window) {
     throw 'pin menu unavailable'
 }
 
+function Invoke-LegacyPinChoice([IntPtr]$Window,[string]$Action) {
+    $menu=Open-LegacyPinActions $Window
+    [Threading.Thread]::Sleep(200)
+    $affinity=[Lexift.Coexist.LegacyTray]::MenuExclusion($legacy.Id,$Window,$menu)
+    $receipt=@{excluded=$affinity;observed_by_input=$true}
+    if ($mode -eq 'rotate'){$receipt['choice']=$Action}
+    Write-Step 'menu' $receipt
+    if ($affinity -ne 17){throw 'menu exclusion'}
+    $script:stage="pin-menu-$Action"
+    # In rc.18 a static pin ends with contrast, brightness, invert,
+    # grayscale and close after the rotation group. Navigate from End
+    # so availability of language recognition above cannot shift the target.
+    $keys=switch ($Action) {
+        'copy' {36,13}
+        'half' {35,38,38,38,38,38,38,39,36,40,40,13}
+        'right' {35,38,38,38,38,38,39,36,40,40,13}
+        default {throw 'unsupported pin action'}
+    }
+    foreach ($code in $keys) {
+        Assert-ImageOwner
+        if (![Lexift.Coexist.LegacyTray]::IsImageMenu($legacy.Id,$Window,$menu)){throw 'pin menu changed'}
+        [Lexift.Appearance.Desktop]::Key($legacy.Id,$menu,$code,0)
+        [Threading.Thread]::Sleep(65)
+    }
+    if ($Action -eq 'copy'){return}
+    $script:stage="pin-result-$Action"
+    $border=$display.Scale(8)
+    $w=if ($Action -eq 'half'){200}else{120}
+    $h=if ($Action -eq 'half'){120}else{200}
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-ImageOwner
+        if (![Lexift.Appearance.Desktop]::Owned($legacy.Id,$Window)){throw 'pin ownership changed'}
+        $measured=[Lexift.Appearance.Desktop]::Client($legacy.Id,$Window)
+        $valid=($measured.Width -eq ($w+2*$border) -and $measured.Height -eq ($h+2*$border))
+        if ($valid -and ![Lexift.Appearance.Desktop]::Owned($legacy.Id,$menu)){break}
+        [Threading.Thread]::Sleep(30)
+    }while ($watch.ElapsedMilliseconds -lt 4000)
+    Write-Step 'bounds' @{action=$Action;w=$measured.Width;h=$measured.Height;border=$border}
+    if (!$valid -or [Lexift.Appearance.Desktop]::Owned($legacy.Id,$menu)){throw 'pin transform size'}
+    $fg=[Lexift.Appearance.Desktop]::GetForegroundWindow()
+    if ($fg -eq $Window){Set-TestFocus}
+    Wait-TestFocus
+    [Lexift.Appearance.Desktop]::Move(($display.Work.Left+16),($display.Work.Top+16))
+    [Threading.Thread]::Sleep(250)
+    Save-ImageClient $Window $Action
+}
+
 function Invoke-ImportCopy([IntPtr]$Window) {
     $script:stage='editor-toolbar'
     $title=if ($lang -eq 'en'){'Lexift Annotation Preview'}else{'Lexift — 标注预览'}
@@ -201,26 +255,21 @@ function Invoke-ImportCopy([IntPtr]$Window) {
 function Test-ImageComparison {
     Open-ImageComparison
     $script:stage='image-window'
-    $caption=if ($mode -eq 'pin'){
+    $operation=if ($mode -eq 'rotate'){'rotate'}else{'source'}
+    $caption=if ($mode -in 'pin','rotate'){
         if ($lang -eq 'en'){'Pinned screenshot'}else{'贴图'}
     } else {
         if ($lang -eq 'en'){'Imported image'}else{'导入图片'}
     }
     $imageWindow=Wait-LegacyImageWindow $caption
     [Lexift.Appearance.Desktop]::Move(($display.Work.Left+16),($display.Work.Top+16))
-    if ($mode -eq 'pin') {
+    if ($mode -in 'pin','rotate') {
         Save-ImageClient $imageWindow 'pin'
-        $menu=Open-LegacyPinActions $imageWindow
-        [Threading.Thread]::Sleep(200)
-        $affinity=[Lexift.Coexist.LegacyTray]::MenuExclusion($legacy.Id,$imageWindow,$menu)
-        Write-Step 'menu' @{excluded=$affinity;observed_by_input=$true}
-        if ($affinity -ne 17){throw 'menu exclusion'}
-        $script:stage='pin-menu-copy'
-        foreach ($keyCode in 36,13) {
-            if (![Lexift.Coexist.LegacyTray]::IsImageMenu($legacy.Id,$imageWindow,$menu)){throw 'pin menu changed'}
-            [Lexift.Appearance.Desktop]::Key($legacy.Id,$menu,$keyCode,0)
-            [Threading.Thread]::Sleep(60)
+        if ($mode -eq 'rotate') {
+            Invoke-LegacyPinChoice $imageWindow 'half'
+            Invoke-LegacyPinChoice $imageWindow 'right'
         }
+        Invoke-LegacyPinChoice $imageWindow 'copy'
     } else {
         Save-ImageClient $imageWindow 'editor'
         Invoke-ImportCopy $imageWindow
@@ -238,7 +287,7 @@ function Test-ImageComparison {
     if (!$legacy.WaitForExit(7000) -or $legacy.ExitCode -ne 0 -or ![Lexift.Background.Source]::Free(1,65)) {
         throw 'image retirement'
     }
-    $result=python -I -B $validator --session $pairId --channel copy |ConvertFrom-Json
+    $result=python -I -B $validator --session $pairId --channel copy --operation $operation |ConvertFrom-Json
     if ($LASTEXITCODE -or $result.pixels -ne 96000){throw 'late product'}
     Write-Step $stage @{released=$true;clip_access=$false;legacy_exited=$true}
 }

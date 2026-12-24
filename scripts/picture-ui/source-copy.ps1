@@ -7,7 +7,10 @@ using namespace Lexift.PictureTests
 # alpha-bearing source. Never let a prior file stand in for new delivery.
 function Test-SourceCopy {
     $script:stage="$tag/source"
-    $pinned=$suite -eq 'sourcePin'
+    $pinned=$suite -in 'sourcePin','turnPin'
+    $operation='source'
+    $expectedWidth=400
+    $expectedHeight=240
     if ($pinned) {
         $owner=Wait-ImagePin 400 240
         Wait-TestFocus
@@ -27,6 +30,31 @@ function Test-SourceCopy {
     Write-Record 'checks.jsonl' @{test=$stage;profile=$identity;pinned=$pinned;source_focused=$pinned;
         width=$area.Width;height=$area.Height;dpi=$dpiValue}
     Save-PictureFrame $owner 'before' -Colors
+    if ($suite -eq 'turnPin') {
+        $pin=$owner
+        $operation='rotate'
+        foreach ($action in 'half','right') {
+            $script:stage="$tag/$action"
+            if ($action -eq 'half') {
+                Invoke-PinChoice @('zoom','zoom-50')
+                $expectedWidth=200
+                $expectedHeight=120
+            } else {
+                Invoke-PinChoice @('direction','right')
+                $expectedWidth=120
+                $expectedHeight=200
+            }
+            if ((Wait-ImagePin $expectedWidth $expectedHeight) -ne $owner){throw 'pin replacement'}
+            Wait-TestFocus
+            $bounds=[Desktop]::Client($app.Id,$owner)
+            if ([Desktop]::GetDpiForWindow($owner) -ne $dpiValue -or !$display.Work.Contains($bounds)) {
+                throw 'pin transform monitor'
+            }
+            Write-Record 'checks.jsonl' @{test=$stage;width=$bounds.Width;height=$bounds.Height;
+                dpi=$dpiValue;passive=$true;source_focused=$true}
+            Save-PictureFrame $owner $action
+        }
+    }
     $script:stage="$tag/copy"
     if ([Native]::Inspect((Join-Path $directory 'copied.png'),$false)){throw 'source copy repeated'}
     if ($pinned) {
@@ -41,11 +69,11 @@ function Test-SourceCopy {
     } else {
         Send-Key $owner 67 17
     }
-    Assert-FixturePixels 'copied' 'source'
+    Assert-FixturePixels 'copied' $operation
     Wait-Window 'Lexift Next' -Closed
     if ($pinned) {
         Wait-TestFocus
-        if ((Wait-ImagePin 400 240) -ne $owner) {throw 'source copy changed owner'}
+        if ((Wait-ImagePin $expectedWidth $expectedHeight) -ne $owner) {throw 'source copy changed owner'}
         Invoke-PinChoice @('close')
         Wait-Window $pinTitle -Closed
     } else {

@@ -62,7 +62,7 @@ recent_limit = 5
         bytes{'--background'}
         historyClipboard {if ($zh){'--background'}else{'--pin-image'}}
         {$_ -in 'importInvalid','importEmpty','importFocus'} {'--background'}
-        {$_ -in 'pin','policy','alpha','through','geometry','cycles','across','gesture','viewport','cropPin','pinSequence','sourcePin','colors','inkPin','inkScale','inkCustom','siblings','recoverFault','recoverAll','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','saveFocusPin','saveFocusEdit','copyExit','copyClose','previewExit','copyCancel','copyTimeout','copyCycles','copyVisibility'}{'--pin-image'}
+        {$_ -in 'pin','policy','alpha','through','geometry','cycles','across','gesture','viewport','cropPin','pinSequence','sourcePin','turnPin','colors','inkPin','inkScale','inkCustom','siblings','recoverFault','recoverAll','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','saveFocusPin','saveFocusEdit','copyExit','copyClose','previewExit','copyCancel','copyTimeout','copyCycles','copyVisibility'}{'--pin-image'}
         default { throw 'unknown test entry' }
     }
     if($entry -in '--pin-image','--pin-text') {

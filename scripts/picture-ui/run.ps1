@@ -9,7 +9,7 @@ param(
     [string]$Archives,
     [ValidateSet('en','zh')][string[]]$Languages=@('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi=@(96,120),
-    [ValidateSet('editor','pin','text','textRetry','textLink','textBlur','textClose','textEdges','large','center','halfOutput','renderCancel','siblings','recoverFault','recoverAll','policy','alpha','through','geometry','across','cycles','reopen','stack','bytes','appearance','gesture','viewport','cropPin','pinSequence','sourcePin','sourceEditor','colors','navigation','inkPin','inkScale','inkCustom','inkRetained','dimensions','dimensionPaste','exif','enlarge','glyph','glyphTurn','glyphIme','glyphImeTurn','ocrEditor','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrInput','ocrBlank','ocrFault','ocrMissing','copyExit','copyClose','copyRetry','saveFocusEditor','saveFocusPin','saveFocusEdit','saveFocusCancel','previewExit','copyConflict','copyCancel','copyTimeout','copyCycles','copyVisibility','historyEnter','historyTab','historyFault','historyClipboard','historyOrigin','importInvalid','importBusy','importEmpty','importFocus','sequence')][string[]]$Cases=@('editor','pin','text'),
+    [ValidateSet('editor','pin','text','textRetry','textLink','textBlur','textClose','textEdges','large','center','halfOutput','renderCancel','siblings','recoverFault','recoverAll','policy','alpha','through','geometry','across','cycles','reopen','stack','bytes','appearance','gesture','viewport','cropPin','pinSequence','sourcePin','sourceEditor','turnPin','colors','navigation','inkPin','inkScale','inkCustom','inkRetained','dimensions','dimensionPaste','exif','enlarge','glyph','glyphTurn','glyphIme','glyphImeTurn','ocrEditor','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrInput','ocrBlank','ocrFault','ocrMissing','copyExit','copyClose','copyRetry','saveFocusEditor','saveFocusPin','saveFocusEdit','saveFocusCancel','previewExit','copyConflict','copyCancel','copyTimeout','copyCycles','copyVisibility','historyEnter','historyTab','historyFault','historyClipboard','historyOrigin','importInvalid','importBusy','importEmpty','importFocus','sequence')][string[]]$Cases=@('editor','pin','text'),
     [ValidateSet('1000x1000','4000x2000','5000x4000','8000x5000','600x16000','600x32768')]
     [string[]]$Sizes=@('1000x1000','4000x2000','5000x4000','8000x5000','600x16000','600x32768'),
     [ValidateRange(1,100)][int]$Cycles=10,
@@ -207,7 +207,7 @@ try {
                     importFocus { Test-SlowImageImport }
                     sequence { Test-EditSequence }
                     pinSequence { Test-PinEditSequence }
-                    {$_ -in 'sourcePin','sourceEditor'} { Test-SourceCopy }
+                    {$_ -in 'sourcePin','sourceEditor','turnPin'} { Test-SourceCopy }
                     {$_ -in 'inkPin','inkScale','inkCustom'} { Test-PinInk }
                     inkRetained    { Test-RetainedInk }
                     dimensions     { Test-Dimensions }

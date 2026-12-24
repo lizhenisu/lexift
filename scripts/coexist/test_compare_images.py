@@ -70,6 +70,51 @@ class Images(unittest.TestCase):
             with self.assertRaises(ValueError):
                 comparison.next_pixels(alternate)
 
+    def test_rotation(self):
+        module = comparison.SAMPLES
+        module.transform("rotate")
+        encoded = module.fixture()
+        w, h, straight = comparison.raster("rotate")
+        self.assertEqual((w, h), (240, 400))
+        self.assertEqual(comparison.next_pixels(encoded, "rotate"), comparison.associated(straight))
+        with self.assertRaises(ValueError):
+            comparison.next_pixels(encoded)
+        module.transform("source")
+        with self.assertRaises(ValueError):
+            comparison.next_pixels(module.fixture(), "rotate")
+
+    def test_transformed_evidence(self):
+        group, rows = [], []
+        def event(key, **args):
+            group.append(dict(action=key, checks=args))
+        def run(old, new):
+            comparison.check_rotation(old, new, "pair", 120)
+
+        event("raster", green=41600)
+        for name, w, h in (("half", 200, 120), ("right", 120, 200)):
+            event("menu", choice=name, excluded=17, observed_by_input=True)
+            event("bounds", action=name, w=w+20, h=h+20, border=10)
+            event(name, width=w+20, height=h+20, dpi=120, focus="source")
+            event("raster", green=10000, blue=10000, orange=1100)
+            rows.append(dict(test="pair/"+name, passive=True, source_focused=True, dpi=120, width=w, height=h))
+        event("menu", choice="copy", excluded=17, observed_by_input=True)
+        run(group, rows)
+        for edit in (
+            lambda a, b: a[1]["checks"].update(choice="right"),
+            lambda a, b: a[2]["checks"].update(w=221),
+            lambda a, b: a[3]["checks"].update(focus="image"),
+            lambda a, b: a[4]["checks"].update(orange=0),
+            lambda a, b: a[5]["checks"].update(excluded=0),
+            lambda a, b: a.pop(),
+            lambda a, b: b[1].update(source_focused=False),
+            lambda a, b: b[0].update(width=120),
+            lambda a, b: b.pop(),
+        ):
+            snapshot = deepcopy((group, rows))
+            edit(*snapshot)
+            with self.assertRaises(RuntimeError):
+                run(*snapshot)
+
     def test_cross_checks(self):
         snapshots = fixture()
 

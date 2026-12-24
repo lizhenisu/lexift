@@ -44,21 +44,39 @@ def exact(path, length):
     return data
 
 
-def verify(identity, channel):
+def raster(operation):
+    if operation == "source":
+        return 400, 240, SOURCE
+    require(operation == "rotate", "unknown operation")
+    # Forward map the independent source, separate from the inverse lookup
+    # used by the Next PNG checker. Zoom only affects the client area.
+    turned = bytearray(len(SOURCE))
+    for y in range(240):
+        for x in range(400):
+            source = (y * 400 + x) * 4
+            dest = (x * 240 + 239 - y) * 4
+            turned[dest:dest+4] = SOURCE[source:source+4]
+    return 240, 400, bytes(turned)
+
+
+def verify(identity, channel, operation="source"):
     require(re.fullmatch(r"[0-9a-f]{32}", identity), "bad identity")
     root = confined(BASE / "runs" / identity)
     require(exact(root / "permit", 32) == identity.encode("ascii"), "not armed")
     items = list(confined(root / "pixels").iterdir())
-    require(len(items) == 1 and items[0].name == f"00-{channel}-400-240.rgba", "unexpected output")
-    return validate(exact(items[0], len(SOURCE)), associated(SOURCE))
+    w, h, expected = raster(operation)
+    require(len(items) == 1 and items[0].name == f"00-{channel}-{w}-{h}.rgba", "unexpected output")
+    return validate(exact(items[0], len(expected)), associated(expected))
 
 
 def checks():
     expected = associated(SOURCE)
     require(expected[:4] == bytes((128, 0, 128, 128)), "alpha")
     validate(expected, expected)
+    width, height, turned = raster("rotate")
+    require((width, height) == (240, 400) and turned[956:960] == SOURCE[:4], "turn geometry")
     for raw in (SOURCE, expected[4:], expected + bytes(4), expected[:4]+bytes(4)+expected[8:],
-                expected[:-1] + bytes(1)):
+                expected[:-1] + bytes(1), associated(turned)):
         try:
             validate(raw, expected)
         except RuntimeError as issue:
@@ -66,7 +84,7 @@ def checks():
                 raise
             continue
         raise ValueError("negative control")
-    return dict(negative=5, source=sha256(SOURCE).hexdigest())
+    return dict(negative=6, source=sha256(SOURCE).hexdigest())
 
 
 if __name__ == "__main__":
@@ -74,8 +92,9 @@ if __name__ == "__main__":
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--session")
     parser.add_argument("--channel", choices=["copy", "save"], default="copy")
+    parser.add_argument("--operation", choices=["source", "rotate"], default="source")
     args = parser.parse_args()
     try:
-        print(json.dumps(checks() if args.check else verify(args.session, args.channel)))
+        print(json.dumps(checks() if args.check else verify(args.session, args.channel, args.operation)))
     except (OSError, ValueError, TypeError, RuntimeError):
         sys.exit("Image comparison rejected")
