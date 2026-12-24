@@ -7,6 +7,9 @@ use lexift_translation::{
 use serde_json::{Value, json};
 use std::{fs::File, path::Path, time::Instant};
 
+#[path = "local_model/experiment.rs"]
+mod experiment;
+
 // Frozen Slint release default. This is a prompt comparison using the
 // same transport, model and corpus, not a run of the historical executable.
 const LEGACY_PROMPT: &str = "You are a professional translator. Translate the input text to {target_language}.\n\nRules:\n\n- Output ONLY the translation, no explanation, no quotes.\n\n- Preserve original formatting, line breaks, and punctuation.\n\n- For technical terms, keep the English original in parentheses.";
@@ -18,7 +21,9 @@ struct Sample {
     id: &'static str,
     english: bool,
     input: &'static str,
-    required: &'static [&'static str],
+    /// The old corpus check uses all anchors together. The additional
+    /// experiment also requires each group to stay on its own line.
+    required: &'static [&'static [&'static str]],
     punctuation: &'static str,
 }
 
@@ -38,7 +43,12 @@ impl Sample {
 
     fn measure(&self, output: &str) -> Value {
         let lower = output.to_lowercase();
-        let terms = self.required.iter().all(|word| lower.contains(word));
+        let terms = self
+            .required
+            .iter()
+            .copied()
+            .flatten()
+            .all(|word| lower.contains(word));
         let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
         let numbers = |s: &str| {
             let mut values: Vec<_> = s
@@ -84,112 +94,112 @@ const SAMPLES: &[Sample] = &[
         id: "open",
         english: true,
         input: "打开设置。",
-        required: &["open", "setting"],
+        required: &[&["open", "setting"]],
         punctuation: ".",
     },
     Sample {
         id: "copy",
         english: false,
         input: "Copy the text.",
-        required: &["复制", "文"],
+        required: &[&["复制", "文"]],
         punctuation: "。",
     },
     Sample {
         id: "count",
         english: false,
         input: "Save 12 files in 30 seconds.",
-        required: &["保存", "文件", "秒"],
+        required: &[&["保存", "文件", "秒"]],
         punctuation: "。",
     },
     Sample {
         id: "version",
         english: true,
         input: "版本 2.5.0 已发布。",
-        required: &["version", "2.5.0"],
+        required: &[&["version", "2.5.0"]],
         punctuation: ".",
     },
     Sample {
         id: "two-lines",
         english: true,
         input: "打开文件。\n保存图片。",
-        required: &["open", "file", "save"],
+        required: &[&["open", "file"], &["save"]],
         punctuation: ".",
     },
     Sample {
         id: "question",
         english: false,
         input: "Are you ready?",
-        required: &["准备"],
+        required: &[&["准备"]],
         punctuation: "？",
     },
     Sample {
         id: "technical",
         english: false,
         input: "Restart the HTTP server on port 8080.",
-        required: &["http", "端口", "服务器"],
+        required: &[&["http", "端口", "服务器"]],
         punctuation: "。",
     },
     Sample {
         id: "empty-space",
         english: true,
         input: "总计 24 页。\n\n已打印 12 页。",
-        required: &["page", "print"],
+        required: &[&["page"], &[], &["print"]],
         punctuation: ".",
     },
     Sample {
         id: "editor",
         english: false,
         input: "Close the editor without saving.",
-        required: &["关闭", "编辑", "保存"],
+        required: &[&["关闭", "编辑", "保存"]],
         punctuation: "。",
     },
     Sample {
         id: "delay",
         english: true,
         input: "下载将在 15 秒后开始。",
-        required: &["download", "second"],
+        required: &[&["download", "second"]],
         punctuation: ".",
     },
     Sample {
         id: "shortcut",
         english: false,
         input: "Press Ctrl+S to save changes.",
-        required: &["ctrl+s", "保存"],
+        required: &[&["ctrl+s", "保存"]],
         punctuation: "。",
     },
     Sample {
         id: "progress",
         english: true,
         input: "已完成 75%。",
-        required: &["75%"],
+        required: &[&["75%"]],
         punctuation: ".",
     },
     Sample {
         id: "server",
         english: true,
         input: "无法连接到服务器。\n请稍后重试。",
-        required: &["server", "again"],
+        required: &[&["server"], &["again"]],
         punctuation: ".",
     },
     Sample {
         id: "tomorrow",
         english: false,
         input: "See you tomorrow!",
-        required: &["明天"],
+        required: &[&["明天"]],
         punctuation: "！",
     },
     Sample {
         id: "warning",
         english: false,
         input: "Do not delete this folder.",
-        required: &["删除", "文件夹"],
+        required: &[&["删除", "文件夹"]],
         punctuation: "。",
     },
     Sample {
         id: "pause",
         english: true,
         input: "如何暂停录制？",
-        required: &["pause", "record"],
+        required: &[&["pause", "record"]],
         punctuation: "?",
     },
 ];
@@ -220,13 +230,28 @@ fn probe(
     protocol: Protocol,
     prompt: Option<&'static str>,
     rows: &mut Vec<Value>,
+    automatic: Option<&mut Vec<Value>>,
 ) -> Result<()> {
     let mut config = setup(store, client, address, protocol)?;
+    if !store.is_isolated() || config.prompt != lexift_translation::DEFAULT_TRANSLATION_PROMPT {
+        return Err(Error::InvalidConfig);
+    }
     if let Some(value) = prompt {
         config = store.save(&config, &Change::Prompt(value.into()))?;
     }
-    let mut prior = None;
-    let mut outputs = Vec::new();
+    if config.prompt != prompt.unwrap_or(lexift_translation::DEFAULT_TRANSLATION_PROMPT) {
+        return Err(Error::InvalidPrompt);
+    }
+    let extended = automatic.is_some();
+    if let Some(defaults) = automatic {
+        // No Change::Options yet: both independent passes use freshly
+        // discovered streaming and sampling settings. Never select a winner.
+        let mut series = experiment::Series::new(store, client, true, true);
+        for _ in 0..2 {
+            series.pass(&config, defaults)?;
+        }
+    }
+    let mut fixed = experiment::Series::new(store, client, extended, false);
     let parameters = Parameters {
         temperature: Some(0),
         ..Parameters::default()
@@ -236,39 +261,7 @@ fn probe(
             &config,
             &Change::Options(P, MODEL.into(), parameters.clone(), streaming),
         )?;
-        for (index, sample) in SAMPLES.iter().enumerate() {
-            let prepared = config.binding().prepare(store)?;
-            let mut parts = String::new();
-            let mut first = None;
-            let started = Instant::now();
-            let answer = client.translate(prepared, sample.request(), &Cancel::new(), |delta| {
-                if !delta.is_empty() {
-                    first.get_or_insert_with(|| started.elapsed().as_micros());
-                    parts.push_str(delta);
-                }
-            })?;
-            let total = started.elapsed().as_micros();
-            let delivery = if streaming {
-                first.is_some() && parts == answer.text
-            } else {
-                first.is_none() && parts.is_empty()
-            };
-            rows.push(
-                json!({"case":sample.id,"stream":streaming,"first_us":first,"total_us":total,
-                "delivery":delivery,"quality":sample.measure(&answer.text),
-                "same_source":answer.text.trim() == sample.input,
-                "same_last":prior.as_ref()==Some(&answer.text),
-                "same_whole":streaming.then(||outputs.get(index)==Some(&answer.text)),
-                }),
-            );
-            if !streaming {
-                outputs.push(answer.text.clone());
-            }
-            prior = Some(answer.text);
-            if !delivery {
-                return Err(Error::Incomplete);
-            }
-        }
+        fixed.pass(&config, rows)?;
     }
     let mut long = SAMPLES[6].request();
     long.text = long.text.repeat(25);
@@ -300,6 +293,11 @@ fn probe(
 #[test]
 #[ignore = "requires scripts/translation-service/model.ps1 with the reviewed, offline Ollama model"]
 fn controlled_local_translation() {
+    let extended = match std::env::var("LEXIFT_TRANSLATION_EXPERIMENT") {
+        Ok(version) if version == experiment::VERSION => true,
+        Err(std::env::VarError::NotPresent) => false,
+        _ => panic!("unknown local translation experiment"),
+    };
     let run = std::env::var("LEXIFT_TRANSLATION_RUN").unwrap();
     assert!(run.len() == 32 && run.bytes().all(|b| b.is_ascii_hexdigit()));
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -317,7 +315,12 @@ fn controlled_local_translation() {
     let address = format!("http://127.0.0.1:{port}");
     let client = Client::new().unwrap();
     let mut ok = true;
-    for (case, prompt) in [("legacy", Some(LEGACY_PROMPT)), ("current", None)] {
+    let profiles = if extended {
+        experiment::PROFILES
+    } else {
+        &experiment::PROFILES[..2]
+    };
+    for &(case, prompt) in profiles {
         for (protocol, label) in [
             (Protocol::Native, "native"),
             (Protocol::ChatCompletions, "chat"),
@@ -328,10 +331,39 @@ fn controlled_local_translation() {
             let dir = tempfile::tempdir_in(&folder).unwrap();
             let store = Store::isolated(dir.path().to_owned());
             let mut rows = Vec::new();
-            let outcome = probe(&store, &client, &address, protocol, prompt, &mut rows);
+            let mut defaults = Vec::new();
+            let mut outcome = probe(
+                &store,
+                &client,
+                &address,
+                protocol,
+                prompt,
+                &mut rows,
+                extended.then_some(&mut defaults),
+            );
+            // Preserve the first transport error and any partial rows even
+            // when setup failed before the candidate could be installed.
+            let mut observed = None;
+            if extended {
+                observed = store
+                    .load()
+                    .ok()
+                    .filter(|cfg| {
+                        cfg.prompt
+                            == prompt.unwrap_or(lexift_translation::DEFAULT_TRANSLATION_PROMPT)
+                    })
+                    .map(|cfg| experiment::digest(&cfg.prompt));
+                if outcome.is_ok() && observed.is_none() {
+                    outcome = Err(Error::InvalidPrompt);
+                }
+            }
             ok &= outcome.is_ok();
-            let report = json!({"model":MODEL,"protocol":label,"success":outcome.is_ok(),
+            let mut report = json!({"model":MODEL,"protocol":label,"success":outcome.is_ok(),
             "error":outcome.err().map(|e|format!("{e:?}")),"samples":rows});
+            if extended {
+                report["experiment"] = json!({"version":experiment::VERSION, "profile":case,
+                    "prompt_sha256":observed, "automatic":defaults});
+            }
             serde_json::to_writer_pretty(file, &report).unwrap();
         }
     }

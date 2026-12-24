@@ -54,3 +54,36 @@ cargo test --release --locked --offline -p lexift-translation --lib -- --ignored
 3. 运行 `python -I -B scripts/translation-service/quality.py <32位会话标识> --self-test`。仅验证当前版本的六份结果、服务退出和固定样本序列，输出摘要和需复核的用例标识。检验传输、取消和重试与译文质量分开。字面检查包含行结构、数字、单位、目标文字、关键词和标点。数值单位正确但顺序不同的情况单独列出，避免把语序变化误判为数值丢失。
 
 在同一客户端、同一模型下只替换提示词，分别走[原生聊天](https://docs.ollama.com/api/chat)及两条兼容路径。首个请求包含模型载入，不能直接用它衡量正常生成延迟。本测试不访问真实服务账号，也不使用个人配置或用户文本。
+
+### 多行翻译扩展对照
+
+`-Experiment` 开启 `lines-v1`。不传该开关时保留原有两版、六份结果、204 次生成和原复算命令。新增[提示词候选](../../crates/translation/tests/local_model/experiment.rs)只用于独立临时配置。`legacy` 使用旧版模板，`current` 直接读取新建配置，`ordered` 强调逐行翻译，`layout` 强调版式和相邻句之间的换行。候选在读取输入前确定，所有用例共用同一模板。没有按样本、行数、语言、模型输出调整提示或改写译文。单行、空行和多行都作为一次完整用户消息发送。
+
+先在工作树根目录进行离线检查。第一条检查[复算程序](quality.py)和合成记录。第二条运行 Rust 中的计分与存储用例以及[协议请求检查](../../crates/translation/tests/common/prompt_defaults.rs)，后者只访问受控回环夹具。实际模型测试继续保持忽略。
+
+~~~powershell
+python -I -B scripts/translation-service/test_quality.py
+cargo test --release --offline --locked -j1 -p lexift-translation --test local_model --test service
+~~~
+
+按上节核验模型及本轮测试程序。`$model` 是专用模型目录，`$exe` 是本轮的 `local_model-*.exe`，`$hash` 是预先记录的 SHA256。每次调用分别检查退出状态。结束后用本轮输出的 32 位会话标识作为 `$stamp`。将复算结果保存在会话目录外，保留原始收据。
+
+~~~powershell
+pwsh -NoProfile -File scripts/translation-service/model.ps1 -ModelDirectory $model -Binary $exe -Sha256 $hash -Experiment -Check
+pwsh -NoProfile -File scripts/translation-service/model.ps1 -ModelDirectory $model -Binary $exe -Sha256 $hash -Experiment
+python -I -B scripts/translation-service/quality.py $stamp --experiment --self-test
+~~~
+
+每版都走 Ollama 原生、Chat Completions、Responses 三条路径。每个配置单独建库，每条路径共 98 次生成，整个实验 1176 次，串行运行，测试客户端最多运行一小时。每个样本分别选择简体中文或美国英语目标。每次生成只有一次客户端调用，模型目录查询另计。
+
+| 记录 | 每个配置及路径的请求数 | 条件 |
+| --- | ---: | --- |
+| `automatic` | 48 | 先用新发现模型的原始配置。源语言自动识别，流式开启，不显式设置温度或 Top-P。按相同顺序跑两遍，均计分。 |
+| `fixed` 主样本和留出集 | 48 | 明确选择中英源语言，温度为 0，先完整再流式交付。 |
+| `fixed` 取消与恢复 | 2 | 首个非空增量后取消长请求，再按原测试发送独立短句，保持既有恢复标准。 |
+
+`groups.original` 和 `groups.holdout` 分别统计原 16 组和[留出 8 组](../../crates/translation/tests/local_model/holdout.rs)。每条路径固定用同一顺序。`flagged` 仍按照原字面条件计数。`any_flag` 合并原判据及[逐行检查](../../crates/translation/tests/local_model/metrics.rs)，同一结果只统计一次。行数或空行位置失配计入 `layout`，跳过不能对齐的逐行检查。逐行检查关键词、目标文字、句末标点、含小数与版本的数值、数值和单位的配对、技术词大小写及出现次序。数值保留但语序变化单列到 `reordered`。单位词表及技术词规则只针对这套固定合成语料。
+
+`against_current` 按相同协议、样本和运行位置对照新增与消失的提示项。`fixed` 中位置为流式布尔值，`automatic` 中为第 1 或 2 遍。`different` 在前者比较流式与完整结果，在后者比较两次采样。自动采样有波动，不应择优或按累计次数当作独立语义样本。更换提示前要分别复核两种参数、两个方向、主样本及留出集，检查换行改善时是否增加照抄、数量、单位、技术词或顺序问题。若根据本轮结果再改候选，需另备新的留出集。
+
+正常结束（退出码 0、状态 `review`）只表明传输、收据和复算检查通过。结构、覆盖或身份检查失败时返回 1，不统计结果。结构完整但取消后的独立重试短句未通过质量要求时，输出 `failed` 诊断，列出 `recovery_failures` 并返回 2。该批试验判定失败，不把失败路径计入 `cancellation_and_retry`，不在失败基线上运行变异测试。报告保留模板与输入摘要、数量及判据结果，无法据此还原译文或确认全部语义。扩展实验不修改生产提示、用户文件或自动重试策略。

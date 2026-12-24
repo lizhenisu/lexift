@@ -5,12 +5,15 @@
 .DESCRIPTION
     Disposable loopback server only. Never start, replace or stop a personal
     Ollama service. All generated data remains under this worktree's target.
+    Experiment adds two fixed prompts, held-out multiline inputs and two
+    independent automatic-source passes using freshly discovered defaults.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$ModelDirectory,
     [Parameter(Mandatory)][string]$Binary,
     [Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$Sha256,
+    [switch]$Experiment,
     [switch]$Check
 )
 Set-StrictMode -Version Latest
@@ -126,8 +129,10 @@ try{
     if($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+[.a-z0-9-]*$'){throw 'server version'}
     $catalog=(Invoke-RestMethod -NoProxy -Uri "$origin/api/tags" -TimeoutSec 8 -MaximumRedirection 0).models
     if($catalog.Count -ne 1 -or $catalog[0].name -cne 'qwen2.5:1.5b' -or $catalog[0].digest -ine $pin){throw 'model catalog mismatch'}
-    [ordered]@{host_sha256=$Sha256;version=$version;server_sha256=(Get-FileHash -LiteralPath $ollama).Hash
-        private=$true;cloud=$false;manifest=$pin}|ConvertTo-Json|Set-Content (Join-Path $out 'session.json')
+    $session=[ordered]@{host_sha256=$Sha256.ToUpperInvariant();version=$version;server_sha256=(Get-FileHash -LiteralPath $ollama).Hash
+        private=$true;cloud=$false;manifest=$pin}
+    if($Experiment){$session['experiment']='lines-v1'}
+    $session|ConvertTo-Json|Set-Content (Join-Path $out 'session.json')
     $phase='controlled translation'
     $child=$runner.StartInfo
     $child.FileName=$test
@@ -141,22 +146,33 @@ try{
     foreach($item in $info.Environment.GetEnumerator()){$child.Environment[$item.Key]=$item.Value}
     $child.Environment['LEXIFT_TRANSLATION_PORT']=[string]$port
     $child.Environment['LEXIFT_TRANSLATION_RUN']=$run
+    if($Experiment){$child.Environment['LEXIFT_TRANSLATION_EXPERIMENT']=$session.experiment}
     foreach($arg in '--ignored','--exact','controlled_local_translation','--test-threads=1'){$child.ArgumentList.Add($arg)}
     Confirm-Listener
     $running=$runner.Start()
     if(!$running){throw 'could not start test client'}
     $answer=$runner.StandardOutput.ReadToEndAsync()
     $errors=$runner.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-    if(!$runner.WaitForExit(600000)){throw 'model test timeout'}
+    # The expanded matrix is 1176 requests instead of 204, still serial.
+    $deadline=if($Experiment){3600000}else{600000}
+    if(!$runner.WaitForExit($deadline)){throw 'model test timeout'}
     Confirm-Listener
     if($runner.ExitCode -or $answer.Result -notmatch 'test result: ok\. 1 passed; 0 failed;'){throw 'test receipt incomplete'}
-    foreach($variant in 'legacy','current') {
+    $variants=@('legacy','current')
+    if($Experiment){$variants+=@('ordered','layout')}
+    foreach($variant in $variants) {
         foreach($kind in 'native','chat','responses'){
             $report=Get-Content -LiteralPath (Join-Path $out "$variant-$kind.json") -Raw | ConvertFrom-Json
             if(!$report.success -or $report.protocol -cne $kind -or $report.model -cne 'qwen2.5:1.5b'){
                 throw 'unsuccessful protocol'
             }
-            if($report.samples.Count -ne 34){throw 'sample count'}
+            if($Experiment){
+                if($report.samples.Count -ne 50 -or $report.experiment.version -cne $session.experiment -or
+                    $report.experiment.profile -cne $variant -or $report.experiment.automatic.Count -ne 48 -or
+                    $report.experiment.prompt_sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'experimental matrix mismatch'}
+            }elseif($report.samples.Count -ne 34 -or $report.PSObject.Properties.Name -contains 'experiment'){
+                throw 'sample count or mode'
+            }
         }
     }
     $phase='done'

@@ -2,6 +2,8 @@ use super::*;
 use serde_json::Value;
 #[path = "interrupt.rs"]
 mod interrupt;
+#[path = "prompt_defaults.rs"]
+mod prompt_defaults;
 
 fn list(p: Provider, protocol: Protocol) -> Reply {
     Reply::json(if protocol != Protocol::Native || p == Provider::DeepSeek {
