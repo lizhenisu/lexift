@@ -123,7 +123,7 @@ function Test-StorageFailure([bool]$Discard){
             Click-History 'history-exit-confirm'
             Confirm-Exit
             Wait-KeyState 32 $true
-            Wait-KeyState 65 $true
+            Wait-KeyState 65 (!$BusyAnnotation)
         } else {
             Send-Key $window $(if ($requestedDpi -eq 96){13}else{27})
             [void](Wait-HistoryTree @('history-retry') $actions @('history-retry'))
@@ -259,7 +259,7 @@ function Test-HistoryStorage([string]$Case) {
         Confirm-Exit
         $elapsed=$quitTime.ElapsedMilliseconds
         Wait-KeyState 32 $true
-        Wait-KeyState 65 $true
+        Wait-KeyState 65 (!$BusyAnnotation)
         if ($elapsed -lt 200 -or $elapsed -gt 5000){throw 'unmeasurable writer wait'}
         [void](Assert-StorageArchive)
         Start-HistoryWindow 'text'

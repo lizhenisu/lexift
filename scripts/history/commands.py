@@ -119,11 +119,25 @@ def committed_frames(data):
     return committed
 
 
+def preference_failure(name, data):
+    # The deliberate read lock causes exactly one settings write failure.
+    # Only its typed counter row may accompany the SQLite artifacts.
+    require(len(data) <= 16*1024)
+    number = rb"(0|[1-9][0-9]{0,9})"
+    match = re.fullmatch(rb"LexiftNext/v1 day=" + number + rb"\n" + number
+                         + rb" preferences " + number + rb" 1 0\n", data)
+    require(match)
+    day, uptime, handled = map(int,match.groups())
+    require(day < 2**32 and uptime < 3_600_000 and 0 < handled < 2**32)
+    require(name == f"diagnostics-{day % 5}.log")
+
+
 def scan(path, phase):
     # During an active reader, Windows reserves byte ranges inside the
     # shared-memory index. Inspect all sidecars after both owners have exited.
     observed = set()
     committed = 0
+    diagnostics = 0
     entries = list(path.parent.iterdir())
     require(len(entries) < 48)
     for item in entries:
@@ -139,13 +153,18 @@ def scan(path, phase):
         require(item.name.startswith("recent.sqlite3") or item.suffix in {".tmp", ".log", ".part"})
         raw = content(item)
         reject_content(raw, path.parent.name, retired=phase in ("empty", "quit"))
+        if item.suffix == ".log":
+            preference_failure(item.name, raw)
+            diagnostics += 1
+            require(diagnostics == 1)
+            continue
         require(item.name in {"recent.sqlite3", "recent.sqlite3-wal", "recent.sqlite3-shm"})
         observed.add(item.name)
         if item.name == "recent.sqlite3-wal" and phase == "crash":
             committed = committed_frames(raw)
     if phase == "crash":
         require("recent.sqlite3-wal" in observed and "recent.sqlite3-shm" in observed)
-    return dict(files=len(observed), commits=committed, scanned=True)
+    return dict(files=len(observed), commits=committed, scanned=True, diagnostics=diagnostics)
 
 
 def reader(path):
@@ -214,6 +233,24 @@ def self_test():
         except ValueError:
             continue
         raise ValueError("content negative control")
+    report = b"LexiftNext/v1 day=20002\n1300 preferences 6 1 0\n"
+    preference_failure("diagnostics-2.log", report)
+    for file in ("diagnostics-0.log","stranger.log","diagnostics-02.log"):
+        try:
+            preference_failure(file, report)
+        except ValueError:
+            continue
+        raise ValueError("unexpected diagnostic file")
+    for invalid in (report + b"path", report[:-1], report + report,
+                    report.replace(b"preferences",b"dispatch"), report.replace(b"1 0",b"2 0"),
+                    report.replace(b"1 0",b"1 1"), report.replace(b"1300",b"01300"),
+                    report.replace(b" 6 ",b" 4294967296 "), report.replace(b" 6 ",b" app.guide "),
+                    report.replace(b"20002",b"4294967297"), report.replace(b"\n",b"\r\n")):
+        try:
+            preference_failure("diagnostics-2.log",invalid)
+        except ValueError:
+            continue
+        raise ValueError("unexpected diagnostic contents")
     return dict(checked=True)
 
 

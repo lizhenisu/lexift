@@ -145,10 +145,12 @@ def check_commands(rows, tag, session):
     phases = ["guide"] * guide_count + ["live", "crash", "restart", "settings", "settings", "empty", "quit"]
     data = [r for r in rows if r["test"].startswith(f"{tag}/data-")]
     require([r["test"] for r in data] == [f"{tag}/data-{step}" for step in phases])
-    for phase, row in zip(phases, data, strict=True):
+    for index, (phase, row) in enumerate(zip(phases, data, strict=True)):
         require(row["sqlite"] is True)
         if phase != "live":
             require(row["scanned"] is True and 1 <= row["files"] <= 3)
+            if session.get("suite_version",1) >= 3:
+                require(type(row["diagnostics"]) is int and row["diagnostics"] == int(index != 0))
         if phase == "crash":
             require(row["commits"] >= 1)
             if session.get("rapid_commands"):
@@ -167,6 +169,11 @@ def verify(stamp, expected):
     for key, allowed in (("locales", ("zh", "en")), ("dpi", (96, 120))):
         values = session[key]
         require(values and len(set(values)) == len(values) and set(values) <= set(allowed))
+    version = session.get("suite_version", 1)
+    require(type(version) is int and version in (1, 2, 3))
+    if version == 3 or "busy_annotation" in session:
+        require(type(session["busy_annotation"]) is bool)
+        require(not (session["busy_annotation"] and session.get("controlled_editor")))
     runs = session["cases"]
     require(runs and len(set(runs)) == len(runs))
     matrix = list(itertools.product(session["locales"], session["dpi"], runs))
@@ -245,11 +252,16 @@ def verify(stamp, expected):
             check_commands(checks, tag, session)
             profile["check"] = "commands"
         elif case == "images":
-            require(session.get("suite_version") == 2)
+            require(version >= 2)
             check_preview(checks, tag, dpi)
             profile["check"] = "image-preview"
         elif case == "text":
             check_geometry(checks, tag, dpi)
+            if version == 3 or "busy_annotation" in session:
+                evidence(checks, f"{tag}/disclosure-first", visible=True, recording=False)
+                if not session.get("geometry_only"):
+                    for part in ("compact", "recording", "paused"):
+                        evidence(checks, f"{tag}/disclosure-{part}", visible=True, recording=part=="recording")
             if session.get("geometry_only"):
                 profile["check"] = "geometry"
             else:

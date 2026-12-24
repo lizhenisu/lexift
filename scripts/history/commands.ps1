@@ -4,7 +4,7 @@ using namespace Lexift.Installation
 . (Join-Path $PSScriptRoot '../preferences/confirm.ps1')
 
 function Assert-CommandState {
-    param([ValidateSet('guide','live','crash','restart','settings','empty','quit')][string]$Phase)
+    param([ValidateSet('guide','live','crash','restart','settings','empty','quit')][string]$Phase,[switch]$BeforeFault)
     $script:stage="$tag/data-$Phase"
     Assert-HistoryRoot
     if ($kind -cne 'commands' -or [Lexift.Installation.Native]::Inspect($database,$false) -cne $databaseKey){
@@ -15,6 +15,8 @@ function Assert-CommandState {
     $result=@{test=$stage;sqlite=$true}
     if($Phase -ne 'crash'){$result.records=$info.rows}
     if($Phase -ne 'live'){
+        if ($info.diagnostics -ne [int](!$BeforeFault)) {throw 'unexpected settings diagnostic count'}
+        $result.diagnostics=$info.diagnostics
         $result.files=$info.files
         $result.scanned=$info.scanned
     }
@@ -129,7 +131,7 @@ function Stop-CommandAbruptly([IntPtr]$Settings){
     $app.Dispose()
     $script:app=$null
     Wait-KeyState 32 $true
-    Wait-KeyState 65 $true
+    Wait-KeyState 65 (!$BusyAnnotation)
 }
 
 function Test-RejectedCommand([IntPtr]$Settings){
@@ -203,7 +205,7 @@ function Test-CommandHistory {
     Wait-Text $settings 'history-count' $(if($locale -eq 'zh'){'已记录 1 条命令'}else{'1 recorded command'})
     $databaseKey=[Lexift.Installation.Native]::Inspect($database,$false)
     if (!$databaseKey){throw 'successful command missing'}
-    Assert-CommandState 'guide'
+    Assert-CommandState 'guide' -BeforeFault
     Test-RejectedCommand $settings
     if ($RetiredPreview){Test-RetiredCommand $settings}
     if ($WriterLock){Test-CommandContention $settings}

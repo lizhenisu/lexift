@@ -27,10 +27,12 @@ param(
     [switch]$ImageCyclesOnly,
     [ValidateRange(1,120)][int]$Cycles=100,
     [switch]$MeasureSuspend,
+    [switch]$BusyAnnotation,
     [switch]$Check
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if ($BusyAnnotation -and $EditorOnly) {throw 'editor mode requires an available annotation key'}
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot '../installation/Native.cs'),(Join-Path $PSScriptRoot 'Passive.cs'),(Join-Path $PSScriptRoot 'Archive.cs')
 . (Join-Path $PSScriptRoot 'controls.ps1')
@@ -135,7 +137,8 @@ try {
     $evidence=$folder
     Write-Host "Evidence target/m11/history/ui/$stamp"
     Write-Record 'session.json' @{
-        suite_version=2
+        suite_version=3
+        busy_annotation=$BusyAnnotation.IsPresent
         sha256=$hash;cases=$runs;locales=$Languages;dpi=$Dpi;synthetic=$true;clipboard='in-memory'
         geometry_only=$GeometryOnly.IsPresent;reopen_only=$ReopenOnly.IsPresent;corruption_only=$CorruptionOnly.IsPresent
         commands_only=$CommandsOnly.IsPresent;rapid_commands=$RapidCommands.IsPresent;long_text_only=$LongTextOnly.IsPresent
@@ -156,7 +159,8 @@ try {
         if ($displays.Dpi -notcontains $requestedDpi) { throw 'display unavailable' }
     }
     foreach ($key in 32,49,65,83,84,88) {
-        if (-not [Lexift.Background.Source]::Free(1,$key)) { throw 'required app key unavailable' }
+        $expectedFree=($key -ne 65 -or !$BusyAnnotation)
+        if ([Lexift.Background.Source]::Free(1,$key) -ne $expectedFree) { throw 'unexpected shortcut registration' }
     }
     $source=if ($EditorOnly){[Lexift.HistoryTests.Editor]::new()}else{[Lexift.Background.Source]::new()}
     foreach ($locale in $Languages) {
@@ -199,6 +203,7 @@ recent_limit = 5
                 elseif ($CorruptionOnly){Test-HistoryCorruption}
                 elseif ($kind -eq 'text') { Test-TextHistory } else { Test-ImageHistory }
                 if ($null -ne $app) { throw 'process still active' }
+                Wait-KeyState 65 (!$BusyAnnotation)
                 ++$profiles
                 Write-Host "Passed $tag"
             }

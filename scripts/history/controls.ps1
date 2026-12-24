@@ -66,7 +66,7 @@ function Start-HistoryWindow {
     $script:stage="$tag/launch-$Page"
     Assert-HistoryRoot
     if ($null -ne $app -or -not [Lexift.Background.Source]::Free(1,32) -or
-        -not [Lexift.Background.Source]::Free(1,65) -or [Lexift.Installation.Native]::Hash($executable) -cne $hash) {
+        [Lexift.Background.Source]::Free(1,65) -eq $BusyAnnotation.IsPresent -or [Lexift.Installation.Native]::Hash($executable) -cne $hash) {
         throw 'launch guard failed'
     }
     $command=switch($Page){settings{'--history-settings'}images{'--image-history'}text{'--clipboard-history'}background{'--background'}}
@@ -93,7 +93,7 @@ function Start-HistoryWindow {
     } until ([Lexift.Installation.Native]::Inspect($ready,$false) -and [IO.File]::ReadAllText($ready) -ceq [string]$app.Id)
     Wait-KeyState 32 $false
     # Only a profile bound to our dedicated editor registers the feature keys.
-    Wait-KeyState 65 (!$EditorOnly)
+    Wait-KeyState 65 (!$EditorOnly -and !$BusyAnnotation)
     if ($EditorOnly){foreach($key in 49,83,84,88){Wait-KeyState $key $false}}
     if ($Page -eq 'background'){
         try {Wait-TestFocus} catch {
@@ -223,7 +223,7 @@ function Save-HistoryView {
 
 function Stop-HistorySession {
     Quit-FromPanel
-    Wait-KeyState 65 $true
+    Wait-KeyState 65 (!$BusyAnnotation)
     if ($EditorOnly){foreach($key in 49,83,84,88){Wait-KeyState $key $true}}
 }
 
