@@ -1,5 +1,6 @@
 use super::*;
 mod batch;
+mod feedback;
 
 fn icon(name: IconName) -> Icon {
     Icon::default().path(name.path()).size_4()
@@ -251,7 +252,7 @@ impl Viewport {
         &self,
         s: Space,
         r: Rect,
-        toolbar: Option<Bounds<Pixels>>,
+        slot: Bounds<Pixels>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let board = self.board.read(cx);
@@ -265,10 +266,8 @@ impl Viewport {
             .global::<Appearance>()
             .language()
             .text("调整选区", "Adjust selection");
-        let view = s.area(s.bounds).size;
         let a = s.area(r);
         let label = format!("{} × {}", r.width(), r.height());
-        let slot = size_label_slot(view, a, toolbar);
         let badge = card(cx)
             .flex_none()
             .h_7()
@@ -447,6 +446,7 @@ impl Viewport {
         &self,
         s: Space,
         lang: Language,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut children = Vec::new();
@@ -481,32 +481,11 @@ impl Viewport {
             }
             return children;
         }
-        if host && (state.selection.busy() || state.notice.is_some()) {
-            let detail = state
-                .notice
-                .unwrap_or_else(|| lang.text("正在处理…", "Processing…"));
-            children.push(
-                h_flex()
-                    .absolute()
-                    .w_full()
-                    .justify_center()
-                    .top_6()
-                    .child(
-                        card(cx)
-                            .px_4()
-                            .py_2()
-                            .text_sm()
-                            .id("capture-feedback")
-                            .accessibility_id("capture-feedback")
-                            .role(Role::Status)
-                            .aria_label(detail)
-                            .child(detail),
-                    )
-                    .into_any_element(),
-            );
-            if state.selection.busy() {
-                return children;
-            }
+        let notice = host.then_some(state.notice).flatten();
+        if host && state.selection.busy() {
+            let detail = notice.unwrap_or_else(|| lang.text("正在处理…", "Processing…"));
+            children.push(feedback::feedback(detail, window, &[], None, cx));
+            return children;
         }
         let view = s.area(s.bounds).size;
         let selection = &state.selection;
@@ -559,23 +538,40 @@ impl Viewport {
                 };
                 point(bar.left(), y)
             });
+        let reserved = toolbar.map(|mut bar| {
+            if let Some(origin) = adjusters {
+                let bottom = bar.bottom().max(origin.y + px(40.));
+                bar.origin.y = bar.top().min(origin.y);
+                bar.size.height = bottom - bar.top();
+            }
+            bar
+        });
+        let mut label = None;
         if let Some(rect) = candidate
             && (if selection.dragging() { pointer } else { host })
             && !drawing
             && !adjusting
             && !state.style.editing_color()
         {
-            let reserved = toolbar.map(|mut bar| {
-                if let Some(origin) = adjusters {
-                    let bottom = bar.bottom().max(origin.y + px(40.));
-                    bar.origin.y = bar.top().min(origin.y);
-                    bar.size.height = bottom - bar.top();
-                }
-                bar
-            });
-            children.push(self.size_label(s, rect, reserved, cx));
+            let slot = size_label_slot(view, s.area(rect), reserved);
+            label = Some(slot);
+            children.push(self.size_label(s, rect, slot, cx));
         }
-        if picking {
+        if let Some(detail) = notice {
+            let rail = self.style.read(cx).reservation(s, view, cx);
+            let blocked = [label, reserved, rail]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            children.push(feedback::feedback(
+                detail,
+                window,
+                &blocked,
+                selected.map(|r| s.area(r)),
+                cx,
+            ));
+        }
+        if picking && (toolbar.is_some() || notice.is_none()) {
             let bar = if let Some(bounds) = toolbar {
                 let pos = bounds.origin;
                 h_flex()

@@ -366,6 +366,47 @@ fn selection_size_stays_clear_of_the_toolbar_at_the_edges(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn status_message_stays_clear_of_measurement_and_annotation_controls(cx: &mut TestAppContext) {
+    use gpui_kit::{px, test::TestWindowExt};
+
+    const LONG: &str = "Recording requires Windows media support. Check the Media Feature Pack.";
+    let (view, window) = capture_window(cx);
+    for (r, notice) in [
+        (Rect::new(8, 4, 420, 240), LONG),
+        (
+            Rect::new(110, 4, 592, 400),
+            "录屏需要 Windows 媒体组件，请检查媒体功能包",
+        ),
+        (Rect::new(480, 4, 1100, 508), LONG),
+        (Rect::new(0, 131, 1120, 688), LONG),
+        (Rect::new(340, 60, 910, 684), LONG),
+        (Rect::new(0, 0, 1120, 690), LONG),
+    ] {
+        view.update(cx, |board, cx| {
+            assert!(board.selection.select(r));
+            board.note(notice, notice, cx);
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let status = w.find("capture-feedback").bounds();
+            let label = w.find("capture-size").bounds();
+            let tools = w.find("annotation-toolbar").bounds();
+            assert!(status.size.width > px(60.) && status.size.height > px(12.));
+            assert!(status.left() >= px(8.) && status.right() <= px(1112.));
+            assert!(status.top() >= px(8.) && status.bottom() <= px(682.));
+            for reserved in [label, tools] {
+                assert!(
+                    !status.dilate(px(7.)).intersects(&reserved),
+                    "{status:?} covers {reserved:?}"
+                );
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn inline_keyboard_completion_returns_tool_keys_to_the_capture(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     let (view, window) = capture_window(cx);

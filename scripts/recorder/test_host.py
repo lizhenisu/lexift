@@ -476,6 +476,24 @@ class HostEvidence(unittest.TestCase):
             return dict(startup=[False, False], settled=states, trials=[trial.copy() for _ in range(3)])
         reference = baseline(False)
         interaction_proof(setup, events, reference)
+        # Physical 96 DPI case from the original clipped English notice.
+        scene = dict(setup, feedback_geometry=True, dpi=96)
+        original = dict(events[3], left=709, top=24, width=502, height=41, client_width=1920, client_height=1080,
+                        gap=8, label=dict(left=656, top=12, width=91, height=28))
+        def check(message, config=scene):
+            return interaction_proof(config, events[:3]+[message]+events[4:], reference)
+        with self.assertRaisesRegex(AssertionError, "feedback overlap"):
+            check(original)
+        with self.assertRaisesRegex(AssertionError, "dimension evidence"):
+            check(events[3])
+        check(dict(original, left=755))
+        check(dict(original, left=757, gap=10), dict(scene, dpi=120))
+        check(dict(original, top=48))
+        for changes in (dict(left=754), dict(top=47), dict(left=755, gap=1),
+                        dict(label={}), dict(label=dict(original["label"],height=0)),
+                        dict(left=755.5), dict(left=755, client_width=800)):
+            with self.assertRaises(AssertionError):
+                check(dict(original, **changes))
         retained = list(events)
         retained[2] = {**events[2], "platform": True}
         interaction_proof(setup, retained, baseline(True))

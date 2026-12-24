@@ -356,7 +356,7 @@ impl Render for Viewport {
             }
         };
         let image = self.image(space, cx);
-        let controls = self.controls(space, lang, cx);
+        let controls = self.controls(space, lang, window, cx);
         let plane = div()
             .absolute()
             .inset_0()

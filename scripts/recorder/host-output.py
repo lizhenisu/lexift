@@ -391,6 +391,23 @@ def partial_load(reference):
     return tuple(final)
 
 
+def check_feedback_layout(notice, dpi):
+    badge = notice.get("label")
+    gap = notice.get("gap")
+    require(type(dpi) is int and dpi in (96, 120) and type(gap) is int and gap == math.ceil(8*dpi/96)
+            and type(badge) is dict and set(badge) == {"left", "top", "width", "height"},
+            "missing dimension evidence")
+    for field in ("client_width", "client_height"):
+        require(type(notice.get(field)) is int and notice[field] > 0, "feedback viewport")
+    for item in (badge, notice):
+        require(all(type(item.get(k)) is int for k in ("left", "top", "width", "height")) and
+                item["width"] > 0 and item["height"] > 0 and
+                0 <= item["left"] <= notice["client_width"]-item["width"] and
+                0 <= item["top"] <= notice["client_height"]-item["height"], "feedback geometry")
+    require(any(a[axis]+a[side]+gap <= b[axis] for a,b in ((notice, badge), (badge, notice))
+                for axis,side in (("left", "width"), ("top", "height"))), "feedback overlap")
+
+
 def interaction_proof(setup, events, reference=None):
     def rows(name):
         return [e for e in events if e["step"] == name]
@@ -467,6 +484,8 @@ def interaction_proof(setup, events, reference=None):
                 and recovered[0]["preserved"] and not recovered[0]["published"] and
                 len(rows("ready")) == 1, "missing media recovery")
         notice = recovered[0]
+        if setup.get("feedback_geometry") or "label" in notice or "gap" in notice:
+            check_feedback_layout(notice, setup.get("dpi"))
         require(notice["width"] > 0 and notice["height"] > 0 and
                 0 <= notice["left"] <= notice["client_width"]-notice["width"] and
                 0 <= notice["top"] <= notice["client_height"]-notice["height"] and

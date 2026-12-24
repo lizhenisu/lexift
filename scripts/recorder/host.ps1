@@ -395,7 +395,8 @@ try{
         wrong_extension=[bool]$WrongExtension;overlong_gif=[bool]$OverlongGif;
         recovery_layout=($PreviewReadLock -ne 'None');preview_lock=$PreviewReadLock;export_lock=[bool]$ExportReadLock;motion=$ContentMotion;
         visible_passes=$VisiblePasses;visible_seconds=$VisibleSeconds;options_probe=[bool]$OptionsProbe;option_keys=[bool]$OptionKeys;
-        clock_sha256=$ClockSha256;missing_media=[bool]$MissingMedia;media_modules=$MediaModules;ink_probe=$InkProbe;
+        clock_sha256=$ClockSha256;missing_media=[bool]$MissingMedia;feedback_geometry=[bool]$MissingMedia;
+        media_modules=$MediaModules;ink_probe=$InkProbe;
         switch_proof=[bool]$SwitchProof;repeat_drawing=[bool]$RepeatDrawing;reject_switch=[bool]$RejectSwitch}
     if ($ReadOnlyScene -or $InkProbe -ne 'None'){$setup.ink_affinity=17}
     if ($ExportReadLock -and $PreviewReadLock -in 'Direct','Retry' -and !$Gif -and !$Edited -and

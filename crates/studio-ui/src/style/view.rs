@@ -42,7 +42,7 @@ impl Controls {
             .p_1()
             .gap_1()
             .items_center()
-            .w(px(44.))
+            .w(px(RAIL_WIDTH))
             .occlude()
             .child(
                 side(
@@ -235,6 +235,74 @@ impl Controls {
     }
 }
 
+const PANEL_WIDTH: f32 = 288.;
+const RAIL_WIDTH: f32 = 44.;
+
+struct Placement {
+    origin: Point<Pixels>,
+    panel: Bounds<Pixels>,
+    left: bool,
+}
+
+impl Placement {
+    fn new(area: Bounds<Pixels>, view: Size<Pixels>, picker: bool) -> Self {
+        let x = if area.right() + px(70.) < view.width {
+            area.right() + px(14.)
+        } else if area.left() > px(70.) {
+            area.left() - px(58.)
+        } else {
+            view.width - px(64.)
+        };
+        let y = area
+            .top()
+            .clamp(px(48.), (view.height - px(262.)).max(px(48.)));
+        let panel_width = px(PANEL_WIDTH);
+        let left = x + panel_width + px(64.) > view.width;
+        let height = if picker { px(346.) } else { px(180.) };
+        let py = y.min(view.height - height).max(px(6.));
+        let panel_x = if picker {
+            (x - panel_width / 2.).clamp(px(8.), (view.width - panel_width - px(8.)).max(px(8.)))
+        } else if left {
+            x - panel_width - px(8.)
+        } else {
+            x + px(RAIL_WIDTH)
+        };
+        Self {
+            origin: point(x, y),
+            panel: Bounds::new(point(panel_x, py), size(panel_width + px(8.), height)),
+            left,
+        }
+    }
+}
+
+impl Controls {
+    pub(crate) fn reservation(
+        &self,
+        space: Space,
+        view: Size<Pixels>,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        let board = self.board.read(cx);
+        if !self.visible(board, cx) {
+            return None;
+        }
+        let picker = board.style.editing_color();
+        let area = space.area(board.selection.confirmed()?);
+        let layout = Placement::new(area, view, picker);
+        if picker {
+            return Some(layout.panel);
+        }
+        // Four standard controls and their padding. Reserve the same
+        // vertical extent used by the popup's hover region.
+        let rail = Bounds::new(layout.origin, size(px(RAIL_WIDTH), px(180.)));
+        Some(if board.style.page == Page::Closed {
+            rail
+        } else {
+            rail.union(&layout.panel)
+        })
+    }
+}
+
 impl Render for Controls {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let b = self.board.read(cx);
@@ -287,24 +355,12 @@ impl Render for Controls {
         let l = cx.global::<Appearance>().language();
         let area = space.area(r);
         let view = w.viewport_size();
-        let x = if area.right() + px(70.) < view.width {
-            area.right() + px(14.)
-        } else if area.left() > px(70.) {
-            area.left() - px(58.)
-        } else {
-            view.width - px(64.)
-        };
-        let y = area
-            .top()
-            .clamp(px(48.), (view.height - px(262.)).max(px(48.)));
-        let panel_width = px(288.);
-        let left = x + panel_width + px(64.) > view.width;
-        let height = if b.style.editing_color() {
-            px(346.)
-        } else {
-            px(180.)
-        };
-        let py = y.min(view.height - height).max(px(6.));
+        let placement = Placement::new(area, view, picker);
+        let Point { x, y } = placement.origin;
+        let py = placement.panel.top();
+        let left = placement.left;
+        let height = placement.panel.size.height;
+        let panel_width = px(PANEL_WIDTH);
         let panel = b.style.page;
         let mut row = div().absolute().left(x).top(y);
         if !picker {
@@ -315,16 +371,8 @@ impl Render for Controls {
                 div()
                     .absolute()
                     .top(py - y)
-                    .left(if picker {
-                        (x - panel_width / 2.)
-                            .clamp(px(8.), (view.width - panel_width - px(8.)).max(px(8.)))
-                            - x
-                    } else if left {
-                        -panel_width - px(8.)
-                    } else {
-                        px(44.)
-                    })
-                    .w(panel_width + px(8.))
+                    .left(placement.panel.left() - x)
+                    .w(placement.panel.size.width)
                     .when(left, |v| v.pr_2())
                     .when(!left, |v| v.pl_2())
                     .occlude()

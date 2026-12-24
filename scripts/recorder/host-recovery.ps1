@@ -95,11 +95,21 @@ function Test-NoMediaRecovery {
         $feedback.x+$feedback.width -gt $client.Width -or $feedback.y+$feedback.height -gt $client.Height){
         throw 'media feedback extends beyond the client'
     }
+    $badge=$state['capture-size']
+    $gap=[int][Math]::Ceiling(8*[Desktop]::GetDpiForWindow($pair.main)/96)
+    $separated=($badge.x+$badge.width+$gap -le $feedback.x -or
+        $feedback.x+$feedback.width+$gap -le $badge.x -or
+        $badge.y+$badge.height+$gap -le $feedback.y -or
+        $feedback.y+$feedback.height+$gap -le $badge.y)
+    $layout=@{left=$badge.x;top=$badge.y;width=$badge.width;height=$badge.height}
+    Write-Record 'feedback-geometry.json' @{label=$layout;gap=$gap;clear=$separated;
+        left=$feedback.x;top=$feedback.y;width=$feedback.width;height=$feedback.height}
+    if (!$separated){throw 'media message and dimensions overlap'}
     $affinity=[Lexift.Recording.Host]::Affinity($app.Id,$pair.main)
     $picture=$affinity -eq 0
     if ($picture) {Save-Client $pair.main 'missing-media'|Out-Null}
     Write-Record 'review.jsonl' @{step='missing-media';notice=$true;released=$true;preserved=$true;
-        published=$false;picture=$picture;affinity=$affinity;left=$feedback.x;top=$feedback.y;
+        published=$false;picture=$picture;affinity=$affinity;label=$layout;gap=$gap;left=$feedback.x;top=$feedback.y;
         width=$feedback.width;height=$feedback.height;client_width=$client.Width;client_height=$client.Height}
     $script:stage='media-retry'
 }
