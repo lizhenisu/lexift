@@ -213,10 +213,14 @@ impl Settings {
         wide: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let status = *cx.global::<ShortcutStatus>();
+        let status = self.shortcuts.read(cx).guide_status(cx);
         let theme = cx.theme();
         let keyboard = status.active();
         let message = match (keyboard.is_some(), status.tray_error().is_none()) {
+            (true, _) if status.hotkey_error().is_some() => lang.text(
+                "改键失败，原快捷键仍有效。",
+                "Change failed. The previous shortcut still works.",
+            ),
             (true, true) => lang.label(Msg::GuideBothEntries),
             (true, false) => lang.label(Msg::GuideShortcutOnly),
             (false, true) => lang.label(Msg::GuideTrayOnly),
@@ -284,6 +288,7 @@ impl Settings {
                         h_flex().child(
                             Button::new("guide-shortcuts")
                                 .outline()
+                                .track_focus(&self.guide_manage)
                                 .accessibility_id("guide-shortcuts")
                                 .label(lang.label(Msg::GuideManageShortcuts))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -314,7 +319,7 @@ impl Settings {
                             })
                     })),
             )
-            .child(usage::topics(lang, wide, cx))
+            .child(usage::topics(self, lang, wide, cx))
     }
 
     pub(super) fn about(&self, lang: Language, cx: &mut Context<Self>) -> impl IntoElement {

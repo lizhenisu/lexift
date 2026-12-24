@@ -90,6 +90,7 @@ pub struct Settings {
     resetting: bool,
     exiting: bool,
     focus: FocusHandle,
+    guide_manage: FocusHandle,
     shortcuts: Entity<Shortcuts>,
     feature_shortcuts: Vec<Entity<Shortcuts>>,
     ocr: Option<Entity<OcrSettings>>,
@@ -243,6 +244,7 @@ impl Settings {
             reading: Default::default(),
             resetting: false,
             exiting: false,
+            guide_manage: cx.focus_handle().tab_stop(true),
             shortcuts,
             feature_shortcuts,
             ocr: None,
@@ -309,6 +311,37 @@ impl Settings {
             self.page = page;
             cx.notify();
         }
+    }
+
+    fn page_guide(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if self.page != Page::Guide || key.modifiers != Default::default() {
+            return;
+        }
+        let direction: f32 = match key.key.as_str() {
+            "pageup" => 1.,
+            "pagedown" => -1.,
+            _ => return,
+        };
+        if self.resetting || self.exiting || window.has_active_dialog(cx) {
+            return;
+        }
+        // Guide text after the one actionable row has no tab stops. Leave
+        // enough overlap for a wrapped shortcut and its error to stay
+        // together. Never move the navigation viewport.
+        let scroll = self.reading.before_layout(window);
+        let page = (scroll.bounds().size.height - window.rem_size() * 4.).max(window.rem_size());
+        let before = scroll.offset();
+        let y = (before.y + page * direction).clamp(-scroll.max_offset().y, px(0.));
+        if before.y != y {
+            scroll.set_offset(point(before.x, y));
+            // An off-screen button must not still act on Enter or Space.
+            if self.guide_manage.is_focused(window) {
+                self.focus.focus(window, cx);
+            }
+            cx.notify();
+        }
+        cx.stop_propagation();
     }
 
     fn navigation(
@@ -569,6 +602,9 @@ impl Render for Settings {
             .size_full()
             .key_context("LexiftSettings")
             .track_focus(&self.focus)
+            .when(self.page == Page::Guide, |body| {
+                body.on_key_down(cx.listener(Self::page_guide))
+            })
             .on_action(cx.listener(|_, _: &OpenPanel, window, cx| {
                 if !window.has_active_dialog(cx) {
                     cx.emit(SettingsEvent::OpenPanel);

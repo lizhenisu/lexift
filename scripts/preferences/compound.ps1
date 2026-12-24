@@ -5,10 +5,12 @@ using namespace System.Windows.Automation
 
 <#
 .SYNOPSIS
-    F-08, F-12 and F-15 application-level tests on an isolated native-tests build.
+    F-08, F-09, F-12 and F-15 application-level tests on an isolated native-tests build.
 .DESCRIPTION
-    Run exclusively on an unlocked dual-DPI desktop. Guide uses the real
-    shortcut host and test-owned conflicts. Ime and Handoff require an already active
+    Run exclusively on an unlocked dual-DPI desktop. Guide and GuideAccess
+    use the real shortcut host and test-owned conflicts. GuideAccess also
+    tests a missing tray, keyboard paging and a failed panel rebind.
+    Ime and Handoff require an already active
     Chinese IME and send synthetic text to a private numeric loopback peer.
     Draft uses separate disposable profiles for Translation, OCR and Capture.
     Handoff combines the controlled EDIT selection, two pinned translators
@@ -18,6 +20,8 @@ using namespace System.Windows.Automation
 .EXAMPLE
     ./scripts/preferences/compound.ps1 -Binary $exe -Sha256 $hash -Suite Guide -Dpi 120 -Language zh
 .EXAMPLE
+    ./scripts/preferences/compound.ps1 -Binary $exe -Sha256 $hash -Suite GuideAccess -Dpi 96 -Language en
+.EXAMPLE
     ./scripts/preferences/compound.ps1 -Binary $exe -Sha256 $hash -Suite Draft -Page Translation
 .EXAMPLE
     ./scripts/preferences/compound.ps1 -Binary $exe -Sha256 $hash -Suite Handoff -Dpi 120 -Language en
@@ -26,7 +30,7 @@ using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory,ParameterSetName='Desktop')][string]$Binary,
     [Parameter(Mandatory,ParameterSetName='Desktop')][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$Sha256,
-    [Parameter(ParameterSetName='Desktop')][ValidateSet('Guide','Ime','Handoff','Draft','All')][string]$Suite='All',
+    [Parameter(ParameterSetName='Desktop')][ValidateSet('Guide','GuideAccess','Ime','Handoff','Draft','All')][string]$Suite='All',
     [Parameter(ParameterSetName='Desktop')][ValidateSet('Translation','Ocr','Capture')][string]$Page,
     [Parameter(ParameterSetName='Desktop')][ValidateSet('en','zh')][string]$Language='en',
     [Parameter(ParameterSetName='Desktop')][ValidateSet(96,120)][int]$Dpi=96,
@@ -34,14 +38,17 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-foreach ($file in 'compound.ps1','compound-guide.ps1','compound-ime.ps1','compound-draft.ps1',
+foreach ($file in 'compound.ps1','compound-guide.ps1','compound-guide-access.ps1','guide-checks.ps1',
+        'compound-ime.ps1','compound-draft.ps1',
         'compound-handoff.ps1','handoff-receipts.ps1','ime-placement.ps1') {
     $syntax=$null
     [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $file),[ref]$null,[ref]$syntax)
     if ($syntax.Count) {throw "invalid fixture $file at line $($syntax[0].Extent.StartLineNumber)"}
 }
 . (Join-Path $PSScriptRoot 'ime-placement.ps1')
+. (Join-Path $PSScriptRoot 'guide-checks.ps1')
 if ($Check) {
+    Test-GuideContracts
     Test-CompoundClampControls
     . (Join-Path $PSScriptRoot 'handoff-receipts.ps1')
     Test-HandoffContracts
@@ -63,6 +70,7 @@ if (!$program.StartsWith((Join-Path $workspace 'target/'),[StringComparison]::Or
 . (Join-Path $PSScriptRoot '../ocr-settings/controls.ps1')
 . (Join-Path $PSScriptRoot '../translator/checks.ps1')
 . (Join-Path $PSScriptRoot 'compound-guide.ps1')
+. (Join-Path $PSScriptRoot 'compound-guide-access.ps1')
 . (Join-Path $PSScriptRoot 'compound-draft.ps1')
 if ($Suite -in 'Ime','Handoff','All') {
     Add-Type -AssemblyName System.Windows.Forms
@@ -130,9 +138,18 @@ function Assert-CompoundValue([IntPtr]$Window,[string]$Id,[string]$Expected) {
     throw "unexpected controlled input $Id"
 }
 
-function Start-CompoundHost([switch]$RealKeys,[switch]$Translator,[int]$SelectionOwner=0) {
+function Start-CompoundHost([switch]$RealKeys,[switch]$Translator,[int]$SelectionOwner=0,[switch]$NoTray) {
     $script:stage="start/$compoundCase"
     $options=@("--$locale",'--settings')
+    if ($NoTray) {
+        if (!$RealKeys -or $compoundCase -cne 'guideaccess') {throw 'unexpected tray fixture'}
+        # This launch has no healthy-ready writer to create its directory.
+        if ($identity -cnotmatch '^compoundguideaccess-[0-9a-f]{32}$' -or
+            $directory -ine (Join-Path $root "target/m3/profiles/$identity") -or
+            [IO.Path]::Exists($directory)) {throw 'wrong fault profile'}
+        New-Item -ItemType Directory -Path $directory -ErrorAction Stop | Out-Null
+        $options+='--test-fail-tray'
+    }
     if ($RealKeys) {$options+=@('--test-selection-source',[string]$PID)}
     if ($SelectionOwner) {
         if ($RealKeys -or !$Translator -or $compoundCase -cne 'handoff' -or
@@ -145,17 +162,31 @@ function Start-CompoundHost([switch]$RealKeys,[switch]$Translator,[int]$Selectio
     Set-TestFocus
     $script:app=New-Launch $options
     $ready=Join-Path $directory 'ready'
-    $clock=[Diagnostics.Stopwatch]::StartNew()
-    do {
-        if ($app.HasExited -or $clock.ElapsedMilliseconds -ge 6500) {throw 'test profile not ready'}
-        [Threading.Thread]::Sleep(20)
-    } until ([IO.File]::Exists($ready) -and [IO.File]::ReadAllText($ready) -ceq [string]$app.Id)
+    if (!$NoTray) {
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($app.HasExited -or $clock.ElapsedMilliseconds -ge 6500) {throw 'test profile not ready'}
+            [Threading.Thread]::Sleep(20)
+        } until ([IO.File]::Exists($ready) -and [IO.File]::ReadAllText($ready) -ceq [string]$app.Id)
+    }
     if ($identity -cnotmatch '^compound[a-z]+-[0-9a-f]{32}$' -or
         $directory -ine (Join-Path $root "target/m3/profiles/$identity")) {throw 'wrong profile'}
     [IO.File]::WriteAllText((Join-Path $directory 'context'),'empty')
     Wait-KeyState 32 $false
     $script:settings=Wait-Window $settingsTitle
     [void](Wait-Controls $settings @('nav-general','nav-shortcuts','theme-light','theme-dark'))
+    if ($NoTray) {
+        # "ready" is published only if both entries are operational.
+        # Require the owned window, registered panel key, missing marker
+        # and the actual tray fault in this deliberately degraded launch.
+        Assert-MainWindow $settings
+        Invoke-Control $settings 'nav-shortcuts'
+        [void](Wait-Controls $settings @('tray-error','shortcut-retry') @('nav-shortcuts'))
+        if ([IO.File]::Exists($ready)) {throw 'unexpected healthy marker'}
+        Invoke-Control $settings 'nav-appearance'
+        [void](Wait-Controls $settings @('theme-light','theme-dark') @('nav-appearance'))
+        Write-Record 'checks.jsonl' @{test='missing-tray';panel=$true;fault=$true;healthy_marker=$false}
+    }
     $display=if ($Translator) {$other} else {$origin}
     [Desktop]::Place($app.Id,$settings,$display,928,660)
     [Threading.Thread]::Sleep(210)
@@ -196,6 +227,7 @@ function Invoke-CompoundScenario {
     Write-Record 'compound.json' @{scenario=$compoundCase; language=$locale; origin=$Dpi; other=$other.Dpi}
     switch ($compoundCase) {
         'guide' {Test-CompoundGuide}
+        'guideaccess' {Test-CompoundGuideAccess}
         'ime' {Test-CompoundIme}
         'handoff' {Test-CompoundHandoff}
         default {Test-CompoundDraft $compoundCase}
@@ -204,6 +236,7 @@ function Invoke-CompoundScenario {
 
 $cases=@(
     if ($Suite -in 'Guide','All') {'guide'}
+    if ($Suite -in 'GuideAccess','All') {'guideaccess'}
     if ($Suite -in 'Ime','All') {'ime'}
     if ($Suite -in 'Handoff','All') {'handoff'}
     if ($Suite -in 'Draft','All') {

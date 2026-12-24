@@ -193,6 +193,20 @@ impl Shortcuts {
         }
     }
 
+    /// An unavailable binding always uses the registration error. When the
+    /// old key works, its failed edit belongs to this window's review and
+    /// survives relabeling only until the user discards or replaces it.
+    pub(super) fn guide_status(&self, cx: &App) -> ShortcutStatus {
+        let mut status = self.status(cx);
+        if let Some(active) = status.active {
+            status.hotkey_error = self
+                .candidate
+                .filter(|draft| draft.key != active)
+                .and_then(|draft| draft.failure);
+        }
+        status
+    }
+
     fn for_binding(binding: Binding, cx: &mut Context<Self>) -> Self {
         let changed = |this: &mut Self, cx: &mut Context<Self>| {
             this.reconcile(this.status(cx));

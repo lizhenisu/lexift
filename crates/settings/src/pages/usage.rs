@@ -1,6 +1,6 @@
-//! The guide only observes published state. It does not create the OCR,
+//! The guide observes published bindings and pending edit failures. It does not create the OCR,
 //! translator, capture or picture pages or ask the platform to register keys.
-use super::{FeatureStatus, ShortcutStatus, caption, description, icon};
+use super::{FeatureStatus, Settings, ShortcutStatus, caption, description, icon};
 use crate::shortcuts::ShortcutError;
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -34,14 +34,14 @@ fn hint(s: ShortcutStatus, lang: Language, disabled: bool) -> Option<&'static st
     })
 }
 
-fn binding(
+fn binding_row(
     id: &'static str,
     feature: Feature,
+    status: ShortcutStatus,
     lang: Language,
     disabled: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let status = cx.global::<FeatureStatus>().get(feature);
     let key = status
         .active()
         .filter(|_| !disabled)
@@ -104,10 +104,47 @@ fn section(name: &'static str, icon_id: IconName, cx: &App) -> gpui_kit::Div {
         )
 }
 
-pub(super) fn topics(lang: Language, wide: bool, cx: &App) -> impl IntoElement {
+pub(super) fn topics(
+    settings: &Settings,
+    lang: Language,
+    wide: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let binding = |id: &'static str, feature: Feature, disabled| {
+        let status = settings.feature_shortcuts[feature as usize]
+            .read(cx)
+            .guide_status(cx);
+        binding_row(id, feature, status, lang, disabled, cx)
+    };
     let disabled = cx
         .try_global::<lexift_ocr_settings::OcrStatus>()
         .is_some_and(|state| !state.enabled());
+    // Ctrl+K belongs to this settings window. It remains usable when a
+    // global hotkey or the tray is unavailable, even during recovery.
+    let translation_help = if cx
+        .global::<FeatureStatus>()
+        .get(Feature::Translation)
+        .active()
+        .is_some()
+    {
+        lang.label(Msg::GuideTranslation)
+    } else {
+        lang.text(
+            "在“翻译”中选择服务。按 Ctrl+K 搜索“打开翻译窗口”，输入文字后按 Ctrl+Enter。",
+            "Choose a service in Translation. Press Ctrl+K here and search for “Open translator”. Enter text and press Ctrl+Enter.",
+        )
+    };
+    let image_help = if cx.global::<ShortcutStatus>().tray_error().is_none() {
+        lang.text(
+            "从托盘菜单或快捷面板打开图片、查看图片历史，或将剪贴板内容贴到桌面。",
+            "Open images, browse image history or pin clipboard content from the tray menu or command panel.",
+        )
+    } else {
+        lang.text(
+            "在设置中按 Ctrl+K，可打开图片、查看图片历史或将剪贴板内容贴到桌面。",
+            "Press Ctrl+K in Settings to open images, browse image history or pin clipboard content.",
+        )
+    };
     let translation = section(
         lang.text("文字翻译", "Translation"),
         IconName::Languages,
@@ -116,31 +153,28 @@ pub(super) fn topics(lang: Language, wide: bool, cx: &App) -> impl IntoElement {
     .child(binding(
         "guide-key-translation",
         Feature::Translation,
-        lang,
         false,
-        cx,
     ))
     .child(description(
         "guide-translation",
         Role::Group,
-        lang.label(Msg::GuideTranslation),
+        translation_help,
         cx,
     ));
     let recognition=section(lang.text("屏幕文字识别","Screen text"),IconName::ScanText,cx)
-        .child(binding("guide-key-ocr",Feature::Ocr,lang,disabled,cx))
+        .child(binding("guide-key-ocr",Feature::Ocr,disabled))
         .child(description("guide-ocr",Role::Group,lang.text(
             "在文字识别中安装基础包。框选屏幕区域后，可复制原文或翻译。","Install the base pack in Text recognition. Select an area to copy or translate the text."),cx));
     let capture=section(lang.text("截图与标注","Capture and annotate"),IconName::SquareDashed,cx)
-        .child(binding("guide-key-capture",Feature::Capture,lang,false,cx))
-        .child(binding("guide-key-annotation",Feature::Annotate,lang,false,cx))
-        .child(binding("guide-key-custom",Feature::CustomCapture,lang,false,cx))
+        .child(binding("guide-key-capture",Feature::Capture,false))
+        .child(binding("guide-key-annotation",Feature::Annotate,false))
+        .child(binding("guide-key-custom",Feature::CustomCapture,false))
         .child(description("guide-capture",Role::Group,lang.text(
             "拖选区域后绘制，按 Enter 复制。屏幕标注可直接在桌面上绘制。","Drag to select an area, draw, then press Enter to copy. Annotate screen lets you draw on the desktop."),cx));
     let pictures=section(lang.text("长截图与图片处理","Scrolling and images"),IconName::Images,cx)
         .child(description("guide-scroll",Role::Group,lang.text(
             "截图框选后按 L 滚动截图，按 G 录屏。停止后可预览和剪辑。","Select an area, then press L for scrolling capture or G to record. Stop recording to preview and trim."),cx))
-        .child(description("guide-images",Role::Group,lang.text(
-            "从托盘菜单或快捷面板打开图片、查看图片历史，或将剪贴板内容贴到桌面。","Open images, browse image history or pin clipboard content from the tray menu or command panel."),cx));
+        .child(description("guide-images",Role::Group,image_help,cx));
     let pair = || {
         if wide {
             h_flex().items_stretch().gap_3()

@@ -29,6 +29,8 @@ function Assert-CompoundGuide {
     $expected.ocr+=' '+$(if ($OcrOff) {$inactive} else {'Alt+T'})
     $ids=@($expected.Keys | ForEach-Object {"guide-key-$_"})
     $guide=Wait-Controls $settings ($ids+@('guide-translation','guide-ocr','guide-scroll','guide-images'))
+    $instructions=Get-GuideHelp $locale -Blocked:$Conflict -Tray
+    Assert-GuideHelp $guide $instructions
     foreach ($name in $expected.Keys) {
         if ($guide["guide-key-$name"].name -cne $expected[$name]) {throw "incorrect guide binding for $name"}
     }
@@ -41,7 +43,7 @@ function Assert-CompoundGuide {
     }
     Save-Client $settings "guide-$Step" | Out-Null
     Write-Record 'guide.jsonl' @{step=$Step; language=$locale; dpi=[Desktop]::GetDpiForWindow($settings)
-        labels=$expected; occupied=[bool]$Conflict; restored=[bool]$Failed; ocr_disabled=[bool]$OcrOff
+        labels=$expected; instructions=$instructions; occupied=[bool]$Conflict; restored=[bool]$Failed; ocr_disabled=[bool]$OcrOff
         untouched=$true; external_conflicts=@($availability.Keys|Where-Object {!$availability[$_]})}
     [Desktop]::Wheel($app.Id,$settings,($client.Right-122),($client.Bottom-125),8)
     [Threading.Thread]::Sleep(150)
@@ -87,8 +89,10 @@ function Test-CompoundGuide {
     $script:stage='guide/restore-registration'
     Invoke-Control $settings 'nav-shortcuts'
     Invoke-Control $settings 'translate-shortcut-retry'
-    Wait-KeyState 88 $false
+    # Free() briefly registers the chord. Observe the end of registration
+    # first so our own probe cannot make the application's retry fail.
     Wait-Absent $settings @('translate-shortcut-retry','translate-shortcut-error')
+    Wait-KeyState 88 $false
     Assert-CompoundGuide 'restored' 'Alt+X'
     Set-CompoundOcr $false
     Assert-CompoundGuide 'disabled' 'Alt+X' -OcrOff
@@ -118,10 +122,10 @@ function Test-CompoundGuide {
     Wait-KeyState 119 $true
     Invoke-Control $settings 'nav-shortcuts'
     Invoke-Control $settings 'translate-shortcut-apply'
-    Wait-KeyState 119 $false
-    Wait-KeyState 88 $true
     Wait-TestValue '(?m)^translation_hotkey\s*=\s*"Alt\+F8"\s*$'
     Wait-Absent $settings @('translate-shortcut-candidate','translate-shortcut-error')
+    Wait-KeyState 119 $false
+    Wait-KeyState 88 $true
     Set-CompoundOcr $true
     Assert-CompoundGuide 'rebound' 'Alt+F8'
     $script:stage='guide/reopened'

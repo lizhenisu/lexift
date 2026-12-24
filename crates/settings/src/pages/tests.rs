@@ -182,3 +182,96 @@ fn guide_instructions_track_entry_availability_and_keep_shortcuts_operable(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn guide_keyboard_reaches_the_last_topic_and_releases_the_hidden_button(cx: &mut TestAppContext) {
+    use super::FeatureStatus;
+    use lexift_commands::Feature;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::init(cx);
+        Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(
+            key,
+            Some(key),
+            Some(ShortcutError::Conflict),
+            Some(ShortcutError::Tray),
+        ));
+        let mut features = FeatureStatus::default();
+        let action = Feature::Translation;
+        features.set(
+            action,
+            ShortcutStatus::new(action.hotkey(), None, Some(ShortcutError::Conflict), None),
+        );
+        cx.set_global(features);
+    });
+    let mut mounted = None;
+    let handle = cx.open_window(size(px(672.), px(492.)), |window, cx| {
+        let view = cx.new(|cx| Settings::new(Page::Guide, window, cx));
+        mounted = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = mounted.unwrap();
+    for lang in LANGUAGES {
+        cx.update(|cx| Appearance::default().with_language(lang).install(cx));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            // A previous host error without a failed candidate in this
+            // window must not survive as a spurious review warning.
+            assert_eq!(
+                w.find("guide-access").label(),
+                Some(lang.text(
+                    "按下当前快捷键即可打开。",
+                    "Press the current shortcut to open it."
+                ))
+            );
+            assert_eq!(w.find("guide-key").label(), Some("Alt+Space"));
+            assert!(w.try_find("guide-tray").is_none());
+            let scroll = view.update(cx, |settings, _| settings.reading.before_layout(w).clone());
+            let button = view.read(cx).guide_manage.clone();
+            button.focus(w, cx);
+            w.render_frame(cx);
+            assert!(button.is_focused(w));
+            assert!(scroll.max_offset().y > px(0.));
+            w.press("ctrl-pagedown", cx);
+            assert_eq!(scroll.offset().y, px(0.));
+            let mut saw_translation = false;
+            for _ in 0..8 {
+                let previous = scroll.offset().y;
+                w.press("pagedown", cx);
+                w.render_frame(cx);
+                assert!(scroll.offset().y < previous);
+                assert!(view.read(cx).focus.is_focused(w));
+                if let Some(text) = w.try_find("guide-translation")
+                    && text.visible()
+                {
+                    let label = text.label().unwrap();
+                    assert!(label.contains(lang.text("打开翻译窗口", "Open translator")));
+                    assert!(label.contains("Ctrl+K"));
+                    assert!(label.contains("Ctrl+Enter"));
+                    saw_translation = true;
+                }
+                if scroll.offset().y == -scroll.max_offset().y {
+                    break;
+                }
+            }
+            assert!(saw_translation);
+            assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+            let last = w.find("guide-images");
+            assert!(last.visible());
+            assert!(last.label().unwrap().contains("Ctrl+K"));
+            assert!(!last.label().unwrap().contains(lang.text("托盘", "tray")));
+            w.press("enter", cx);
+            assert_eq!(view.read(cx).page, Page::Guide);
+            for _ in 0..8 {
+                w.press("pageup", cx);
+            }
+            w.render_frame(cx);
+            assert_eq!(scroll.offset().y, px(0.));
+            assert!(w.find("guide-shortcuts").visible());
+        })
+        .unwrap();
+    }
+}
