@@ -16,7 +16,7 @@ $registry = [ordered]@{
     translation = @('services-source','services-target','services-select')
     ocr = @('ocr-enabled','ocr-language','ocr-refresh')
     capture = @('capture-directory','capture-prefix-default','capture-prefix','capture-prefix-save','capture-prefix-example')
-    history = @('history-record','history-limit','history-apply')
+    history = @('history-record','history-detail','history-limit','history-apply')
     shortcuts = @('shortcut-current','shortcut-record','translate-shortcut-current','translate-shortcut-record','ocr-shortcut-current','ocr-shortcut-record','annotate-shortcut-current','annotate-shortcut-record','custom-shortcut-current','capture-shortcut-current','capture-shortcut-record','pause-shortcut-current','pause-shortcut-record','stop-shortcut-current','stop-shortcut-record')
     privacy = @('history-count','history-clear','preferences-reset','history-description','reset-description')
     guide = @('guide-key','guide-shortcuts','guide-access','guide-type','guide-select','guide-run','guide-escape','guide-tray')
@@ -38,6 +38,13 @@ function Test-Page {
     }
     if ($Page -eq 'appearance') { Test-Controls $Window $tree $mode lavender }
     if ($Page -eq 'capture' -and ($tree.ContainsKey('capture-directory-name') -or $tree['capture-prefix-save'].enabled -or !$tree['capture-directory'].enabled)){throw 'unexpected initial screenshot preferences'}
+    if ($Page -eq 'history') {
+        $note=$tree['history-detail']
+        $hint=if($language -eq 'zh'){'启用后在本机加密保存当前和之后复制的文字。可在设置中暂停记录。'}else{'Save current and future clipboard text encrypted on this device. Pause recording in Settings.'}
+        if($note.name -cne $hint -or ($language -eq 'zh' -and $note.height -gt 24*$display.Dpi/96+1)){
+            throw 'history disclosure layout or accessible name'
+        }
+    }
     if ($Page -eq 'privacy' -and $tree['history-clear'].enabled) { throw 'empty history can be cleared' }
     if ($Page -eq 'guide' -and $tree['guide-key'].name -cne 'Alt+Space') { throw 'wrong effective shortcut' }
     $previous = @()

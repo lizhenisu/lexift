@@ -31,6 +31,18 @@ pub(super) fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
+// Expose the same visible explanation to UIA without a second tab stop.
+pub(super) fn description(label: Label, compact: bool, cx: &App) -> impl IntoElement {
+    let text = label.get(cx);
+    let line = caption(text, cx);
+    let line = if compact { line.text_xs() } else { line };
+    line.id("history-detail")
+        .test_support()
+        .accessibility_id("history-detail")
+        .role(Role::Group)
+        .aria_label(text)
+}
+
 pub(super) fn alert(id: &'static str, label: Label, cx: &App) -> AnyElement {
     let text = label.get(cx);
     let accessible = match label {
@@ -71,7 +83,7 @@ pub(super) fn empty(mark: IconName, title: Label, detail: Label, cx: &App) -> Di
                 .child(icon(mark).size_5()),
         )
         .child(div().font_weight(FontWeight::SEMIBOLD).child(title.get(cx)))
-        .child(caption(detail.get(cx), cx))
+        .child(description(detail, false, cx))
 }
 pub(super) fn window_shell(focus: &FocusHandle, cx: &App) -> Div {
     v_flex()

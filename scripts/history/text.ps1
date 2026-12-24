@@ -77,11 +77,28 @@ function Assert-Transfer {
     throw 'missing receipt'
 }
 
+function Assert-HistoryDisclosure([string]$Location,[switch]$Recording) {
+    $script:stage="$tag/disclosure-$Location"
+    $row=(Wait-HistoryTree @('history-detail'))['history-detail']
+    $label=if ($Recording) {
+        if ($locale -eq 'zh') {'暂停后保留已有记录，不再读取新内容。'}
+        else {'Pausing keeps saved entries and stops reading new copies.'}
+    } elseif ($locale -eq 'zh') {'启用后在本机加密保存当前和之后复制的文字。可在设置中暂停记录。'} else {'Save current and future clipboard text encrypted on this device. Pause recording in Settings.'}
+    $client=[Lexift.Appearance.Desktop]::Client($app.Id,$window)
+    $area=$row.bounds
+    if ($row.name -cne $label -or $row.focused -or $area.Left -lt $client.Left-1 -or
+        $area.Top -lt $client.Top-1 -or $area.Right -gt $client.Right+1 -or $area.Bottom -gt $client.Bottom+1) {
+        throw 'history disclosure clipped or inaccessible'
+    }
+    Write-Record 'checks.jsonl' @{test=$stage;visible=$true;recording=$Recording.IsPresent}
+}
+
 function Test-HistoryPreference {
     $script:stage="$tag/settings"
     $script:passive=$false
     $tree=Wait-HistoryTree @('history-record','history-limit','history-clear')
     if (-not $tree['history-record'].checked -or -not $tree['history-clear'].enabled) {throw 'settings initial'}
+    Assert-HistoryDisclosure 'recording' -Recording
     Save-HistoryView 'settings'
     Click-History 'history-limit'
     Send-Key $window 65 17
@@ -100,6 +117,7 @@ function Test-HistoryPreference {
     Wait-TestValue '(?m)^enabled\s*=\s*false\s*$'
     $tree=Wait-HistoryTree @('history-record') -Enabled @('history-clear')
     if ($tree['history-record'].checked) {throw 'pause failed'}
+    Assert-HistoryDisclosure 'paused'
     Save-HistoryView 'paused'
     Click-History 'history-clear'
     Wait-HistoryTree @('clipboard-clear-cancel','clipboard-clear-confirm') | Out-Null
@@ -181,6 +199,7 @@ function Test-TextHistory {
     Start-HistoryWindow 'text'
     Wait-HistoryTree @('clipboard-enable','clipboard-settings','clipboard-pin') | Out-Null
     if ([IO.Path]::Exists($prefs) -or [IO.Path]::Exists($archive)) {throw 'implicit consent'}
+    Assert-HistoryDisclosure 'first'
     Save-HistoryView 'first'
     if ($GeometryOnly) {
         Test-PassiveGeometry
@@ -189,6 +208,7 @@ function Test-TextHistory {
         return
     }
     [Lexift.Appearance.Desktop]::Place($app.Id,$window,$display,340,300)
+    Assert-HistoryDisclosure 'compact'
     Save-HistoryView 'compact'
     Click-History 'clipboard-enable'
     Wait-TestFocus

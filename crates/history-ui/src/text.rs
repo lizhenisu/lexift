@@ -436,7 +436,7 @@ impl ClipboardHistory {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(Label::Clipboard.get(cx)),
                 )
-                .child(caption(Label::Consent.get(cx), cx).text_xs())
+                .child(controls::description(Label::Consent, true, cx))
         } else if enable {
             empty(
                 IconName::ClipboardList,

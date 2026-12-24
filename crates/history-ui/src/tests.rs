@@ -1034,3 +1034,49 @@ fn editing_allows_browsing_and_removal_in_a_narrow_dark_window(cx: &mut TestAppC
     assert!(h.clear_confirmed(review));
     f.close(cx);
 }
+
+#[gpui_kit::test]
+fn consent_and_pause_are_readable_before_any_history_action(cx: &mut TestAppContext) {
+    setup(cx);
+    for language in Language::ALL {
+        cx.update(|cx| Appearance::default().with_language(language).install(cx));
+        cx.set_global(ClipboardStatus::default());
+        let expected = language.text(
+            "启用后在本机加密保存当前和之后复制的文字。可在设置中暂停记录。",
+            "Save current and future clipboard text encrypted on this device. Pause recording in Settings.",
+        );
+        for size in [(340., 300.), (420., 420.)] {
+            let text = Text::open(cx, size, ClipboardHistory::new);
+            text.frame(cx, |window, _| {
+                let detail = window.find("history-detail");
+                assert!(detail.visible());
+                assert_eq!(detail.label(), Some(expected));
+                assert!(detail.bounds().bottom() <= window.find("clipboard-enable").bounds().top());
+            });
+            assert!(text.events.borrow().is_empty());
+            text.close(cx);
+        }
+        let settings = Settings::open(cx, (456., 400.), HistoryPreferences::new);
+        settings.frame(cx, |window, _| {
+            let detail = window.find("history-detail");
+            assert_eq!(detail.label(), Some(expected));
+            assert!(detail.visible());
+            if language == Language::SimplifiedChinese {
+                assert!(detail.bounds().size.height <= px(24.));
+            }
+        });
+        cx.set_global(ClipboardStatus {
+            preferences: Preferences {
+                enabled: true,
+                limit: 50,
+            },
+            ..Default::default()
+        });
+        settings.frame(cx, |window, cx| {
+            let detail = window.find("history-detail");
+            assert_eq!(detail.label(), Some(super::Label::PauseNote.get(cx)));
+        });
+        assert!(settings.events.borrow().is_empty());
+        settings.close(cx);
+    }
+}

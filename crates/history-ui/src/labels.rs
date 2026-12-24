@@ -18,7 +18,7 @@ macro_rules! labels {
 labels! {
     Clipboard=>("剪贴板历史","Clipboard history"),
     Enable=>("启用剪贴板历史","Enable clipboard history"),
-    Consent=>("启用后会读取当前及之后复制的文字，在本机加密保存。可在设置中暂停记录。","Save the current clipboard text and future copies, encrypted on this device. Pause recording in Settings at any time."),
+    Consent=>("启用后在本机加密保存当前和之后复制的文字。可在设置中暂停记录。","Save current and future clipboard text encrypted on this device. Pause recording in Settings."),
     Record=>("记录剪贴板文字","Record clipboard text"),
     Recording=>("正在记录","Recording"),
     Paused=>("已暂停","Paused"),

@@ -227,7 +227,7 @@ impl Render for HistoryPreferences {
                         )
                         .child(switch),
                 )
-                .child(caption(hint.get(cx), cx)),
+                .child(controls::description(hint, false, cx)),
         );
         let label = Label::Limit.get(cx);
         let composing = self.field.read(cx).is_composing();
