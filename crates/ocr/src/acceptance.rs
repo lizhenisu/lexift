@@ -107,7 +107,43 @@ fn corpus() -> Result<()> {
     Ok(())
 }
 
+/// Cargo tracks the compile-time environment value in the dep-info file.
+/// Copies with older timestamps must still identify the exact input set.
+fn verified_inputs() -> &'static str {
+    // Ordinary unit-test builds have no acceptance driver. They may compile
+    // normally, but an empty fingerprint cannot authorize a controlled run.
+    let inputs = option_env!("LEXIFT_OCR_TEST_INPUTS").unwrap_or_default();
+    assert!(
+        inputs.len() == 64
+            && inputs
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
+            && std::env::var("LEXIFT_OCR_TEST_INPUTS").is_ok_and(|s| s == inputs),
+        "mismatched OCR build inputs"
+    );
+    inputs
+}
+
+#[test]
+#[ignore = "bind a generated case to its controlled OCR test program"]
+fn build_identity() {
+    use sha2::{Digest, Sha256};
+    let path = std::env::current_exe().unwrap();
+    let mut binary = fs::File::open(path).unwrap();
+    let mut digest = Sha256::new();
+    std::io::copy(&mut binary, &mut digest).unwrap();
+    record(
+        "build",
+        serde_json::json!({
+            "case":std::env::var("LEXIFT_OCR_CASE").unwrap(),
+            "inputs":verified_inputs(),
+            "host":format!("{:X}", digest.finalize()),
+        }),
+    );
+}
+
 fn home() -> PathBuf {
+    verified_inputs();
     let id = std::env::var("LEXIFT_OCR_CASE").expect("use scripts/ocr/run.ps1");
     assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -11,6 +11,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if ($ReviewSet -and $Mode -ne 'Crops'){throw 'use a separate crop review process'}
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$previousInputs=$env:LEXIFT_OCR_TEST_INPUTS
 $prior=$env:LEXIFT_OCR_CASE
 $priorCycles=$env:LEXIFT_OCR_STRESS
 $env:LEXIFT_OCR_STRESS=[string]$Cycles
@@ -19,12 +20,62 @@ $relative="target/m9/ocr/$($env:LEXIFT_OCR_CASE)"
 $dir=Join-Path $repo $relative
 New-Item -ItemType Directory -Path $dir | Out-Null
 Write-Host "Evidence $relative"
+function Get-OcrTestInputs {
+    # Include all source modules and embedded catalog data. Use relative
+    # names in a deterministic order, regardless of checkout location.
+    $files=[Collections.Generic.List[string]]::new()
+    foreach($file in 'Cargo.toml','Cargo.lock','crates/ocr/Cargo.toml'){
+        $files.Add($file)
+    }
+    foreach($item in Get-ChildItem -LiteralPath (Join-Path $repo 'crates/ocr/src') -Recurse -Force){
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'linked OCR source'}
+        if ($item.PSIsContainer){continue}
+        $relativeName=[IO.Path]::GetRelativePath($repo,$item.FullName).Replace('\','/')
+        if ($relativeName -cnotmatch '^crates/ocr/src/[A-Za-z0-9_./-]+$'){throw 'unexpected OCR source'}
+        $files.Add($relativeName)
+    }
+    $files.Sort([StringComparer]::Ordinal)
+    $items=foreach($file in $files) {
+        $path=Join-Path $repo $file
+        if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'linked build input'}
+        $file+' '+(Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
+    }
+    $bytes=[Text.Encoding]::UTF8.GetBytes($items -join [char]10)
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+}
+
+function Get-OcrTestProgram {
+    $candidate=@(cargo test --locked --offline --release -p lexift-ocr --lib --target-dir target/m9/review-build --no-run --message-format=json 2>&1 | ForEach-Object {
+        $line=$_.ToString()
+        if (!$line.StartsWith('{')){return}
+        $msg=$line|ConvertFrom-Json -Depth 32
+        if ($msg.reason -eq 'compiler-artifact' -and $msg.target.name -ceq 'lexift_ocr' -and $msg.executable){
+            $msg.executable
+        }
+    })
+    if ($LASTEXITCODE -or $candidate.Count -ne 1){throw 'expected a single OCR test binary'}
+    $binary=[IO.Path]::GetFullPath($candidate[0])
+    $name=[IO.Path]::GetRelativePath($repo,$binary).Replace('\','/')
+    if ($name -cnotmatch '^target/m9/review-build/release/(?:deps/|build/lexift-ocr/[a-f0-9]{16}/out/)lexift_ocr-[a-f0-9]{16}\.exe$'){
+        throw 'test binary outside the controlled directory'
+    }
+    $path=$repo
+    foreach($part in $name.Split('/')){
+        $path=Join-Path $path $part
+        if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'linked OCR binary'}
+    }
+    $binary
+}
+
 function Invoke-Case([string]$name) {
-    $arguments=@('test','--locked','--offline','--release','-p','lexift-ocr','--lib','--target-dir','target/m9/build','--')
+    if ((Get-FileHash -LiteralPath $program).Hash -cne $hostHash -or (Get-OcrTestInputs) -cne $expectedInputs){
+        throw 'OCR test inputs changed'
+    }
+    $arguments=@()
     if ($name -ne 'unit') { $arguments+=@('--ignored','--exact',"acceptance::$name",'--nocapture') }
     $arguments+='--test-threads=1'
     $rows = [Collections.Generic.List[string]]::new()
-    cargo @arguments 2>&1 | ForEach-Object {
+    & $program @arguments 2>&1 | ForEach-Object {
         $line=$_.ToString()
         if ($line -cmatch '^(test (?:result:|[A-Za-z_]+::)|verified |Error: [A-Za-z]+$|running [0-9]+ tests?$|FAILED$)' -and $line -notmatch '[\\/]|[A-Za-z]:\\') {
             $rows.Add($line)
@@ -37,12 +88,24 @@ function Invoke-Case([string]$name) {
         }
     }
     $status=$LASTEXITCODE
+    if ((Get-FileHash -LiteralPath $program).Hash -cne $hostHash -or (Get-OcrTestInputs) -cne $expectedInputs){
+        throw 'OCR test inputs changed during execution'
+    }
     $rows.Add("status=$status")
     [IO.File]::WriteAllLines((Join-Path $dir "$name.log"),$rows)
     if ($status -ne 0 -or -not ($rows -match '^test result: ok. [1-9]')) { throw "OCR case failed $name" }
 }
 Push-Location $repo
 try {
+    $expectedInputs=Get-OcrTestInputs
+    $env:LEXIFT_OCR_TEST_INPUTS=$expectedInputs
+    $program=Get-OcrTestProgram
+    $hostHash=(Get-FileHash -LiteralPath $program).Hash
+    Invoke-Case 'build_identity'
+    $proof=Get-Content -Raw -LiteralPath (Join-Path $dir 'build.json') | ConvertFrom-Json
+    if($proof.case -cne $env:LEXIFT_OCR_CASE -or $proof.inputs -cne $expectedInputs -or $proof.host -cne $hostHash){
+        throw 'wrong OCR test binary'
+    }
     if ($Mode -in 'Unit','All') {
         Invoke-Case 'unit'
         if ($IsWindows) {
@@ -94,6 +157,7 @@ try {
     if ($Mode -in 'Public','All') { Invoke-Case 'published_resources' }
 } finally {
     Pop-Location
+    $env:LEXIFT_OCR_TEST_INPUTS=$previousInputs
     $env:LEXIFT_OCR_CASE=$prior
     $env:LEXIFT_OCR_STRESS=$priorCycles
 }
