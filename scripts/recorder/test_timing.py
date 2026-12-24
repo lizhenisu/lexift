@@ -150,6 +150,28 @@ class Timing(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "120-60-high"):
                 host.review(stamps[4:], stamps[:4], write=False)
 
+    def test_timing_compares_only_identical_shortcut_allocations(self):
+        stamps = [f"20261223T12100{i}.0000000Z" for i in range(8)]
+        files = {stamp: host_files(i, (96, 120)[i % 2]) for i, stamp in enumerate(stamps)}
+        for i, stamp in enumerate(stamps):
+            run = files[stamp]
+            busy = i >= 4
+            held = [65] if busy else []
+            ours = [32, 49, 83, 84, 88, 118] if busy else [32, 49, 65, 83, 84, 88]
+            setup = json.loads(run["setup.json"])
+            setup.update(keys=False, audio=True, synthetic_input="System", fixture_version=2,
+                         source="guarded synthetic rear HWND", busy_annotation=busy, busy_bindings=False,
+                         host_keys=ours, external_keys=held)
+            run["setup.json"] = json.dumps(setup)
+            run["result.json"] = json.dumps(dict(status="passed", external_keys_preserved=held,
+                                                 released_keys=ours, host_keys_released=6, record_keys_released=2))
+        with patch.object(Path, "read_text", lambda p, **kw: files[p.parent.name][p.name]), redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(AssertionError, "reference timing profile mismatch"):
+                host.review(stamps[4:], stamps[:4], write=False)
+            files[stamps[0]]["result.json"] = files[stamps[4]]["result.json"]
+            with self.assertRaisesRegex(AssertionError, "restore the exact key allocation"):
+                host.review(stamps[4:], stamps[:4], write=False)
+
     def test_absolute_host_limit_and_unpaired_or_copied_screens(self):
         stamps = [f"20261223T12100{i}.0000000Z" for i in range(4)]
         files = {stamp: host_files(i, (96, 120)[i % 2]) for i, stamp in enumerate(stamps)}

@@ -106,6 +106,24 @@ class HostEvidence(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_bindings({}, status)
 
+    def test_timing_allows_only_the_controlled_annotation_conflict(self):
+        from quit_checks import check_bindings
+
+        ours = [32, 49, 83, 84, 88, 118]
+        setup = dict(busy_bindings=False, busy_annotation=True, host_keys=ours, external_keys=[65],
+                     timing_matrix=True, audio=True, synthetic_input="System", keys=False, scene_proof=False,
+                     fixture_version=2, source="guarded synthetic rear HWND")
+        status = dict(released_keys=ours, external_keys_preserved=[65], host_keys_released=6,
+                      record_keys_released=2)
+        for count in (4, 40):
+            run = setup | dict(cycles=count)
+            self.assertEqual(check_bindings(run, status), 6)
+            for wrong in (dict(cycles=8), dict(timing_matrix=False), dict(audio=False), dict(keys=True),
+                          dict(synthetic_input="Mixed"), dict(source="other"), dict(scene_proof=True),
+                          dict(fixture_version=1), dict(external_keys=[49])):
+                with self.assertRaises(AssertionError):
+                    check_bindings(run | wrong, status)
+
     def test_preview_conflict_preserves_exactly_the_preexisting_chords(self):
         from quit_checks import check_bindings
 

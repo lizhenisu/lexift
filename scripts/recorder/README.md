@@ -304,6 +304,19 @@ pwsh -NoProfile -File scripts/recorder/host.ps1 -Desktop -Binary $hostImage -Vis
 
 `python -B scripts/recorder/compare.py <基准一> <当前一> <基准二> <当前二>` 分别读取四个已解码及已通过负例的 80 片矩阵。每组探针和色卡摘要须一致，每条记录独立。UI 点击路径用 `python -B scripts/recorder/host-timing.py <当前96甲> <当前120甲> <当前96乙> <当前120乙> --reference <基准96甲> <基准120甲> <基准96乙> <基准120乙>`。两工具都可用 `--read-only` 复核，默认另存带时间戳的报告。首编码 750 ms、封尾 2 s 及同机退化不超过 10% 同时核查总体和各 DPI、帧率、画质组合。任一组样本不到 20 个，只能观察。绝对达标不能代替有基准的相对门槛。
 
+### 交错复测完整应用
+
+用[整组执行脚本](host-series.ps1)比较两份已经核对来源的 `native-tests` Release 宿主。放在 `target/m14/bin/host-<SHA256 大写前 12 位>.exe`，不启用画面取证、堆统计或私有指针专项特性。只比较同样的工具条交互、授权窗口、合成系统声及静音。旧版 rc.18 没有此测试协议，另用[静音服务对照](legacy/README.md)。
+
+~~~powershell
+pwsh -NoProfile -File scripts/recorder/host-series.ps1 -ReferenceSha256 $reference -CurrentSha256 $current
+pwsh -NoProfile -File scripts/recorder/host-series.ps1 -ReferenceSha256 $reference -CurrentSha256 $current -Desktop
+~~~
+
+第一行只做身份预检。第二行在空闲、解锁且独占的双屏测试桌面运行，约需半小时。两份程序全程持有只读租约，依次执行基准、当前、当前、基准，各跑两屏，轮换起始屏。每屏 40 轮，96 DPI 英语，120 DPI 中文。每组另存一段受控成片并独立解码。每次序列在 `target/m14/series` 下使用新目录，记录输入、前台脚本、成片审核、退役和时间戳。失败后保留该组和此前的观察，在新目录重新测量，不能拼接残缺序列。成功只表示 320 个计时样本符合门槛，资源趋势仍须逐一检查。前台中断时 `pointer_check` 为 `position` 表示光标移位，为 `hit-test` 表示该位置命中的窗口已改变，两者都不会继续点击。
+
+仅 Alt+A 由外部程序占用、其他受控按键都可用时，可在两条命令都加 `-BusyAnnotation`。两份程序均通过各自的隔离配置把标注映射为 Alt+F7。每轮开始和结束都复核外部按键仍占用、其他按键按原状态归还。该组仅运行静音及合成系统声，禁止用系统回环或麦克风代替。两版任一侧菜单、配置、帧数或按键分配不匹配，整次对照作废。
+
 ### 预览不可用时的恢复
 
 两语都用 `-Hotkeys -PreviewReadLock Direct -ExportReadLock` 和 `-Hotkeys -PreviewReadLock Retry -ExportReadLock`。重试可叠加 `-KeyboardProbe` 检查 Tab 和 Enter。先核对标题、恢复提示、可聚焦按钮及其相互位置，再在跨屏窄窗分开核对主操作和时间轴。预览不可用时另存仍显示强调色，时间轴处于禁用状态。重试成功后恢复时间轴及相应颜色。以 `recovery.jsonl` 核对实际 UIA 流程。首次写入成片审核后用 `python -B scripts/recorder/host-output.py <时间戳> --audit` 只读复核。

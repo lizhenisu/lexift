@@ -98,11 +98,15 @@ if (!$ReadOnlyScene -and 'SceneEnd' -in $hostOptionNames){throw 'SceneEnd requir
 if ($SlowPreview -and @($hostOptionNames | Where-Object {
     $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyBindings','BusyAnnotation','SlowPreview'
 }).Count) {throw 'use the isolated silent preview timeout run'}
-if ($BusyAnnotation -and ($BusyBindings -or (!$SlowPreview -and ($PreviewReadLock -eq 'None' -or
+$timedBindings=$TimingMatrix -and $Cycles -in 4,40 -and $Audio -and $SyntheticInput -eq 'System' -and
+    !@($hostOptionNames | Where-Object {
+        $_ -notin 'Binary','Desktop','Dpi','Language','Cycles','TimingMatrix','Audio','SyntheticInput','BusyAnnotation'
+    }).Count
+if ($BusyAnnotation -and ($BusyBindings -or (!$SlowPreview -and !$timedBindings -and ($PreviewReadLock -eq 'None' -or
     !$ExportReadLock -or !$Hotkeys -or @($hostOptionNames | Where-Object {
         $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyAnnotation',
             'Hotkeys','PreviewReadLock','ExportReadLock','KeyboardProbe'
-    }).Count)))) {throw 'single annotation conflict requires an isolated preview case'}
+    }).Count)))) {throw 'single annotation conflict requires an isolated preview or timing case'}
 if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$ShellProof -and !$ReadOnlyScene -and !$DynamicInk -and !$SlowPreview) {
     throw 'busy bindings require a dedicated recording, rollback or shell test'
 }

@@ -10,6 +10,7 @@ import re
 from statistics import median
 
 from compare import gates, publish, split
+from quit_checks import check_bindings
 from verify import ROOT, p95, require
 
 
@@ -24,7 +25,9 @@ def read(stamp, seen=None):
     require(setup.get("timing_matrix") is True and setup["scene_proof"] is False and
             re.fullmatch("[A-Fa-f0-9]{64}", setup["sha256"]), "dedicated measurement mode")
     count = setup["cycles"]
-    require(count in (4, 40) and load("result.json")["status"] == "passed", "native interactions")
+    result = load("result.json")
+    require(count in (4, 40) and result["status"] == "passed", "native interactions")
+    check_bindings(setup, result)
     lifetime = load("lifetime-review.json")
     require(load("host-decode.json")["frames"] > 0 and lifetime["cycles"] == count and
             lifetime["sound_cycles"] == count//2,
@@ -95,7 +98,8 @@ def matrix(stamps, seen):
         # Preserve intentional differences between the two screens, but do
         # not mix languages, appearance or fixtures on any single screen.
         profile = {k: setup.get(k) for k in ("cycles", "language", "theme", "source", "fixture_version",
-                                             "audio", "synthetic_input", "drawing", "motion")}
+                                             "audio", "synthetic_input", "drawing", "motion",
+                                             "busy_bindings", "busy_annotation", "host_keys", "external_keys")}
         require(conditions.setdefault(dpi, profile) == profile, "mixed timing profiles")
         rows.extend(data)
     return folder, first["sha256"], rows, conditions
