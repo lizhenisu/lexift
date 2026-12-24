@@ -25,6 +25,9 @@ STATIC_SPEC.loader.exec_module(STATIC)
 SEAM_SPEC = importlib.util.spec_from_file_location("replay_seam", Path(__file__).with_name("replay_seam.py"))
 SEAM = importlib.util.module_from_spec(SEAM_SPEC)
 SEAM_SPEC.loader.exec_module(SEAM)
+LIMITS_SPEC = importlib.util.spec_from_file_location("replay_limits", Path(__file__).with_name("replay_limits.py"))
+LIMITS = importlib.util.module_from_spec(LIMITS_SPEC)
+LIMITS_SPEC.loader.exec_module(LIMITS)
 
 
 def require(condition):
@@ -544,7 +547,7 @@ def verify(suite, expected, stamp):
     reuse = suite in ("history-reuse", "manager-reuse")
     availability = suite in ("history-browse", "history-ink-output")
     require(preview or shared_suite or static or reuse or availability
-            or suite in ("replay", "replay-shapes", "replay-seam", "history-ink-edit"))
+            or suite in ("replay", "replay-shapes", "replay-seam", "replay-limits", "history-ink-edit"))
     folder, config, key = (("save-preview", "session.json", "release_sha256") if preview
                            else ("style", "setup.json", "sha"))
     setup = json.loads(read(folder, stamp, config))
@@ -562,6 +565,13 @@ def verify(suite, expected, stamp):
     locales = setup.get("locales") or [setup["locale"]]
     displays = setup["dpi"]
     require(locales and displays and len(set(locales)) == len(locales) and len(set(displays)) == len(displays))
+    if suite == "replay-limits":
+        finished = json.loads(read(folder, stamp, "result.json"))
+        require(len(locales) == 1 and len(checks) == 113 * len(displays))
+        require(finished["outputs"] == 105 * len(displays))
+        require((setup["annotation"],setup["external_keys"]) in (("Alt+A",[]),("Alt+F7",[65])))
+        steps = [json.loads(line) for line in read(folder,stamp,"steps.jsonl").splitlines()]
+        require(all(any(row["test"].startswith(f"{dpi}-") for dpi in displays) for row in steps))
     if suite == "replay-seam":
         result = json.loads(read(folder, stamp, "result.json"))
         require(len(locales) == 1 and len(checks) == 7 * len(displays) and result["outputs"] == 6 * len(displays))
@@ -588,6 +598,9 @@ def verify(suite, expected, stamp):
                     result = verify_availability(stamp, suite, dpi, rows)
                 elif suite == "replay-shapes":
                     result = replay_shapes(stamp, dpi, rows)
+                elif suite == "replay-limits":
+                    path = [r for r in steps if r["test"].startswith(f"{dpi}-")]
+                    result = LIMITS.verify(dpi,rows,path,lambda name:read("style",stamp,name+".png"),decode)
                 elif suite == "replay-seam":
                     result = SEAM.verify(dpi, rows, lambda name: read("style", stamp, name + ".png"),
                                          decode, STATIC.stroke)
@@ -732,7 +745,11 @@ if __name__ == "__main__":
             require(rejected == 26)
             print(json.dumps({"rejected": rejected}))
             sys.exit(0)
+        if sys.argv[1:] == ["--check-limits"]:
+            print(json.dumps({"rejected":LIMITS.controls()}))
+            sys.exit(0)
         if sys.argv[1:] == ["--check"]:
+            require(LIMITS.controls()==24)
             print(json.dumps(control()))
             sys.exit(0)
         suite, expected, *runs = sys.argv[1:]

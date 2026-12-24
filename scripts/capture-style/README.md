@@ -20,6 +20,9 @@ pwsh -NoProfile -File scripts/capture-style/run.ps1 -Binary target/m10/lexift-ne
 
 以下用例各自需要新建测试配置。每个用例分别运行 `-Language zh` 和 `-Language en`。
 
+- `-Case replay-limits` 在同一隔离进程中依次截取 103 个宽度不同的矩形，交替切换两组纯色。先按 R 和 Shift+R 验证只保留最近 100 个选区。再按逗号和句号检查帧边界、回到本次画面、重新取回最旧帧、复用选区及退出后两种历史清空。只适用于两屏、冻结帧受字节数限制的受控色卡。以两屏物理像素和两份矩形布局独立推算可保留帧数上界，如果实测更少，须核查额外开销。
+- 每个 DPI 保留 105 个原始 PNG 和相同数量的 GDI+ 回读。另执行 `python -I -B scripts/capture-style/results.py replay-limits $sha $stamp`，逐像素核验、对照摘要、按键和边界顺序。仅合成窗口和专用文件接收端，不向真实剪贴板写入。每次关闭后的私有字节和句柄为进程观察值，不能当作历史缓冲的计费值。
+- 默认使用 Alt+A。若预检仅发现该键被外部占用，可在四组回放脚本上指定 `-BusyAnnotation` 使用 Alt+F7，同时核查外部占用始终不变。脚本不会向外部占用者发送按键。
 - `-Case replay-shapes` 使用 `freeze.exe` 的两张普通窗口色卡。每次打开前检查两块屏幕上的窗口归属和遮挡。手绘制作带内孔和外岛的轮廓，多窗口模式直接选中真实色卡窗口，扣除 120 × 90 矩形再补回 36 × 26 内岛。换色后用 R 恢复几何，再按两次逗号回到原始画面。独立复核需运行 `results.py replay-shapes`，核对全部 Alpha、两套背景色、合成字卡和原始输出摘要。该项需要字卡与选区错开，单屏不超过 4194304 个物理像素。
 - `-Case quick` 覆盖 Ctrl+Shift+S 首次取消、首次确认、从更多菜单取消和更换目录、重启复用以及手动保存位置隔离。测试配置中的前缀含有中文、点号、内部空格和待裁去的首尾空白。每次落盘后检查两个目录，逐项确认旧文件摘要和新文件的尺寸、色块和名称。目录选择使用与配置目录绑定的受控答复。
 - `-Case shared-folder` 复用[受控桌面探针](../desktop-capture/README.md)和[长图像素参考](../scrolling/check.py)。同一进程从静态截图首次选择目录，长图条先取消再改为第二个目录，回普通截图及长图编辑器继续快存。在编辑器改回第一个目录，核对五份文件、四个实际历史来源和每份 PNG 的全部 RGBA。重启再快存第六份。96 DPI 用纵向文档，120 DPI 用横向文档，两种语言各自测试。须先准备 `target/platform-check/release/examples/desktop_probe.exe`。脚本核对测试进程与两个窗口的归属，并记录探针哈希。
@@ -44,7 +47,7 @@ pwsh -NoProfile -File scripts/capture-style/run.ps1 -Binary target/m10/lexift-ne
 
 ## 成品与视口复核
 
-`results.py` 接受 `replay`、`replay-shapes`、`shared-folder`、`tray-history`、`long-crop`、`viewport`、`edited`、`crop-history`、`history-static`、`history-static-after`、`history-ink-edit`、`history-reuse`、`manager-reuse`、`history-browse`、`history-ink-output` 或 `blocked-history`，随后提供已知宿主的 SHA256 和相应批次时间戳。它仅使用已验证的合成测试证据，不打开应用或配置目录。
+`results.py` 接受 `replay`、`replay-limits`、`replay-seam`、`replay-shapes`、`shared-folder`、`tray-history`、`long-crop`、`viewport`、`edited`、`crop-history`、`history-static`、`history-static-after`、`history-ink-edit`、`history-reuse`、`manager-reuse`、`history-browse`、`history-ink-output` 或 `blocked-history`，随后提供已知宿主的 SHA256 和相应批次时间戳。它仅使用已验证的合成测试证据，不打开应用或配置目录。
 
 - 回放独立解码矩形和异形图，核对透明度、底色和半透明边缘。完整窗口的尺寸放宽仅限于已声明的 `replay-shapes` 场景。
 - 跨入口快存重新计算文档每一像素的 RGBA 参考摘要。托盘专项只接受带 `-TrayHistory` 的批次，复核图标输入、菜单、窗口和重启记录，独立解码并对比面板与托盘打开后的同一块拟合预览。长图裁剪专项只接受带 `-LongCrop` 的批次。
