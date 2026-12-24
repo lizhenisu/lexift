@@ -3,6 +3,7 @@
 use super::*;
 use std::{fs, time::Instant};
 mod calibration;
+mod crops;
 mod metrics;
 mod performance;
 mod seams;
@@ -30,6 +31,18 @@ fn scan(ocr: &LocalOcr, pixels: &image::RgbaImage, strategy: Strategy) -> String
         Err(Error::NoText) => String::new(),
         Err(e) => panic!("inference failed {e:?}"),
     }
+}
+
+#[test]
+#[ignore = "controlled diagnostic split only"]
+fn crop_diagnostics() -> Result<()> {
+    crops::run(false)
+}
+
+#[test]
+#[ignore = "independent, frozen review split only"]
+fn crop_review() -> Result<()> {
+    crops::run(true)
 }
 
 #[test]

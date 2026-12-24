@@ -57,6 +57,15 @@ impl Engine {
         (self.primary.is_some(), self.korean.is_some())
     }
     #[cfg(test)]
+    pub(crate) fn diagnostic_bounds(
+        &mut self,
+        image: &RgbImage,
+    ) -> Result<(usize, Vec<tiles::Bounds>)> {
+        let regions = self.detect(image, 0, &crate::NEVER)?;
+        Ok((regions.len(), join_overlapping_words(regions)))
+    }
+
+    #[cfg(test)]
     pub fn candidates(
         &mut self,
         image: &RgbImage,
@@ -207,6 +216,11 @@ fn group(width: usize, equal: usize) -> usize {
         .find(|n| *n <= equal && bytes * (*n) <= 8 * 1024 * 1024)
         .unwrap_or(1)
 }
+#[cfg(test)]
+pub(crate) fn diagnostic_composition(regions: &[(u32, u32, u32, u32, String)]) -> String {
+    compose_lines(regions)
+}
+
 /// Detection may split one visual line into separate script/word regions. Preserve
 /// physical line breaks, rather than inventing a newline at every detected region.
 fn compose_lines(regions: &[(u32, u32, u32, u32, String)]) -> String {

@@ -1,13 +1,15 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [ValidateSet('Unit','Models','Public','Accuracy','Seams','Performance','Stress','All')][string]$Mode='Unit',
+    [ValidateSet('Unit','Models','Public','Accuracy','Seams','Performance','Stress','Crops','All')][string]$Mode='Unit',
     [string]$ArchiveDirectory,
+    [switch]$ReviewSet,
     [string]$Python='python',
     [ValidateSet(50,200)][int]$Cycles=50
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if ($ReviewSet -and $Mode -ne 'Crops'){throw 'use a separate crop review process'}
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $prior=$env:LEXIFT_OCR_CASE
 $priorCycles=$env:LEXIFT_OCR_STRESS
@@ -60,7 +62,7 @@ try {
             }
         }
     }
-    if ($Mode -in 'Models','Accuracy','Seams','Performance','Stress','All') {
+    if ($Mode -in 'Models','Accuracy','Seams','Performance','Stress','Crops','All') {
         if (-not $ArchiveDirectory) {throw 'pass the verified archive directory explicitly'}
         $packages=Join-Path $dir 'packages'
         New-Item -ItemType Directory -Path $packages | Out-Null
@@ -74,6 +76,12 @@ try {
         }
         & $Python -I -B (Join-Path $PSScriptRoot 'generate.py') (Join-Path $dir 'corpus')
         if ($LASTEXITCODE -ne 0) { throw 'could not generate synthetic OCR fixtures' }
+        if ($Mode -eq 'Crops') {
+            $split=if ($ReviewSet){'check'}else{'dev'}
+            & $Python -I -B (Join-Path $PSScriptRoot 'line_cases.py') $env:LEXIFT_OCR_CASE $split
+            if ($LASTEXITCODE) { throw 'independent crop fixtures' }
+            if ($ReviewSet) {Invoke-Case 'crop_review'} else {Invoke-Case 'crop_diagnostics'}
+        }
         if ($Mode -in 'Models','All') {
             Invoke-Case 'real_models'
             Invoke-Case 'retire_runtime'
