@@ -86,3 +86,9 @@ python -I -B scripts/screenshot/pair_image.py --verify '<PairUTC>' (Get-FileHash
 - `InkCadence` 在四个独立高度按目标 120 Hz 发送水平移动。每次确认窗口、位置、焦点和修饰键。只在夹具选区内采样一行，保留时间、可见点序号和计数。屏幕采样有自身延迟，也会合并连续的帧。不要把观察间隔当作交换链提交间隔，或把多点同时出现视作硬件丢帧。
 - 两个场景均在各自进程内运行双屏。先用 `-Language zh`，再用 `-Language en -ReverseDisplays`。提前记录受控宿主的 SHA256。每轮目录内同时保留应用直接输出的 `*-output-raw.png` 和 GDI+ 读回的 `*-output.png`。原始输出和受控场景全部留在 `target/`。
 - 用 `python -I -B scripts/screenshot/test_ink.py -v` 校验分析器和 FFmpeg 依赖。再以 `python -I -B scripts/screenshot/verify_ink.py --sha256 <预先核对的摘要> <目录时间戳> ...` 复算时钟、采样序列、光标和像素。校验器只接受 `target/m10/screen/` 下的受控成功记录。FFmpeg 从标准输入独立读两份 PNG 并逐像素比对。缺少原件、顺序错位、读数回退、透明孔洞、断线或取消残留都视为失败。
+
+### 字体检索、组合标注和水印
+
+- 先运行 `python -I -B scripts/screenshot/test_font_docs.py`。真实验证使用 `pwsh -NoProfile -File scripts/screenshot/font-docs.ps1 -Binary <隔离验证宿主> -Sha256 <事前核实的摘要> -Dpi 96 -Language en`。依次跑 96 和 120 DPI、`en` 和 `zh`。只在 Alt+A 已被其他程序占用时加 `-BusyAnnotation`，Alt+1 与 Alt+A 都已占用时用 `-BusyBindings`。两种模式都只在本次受控配置里将标注映射为 Alt+F7。不发送外部已占用的按键。
+- 使用专属合成来源和隔离复制通道。屏幕底部 605 × 335 的区域必须是已知底色。用 `-Untouched` 可单独检查打开字体框后无修改回车的效果。完整运行检查三类字体的初始值、筛选、无匹配、翻页、选择、放弃、跨语言和再次打开，记录输入框、选区尺寸与工具条的相对位置。实看 `field-*.png`、`empty-*.png` 及原图。
+- 运行 `python -I -B scripts/screenshot/font_docs.py --measure <时间编号> <事前核实的摘要>` 独立复算 `target/m11/font-docs/` 中的受控记录。用 FFmpeg 独立解码九张 PNG，对照文字、序号和水印三个色带的像素变化，检查仅一个工具改变时其余图层未变、重开和重置、另一块屏幕的历史副本以及同一字体中英文别名的逐像素一致性。水印按非背景像素检查相对完整显示器的中心与边距，容差 1 px。顶部和角落的固定位置及跨屏裁剪由 Rust 像素回归单列。
