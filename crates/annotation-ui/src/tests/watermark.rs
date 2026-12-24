@@ -1,6 +1,39 @@
 use super::*;
 
 #[gpui_kit::test]
+fn the_longest_time_format_fits_at_each_toolbar_width(cx: &mut TestAppContext) {
+    init(cx);
+    for width in [940., 640., 342., 288.] {
+        let f = Fixture::open(cx, Host::Screenshot, width);
+        f.tool(cx, Tool::Watermark);
+        let mut pages = 1;
+        while !cx
+            .update_window(f.window, |_, w, cx| {
+                w.render_frame(cx);
+                w.try_find("anno-option-10").is_some()
+            })
+            .unwrap()
+        {
+            f.click(cx, "anno-field-next");
+            pages += 1;
+            assert!(pages <= 11);
+        }
+        if width >= 940. {
+            assert_eq!(pages, 2);
+        }
+        f.frame(cx, |w, _| {
+            let bar = w.find("annotation-toolbar").bounds();
+            let item = w.find("anno-option-10");
+            assert_eq!(item.label(), Some("yyyy-MM-dd HH:mm:ss"));
+            let option = item.bounds();
+            assert!(option.size.width >= px(134.), "{width}: {option:?}");
+            assert!(option.left() >= bar.left() && option.right() <= bar.right());
+            assert!(w.find("anno-field-next").bounds().right() <= bar.right());
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn watermark_accepts_multiple_lines_and_inserts_a_preset_at_the_caret(cx: &mut TestAppContext) {
     init(cx);
     let f = Fixture::open(cx, Host::Screenshot, 940.);

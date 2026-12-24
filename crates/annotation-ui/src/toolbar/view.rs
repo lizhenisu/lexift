@@ -1,5 +1,5 @@
 use super::{
-    fields::{FontStep, Form, hex},
+    fields::{FontStep, Form, TIMES, hex, time_width},
     *,
 };
 use crate::labels::tool_meta;
@@ -33,19 +33,6 @@ const SWATCHES: [[u8; 3]; 8] = [
     [136, 84, 221],
     [32, 30, 43],
     [255, 255, 255],
-];
-const TIMES: [&str; 11] = [
-    "$yyyy/MM/dd$",
-    "$yyyy-MM-dd$",
-    "$yyyy.MM.dd$",
-    "$MM/dd$",
-    "$EEEE$",
-    "$HH:mm$",
-    "$HH:mm:ss$",
-    "$hh:mm a$",
-    "$HH:mm:ss.SSS$",
-    "$yyyy/MM/dd HH:mm$",
-    "$yyyy-MM-dd HH:mm:ss$",
 ];
 fn icon(symbol: IconId) -> Icon {
     Icon::default().path(symbol.path()).size_4()
@@ -711,7 +698,11 @@ impl Toolbar {
                             b.icon(icon(IconId::Check))
                         })
                         .when(form != Form::Template, |b| b.toggled(selected))
-                        .max_w(px(if form == Form::Font { 162. } else { 114. }))
+                        .max_w(px(match form {
+                            Form::Font => 162.,
+                            Form::Template => time_width(text).min(width - PAD - 72.),
+                            _ => 114.,
+                        }))
                         .tooltip(text_label)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let mut values = this.values.clone();

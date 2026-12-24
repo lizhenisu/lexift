@@ -13,6 +13,10 @@ use gpui_kit::{
 };
 
 pub(super) const TEMPLATE_BYTES: usize = 4096;
+const TEMPLATE_ROWS: usize = 4;
+// Small GPUI Kit textarea: 20 DIP per row, 2 DIP top and bottom
+// insets, and a one-pixel border. Avoid a half-visible first row.
+pub(super) const TEMPLATE_HEIGHT: f32 = TEMPLATE_ROWS as f32 * 20. + 6.;
 
 #[derive(Clone)]
 pub(super) enum FieldInput {
@@ -31,7 +35,7 @@ impl FieldInput {
         if form == Form::Template {
             let state = cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .rows(3)
+                    .rows(TEMPLATE_ROWS)
                     .soft_wrap(true)
                     .default_value(initial)
                     .placeholder(placeholder)
@@ -158,7 +162,7 @@ impl FieldInput {
             Self::Template(input) => Textarea::new(input)
                 .small()
                 .w(px(width))
-                .h(px(76.))
+                .h(px(TEMPLATE_HEIGHT))
                 .aria_label(label)
                 .accessibility_id("anno-value")
                 .into_any_element(),

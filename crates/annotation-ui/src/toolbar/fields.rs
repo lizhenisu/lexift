@@ -1,5 +1,5 @@
 use super::{
-    input::{FieldInput, TEMPLATE_BYTES},
+    input::{FieldInput, TEMPLATE_BYTES, TEMPLATE_HEIGHT},
     *,
 };
 use gpui_kit::component::slider::{SliderEvent, SliderState};
@@ -11,6 +11,38 @@ pub(super) enum Form {
     Font,
     Template,
     Choice,
+}
+
+pub(super) const TIMES: [&str; 11] = [
+    "$yyyy/MM/dd$",
+    "$yyyy-MM-dd$",
+    "$yyyy.MM.dd$",
+    "$MM/dd$",
+    "$EEEE$",
+    "$HH:mm$",
+    "$HH:mm:ss$",
+    "$hh:mm a$",
+    "$HH:mm:ss.SSS$",
+    "$yyyy/MM/dd HH:mm$",
+    "$yyyy-MM-dd HH:mm:ss$",
+];
+
+// The picker shows only these ASCII date patterns. Budget the visible
+// pattern (without its delimiters), button padding and the gaps between
+// items. Check every page, including a last page with the longer formats.
+pub(super) fn time_width(token: &str) -> f32 {
+    token.trim_matches('$').len() as f32 * 9. + 24.
+}
+
+fn time_capacity(available: f32) -> usize {
+    (2..=TIMES.len())
+        .rev()
+        .find(|&count| {
+            TIMES.chunks(count).all(|page| {
+                page.iter().map(|token| time_width(token) + 4.).sum::<f32>() <= available
+            })
+        })
+        .unwrap_or(1)
 }
 
 impl Form {
@@ -153,7 +185,7 @@ impl Field {
                 }
             }
             Form::Numeric => 44.,
-            Form::Template => 126.,
+            Form::Template => TEMPLATE_HEIGHT + 50.,
             Form::Font => 80.,
             Form::Choice => 48.,
         }
@@ -175,6 +207,9 @@ impl Field {
         }
     }
     pub fn page_capacity(&self, width: f32) -> usize {
+        if self.form == Form::Template {
+            return time_capacity(width - PAD - 68.);
+        }
         let item = if self.form == Form::Font { 170. } else { 118. };
         (((width - PAD - 80.) / item) as usize).max(1)
     }
