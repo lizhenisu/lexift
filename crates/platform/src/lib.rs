@@ -3,6 +3,8 @@
 //! The presentation backend owns window creation, drawing and destruction.
 //! A platform borrow exists only while its owner is available on the UI thread.
 
+#[cfg(feature = "native-tests")]
+pub mod allocation;
 pub mod clipboard;
 mod credentials;
 pub mod export;
