@@ -47,17 +47,36 @@ function Set-CaptureDocument {
 }
 
 function Start-CaptureSource {
-    param([ValidateSet(96,120)][int]$Dpi=120,[switch]$Hosted)
+    param([ValidateSet(96,120)][int]$Dpi=120,[switch]$Hosted,
+        [ValidatePattern('^\d{8}T\d{6}\.\d{7}Z$')][string]$TrayStamp)
     $binary=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../target/platform-check/release/examples/desktop_probe.exe'))
     if (-not [IO.File]::Exists($binary)) {throw 'build scripts/desktop-capture/run.ps1 first'}
     if (-not ('Lexift.Appearance.Desktop' -as [type])) {
         Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs')
+    }
+    if ($TrayStamp) {
+        # Cargo can hard-link its build outputs. The mixed-pin tray test
+        # must reauthenticate a single-link image while its child is live.
+        if ($Hosted -or ![Lexift.Installation.Native]::Inspect([IO.Path]::GetDirectoryName($binary),$true) -or
+            ([IO.File]::GetAttributes($binary) -band [IO.FileAttributes]::ReparsePoint)) {throw 'unexpected desktop probe'}
+        $folder=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../target/m12/live-ui/$TrayStamp"))
+        $folderKey=[Lexift.Installation.Native]::Inspect($folder,$true)
+        if (!$folderKey) {throw 'unknown tray proof folder'}
+        $copy=Join-Path $folder ('desktop-probe-'+[guid]::NewGuid().ToString('N')+'.exe')
+        $hash=(Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+        [IO.File]::Copy($binary,$copy,$false)
+        if ([Lexift.Installation.Native]::Inspect($folder,$true) -cne $folderKey -or
+            [Lexift.Installation.Native]::Hash($copy) -cne $hash -or
+            (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -cne $hash) {throw 'changed desktop probe'}
+        $binary=$copy
     }
     $child=New-DesktopProbe -Binary $binary
     if ($Hosted){$child.StartInfo.ArgumentList.Add('--surface-hosted')}
     else {$child.StartInfo.ArgumentList.Add('--surface')}
     if (-not $child.Start()) {$child.Dispose(); throw 'could not start desktop source'}
     $source=[pscustomobject]@{
+        TrayImage=if ($TrayStamp) {$binary} else {$null}
+        TrayHash=if ($TrayStamp) {$hash} else {$null}
         Process=$child
         Pid=$child.Id
         Closed=$false

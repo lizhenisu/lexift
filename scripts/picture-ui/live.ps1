@@ -11,14 +11,19 @@ param(
     [ValidateSet('client','frame','managed','closeLive','shutdown','freePending','polygonPending','polygonDraft',
         'multiHover','multiSelected','marked','menu','hidden','duplicate','lostBeforeStart',
         'edge','polygon','freehand','coexist','reusePins','reuseMenu','reuseManager','reuseHistory','reuseFrame',
-        'mixedCopy','mixedEdit','mixedPreview','annotationPin','annotationEdit','annotationEmpty','annotationReveal')][string[]]$Cases=@('client','frame'),
+        'mixedCopy','mixedEdit','mixedPreview','mixedDrain','mixedTrayEdit','mixedTrayPreview',
+        'annotationPin','annotationEdit','annotationEmpty','annotationReveal')][string[]]$Cases=@('client','frame'),
     [ValidateSet('Alt+A','Alt+F7')][string]$AnnotationShortcut='Alt+A',
     [ValidateRange(1,10)][int]$Retained=10,
+    [switch]$Settle,
     [switch]$Check
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-. (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
+$retirementCases='mixedDrain','mixedTrayEdit','mixedTrayPreview'
+$retirementTest=$Check -or @($Cases | Where-Object {$_ -in $retirementCases}).Count -gt 0
+if ($Settle -and 'mixedDrain' -notin $Cases){throw 'settling requires mixedDrain'}
+. (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1') -WithTrayProbe:$retirementTest
 Add-Type -Path (Join-Path $PSScriptRoot '../installation/Native.cs')
 Add-Type -Path (Join-Path $PSScriptRoot 'Pin.cs')
 . (Join-Path $PSScriptRoot '../desktop-capture/source.ps1')
@@ -35,6 +40,11 @@ Add-Type -Path (Join-Path $PSScriptRoot 'Pin.cs')
 . (Join-Path $PSScriptRoot 'live-source.ps1')
 . (Join-Path $PSScriptRoot 'live-manager.ps1')
 . (Join-Path $PSScriptRoot 'mixed-exit.ps1')
+if ($retirementTest) {
+    Add-Type -Path (Join-Path $PSScriptRoot '../lifecycle/Counters.cs')
+    Add-Type -Path (Join-Path $PSScriptRoot 'MixedProbe.cs')
+    . (Join-Path $PSScriptRoot 'mixed-retirement.ps1')
+}
 . (Join-Path $PSScriptRoot 'retained-region.ps1')
 $annotationCases='annotationPin','annotationEdit','annotationEmpty','annotationReveal'
 $testInk=@($Cases|Where-Object {$_ -in $annotationCases}).Count -gt 0
@@ -86,12 +96,29 @@ try{
         foreach($case in $Cases){
             $tag="$Language-$scale-$case"
             $stage="$tag/fixture"
+            if ($case -in 'mixedTrayEdit','mixedTrayPreview') {
+                # Menu hints reflect successfully registered shortcuts. Probe only,
+                # never send the annotation or custom capture shortcut.
+                $trayAnnotation=[Lexift.Background.Source]::Free(1,65)
+                $trayCustom=[Lexift.Background.Source]::Free(1,49)
+            }
             if ($case -in $annotationCases){Set-TestProfile "p$Language$scale"}else{Set-TestProfile "w$Language$scale"}
             if ([Lexift.Installation.Native]::Inspect($directory,$true)){throw 'identity collision'}
             New-Item -ItemType Directory -Path $directory|Out-Null
             $key=[Lexift.Installation.Native]::Inspect($directory,$true)
             $contextMode=if($case -in 'managed','closeLive' -or $case -like 'mixed*'){'text'}else{'empty'}
             [IO.File]::WriteAllText((Join-Path $directory 'context'),$contextMode)
+            if ($case -in $retirementCases) {
+                $arm=Join-Path $directory 'live-retirement-arm'
+                if (![string]::Equals([Lexift.Installation.Native]::Inspect($directory,$true),$key,[StringComparison]::Ordinal)) {
+                    throw 'mixed retirement lost permission'
+                }
+                $signal=[IO.File]::Open($arm,'CreateNew','Write','None')
+                try {$signal.Write([Text.Encoding]::ASCII.GetBytes('mixed'));$signal.Flush($true)}
+                finally {$signal.Dispose()}
+                $retirementArm=[Lexift.Installation.Native]::Inspect($arm,$false)
+                if (!$retirementArm){throw 'mixed retirement lost permission'}
+            }
             $lang=if($zh){'zh-CN'}else{'en'}
             [IO.File]::WriteAllText($configuration,@"
 version=1
@@ -108,7 +135,11 @@ recent_limit=5
                 [IO.File]::AppendAllText($configuration,[Environment]::NewLine+"annotation_hotkey = `"$AnnotationShortcut`"")
                 $desktopSource=Start-OcrSource -Dpi $scale
             }else{
-                $desktopSource=Start-CaptureSource -Dpi $scale
+                $desktopSource=if ($case -in 'mixedTrayEdit','mixedTrayPreview') {
+                    Start-CaptureSource -Dpi $scale -TrayStamp $stamp
+                } else {
+                    Start-CaptureSource -Dpi $scale
+                }
                 foreach($screen in $desktopSource.Displays){
                     $rect=[Lexift.Appearance.Desktop]::Client($desktopSource.Pid,[IntPtr]$screen.Hwnd)
                     Add-Member -InputObject $screen -NotePropertyMembers @{X=$rect.Left;Y=$rect.Top;Width=$rect.Width;Height=$rect.Height}
@@ -212,7 +243,7 @@ recent_limit=5
             } while ($baseline-$sample.Count($initial,3) -lt $box.Width*$box.Height*0.015)
             Write-Record 'checks.jsonl' @{test=$stage;updated=$true;ack_ms=$refresh.Elapsed.TotalMilliseconds}
             if ($case -like 'mixed*') {
-                Test-MixedPictureShutdown
+                if ($case -in $retirementCases) {Test-MixedRetirement} else {Test-MixedPictureShutdown}
                 Stop-OcrSource $desktopSource
                 ++$passed
                 Write-Host "Passed $tag"
@@ -315,7 +346,19 @@ recent_limit=5
         'input leaked Drag','input leaked Wheel','missing passive window','annotation close failed to restore',
         'no visible pin','native foreground window timeout','pointer target changed','unexpected physical image dimensions'
     $safe=if($reason -cin $known){$reason}else{'other'}
-    Write-Record 'result.json' @{status='failed';stage=$stage;sites=$sites;kind=$_.Exception.GetBaseException().GetType().Name;cause=$safe}
+    $knownRetirement='unavailable mixed GPU observation','changed mixed shell host',
+        'ambiguous live pin worker','unverified live pin worker','missing mixed tray icon',
+        'mixed owner not retained','mixed publication changed','mixed worker did not retire',
+        'mixed active GPU instances remained','mixed process remnants','wrong dynamic pin menu',
+        'mixed worker not replaced','mixed retirement lost permission','unexpected mixed callbacks',
+        'live source did not update again','mixed notification changed','mixed tray route not available',
+        'mixed retirement proof missing','mixed retirement was forced','mixed manager identity changed','wrong mixed shell host',
+        'notification area unavailable','no supported overflow control','notification changed',
+        'tray menu lost ownership','menu label or role mismatch','menu item clipped or overlapping',
+        'unexpected hidden or duplicate command','inaccessible menu item'
+    if ($reason -cin $knownRetirement){$safe=$reason}
+    $status=if ($safe -ceq 'unavailable mixed GPU observation') {'environment-uncovered'}else{'failed'}
+    Write-Record 'result.json' @{status=$status;stage=$stage;sites=$sites;kind=$_.Exception.GetBaseException().GetType().Name;cause=$safe}
     throw "Live pin failed at $stage"
 } finally {
     try {

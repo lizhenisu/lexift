@@ -92,7 +92,8 @@ function Test-MixedPictureShutdown {
         throw 'mixed picture group count'
     }
     $pin=$active
-    $copy=$case -ne 'mixedPreview'
+    $copy=$case -notin 'mixedPreview','mixedTrayPreview'
+    if ($case -in $retirementCases) {Write-MixedActive 'group' $proof.first}
     if ($copy) {Set-HeldCopy}
     $script:stage="$tag/hold"
     if ($case -eq 'mixedCopy') {
@@ -121,6 +122,10 @@ function Test-MixedPictureShutdown {
     }
     Assert-MixedPictureOwners
     $script:stage="$tag/exit"
+    if ($case -in $retirementCases) {
+        Invoke-MixedRetirement
+        return
+    }
     $watch=[Diagnostics.Stopwatch]::StartNew()
     Set-TestFocus
     $panel=Open-HotPanel 32

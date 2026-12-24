@@ -196,6 +196,32 @@ namespace Lexift.PictureTests
         }
         // Only unpin the second authenticated synthetic card, leaving the
         // primary card and the host's real z-order policy unchanged.
+        // The two full-screen test cards initially cover the Shell. WGC
+        // continues to sample the same visible source after the cards lose
+        // their topmost flag. Do not touch the app, Explorer or other windows.
+        public static void ExposeTray(System.Diagnostics.Process process,string executable,
+            IntPtr[] cards,int owner,IntPtr foreground) {
+            var start=process.StartInfo;
+            if (process.HasExited || process.Id==owner || foreground!=GetForegroundWindow() ||
+                !string.Equals(start.FileName,executable,StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(process.MainModule.FileName,executable,StringComparison.OrdinalIgnoreCase) ||
+                !start.RedirectStandardInput || !start.RedirectStandardOutput ||
+                start.ArgumentList.Count!=1 || start.ArgumentList[0]!="--surface" ||
+                cards.Length!=2 || cards[0]==cards[1])
+                throw new InvalidOperationException("invalid live source");
+            Owned(owner,foreground);
+            foreach(var card in cards) Owned(process.Id,card);
+            foreach(var card in cards) {
+                if (process.HasExited || foreground!=GetForegroundWindow() || !IsWindowVisible(card))
+                    throw new InvalidOperationException("invalid live source");
+                Owned(process.Id,card);
+                if(!SetWindowPos(card,new IntPtr(1),0,0,0,0,0x213))
+                    throw new InvalidOperationException("unavailable notification area");
+                if(Topmost(process.Id,card) || foreground!=GetForegroundWindow())
+                    throw new InvalidOperationException("live source changed");
+            }
+            Owned(owner,foreground);
+        }
         public static void LowerOtherCard(System.Diagnostics.Process process,string executable,IntPtr active,IntPtr other) {
             if(process.HasExited || !String.Equals(process.MainModule.FileName,executable,StringComparison.OrdinalIgnoreCase) ||
                 !process.StartInfo.RedirectStandardInput || !process.StartInfo.RedirectStandardOutput ||
