@@ -18,6 +18,8 @@ mod frame;
 mod inference;
 mod install;
 mod manifest;
+#[cfg(feature = "native-tests")]
+pub mod observer;
 mod policy;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 mod recognition;

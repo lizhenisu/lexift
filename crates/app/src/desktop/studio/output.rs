@@ -3,6 +3,8 @@ use super::super::publication;
 use super::*;
 use lexift_capture::{Image, Mode as Shape, Output};
 use lexift_history::{captures, images};
+#[cfg(all(windows, feature = "native-tests"))]
+mod mask_proof;
 
 static WRITERS: AtomicUsize = AtomicUsize::new(0);
 pub(super) struct Write {
@@ -12,6 +14,11 @@ pub(super) struct Write {
     done: async_channel::Receiver<Result<Outcome, Failure>>,
     _job: Task<()>,
     stopped: Arc<AtomicBool>,
+}
+impl Write {
+    fn recognizes(&self) -> bool {
+        matches!(self.action, Action::CopyText | Action::Recognize)
+    }
 }
 impl Drop for Write {
     fn drop(&mut self) {
@@ -61,6 +68,8 @@ struct Request {
     recalled: Option<captures::Capture>,
     pointer: bool,
     destination: publication::Target,
+    #[cfg(all(windows, feature = "native-tests"))]
+    mask_probe: Option<mask_proof::Snapshot>,
     engine: Option<Recognition>,
     stop: Arc<AtomicBool>,
 }
@@ -122,6 +131,17 @@ impl Request {
         }
         if let Some((engine, strategy)) = &self.engine {
             let picture = output.image().map_err(|_| Failure::Pixels)?;
+            #[cfg(all(windows, feature = "native-tests"))]
+            let text = mask_proof::run(&self, output, &picture, || {
+                engine.recognize(
+                    picture.width(),
+                    picture.height(),
+                    &picture.pixels,
+                    *strategy,
+                    cancelled,
+                )
+            })?;
+            #[cfg(not(all(windows, feature = "native-tests")))]
             let text = engine
                 .recognize(
                     picture.width(),
@@ -226,6 +246,14 @@ impl Request {
 }
 
 impl Desktop {
+    pub(super) fn cancel_studio_write(&mut self, cx: &AsyncApp) {
+        // Dropping the task also drops its Finished notification. A model
+        // loaded by the first, now cancelled, request still needs retirement.
+        if self.studio.write.take().is_some_and(|w| w.recognizes()) {
+            self.ocr.schedule(&self.dispatch, cx);
+        }
+    }
+
     pub(super) async fn studio_action(
         &mut self,
         action: Action,
@@ -430,6 +458,10 @@ impl Desktop {
                     &self.automatic,
                     version,
                 ),
+                #[cfg(all(windows, feature = "native-tests"))]
+                mask_probe: engine
+                    .as_ref()
+                    .and_then(|_| mask_proof::snapshot(&self.profile, &self.studio)),
                 engine,
                 stop,
             }
@@ -482,7 +514,7 @@ impl Desktop {
             return Ok(());
         };
         let board = group.board.clone();
-        if matches!(write.action, Action::CopyText | Action::Recognize) {
+        if write.recognizes() {
             self.capture_status(false, cx);
             self.ocr.schedule(&self.dispatch, cx);
         }

@@ -145,19 +145,29 @@ function Test-ScreenResult([IntPtr]$Owner,[int]$Scale,$Initial,[switch]$CheckFai
     Write-Record 'ocr.jsonl' @{stage=$stage;passive_no_copy=$true;focus_restored=$true;pin_closed=($ClosePin -ne [IntPtr]::Zero)}
 }
 
-function Draw-OcrBoundary([IntPtr]$Window,[string]$Shape,[int]$Left,[int]$Top,[int]$Width,[int]$Height){
+function Draw-OcrBoundary([IntPtr]$Window,[string]$Shape,[int]$Left,[int]$Top,[int]$Width,[int]$Height,[switch]$Bevel){
     $card=$desktopSource.Current
     $x=$card.X+$Left
     $y=$card.Y+$Top
     switch ($Shape) {
         'polygon' {
-            foreach($corner in @(@($x,$y),@(($x+$Width),$y),@(($x+$Width),($y+$Height)),@($x,($y+$Height)))){
+            $first=$x
+            if ($Bevel) {
+                # Force an oblique edge with non-integral coverage.
+                [Desktop]::Click($app.Id,$Window,$x,($y+31))
+                [Threading.Thread]::Sleep(130)
+                $first+=47
+            }
+            foreach($corner in @(@($first,$y),@(($x+$Width),$y),@(($x+$Width),($y+$Height)),@($x,($y+$Height)))){
                 [Desktop]::Click($app.Id,$Window,$corner[0],$corner[1])
                 [Threading.Thread]::Sleep(130)
             }
             Send-Key $Window 13
         }
-        'freehand' {Trace-Box $Window $Left $Top $Width $Height}
+        'freehand' {
+            if ($MaskAudit) {Trace-ScrollingBox $Window $Left $Top $Width $Height}
+            else {Trace-Box $Window $Left $Top $Width $Height}
+        }
         'windows' {[Desktop]::Drag($app.Id,$Window,$x,$y,($Width-1),($Height-1))}
     }
     [void](Get-SelectionExtent $Window)
@@ -179,13 +189,18 @@ function Test-OcrMask([int]$Scale) {
             [void](Get-SelectionExtent $w)
             Wait-Target $w "$($card.Width) × $($card.Height)"
         }else{
-            Draw-OcrBoundary $w $shape ($x-56) ($y-66) ($line.Width+112) ($line.Height+132)
+            Draw-OcrBoundary $w $shape ($x-56) ($y-66) ($line.Width+112) ($line.Height+132) -Bevel:$MaskAudit
         }
         $initial=Get-SelectionExtent $w
         $script:stage="$Scale-ocr-$shape-hole"
         Invoke-Control $w 'capture-remove'
         Wait-Absent $w @('anno-copy')
-        Draw-OcrBoundary $w $shape ($x-12) ($y-12) ($line.Width+24) ($line.Height+24)
+        if ($MaskAudit) {
+            Draw-OcrBoundary $w $shape ($x-28) ($y-28) ($line.Width+56) ($line.Height+56)
+            Start-MaskObservation $Scale $shape 'hole'
+        } else {
+            Draw-OcrBoundary $w $shape ($x-12) ($y-12) ($line.Width+24) ($line.Height+24)
+        }
         $before=Get-ScreenReceipts
         Send-Key $w 67 16
         $expected=if($Language -eq 'en'){'No text found'}else{'未识别到文字'}
@@ -201,26 +216,39 @@ function Test-OcrMask([int]$Scale) {
         Save-Client $w "$stage-empty"|Out-Null
         Assert-ScreenUnchanged $before.direct
         Assert-ScreenUnchanged $before.result
+        if ($MaskAudit) {Complete-MaskObservation $pair $initial 'hole'}
         $script:stage="$Scale-ocr-$shape-restore"
         Invoke-Control $w 'capture-add'
         Wait-Absent $w @('anno-copy')
         Draw-OcrBoundary $w $shape ($x-15) ($y-15) ($line.Width+30) ($line.Height+30)
+        if ($MaskAudit) {Test-MaskDirect $pair $initial $Scale $shape 'bare'}
         Invoke-Control $w 'anno-rectangle'
         Invoke-Control $w 'anno-prop-fill'
         [Desktop]::Drag($app.Id,$w,($line.X+40),($line.Y+8),($line.Width-80),($line.Height-16))
         [Threading.Thread]::Sleep(150)
         $tree=Wait-Controls $w @('anno-undo','anno-ocr')
         if(!$tree['anno-undo'].enabled){throw 'missing drawing over original text'}
+        if ($MaskAudit) {
+            Test-MaskCancellation $pair $initial $Scale $shape 'cancel'
+            Test-MaskBlocked $pair $initial $Scale $shape
+            $before=Get-ScreenReceipts
+            Start-MaskObservation $Scale $shape 'copy'
+        }
         $script:stage="$Scale-ocr-$shape-copy"
         Assert-ScreenUnchanged $before.direct
         Send-Key $w 67 16
         Wait-ScreenText $before.direct $desktopSource.Text
         Assert-ScreenUnchanged $before.result
         if([Desktop]::GetForegroundWindow() -ne $w){throw 'masked direct OCR dismissed its editor'}
+        if ($MaskAudit) {
+            Complete-MaskObservation $pair $initial 'copy'
+            Start-MaskObservation $Scale $shape 'view'
+        }
         $script:stage="$Scale-ocr-$shape-result"
         $initialReceipts=Get-ScreenReceipts
         Invoke-Control $w 'anno-ocr'
         Test-ScreenResult $w $Scale $initialReceipts
+        if ($MaskAudit) {Complete-MaskObservation $pair $initial 'view'}
         $now=Get-SelectionExtent $w
         if($now[0] -ne $initial[0] -or $now[1] -ne $initial[1]){throw 'result changed mask bounds'}
         $tree=Wait-Controls $w @('anno-undo')
@@ -229,6 +257,7 @@ function Test-OcrMask([int]$Scale) {
         [Threading.Thread]::Sleep(150)
         $tree=Wait-Controls $w @('anno-redo')
         if(!$tree['anno-redo'].enabled){throw 'lost document history'}
+        if ($MaskAudit) {Test-MaskDirect $pair $initial $Scale $shape 'undo'}
         Send-Key $w 87 17
         Wait-RegionClosed $pair
         Write-Record 'ocr.jsonl' @{stage=$stage;mask=$shape;hole_rejected=$true;preserved=$true}

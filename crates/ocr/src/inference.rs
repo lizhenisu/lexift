@@ -104,6 +104,8 @@ impl Engine {
         let (w, h) = image.dimensions();
         let mut detect = |top, bottom| {
             let rgb = image.read((0, top, w, bottom), cancel)?;
+            #[cfg(feature = "native-tests")]
+            crate::observer::record(top, bottom, rgb.as_raw());
             if crate::frame::featureless(&rgb, cancel)? {
                 return Ok(Vec::new());
             }

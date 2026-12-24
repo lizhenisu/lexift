@@ -15,9 +15,21 @@ param(
     [switch]$ReverseDisplays,
     [switch]$MeasureIdle,
     [switch]$SceneProof,
+    [switch]$MaskAudit,
+    [switch]$MaskPair,
+    [switch]$MaskRetire,
+    [switch]$ClosePending,
     [switch]$BusyBindings,
     [switch]$Check
 )
+$inspectMasks=$MaskAudit -or $MaskRetire
+if ((($inspectMasks -or $MaskPair) -and ($Suite -ne 'OcrMask' -or $MeasureIdle -or $SceneProof -or $Burst -or $Check)) -or
+    ($MaskPair -and $inspectMasks) -or ($MaskAudit -and $MaskRetire) -or
+    ($ClosePending -and -not $MaskRetire)) {throw 'use separate OcrMask runs'}
+if ($inspectMasks -or $MaskPair) {
+    $Language=$Language.ToLowerInvariant()
+    $Suite='OcrMask'
+}
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
 if ($BusyBindings -and $Suite -notin 'Text','OcrMask') {throw 'alternate fixture shortcut is restricted to OCR'}
 $bindings=New-TestBindings -BusyBindings:$BusyBindings
@@ -44,6 +56,11 @@ if($Suite -in 'InkPointer','InkCadence' -or $Check){
 . (Join-Path $PSScriptRoot 'privacy.ps1')
 . (Join-Path $PSScriptRoot 'paths.ps1')
 . (Join-Path $PSScriptRoot 'ocr.ps1')
+if ($inspectMasks -or $MaskPair) {
+    . (Join-Path $PSScriptRoot '../scrolling/shape.ps1')
+    . (Join-Path $PSScriptRoot 'mask-proof.ps1')
+    if ($MaskPair) {. (Join-Path $PSScriptRoot 'mask-pair.ps1')}
+}
 . (Join-Path $PSScriptRoot 'effects.ps1')
 . (Join-Path $PSScriptRoot '../desktop-capture/source.ps1')
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -67,6 +84,7 @@ $adjustTitle=if($Language -eq 'zh'){'Lexift Next · 调整选区'}else{'Lexift N
 $regionTitle=if($Language -eq 'zh'){'Lexift Next · 区域预设'}else{'Lexift Next · Saved regions'}
 $checks=0
 try {
+    if ($inspectMasks -or $MaskPair) {Assert-MaskBinary}
     Open-OcrArchives
     if ($Check) {Write-Host 'Verified archives and scripts';return}
     $previous=[Desktop]::UsePhysicalCoordinates()
@@ -116,6 +134,7 @@ prefix = 'Frame'
     if($Suite -eq 'InkKeys'){Test-InkKeys;return}
     $stage='source'
     $desktopSource=if($Suite -in 'Targets','WindowMode'){Open-TargetSource}else{Start-OcrSource -Dpi 120 -Selectable:($Suite -eq 'OcrMask')}
+    if ($inspectMasks) {Initialize-MaskProof}
     $stage='launch'
     $app=New-Launch @("--$Language",'--background','--test-ocr-source',$desktopSource.Argument)
     $ready=Join-Path $directory 'ready'
@@ -128,6 +147,8 @@ prefix = 'Frame'
     Assert-ExternalBindings $bindings
     Write-Record 'setup.json' @{sha=$sha; locale=$Language; clipboard='isolated'; source='generated HWND'; suite=$Suite; ambient_conflict=$BusyBindings.IsPresent}
     $order=if ($ReverseDisplays){96,120}else{120,96}
+    if ($MaskRetire) {$order=@($order[0])}
+    if ($inspectMasks) {New-MaskHistorySeed $order[0]}
     foreach($dpi in $order){
         foreach ($case in 'Basic','Seam','Ink','Shapes','Text','Frames','Masks','Cursor','Pin','Quick','Keys','Adjust','Custom','Library','Hold','Batch','Offer','Delay','AllDelays','Folder','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot','Loop'){
             if ($case -in 'Loop','Folder','Batch','Offer','AllDelays','Delay','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot' -and $Suite -ne $case){ continue }
@@ -184,7 +205,11 @@ prefix = 'Frame'
                 InkPolyline {Test-InkPolyline $dpi}
                 InkArrow {Test-InkArrow $dpi}
                 InkTips {Test-InkTips $dpi}
-                OcrMask {Test-OcrMask $dpi}
+                OcrMask {
+                    if ($MaskPair) {Test-MaskPair $dpi}
+                    elseif ($MaskRetire) {Test-MaskRetire $dpi}
+                    else {Test-OcrMask $dpi}
+                }
                 InkErase {Test-InkErase $dpi}
                 InkPaint {Test-InkPaint $dpi}
                 InkSpot {Test-InkSpot $dpi}
@@ -213,13 +238,20 @@ prefix = 'Frame'
         Wait-RegionClosed $pair
         Save-RecognitionUsage 'cold-reopen'
     }
+    if ($inspectMasks) {Test-MaskRecall $order[0]}
     $stage='exit'
     Stop-OcrSource $desktopSource
     $desktopSource=$null
+    if ($inspectMasks) {Test-MaskImageHistory}
+    if ($MaskRetire) {Wait-MaskRetirement}
+    $stage='exit'
     Quit-FromPanel
     foreach($key in $bindings.required){Wait-KeyState $key $true}
     Assert-ExternalBindings $bindings
-    Write-Record 'result.json' @{status='passed'; outputs=$checks; dpi=@(120,96); suite=$Suite}
+    if ($inspectMasks) {Confirm-MaskProof}
+    if ($MaskPair) {Confirm-MaskPair}
+    $testedDpi=if ($inspectMasks -or $MaskPair) {$order} else {120,96}
+    Write-Record 'result.json' @{status='passed'; outputs=$checks; dpi=@($testedDpi); suite=$Suite}
 } catch {
     $row=@{stage=$stage; status='failed'; code=$_.Exception.GetBaseException().GetType().Name;
         controls=@($lastTree.Keys|Where-Object {$_ -match '^(anno|capture|ocr)-[a-z0-9-]+$'}|Sort-Object);

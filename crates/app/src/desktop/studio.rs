@@ -344,7 +344,7 @@ impl Desktop {
         }
         self.studio.folder = None;
         self.studio.batch = None;
-        self.studio.write = None;
+        self.cancel_studio_write(cx);
         if let Some(dialog) = self.studio.dialog.take() {
             dialog.close(cx)
         }
@@ -547,7 +547,7 @@ impl Desktop {
             }
             Event::MovePointer { dx, dy } => group.step(dx, dy, cx),
             Event::Requested(Action::Back) => {
-                self.studio.write = None;
+                self.cancel_studio_write(cx);
                 self.capture_status(false, cx);
             }
             Event::Requested(action) => self.studio_action(action, version, cx).await?,

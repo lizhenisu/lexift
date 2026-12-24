@@ -38,6 +38,36 @@ pwsh -NoProfile -File scripts/screenshot/run.ps1 -Binary $binary -Archives $pack
 
 单独运行 `-Suite Text` 复核两屏矩形选区识别、结果被动展示、键盘选择、复制和返回焦点。先通过 `pwsh -NoProfile -File scripts/ocr/freeze.ps1` 重建合成色卡，再运行 `-Suite OcrMask`。后者用 `--ocr-window-source` 创建普通顶层窗口，仍仅允许夹具进程参与捕获。依次对多边形、手绘和窗口选区挖孔、识别空白、补回源文字、添加实心遮挡、直接复制与打开结果，最后确认焦点、尺寸和撤销栈。两组的复制均采用测试配置里的校验摘要，禁止将其作为系统剪贴板读写通过的证据。
 
+#### 异形截图的识别输入与取消恢复
+
+`-MaskAudit` 在 `OcrMask` 原有直接复制、查看、手动复制和撤销流程中增加检查。使用同一份 `native-tests` 构建和新鲜隔离身份。二进制文件须在 `target` 下，不能是构建缓存的硬链接。每条命令串行执行，自动使用独立的时间戳目录。
+
+```powershell
+python -I -B scripts/screenshot/check-mask.py --check
+python -I -B scripts/screenshot/pair_image.py --check
+foreach ($lang in 'zh','en') {
+    pwsh -NoProfile -File scripts/screenshot/run.ps1 -Binary $binary -Archives $packages -Language $lang -Suite OcrMask -MaskAudit
+    pwsh -NoProfile -File scripts/screenshot/run.ps1 -Binary $binary -Archives $packages -Language $lang -Suite OcrMask -MaskPair
+}
+pwsh -NoProfile -File scripts/screenshot/run.ps1 -Binary $binary -Archives $packages -Language zh -Suite OcrMask -MaskRetire
+pwsh -NoProfile -File scripts/screenshot/run.ps1 -Binary $binary -Archives $packages -Language en -Suite OcrMask -MaskRetire -ClosePending -ReverseDisplays
+```
+
+- 每种语言各有 42 份观察记录。每个 DPI 下分别检查斜边多边形、手绘和普通窗口模式。先在色卡文字四周多减去 28 个物理像素，再只向外补回 15 个像素。核对挖空、补回、按 Esc 取消、直接复制失败、重试成功、被动查看和撤销标注。
+- 识别模块在真正的检测输入处按顺序计算 RGB 摘要，包含竖屏切片的重叠行。测试程序另按选区覆盖范围重建 Alpha 平面，核对与模型入口一致。离线校验器在文字完全挖空时，用固定色卡和 Alpha 逐像素计算白底 RGB 并比较完整摘要。另查多边形斜边正中半覆盖的像素、窗口模式的每个物理端点和补回后仍存在的透明环。补回后的无标注输入是同一轮取消、故障、重试、查看和撤销的基准。
+- 取消测试只延后真实模型已成功识别的结果，最长 15 秒。收到取消信号后仍返回该结果，观察同一个截图窗口、标注、未授权复制和过期结果窗口。故障测试只独占本次隔离目录中的 `capture-text.tmp`，核对失败提示、零写入，以及释放文件后无需重新选区就能复制成功。
+- `-MaskAudit` 和 `-MaskRetire` 首先复制一张 245 × 117 的合成小图。核对每次操作前的选区、冻结帧、图片历史数量和图片记录身份，再用 R 恢复原尺寸，确认图片历史只有原记录。测试不访问系统剪贴板。每块色卡上限为 8,388,608 像素，单次最多记录 16 段检测摘要输入。
+- `-MaskRetire` 只测第一次识别。默认在 125% 屏上按 Esc，`-ReverseDisplays` 改从 100% 屏启动。`-ClosePending` 改为关闭本应用的辅助截图窗。之后不重试识别，核对本进程发出的 120 秒空闲释放标记和释放前后资源计数。此项只证明程序执行了释放请求，完整内存趋势需另测。
+- `-MaskPair` 在同一选区中点选两张不同的普通顶层色卡。先挖空第一张文字并确认无文字反馈，再加入另一张卡，核对唯一一次新复制的文字摘要。第二张也挖空后必须再次没有文字。最后单独按 Enter 输出图片并反方向重做。独立解码每个 RGBA 像素，检查两块底色、两个孔洞、未覆盖区域以及双向一致性。此处查看成品的透明像素，只有 `-MaskAudit` 检验模型入口的白底合成。整个外接框每轴最多 8192 像素，合计不超过 16,777,216 像素。
+
+`--check` 只运行内存对照。Windows 验证退出后自动离线核对。若停在 `mask-replay`，可用 `--measure` 查看具体判据。正式复核完整结果须使用 `--verify`，其中时间戳取自 `target/m10/screen/<UTC>`。
+
+```powershell
+python -I -B scripts/screenshot/check-mask.py --verify '<UTC>' (Get-FileHash -LiteralPath $binary).Hash
+# 双窗口批次使用单独的像素复核命令
+python -I -B scripts/screenshot/pair_image.py --verify '<PairUTC>' (Get-FileHash -LiteralPath $binary).Hash
+```
+
 ### 标注成品专项
 
 下列组合分别使用单独的 `-Suite` 值。每次仅运行一组，在每屏上使用受控色卡，按 `-Language` 分开验证。只对测试配置目录内的图片或摘要做检查。各组的样本、失效复现和未测范围参见 [M11 记录](../../.agents/work/m11-results.md)。
