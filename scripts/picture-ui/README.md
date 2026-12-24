@@ -393,6 +393,10 @@ python -I -B scripts/picture-ui/performance.py $sha $largeStamp $cancelStamp
 
 GDI+ 读取首张标注，独立脚本检查矩形四条边的中心线、限定笔画范围和范围外全部原像素。以已核实的第一笔为参照，依据裁剪读数计算各阶段的像素映射。缩小时按面积分别累加预乘颜色和 Alpha。逐行解压、还原滤波并核对全部 PNG 通道，包含透明孔。离线 `--check` 同时用画笔外的单点偏差和末帧颜色错误检查检测能力。
 
+### 与旧版对照原图复制
+
+`-Cases sourcePin,sourceEditor` 使用上述受控原图和私有接收器。分别检查右键菜单的键盘选择和 Ctrl+C，核对复制前后窗口、焦点、像素、撤销栈及关闭后的句柄销毁。全组合与[旧版实机输出配对](../coexist/images.md)。
+
 ### 贴图编辑、隐藏与裁剪
 
 ```powershell

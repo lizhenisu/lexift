@@ -31,6 +31,8 @@ pwsh -NoProfile -File scripts/coexist/run.ps1 -Binary target/m7/lexift-next-nati
 3. 两个方向均检查两个托盘宿主、左击入口、右键菜单、设置、取消与退出、二次启动的焦点及独立性。检查设置和历史数据库在另一版操作前后的 SHA256，退出后解析两套 TOML，并以只读模式验证 SQLite 完整性、表结构、成功命令及时间戳。
 4. 在 target/m7/legacy/evidence/<UTC 运行编号> 查看 session.json、events.jsonl、截图，以及 result.json 或 failure.json。保留首次失败，复测使用全新编号。自动化状态和截图人工复核分开登记。
 
+[图片导入和复制对照](images.md)另用同一提交的受控图像适配器，分别核对旧版与 Next 的实际输出。
+
 ## 证据边界
 
 这是隔离源码副本间的原生桌面验证。禁用的服务、正式包的生产互斥体和用户存储、旧版安装与卸载、跨版本安装程序的相互影响、证书与系统策略仍须单列。导入表检查不能证明所有间接系统调用。Windows Shell 可能保留测试通知图标的系统元数据，本套件不改注册表清除它。正式包的双装、升级和卸载应在经授权、可恢复快照且关闭剪贴板重定向的独立 Windows 虚拟机中验证。

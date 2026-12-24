@@ -9,7 +9,7 @@ param(
     [string]$Archives,
     [ValidateSet('en','zh')][string[]]$Languages=@('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi=@(96,120),
-    [ValidateSet('editor','pin','text','textRetry','textLink','textBlur','textClose','textEdges','large','center','halfOutput','renderCancel','siblings','recoverFault','recoverAll','policy','alpha','through','geometry','across','cycles','reopen','stack','bytes','appearance','gesture','viewport','cropPin','pinSequence','colors','navigation','inkPin','inkScale','inkCustom','inkRetained','dimensions','dimensionPaste','exif','enlarge','glyph','glyphTurn','glyphIme','glyphImeTurn','ocrEditor','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrInput','ocrBlank','ocrFault','ocrMissing','copyExit','copyClose','copyRetry','saveFocusEditor','saveFocusPin','saveFocusEdit','saveFocusCancel','previewExit','copyConflict','copyCancel','copyTimeout','copyCycles','copyVisibility','historyEnter','historyTab','historyFault','historyClipboard','historyOrigin','importInvalid','importBusy','importEmpty','importFocus','sequence')][string[]]$Cases=@('editor','pin','text'),
+    [ValidateSet('editor','pin','text','textRetry','textLink','textBlur','textClose','textEdges','large','center','halfOutput','renderCancel','siblings','recoverFault','recoverAll','policy','alpha','through','geometry','across','cycles','reopen','stack','bytes','appearance','gesture','viewport','cropPin','pinSequence','sourcePin','sourceEditor','colors','navigation','inkPin','inkScale','inkCustom','inkRetained','dimensions','dimensionPaste','exif','enlarge','glyph','glyphTurn','glyphIme','glyphImeTurn','ocrEditor','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrInput','ocrBlank','ocrFault','ocrMissing','copyExit','copyClose','copyRetry','saveFocusEditor','saveFocusPin','saveFocusEdit','saveFocusCancel','previewExit','copyConflict','copyCancel','copyTimeout','copyCycles','copyVisibility','historyEnter','historyTab','historyFault','historyClipboard','historyOrigin','importInvalid','importBusy','importEmpty','importFocus','sequence')][string[]]$Cases=@('editor','pin','text'),
     [ValidateSet('1000x1000','4000x2000','5000x4000','8000x5000','600x16000','600x32768')]
     [string[]]$Sizes=@('1000x1000','4000x2000','5000x4000','8000x5000','600x16000','600x32768'),
     [ValidateRange(1,100)][int]$Cycles=10,
@@ -49,6 +49,7 @@ if ($Check -or 'glyphIme' -in $Cases -or 'glyphImeTurn' -in $Cases){
 . (Join-Path $PSScriptRoot 'advanced.ps1')
 . (Join-Path $PSScriptRoot 'sequence.ps1')
 . (Join-Path $PSScriptRoot 'pin-sequence.ps1')
+. (Join-Path $PSScriptRoot 'source-copy.ps1')
 $oracle=Join-Path $PSScriptRoot 'sequence.py'
 . (Join-Path $PSScriptRoot 'large.ps1')
 . (Join-Path $PSScriptRoot 'policy.ps1')
@@ -206,6 +207,7 @@ try {
                     importFocus { Test-SlowImageImport }
                     sequence { Test-EditSequence }
                     pinSequence { Test-PinEditSequence }
+                    {$_ -in 'sourcePin','sourceEditor'} { Test-SourceCopy }
                     {$_ -in 'inkPin','inkScale','inkCustom'} { Test-PinInk }
                     inkRetained    { Test-RetainedInk }
                     dimensions     { Test-Dimensions }
@@ -269,6 +271,7 @@ try {
         'sequence copy changed history','sequence crop changed height','sequence crop missed the edge',
         'sequence transformed hit failed','sequence pixels changed',
         'pin edit ended early','pin edit state changed','pin tool toggle failed','pin handles or toolbar overlap',
+        'source copy focus','source copy repeated','source copy changed owner','source copy retirement',
         'missing test timeout','active copy menu closed before timeout',
         'busy visibility moved a pin','busy visibility replaced an edge','busy visibility changed owners',
         'panel did not release visibility command','wrong blocked visibility feedback','visibility retry did not hide the group',
