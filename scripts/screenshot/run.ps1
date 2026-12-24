@@ -20,6 +20,7 @@ param(
     [switch]$MaskRetire,
     [switch]$ClosePending,
     [switch]$BusyBindings,
+    [switch]$BusyAnnotation,
     [switch]$Check
 )
 $inspectMasks=$MaskAudit -or $MaskRetire
@@ -32,7 +33,8 @@ if ($inspectMasks -or $MaskPair) {
 }
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
 if ($BusyBindings -and $Suite -notin 'Text','OcrMask') {throw 'alternate fixture shortcut is restricted to OCR'}
-$bindings=New-TestBindings -BusyBindings:$BusyBindings
+if ($BusyAnnotation -and $Suite -notin 'InkWatermark','InkFamilies') {throw 'use a dedicated font or watermark fixture'}
+$bindings=New-TestBindings -BusyBindings:$BusyBindings -BusyAnnotation:$BusyAnnotation
 . (Join-Path $PSScriptRoot '../ocr/source.ps1')
 . (Join-Path $PSScriptRoot '../ocr-settings/integrity.ps1')
 . (Join-Path $PSScriptRoot '../recognition/session.ps1')
@@ -49,6 +51,7 @@ $bindings=New-TestBindings -BusyBindings:$BusyBindings
 . (Join-Path $PSScriptRoot 'keys.ps1')
 . (Join-Path $PSScriptRoot 'tools.ps1')
 . (Join-Path $PSScriptRoot 'glyphs.ps1')
+if ($Suite -eq 'InkWatermark' -or $Check) {. (Join-Path $PSScriptRoot 'watermarks.ps1')}
 if($Suite -in 'InkPointer','InkCadence' -or $Check){
     Add-Type -Path (Join-Path $PSScriptRoot 'StrokeTiming.cs')
     . (Join-Path $PSScriptRoot 'strokes.ps1')
@@ -146,6 +149,9 @@ prefix = 'Frame'
     foreach($key in $bindings.required){Wait-KeyState $key $false}
     Assert-ExternalBindings $bindings
     Write-Record 'setup.json' @{sha=$sha; locale=$Language; clipboard='isolated'; source='generated HWND'; suite=$Suite; ambient_conflict=$BusyBindings.IsPresent}
+    if ($Suite -eq 'InkWatermark') {
+        Write-Record 'mark-setup.json' @{external=$bindings.external;required=$bindings.required;order_reversed=[bool]$ReverseDisplays}
+    }
     $order=if ($ReverseDisplays){96,120}else{120,96}
     if ($MaskRetire) {$order=@($order[0])}
     if ($inspectMasks) {New-MaskHistorySeed $order[0]}

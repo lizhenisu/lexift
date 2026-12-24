@@ -58,16 +58,18 @@ def summary(values):
     }
 
 
-def decode(png):
+def decode(png, width=WIDTH, height=HEIGHT):
+    require(type(width) is int and type(height) is int and 0 < width <= 8192 and 0 < height <= 8192
+            and width*height <= 16777216, "invalid decoded extent")
     require(png[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
-            and png[16:24] == struct.pack(">II", WIDTH, HEIGHT), "incorrect PNG extent")
+            and png[16:24] == struct.pack(">II", width, height), "incorrect PNG extent")
     result = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
          "-f", "image2pipe", "-c:v", "png", "-i", "pipe:0",
          "-threads", "1", "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"],
         input=png, capture_output=True, timeout=12, check=False,
     )
-    require(not result.returncode and len(result.stdout) == WIDTH * HEIGHT * 4,
+    require(not result.returncode and len(result.stdout) == width * height * 4,
             "invalid PNG or FFmpeg result")
     return result.stdout
 

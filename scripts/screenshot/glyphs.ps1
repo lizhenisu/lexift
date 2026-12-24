@@ -104,19 +104,19 @@ function Set-InkMark([IntPtr]$Window,[int]$Position) {
 
 function Test-InkWatermark([int]$Scale){
     $positions=@(-1,0,1,2,4,6,7,8)
-    for($index=0;$index -lt $positions.Count;$index++){
+    for($index=-1;$index -lt $positions.Count;$index++){
         $script:stage="$Scale-watermark-$index"
         $p=Open-Screen $Scale
         $card=$desktopSource.Current
         $width=$card.Width-4
         $height=$card.Height-4
         Select-Block $p 2 2 $width $height
-        Set-InkMark $p.main $index
+        if ($index -ge 0) {Set-InkMark $p.main $index}
         if($index -in 0,4,7){ Save-Client $p.main "$stage-view"|Out-Null }
-        Invoke-Control $p.main 'anno-copy'
-        Wait-RegionClosed $p
+        Export-MarkDocument $p $width $height
         $image=Read-Frame 'capture-copy.png' $width $height
         try {
+            if ($index -lt 0) {continue}
             $pixels=Get-InkPixels $image
             $counts=foreach($i in 0..8){
                 $column=$i%3
@@ -139,6 +139,7 @@ function Test-InkWatermark([int]$Scale){
             }
         }finally{$image.Dispose()}
     }
+    Test-MarkClocks $Scale
 }
 
 function Set-NumberOption([IntPtr]$Window,[string]$Name,[int]$Value) {

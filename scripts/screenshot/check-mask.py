@@ -35,8 +35,20 @@ def same(left, right, reason):
 
 
 def read(stamp, name):
-    require(re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{7}Z", stamp)
-            and (name in FILES or WITNESS.fullmatch(name)), "scope")
+    require(name in FILES or WITNESS.fullmatch(name), "scope")
+    return _screen_evidence(stamp, name)
+
+
+def read_watermark(stamp, name):
+    require(name in {"setup.json", "result.json", "mark-setup.json", "mark-clock.jsonl",
+                     "mark-images.jsonl", "mark-options.jsonl", "watermark.jsonl"} or
+            re.fullmatch(r"(?:96|120)-watermark-(?:-1|[0-7]|clock|reference)-raw[.]png", name), "scope")
+    return _screen_evidence(stamp, name)
+
+
+def _screen_evidence(stamp, name):
+    require(re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{7}Z", stamp) and
+            re.fullmatch(r"[a-zA-Z0-9.-]+", name) and name not in (".", ".."), "scope")
     path = ROOT
     for part in ("target", "m10", "screen", stamp, name):
         path /= part
