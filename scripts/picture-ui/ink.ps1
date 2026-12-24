@@ -77,9 +77,14 @@ function Assert-InkOnScreen([string]$Name,[switch]$Hidden) {
     } finally {$read.Dispose()}
 }
 
-function Set-InkWidth([IntPtr]$Window, [int]$Width) {
+function Set-InkWidth([IntPtr]$Window, [int]$Width, [ValidateSet('anno-rectangle','anno-pencil')][string]$Tool='anno-rectangle') {
+    # The pencil and rectangle both expose width but not at the same position.
+    # Wait for the new tool's complete property strip before taking a hit point.
+    $required=@($Tool,'anno-prop-width')
+    if ($Tool -eq 'anno-rectangle'){$required+=@('anno-prop-fill','anno-variant-ellipse')}
+    [void](Wait-Controls $Window $required @($Tool))
     Invoke-Control $Window 'anno-prop-width'
-    [void](Wait-Controls $Window @('anno-value','anno-apply'))
+    [void](Wait-Controls $Window @('anno-value','anno-apply','anno-plus','anno-minus'))
     Invoke-Control $Window 'anno-value'
     Send-Key $Window 65 17
     [Desktop]::Unicode($app.Id,$Window,[string]$Width)
@@ -99,7 +104,7 @@ function Test-PinInk {
     $baseline='fixture'
     if($suite -eq 'inkCustom'){
         $script:stage="$tag/width"
-        Set-InkWidth $pin 9
+        Set-InkWidth $pin 9 'anno-pencil'
     }
     if($suite -in 'inkScale','inkCustom') {
         $script:stage="$tag/scale"

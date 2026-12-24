@@ -121,7 +121,26 @@ def select_frame(frame):
     PNG.IHDR = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
 
 
-def verify(identity, width):
+def pin_steps(stroke, width):
+    """A left crop that passes through the ink, with and without marks."""
+    if not 278 <= width <= 282:
+        raise ValueError("pin crop")
+    source = b"".join(SAMPLES.source(x, y) for y in range(H) for x in range(W))
+
+    def right_edge(raw):
+        return width, H, b"".join(raw[4 * ((y + 1) * W - width):4 * (y + 1) * W] for y in range(H))
+
+    full, plain = (W, H, stroke), (W, H, source)
+    shown, hidden = right_edge(stroke), right_edge(source)
+    if shown == hidden or not any(shown[2][4 * y * width:4 * (y * width + 1)] !=
+                                   hidden[2][4 * y * width:4 * (y * width + 1)] for y in range(H)):
+        raise ValueError("stroke did not cross crop")
+    # Visible full and cut, hidden copy/save, show, undo twice,
+    # redo twice, close and restore the pin in a new editor.
+    return (full, shown, hidden, hidden, shown, full, plain, full, shown, shown)
+
+
+def verify(identity, width, *, pin=False):
     if not re.fullmatch(r"p(en|zh)(96|120)-[0-9a-f]{32}", identity):
         raise ValueError("identity")
     folder = SAMPLES.ROOT / "target/m3/profiles" / identity
@@ -135,11 +154,14 @@ def verify(identity, width):
         return path.read_bytes()
 
     stroke, changed = inspect_stroke(receipt("sequence-stroke.bgra"))
-    frames = sequence(stroke, int(width))
+    if pin:
+        outputs = pin_steps(stroke, int(width))
+    else:
+        frames = sequence(stroke, int(width))
+        outputs = [frames[level] for level in ORDER]
     compared = 0
     proofs = []
-    for i, level in enumerate(ORDER):
-        frame = frames[level]
+    for i, frame in enumerate(outputs):
         select_frame(frame)
         digest = PNG.decode(receipt(f"sequence-{i}.png"))
         proofs.append(digest)
@@ -183,11 +205,33 @@ def self_test():
                 raise
         else:
             raise ValueError("color control")
-    return dict(frames=len(ORDER), checks=5)
+    for width in (278, 280, 282):
+        steps = pin_steps(stroke, width)
+        visible, hidden = steps[1], steps[2]
+        for actual, wrong in ((visible, hidden), (hidden, visible)):
+            select_frame(actual)
+            image = SAMPLES.fixture()
+            if PNG.decode(image) != hashlib.sha256(actual[2]).hexdigest():
+                raise ValueError("pin decode")
+            select_frame(wrong)
+            try:
+                PNG.decode(image)
+            except ValueError as problem:
+                if problem.args != ("rgba",):
+                    raise
+            else:
+                raise ValueError("visibility control")
+    return dict(frames=len(ORDER), checks=5, pin_frames=len(steps), pin_controls=6)
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(self_test() if sys.argv[1:] == ["--check"] else verify(*sys.argv[1:])))
+        if sys.argv[1:] == ["--check"]:
+            result = self_test()
+        elif sys.argv[1:2] == ["--pin"]:
+            result = verify(*sys.argv[2:], pin=True)
+        else:
+            result = verify(*sys.argv[1:])
+        print(json.dumps(result))
     except (OSError, ValueError, TypeError, struct.error, zlib.error):
         sys.exit("Controlled edit sequence verification failed")
