@@ -28,13 +28,20 @@ fn compare(actual: &str, expected: &str) -> Value {
            "categories":counts})
 }
 
-fn candidates(engine: &mut Engine, image: &RgbImage) -> Result<[String; 3]> {
+fn candidates(
+    engine: &mut Engine,
+    image: &RgbImage,
+    remaining: Option<&mut usize>,
+) -> Result<[String; 3]> {
     let base = engine.candidates(image, Pack::Base, 1)?.remove(0);
     let korean = engine.candidates(image, Pack::Korean, 1)?.remove(0);
     Ok([
         base.text(),
         korean.text(),
-        recognition::select(&base, &korean),
+        match remaining {
+            Some(n) => engine.mixed_line(image, &base, &korean, n, &NEVER)?,
+            None => recognition::select(&base, &korean),
+        },
     ])
 }
 
@@ -54,12 +61,17 @@ fn inspect(engine: &mut Engine, dir: &Path, row: metrics::Row) -> Result<Value> 
     };
     let source = frame()?.read((0, 0, w, h), &NEVER)?;
     let (detected, regions) = engine.diagnostic_bounds(&source)?;
-    let [base, korean, entire] = candidates(engine, &source)?;
+    let [base, korean, entire] = candidates(engine, &source, None)?;
+    let mut remaining = recognition::MAX_PREFIX_READS;
     let mut strings: [Vec<String>; 3] = Default::default();
     let mut readings = Vec::new();
     for &rect in &regions {
         let crop = frame()?.read(rect, &NEVER)?;
-        for (batch, text) in strings.iter_mut().zip(candidates(engine, &crop)?) {
+        for (batch, text) in
+            strings
+                .iter_mut()
+                .zip(candidates(engine, &crop, Some(&mut remaining))?)
+        {
             batch.push(text);
         }
         let text = strings[2].last().unwrap();

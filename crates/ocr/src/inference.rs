@@ -100,6 +100,23 @@ impl Engine {
         result
     }
 
+    pub(crate) fn mixed_line(
+        &mut self,
+        crop: &image::RgbImage,
+        primary: &crate::recognition::Recognition,
+        korean: &crate::recognition::Recognition,
+        rescans: &mut usize,
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        crate::recognition::row(primary, korean, crop, rescans, |stop| {
+            cancelled(cancel)?;
+            let inset = image::imageops::crop_imm(crop, 0, 0, stop, crop.height()).to_image();
+            self.read_batch(&[&inset], Pack::Base, cancel)?
+                .pop()
+                .ok_or(Error::Model)
+        })
+    }
+
     fn process(
         &mut self,
         image: crate::frame::Frame<'_>,
@@ -140,6 +157,7 @@ impl Engine {
         } else {
             Pack::Base
         };
+        let mut rescans = crate::recognition::MAX_PREFIX_READS;
         while let Some(&index) = left.first() {
             cancelled(cancel)?;
             let n = group(
@@ -161,7 +179,9 @@ impl Engine {
                 .transpose()?;
             for (i, &row) in batch.iter().enumerate() {
                 texts[row] = match &alternate {
-                    Some(korean) => crate::recognition::select(&primary[i], &korean[i]),
+                    Some(korean) => {
+                        self.mixed_line(refs[i], &primary[i], &korean[i], &mut rescans, cancel)?
+                    }
                     None => primary[i].text(),
                 };
             }

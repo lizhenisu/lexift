@@ -98,18 +98,72 @@ fn hangul(text: &str) -> bool {
     text.chars()
         .any(|c| matches!(c as u32, 0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af))
 }
-/// Only Korean-script evidence may replace the universal candidate. ASCII, digits and
-/// punctuation keep the universal result. Spatial replacement also preserves mixed lines.
-pub(super) fn select(universal: &Recognition, korean: &Recognition) -> String {
+
+mod junction;
+mod spacing;
+
+/// The budget is shared by every crop and batch of a single input image.
+/// Non-Korean and manual strategies never use it.
+pub(super) const MAX_PREFIX_READS: usize = 2;
+
+fn reconcile<'a>(universal: &'a Recognition, korean: &'a Recognition) -> Vec<(f32, &'a str)> {
     let c = calibration();
-    select_threshold(universal, korean, c.minimum, c.margin)
+    let mut selected = merged(universal, korean, c.minimum, c.margin);
+    if junction::mixed(universal, korean, &selected) {
+        selected.clear();
+        selected.extend(korean.tokens.iter().map(|t| (t.center, t.text.as_str())));
+    }
+    selected
 }
+
+/// Pure candidate comparison, independent of detector margins and crop layout.
+#[cfg(test)]
+pub(super) fn select(universal: &Recognition, korean: &Recognition) -> String {
+    reconcile(universal, korean)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect()
+}
+
+pub(super) fn row(
+    universal: &Recognition,
+    korean: &Recognition,
+    image: &image::RgbImage,
+    remaining: &mut usize,
+    read_prefix: impl FnOnce(u32) -> crate::Result<Recognition>,
+) -> crate::Result<String> {
+    let layout = spacing::Layout::new(image);
+    let line = spacing::compose(reconcile(universal, korean), &layout);
+    if *remaining > 0
+        && let Some((stop, at)) = spacing::leading(&line, &layout, universal, korean)
+    {
+        *remaining -= 1;
+        let reading = read_prefix(stop)?;
+        return Ok(spacing::fill_initial(line, at, &reading));
+    }
+    Ok(line)
+}
+
+/// Calibrate the original spatial decision independently of postprocessing.
+#[cfg(test)]
 pub(super) fn select_threshold(
     universal: &Recognition,
     korean: &Recognition,
     minimum: f32,
     margin: f32,
 ) -> String {
+    merged(universal, korean, minimum, margin)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect()
+}
+
+fn merged<'a>(
+    universal: &'a Recognition,
+    korean: &'a Recognition,
+    minimum: f32,
+    margin: f32,
+) -> Vec<(f32, &'a str)> {
     let mut selected: Vec<(f32, &str)> = universal
         .tokens
         .iter()
@@ -201,7 +255,7 @@ pub(super) fn select_threshold(
         }
     }
     selected.sort_by(|a, b| a.0.total_cmp(&b.0));
-    selected.into_iter().map(|(_, text)| text).collect()
+    selected
 }
 
 #[cfg(test)]
