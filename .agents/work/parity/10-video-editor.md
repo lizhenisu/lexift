@@ -10,7 +10,7 @@
 | V-02 | 采集屏工作区内等比展示，标题拖动、边缘缩放，控制条、时间区与视频分离 | 重做为独立正式操作路径 | 以 640×360 和 960×760 起测，切双屏、中英和主题。覆盖准备、暂停、播放、失败、两类导出进度、裁剪、变速和声音选项。检查小窗可见画面、当前时间、原时长、保留范围与预计成品时长，控制区互不遮挡 | `ui/recording-preview.slint` `releases/recording-preview-ui.md` | [原生通过](../media-results.md)、待验 |
 | V-03 | 播放、暂停、试听静音、结尾停帧和从头重播 | 保留真实媒体时钟，不轮询维持静止画面 | 无声片禁用声音选项，播放到末帧不循环，再按播放回保留起点。暂停时只在定位、尺寸改变或必要重绘呈现。切换静音不改导出音轨。解码失败保持保存和退出入口 | `windows/screen_recording/preview/engine.rs` `windows/screen_recording/preview/worker.rs` `domain/recording_preview.rs` | [原生通过](../media-results.md)、待验 |
 | V-04 | 独立拖动播放头定位，播放中拖动先暂停，定位后按原状态恢复 | 保留请求号及已呈现位置 | 非关键帧、同帧、快速连续拖动、按下松手同一事件轮次、拖动 Esc 撤回、定位期间静音。检查最后目标的实际编号和对应解码 PTS，未呈现结果不能解除忙碌，旧回调不能恢复旧播放状态 | `ui/recording-trim.slint` `domain/recording_preview.rs` `releases/recording-preview-validation.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
-| V-05 | 关闭确认、保存取消和失败恢复 | 保留先停播再决策 | Esc 分层收起下拉、取消拖动、退出裁剪或请求关闭。未保存时确认丢弃，取消不丢源和位置，保持暂停。关闭准备中、重试中、保存中及切换前台分别测。保存成功或明确丢弃才恢复截图前状态 | `domain/recording_preview.rs` `annotation/recording_preview.rs` | [原生通过](../media-results.md)、待验 |
+| V-05 | 关闭确认、保存取消和失败恢复 | 保留先停播再决策 | Esc 分层收起下拉、取消拖动、退出裁剪或请求关闭。未保存时确认丢弃，取消不丢源和位置，保持暂停。关闭准备中、重试中、保存中及切换前台分别测。保存成功或明确丢弃才恢复截图前状态 | `domain/recording_preview.rs` `annotation/recording_preview.rs` | [原生通过](../media-results.md)、[自动化通过](../media-results.md)、待验 |
 | V-06 | 音画同步、独立实际呈现与设备时钟校准 | 保留单独的回放基线 | 两种帧率、两种 DPI、无声和带音轨，20 轮短测另加十分钟闪光脉冲。独立解码确认源事件与实测呈现编号。报告原始回环与前后独立校准的不确定区间，软件同步误差上界 ≤50 ms、首尾漂移 ≤20 ms。物理声学和屏幕发光另验 | `preview/audio_test.rs` `releases/recording-preview-validation.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
 
 ## 片段、画面与声音
@@ -30,7 +30,7 @@
 | V-12 | 保存对话框中的 GIF，MP4 为每次默认 | 保留固定分享参数，不自动截短 | 按裁剪及变速后时长检查 60 秒边界，超限提示用户改范围或 MP4。15 fps、最长边 960 px、等比、小图不放大、静音、无限循环。独立解析帧延迟，最少 20 ms，检查总时长和多帧首尾。单帧、奇数宽和不足整帧尾段逐一测 | `domain/recording_gif.rs` `windows/screen_recording/gif/mod.rs` `releases/recording-gif-export.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
 | V-13 | 两遍流式 GIF 编码，全局调色板、固定空间抖动 | 保留质量和内存边界 | 颜色分析最多 60 张代表帧，不保留整段像素。64 MiB 工作缓冲与解码器分开报告。正负行距、裁剪右边缘、强对比色条、渐变、静态与高速运动源逐帧比对。分析、编码、封尾前各取消，源与旧目标不变 | `domain/recording_gif/palette.rs` `windows/screen_recording/gif/reader.rs` `releases/recording-gif-export.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
 | V-14 | 原生保存对话框、重名确认、同目录原子发布 | 保留选择路径后才处理，隔离 Shell 生存期 | 切换格式同步正确扩展名，大小写、中文长文件名、错误后缀、同名拒绝和显式替换。模拟助手退出、共享冲突、写入及封尾错误、导出取消。保留原片、编辑参数和暂停位置供重试，禁止遗留临时文件、隐藏窗口与辅助进程 | `windows/screen_recording/save/host.rs` `windows/screen_recording/save.rs` `releases/recording-preview-validation.md` | [原生通过](../media-results.md)、[自动化通过](../media-results.md)、[实际失败](../media-results.md)、待验 |
-| V-15 | 关闭后播放器、绘制表面、文件、声音会话与导出任务退役 | 保留可测资源所有权 | 交替播放、定位、撤销导出、重试、关窗及打开新片 100 轮。检查真实窗口、线程、解码器、GPU、临时路径锁、文件可删除性和延迟回调。退出收尾顺序早于原成品释放，不改图片历史和 R | `preview/resource_test.rs` `windows/screen_recording/preview/worker.rs` `releases/recording-preview-validation.md` | [原生通过](../media-results.md)、待验 |
+| V-15 | 关闭后播放器、绘制表面、文件、声音会话与导出任务退役 | 保留可测资源所有权 | 交替播放、定位、撤销导出、重试、关窗及打开新片 100 轮。检查真实窗口、线程、解码器、GPU、临时路径锁、文件可删除性和延迟回调。退出收尾顺序早于原成品释放，不改图片历史和 R | `preview/resource_test.rs` `windows/screen_recording/preview/worker.rs` `releases/recording-preview-validation.md` | [原生通过](../media-results.md)、[自动化通过](../media-results.md)、待验 |
 
 ## 旧版合成样本独立复核
 

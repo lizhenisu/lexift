@@ -11,7 +11,7 @@
 | F-03 | 旧版只允许设置进入任务栏及 Alt+Tab | 按新角色重做，增加独立图片编辑器、录屏预览与视频编辑器 | 首帧前确定身份。检查实际两种 Shell 列表及首次闪现，逐窗在两屏移动、最小化、还原、关闭重开。编辑状态保留到关闭，旧窗口条目消失，辅助窗均不出现 | `windows/window_shell_policy.rs` 计划 `releases/screen-interaction-validation.md` | [原生通过](../system-results.md)、待验 |
 | F-04 | 窗口关闭释放组件、绘制表面、挂钩、回调和未交付工作 | 保留按需重建，按实例核对完成事件 | 每类窗口 100 次开关，记录 HWND、GDI、USER、句柄、线程、内存及 GPU，关闭后等候事件沉降。故意延迟异步响应并复用相同目标，旧代不得更新或重开窗口。后台服务单独计量 | `windows/memory.rs` `windows/window_shell_policy.rs` `releases/pin-exit-stability.md` `releases/slint-software-buffer-stability.md` | [原生通过](../m7-results.md) |
 | F-05 | 旧版工作集可在空闲两分钟后下降，私有提交未同步下降 | 保留低占用目标，分别报告真实释放和驻留页修剪 | 记录无窗口稳定 30 秒与超过 2 分钟的 CPU、工作集、私有字节、GPU。中途重开取消闲置动作，检查后续唤出首帧和输入延迟。禁止仅记录修剪后最小值 | `windows/memory.rs` `releases/release-performance.md` | [原生通过](../m7-results.md) |
-| F-06 | 新增面板启动、搜索与后台基线 | 新增分段测量 | 同机 Release 冷启动到后台可用、热键到可输入、输入到结果上屏分别记录中位数与 P95，分列上下文耗时。首测目标 1 s、首次 200 ms、再次 100 ms、搜索 50 ms、常规交互 60 fps、空闲 CPU 0.1% 和工作集 50 MiB，超标保留原始分布并分析 | 计划 | [原生通过](../m7-results.md)、[实际失败](../m7-results.md)、[实际失败](../system-results.md) |
+| F-06 | 新增面板启动、搜索与后台基线 | 新增分段测量 | 同机 Release 冷启动到后台可用、热键到可输入、输入到结果上屏分别记录中位数与 P95，分列上下文耗时。首测目标 1 s、首次 200 ms、再次 100 ms、搜索 50 ms、常规交互 60 fps、空闲 CPU 0.1% 和工作集 50 MiB，超标保留原始分布并分析 | 计划 | [原生通过](../m7-results.md)、[实际失败](../m7-results.md)、[实际失败](../system-results.md)、[自动化通过](../system-results.md)、[原生通过](../system-results.md) |
 | F-07 | 旧版多入口分散回调 | 合并为命令目录与统一调度，保留入口特有时序 | 面板、托盘、热键及对象菜单触发同一命令，校验条件、名称、图标、实际参数、取消和完成一致。并发重复无二次写入，关闭所属窗口不遗留任务。禁止加载未授权插件 | `lexift-app/src/wiring.rs` `lexift-core/src/command.rs` 计划 | [自动化通过](../system-results.md)、[原生通过](../system-results.md)、待验 |
 
 ## 设置、语言与交互
