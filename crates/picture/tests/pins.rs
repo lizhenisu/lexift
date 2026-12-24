@@ -438,3 +438,40 @@ fn shared_history_raster_is_counted_once_and_cancellation_rejects_output() {
     assert!(pins.cancel_output(id));
     assert_eq!(task.render(), Err(Error::Cancelled));
 }
+
+#[test]
+fn open_and_restorable_pins_count_shared_mask_storage_until_the_last_owner_retires() {
+    let doc = fixture(120, 80);
+    let make = |parts: Arc<Vec<Rect>>| {
+        let mut session = doc.session().clone();
+        session.image_mask = Some(Arc::new(lexift_capture::Mask::from(parts)));
+        Document::from_session(doc.frozen().clone(), session, Origin::Screenshot).unwrap()
+    };
+    let allocation = || {
+        let mut parts = Vec::with_capacity(512);
+        parts.push(doc.frozen().bounds());
+        Arc::new(parts)
+    };
+    let parts = allocation();
+    let bytes = parts.capacity() * size_of::<Rect>();
+    let weak = Arc::downgrade(&parts);
+    let mut pins = Pins::new();
+    let first = insert(&mut pins, make(parts.clone()));
+    let one = pins.resident_bytes();
+    let second = insert(&mut pins, make(parts));
+    let two = pins.resident_bytes();
+    let mut separate = Pins::new();
+    insert(&mut separate, make(allocation()));
+    insert(&mut separate, make(allocation()));
+    assert_eq!(two + bytes, separate.resident_bytes());
+    assert!(pins.close(first));
+    assert_eq!(pins.resident_bytes(), two);
+    let restored = pins.restore(screen()).unwrap();
+    assert_eq!(pins.resident_bytes(), two);
+    assert!(pins.close(restored) && pins.close(second));
+    assert!(weak.upgrade().is_some());
+    assert_eq!(pins.resident_bytes(), one);
+    pins.shutdown();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(pins.resident_bytes(), 0);
+}
