@@ -3,7 +3,11 @@ using namespace Lexift.Background
 
 # The ambient conflict case never sends Alt+1 or Alt+A. A dedicated
 # temporary profile remaps only the configurable annotation shortcut.
-function New-TestBindings([switch]$BusyBindings) {
+function New-TestBindings([switch]$BusyBindings,[switch]$BusyAnnotation) {
+    if ($BusyAnnotation) {
+        if ($BusyBindings) {throw 'one external key set is required'}
+        return [pscustomobject]@{annotation=118;chord='Alt+F7';external=@(65);required=@(32,49,83,84,88,118)}
+    }
     if ($BusyBindings) {
         return [pscustomobject]@{annotation=118;chord='Alt+F7';external=@(49,65);required=@(32,83,84,88,118)}
     }
