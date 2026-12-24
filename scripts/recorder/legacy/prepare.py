@@ -229,8 +229,90 @@ def modules():
     return result, "".join(changes)
 
 
-def manifest(folder):
+GPU = {"baseline":"adapter-profile", "low-power":"adapter-low-power", "output":"adapter-output"}
+ADAPTERS = (*GPU, "warp")
+
+
+def warp_reader(reader):
+    """Change only the private probe's reader. No switch in the app or shipped recorder."""
+    driver = "D3D_DRIVER_TYPE_HARDWARE"
+    point = "        let dxgi: IDXGIDevice = device.cast()?;"
+    require(reader.count(driver) == 3 and reader.count(point) == 1 and
+            "interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)" in reader,
+            "unrecognized capture reader")
+    guarded = """#[cfg(any(not(feature = "native-tests"), feature = "adapter-profile", debug_assertions))]
+compile_error!("WARP is only for this isolated Release card probe");
+"""
+    verify = """
+        let actual: windows::Win32::Graphics::Dxgi::IDXGIAdapter1 =
+            unsafe { dxgi.GetAdapter()? }.cast()?;
+        let flags = unsafe { actual.GetDesc1()? }.Flags;
+        if flags & windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
+            || flags & windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_FLAG_REMOTE.0 as u32 != 0
+        {
+            return Err(Error::from_hresult(windows::Win32::Foundation::E_FAIL));
+        }"""
+    require(reader.count("use super::{") >= 1, "module header changed")
+    return (reader.replace("use super::{", guarded+"use super::{", 1)
+            .replace(driver, "D3D_DRIVER_TYPE_WARP").replace(point, point+verify))
+
+
+def warp_manifest(project):
+    folder = project / "recorder"
     rel = Path(os.path.relpath(ROOT, folder)).as_posix()
+    text = checked(ROOT / "crates/recorder/Cargo.toml").read_text("utf-8")
+    workspace = tomllib.loads(checked(ROOT / "Cargo.toml").read_text("utf-8"))["workspace"]
+    for key in ("version", "license", "publish", "rust-version", "edition"):
+        text = text.replace(f"\n{key}.workspace = true", f"\n{key} = {json.dumps(workspace['package'][key])}")
+    for name in ("capture", "media"):
+        text = text.replace(f"lexift-{name}.workspace = true",
+                            f'lexift-{name} = {{path="{rel}/crates/{name}"}}')
+    text = text.replace("[lints]\nworkspace = true", '[lints.rust]\nunsafe_op_in_unsafe_fn = "deny"')
+    doc = tomllib.loads(text)
+    require("workspace" not in text and doc["package"]["name"] == "lexift-recorder" and
+            doc["package"]["version"] == workspace["package"]["version"] and
+            doc["package"]["publish"] is False and doc["package"]["rust-version"] == workspace["package"]["rust-version"]
+            and doc["lints"]["rust"] == workspace["lints"]["rust"], "recorder manifest changed")
+    return text
+
+
+def stage_warp(project, inputs):
+    folder = directory(project / "recorder")
+    write(folder / "Cargo.toml", warp_manifest(project).encode())
+    change = None
+    for name in sorted(inputs):
+        if not name.startswith("crates/recorder/src/"):
+            continue
+        require(re.fullmatch(r"crates/recorder/src/[\w/]+[.]rs", name), "unexpected recorder source")
+        relative = Path(name).relative_to("crates/recorder")
+        parent = folder
+        for part in relative.parent.parts:
+            parent /= part
+            if not parent.exists():
+                directory(parent)
+            checked(parent, folder=True)
+        data = checked(ROOT / name).read_bytes()
+        require(hashlib.sha256(data).hexdigest() == inputs[name], "recorder source changed")
+        if name.endswith("/windows/capture.rs"):
+            source = data.decode("utf-8").replace("\r\n","\n")
+            patched = warp_reader(source)
+            change = "".join(difflib.unified_diff(source.splitlines(True), patched.splitlines(True),
+                                                  "production/"+name, "isolated/"+name))
+            data = patched.encode()
+        write(folder / relative, data)
+    require(change, "no isolated reader")
+    write(project.parent / "warp.diff", change.encode())
+    return {"driver_patch":digest(project.parent / "warp.diff"), "private_manifest":digest(folder / "Cargo.toml")}
+
+
+def manifest(folder, adapter=None, accounting=True, *, cycles=True):
+    require(adapter is None or (isinstance(adapter,str) and adapter in ADAPTERS), "unsupported adapter experiment")
+    feature = "" if adapter not in GPU else ', "' + GPU[adapter] + '"'
+    jobs = ',"Win32_Security","Win32_System_Threading","Win32_System_JobObjects"' if accounting else ""
+    if accounting and cycles:
+        jobs += ',"Win32_System_WindowsProgramming"'
+    rel = Path(os.path.relpath(ROOT, folder)).as_posix()
+    recorder = "recorder" if adapter == "warp" else rel + "/crates/recorder"
     return f"""[workspace]
 resolver = "3"
 members = ["core"]
@@ -249,9 +331,9 @@ publish = false
 [dependencies]
 lexift-core = {{path="core"}}
 lexift-capture = {{path="{rel}/crates/capture"}}
-lexift-recorder = {{path="{rel}/crates/recorder", features=["native-tests"]}}
+lexift-recorder = {{path="{recorder}", features=["native-tests"{feature}]}}
 lexift-media = {{path="{rel}/crates/media", features=["native-tests"]}}
-windows = {{version="=0.62.2", features=["Win32_UI_HiDpi","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_WinRT","Win32_System_LibraryLoader"]}}
+windows = {{version="=0.62.2", features=["Win32_UI_HiDpi","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_WinRT","Win32_System_LibraryLoader"{jobs}]}}
 tracing = "=0.1.44"
 serde_json = "1"
 
@@ -281,6 +363,20 @@ def write_core(folder):
         write(folder / part, original(name, oid))
 
 
+def gui_header(data):
+    """Only the same x64 Windows GUI subsystem as the Release application."""
+    at = int.from_bytes(data[60:64], "little")
+    return (data[:2] == b"MZ" and 64 <= at <= len(data)-94 and
+            data[at:at+6] == b"PE\0\0\x64\x86" and
+            int.from_bytes(data[at+20:at+22], "little") >= 70 and
+            data[at+24:at+26] == b"\x0b\x02" and data[at+92:at+94] == b"\x02\0")
+
+
+def check_image(path):
+    with checked(path).open("rb") as program:
+        require(gui_header(program.read(4096)), "not the x64 GUI subsystem")
+
+
 def snapshot():
     inputs = [ROOT / "Cargo.lock", ROOT / "Cargo.toml"]
     for parent in ACTUAL:
@@ -289,7 +385,7 @@ def snapshot():
         if (directory_path / "build.rs").exists():
             inputs.append(directory_path / "build.rs")
         inputs.extend((directory_path / "src").rglob("*.rs"))
-    inputs.extend(HERE / item for item in ("prepare.py", "sample.rs.in", "adapters.rs.in",
+    inputs.extend(HERE / item for item in ("prepare.py", "sample.rs.in", "adapters.rs.in", "accounting.rs.in",
                                            "measure.py", "review.py", "check.py"))
     inputs.extend(HERE.parent / item for item in ("Surface.cs", "source.ps1", "verify.py", "compare.py"))
     result = {item.relative_to(ROOT).as_posix(): digest(item) for item in inputs}
@@ -317,7 +413,7 @@ def lock_compatible(folder):
     return digest(folder / "Cargo.lock")
 
 
-def build():
+def build(adapter=None):
     require(sys.platform == "win32", "Windows only")
     platform, changes = modules()
     initial = snapshot()
@@ -339,10 +435,14 @@ def build():
         write(src / name, body.encode())
     write(src / "main.rs", checked(HERE / "sample.rs.in").read_bytes())
     write(src / "adapters.rs", checked(HERE / "adapters.rs.in").read_bytes())
-    write(project / "Cargo.toml", manifest(project).encode())
+    write(src / "accounting.rs", checked(HERE / "accounting.rs.in").read_bytes())
+    driver = stage_warp(project, initial) if adapter == "warp" else {}
+    requested = manifest(project, adapter)
+    write(project / "Cargo.toml", requested.encode())
     write(project / "Cargo.lock", checked(ROOT / "Cargo.lock").read_bytes())
     sources = {p.relative_to(project).as_posix(): digest(p) for p in project.rglob("*.rs")}
-    entry(root / "source.json", dict(archive=COMMIT, platform=BLOBS, inputs=initial, generated=sources))
+    selection = {} if adapter is None else {"adapter": adapter, **driver}
+    entry(root / "source.json", dict(archive=COMMIT, platform=BLOBS, inputs=initial, generated=sources, **selection))
     temp = directory(root / "tmp")
     env = dict(os.environ, TEMP=str(temp), TMP=str(temp), CARGO_NET_OFFLINE="true",
                CARGO_TARGET_DIR=str(root / "output"))
@@ -356,6 +456,9 @@ def build():
                     "-p", "lexift-r10-isolated", "--bin", "lexift-r10-isolated"], cwd=project,
                    env=env, check=True)
     require(snapshot() == initial and lock_compatible(project) == lock and
+            (not driver or (digest(root / "warp.diff") == driver["driver_patch"] and
+                            digest(project / "recorder/Cargo.toml") == driver["private_manifest"])) and
+            checked(project / "Cargo.toml").read_text("utf-8") == requested and
             all(digest(project / p) == expected for p, expected in sources.items()), "source changed")
     # Cargo may hard-link its bin to deps. Copy once to a fresh single-link executable.
     linked = root / "output/release" / EXE
@@ -365,16 +468,20 @@ def build():
             "invalid build image")
     with linked.open("rb") as source, checked(root / EXE, fresh=True).open("xb") as destination:
         shutil.copyfileobj(source, destination)
+    check_image(root / EXE)
     entry(root / "build.json", dict(old=COMMIT, inputs=digest(root / "source.json"), executable=digest(root / EXE),
-                                   patch=digest(root / "legacy.diff"), lock=lock,
+                                   patch=digest(root / "legacy.diff"), lock=lock, **selection,
                                    compiler=subprocess.check_output(["rustc", "-V"], cwd=project).decode().strip()))
     print("ready", root.name)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--build"]:
-        raise SystemExit("use --build for a new offline test replica")
+    variant = None
+    if len(sys.argv)==4 and sys.argv[1:3]==["--build","--adapter"] and sys.argv[3] in ADAPTERS:
+        variant=sys.argv[3]
+    elif sys.argv[1:] != ["--build"]:
+        raise SystemExit("use --build [--adapter baseline|low-power|output|warp]")
     try:
-        build()
+        build(variant)
     except Exception as error:
         raise SystemExit("build failed " + (str(error) if isinstance(error, ValueError) else type(error).__name__))

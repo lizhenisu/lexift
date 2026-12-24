@@ -50,6 +50,29 @@ class TraceTest(unittest.TestCase):
         mixed[4]="r10-gpu-baseline 1 1 0 0"
         self.assertEqual([v["count"] for v in prep.adapters(prep.parse(mixed))["96"]],[1,11])
 
+    def test_legacy_experiment_changes_only_the_next_dependency(self):
+        sys.path.insert(0,str(HERE/"legacy"))
+        import prepare
+        folder=prepare.BASE/"synthetic"/"project"
+        default=tomllib.loads(prepare.manifest(folder))
+        self.assertEqual(default["dependencies"]["lexift-recorder"]["features"],["native-tests"])
+        for name,feature in prepare.GPU.items():
+            experiment=tomllib.loads(prepare.manifest(folder,name))
+            self.assertEqual(experiment["dependencies"]["lexift-recorder"]["features"].pop(),feature)
+            self.assertEqual(default,experiment)
+        private = tomllib.loads(prepare.manifest(folder,"warp"))
+        recorder = private["dependencies"]["lexift-recorder"]
+        self.assertEqual(recorder["path"], "recorder")
+        self.assertNotEqual(recorder["path"], default["dependencies"]["lexift-recorder"]["path"])
+        recorder["path"] = default["dependencies"]["lexift-recorder"]["path"]
+        self.assertEqual(default, private)
+        # A software comparison is never a hardware preparation profile.
+        with self.assertRaises(ValueError):
+            prep.parse([line.replace("baseline", "warp") for line in timeline("baseline")])
+        for bad in ("","system","WARP","warp,output","low-power,output","../invalid",False,["low-power"]):
+            with self.assertRaises(ValueError):
+                prepare.manifest(folder,bad)
+
     def test_paired_p95_is_one_observed_sample(self):
         lines=timeline()
         rows=prep.parse(lines)

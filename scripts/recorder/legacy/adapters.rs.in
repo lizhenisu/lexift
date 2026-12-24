@@ -123,8 +123,8 @@ impl Service {
         let bounds = lexift_capture::Rect::new(
             display.left,
             display.top,
-            display.left + 640,
-            display.top + 360,
+            display.left + case.extent.0 as i32,
+            display.top + case.extent.1 as i32,
         );
         let (send, inbox) = sync_channel(64);
         match self {
@@ -224,7 +224,7 @@ impl Product {
                 if historical(id) != owner
                     || info.interrupted.is_some()
                     || info.video != case.old_video()
-                    || (info.width, info.height) != (640, 360)
+                    || (info.width, info.height) != case.extent
                     || source.file_name().and_then(|s| s.to_str()) != Some("capture.mp4")
                 {
                     return Err("legacy identity");
@@ -252,7 +252,7 @@ impl Product {
                 if info.interrupted.is_some()
                     || info.audio != next::AudioMode::Silent
                     || info.video != case.video
-                    || (info.width, info.height) != (640, 360)
+                    || (info.width, info.height) != case.extent
                     || metrics.audio_samples != 0
                 {
                     return Err("next artifact");

@@ -16,8 +16,8 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from prepare import (BASE, COMMIT, EXE, ROOT, checked, digest, directory, entry, identifier,
-                     manifest, require, snapshot, write)
+from prepare import (BASE, COMMIT, EXE, ROOT, check_image, checked, digest, directory, entry, identifier,
+                     manifest, require, snapshot, warp_manifest, warp_reader, write)
 
 
 @contextmanager
@@ -55,20 +55,49 @@ def layout(build, *, before_capture=True):
     require(receipt["old"] == COMMIT and receipt["inputs"] == digest(root / "source.json") and
             receipt["executable"] == digest(root / EXE) and receipt["patch"] == digest(root / "legacy.diff")
             and receipt["lock"] == digest(root / "project/Cargo.lock"), "build receipt")
+    if before_capture:
+        check_image(root / EXE)
     approved = load(root / "source.json")
     require(approved["archive"] == COMMIT and
             (not before_capture or approved["inputs"] == snapshot()), "different sources")
     project = root / "project"
-    require(checked(project / "Cargo.toml").read_text("utf-8") == manifest(project)
-            and all(re.fullmatch(r"(?:src|core/src)/[\w/]+\.rs", name) and
+    adapter = approved.get("adapter")
+    accounting = "src/accounting.rs" in approved["generated"]
+    cycles = accounting and b"QueryProcessCycleTime" in checked(project / "src/accounting.rs").read_bytes()
+    extra = {name.removeprefix("crates/"):value for name,value in approved["inputs"].items()
+             if name.startswith("crates/recorder/src/")} if adapter == "warp" else {}
+    if extra:
+        require(accounting and digest(root / "warp.diff") == receipt["driver_patch"] == approved["driver_patch"]
+                and digest(project / "recorder/Cargo.toml") == receipt["private_manifest"] == approved["private_manifest"],
+                "software probe files")
+        reader = "recorder/src/windows/capture.rs"
+        if before_capture:
+            require(checked(project / "recorder/Cargo.toml").read_text("utf-8") == warp_manifest(project) and
+                    checked(project / reader).read_text("utf-8") ==
+                    warp_reader(checked(ROOT / "crates" / reader).read_text("utf-8")), "unverified software driver")
+        require(reader in extra and all(approved["generated"].get(name) == value
+                for name,value in extra.items() if name != reader), "non-driver change")
+    else:
+        require(adapter != "warp" and "driver_patch" not in receipt and "private_manifest" not in receipt,
+                "driver identity")
+    require(receipt.get("adapter")==adapter and
+            checked(project / "Cargo.toml").read_text("utf-8") == manifest(project,adapter,accounting,cycles=cycles)
+            and all((re.fullmatch(r"(?:src|core/src)/[\w/]+\.rs", name) or name in extra) and
                     digest(project / name) == value for name, value in approved["generated"].items())
-            and len(approved["generated"]) == 116, "generated sources")
+            and len(approved["generated"]) == 116+int(accounting)+len(extra)
+            and set(extra) <= set(approved["generated"])
+            and (accounting or not before_capture), "generated sources")
     return root, receipt
 
 
+def extent(mode):
+    require(mode in ("Matrix", "Smoke", "CostMatrix", "CostSmoke", "HdMatrix", "HdSmoke"), "mode")
+    return (1920, 1080) if mode.startswith("Hd") else (640, 360)
+
+
 def order(mode):
-    require(mode in ("Matrix", "Smoke"), "mode")
-    return ["rc18", "next", "next", "rc18"] if mode == "Matrix" else ["rc18", "next"]
+    extent(mode)
+    return ["rc18", "next", "next", "rc18"] if mode.endswith("Matrix") else ["rc18", "next"]
 
 
 def source_ids(line):
@@ -146,11 +175,11 @@ def run(build, mode):
                                                 stdin=subprocess.DEVNULL, stdout=output,
                                                 stderr=subprocess.DEVNULL,
                                                 creationflags=subprocess.CREATE_NO_WINDOW,
-                                                timeout=640 if mode == "Matrix" else 110)
+                                                timeout=640 if mode.endswith("Matrix") else 110)
                     elapsed = time.monotonic_ns() - started
                     require(result.returncode == 0 and source.poll() is None, "backend failure")
                     data = checked(log).read_bytes().splitlines()
-                    count = 82 if mode == "Matrix" else 10
+                    count = 82 if mode.endswith("Matrix") else 10
                     require(len(data) == count+2 and data[0] == f"ready {label} {mode} {current}".encode()
                             and data[-1] == b"retired", "missing native rows")
                     results.append(dict(backend=label, log=digest(log), elapsed_ns=elapsed))
@@ -170,7 +199,7 @@ def run(build, mode):
 
 if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[1] != "--desktop":
-        raise SystemExit("use --desktop BUILD Smoke|Matrix on an isolated test desktop")
+        raise SystemExit("use --desktop BUILD [Cost|Hd]Smoke|[Cost|Hd]Matrix on an isolated test desktop")
     try:
         run(*sys.argv[2:])
     except Exception as error:

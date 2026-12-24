@@ -354,7 +354,7 @@ python -I -B scripts/recorder/preparation.py <对应时间戳>
 
 两种指定适配器的实验均采用 `D3D_DRIVER_TYPE_UNKNOWN`。设备创建后从 `IDXGIDevice::GetAdapter` 读回实际适配器，在本次工作进程内比较 LUID。不会记录设备名称、厂商或 LUID。准备探针从专用 120 字节时间表的版本头核对策略标识及三个结果字段。观察 `adapter` 中每屏的实际分布，`dxgi_ordinal` 表示当前 DXGI 枚举序号，`is_minimum_power` 表示实际设备是低功耗优先的首个硬件，`owns_output` 表示该设备驱动选定输出。前两者均无法证明显卡的集成或独立类型。单硬件机器通常三组一致。若控制组本身已命中低功耗首选或输出所属硬件，相应实验不会切换显卡。显示拓扑或枚举顺序发生变化时应重新配对，切勿跨机器或跨重启将序号当设备身份。
 
-`d3d11_device` 包含实验组的选择成本。`dxgi_cast` 计入设备读回和以上分布复核，应与其他实验组的同一阶段比较。
+`d3d11_device` 包含实验组的选择成本。`dxgi_cast` 计入设备读回和以上分布复核，应与其他实验组的同一阶段比较。核对总准备耗时后，再用 `python -I -B scripts/recorder/legacy/prepare.py --build --adapter low-power` 构建实际成片对照。可换成 `baseline` 或 `output`。继续 [原有 Smoke、Matrix 与独立解码流程](legacy/README.md)。只有 Next 的依赖特性发生变化，旧侧和判定阈值保持原样。成片实验保留硬件核对，省去准备探针的额外分布查询和时间表。策略记录在构建收据和报告的 `next_adapter_experiment` 中。未指定该参数的历史收据仍按原清单核验。
 
 ## R-04 私有指针与录制笔迹
 

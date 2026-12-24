@@ -1,7 +1,11 @@
 //! Test-only dynamics comparison. Never starts either desktop application.
+// Match the release application. A console worker with CREATE_NO_WINDOW
+// can attach another console host to the measured job on Windows.
+#![windows_subsystem = "windows"]
 #[cfg(any(not(all(windows, target_arch = "x86_64")), debug_assertions, test))]
 compile_error!("Dedicated x64 Windows release probe only");
 
+mod accounting;
 mod adapters;
 mod recording_capture;
 mod recording_pixels;
@@ -187,6 +191,7 @@ struct Case {
     card: card::Card,
     video: Video,
     moving: bool,
+    extent: (u32, u32),
 }
 
 impl Case {
@@ -230,22 +235,28 @@ fn hold(rx: &Receiver<Event>) -> Test<()> {
     }
 }
 
-fn sample(host: &Service, out: &Path, number: u64, case: Case) -> Test<()> {
+fn sample(
+    host: &Service,
+    out: &Path,
+    number: u64,
+    case: Case,
+    job: Option<&accounting::Job>,
+) -> Test<()> {
     let mut id = Identity {
         session: 1,
         operation: number,
         request: 1,
     };
-    let bitrate = case.video.bitrate(640, 360).map_err(|_| "new bitrate")?;
-    if case
-        .old_video()
-        .bitrate(640, 360)
-        .map_err(|_| "old bitrate")?
-        != bitrate
-    {
+    let (w, h) = case.extent;
+    let bitrate = case.video.bitrate(w, h).map_err(|_| "new bitrate")?;
+    if case.old_video().bitrate(w, h).map_err(|_| "old bitrate")? != bitrate {
         return Err("bitrate");
     }
     case.card.set(2)?;
+    let mut costs = Vec::with_capacity(if job.is_some() { 4 } else { 0 });
+    if let Some(job) = job {
+        costs.push(job.sample(number, false, false)?);
+    }
     let prep = Instant::now();
     let rx = host.prepare(id, case)?;
     if !matches!(next(&rx,"prepare")?,Event::Prepared(a) if a==id) {
@@ -260,7 +271,13 @@ fn sample(host: &Service, out: &Path, number: u64, case: Case) -> Test<()> {
         return Err("start identity");
     }
     let started = start.elapsed();
+    if let Some(job) = job {
+        costs.push(job.sample(number, true, false)?);
+    }
     hold(&rx)?;
+    if let Some(job) = job {
+        costs.push(job.sample(number, true, false)?);
+    }
     case.card.set(3)?;
     id.request += 1;
     let stop = Instant::now();
@@ -280,6 +297,9 @@ fn sample(host: &Service, out: &Path, number: u64, case: Case) -> Test<()> {
         return Err("retirement");
     }
     case.card.set(0)?;
+    if let Some(job) = job {
+        costs.push(job.sample(number, false, true)?);
+    }
     let first = m.first_encoded.ok_or("encoded observation")?;
     let seal = m.stop_to_sealed.ok_or("seal observation")?;
     let submitted = m.first_submitted.ok_or("submit observation")?;
@@ -291,7 +311,7 @@ fn sample(host: &Service, out: &Path, number: u64, case: Case) -> Test<()> {
     {
         return Err("observation order");
     }
-    let receipt = serde_json::json!({
+    let mut receipt = serde_json::json!({
         "clip":number, "dpi":case.card.dpi, "fps":case.video.frame_rate.get(),
         "quality":format!("{:?}",case.video.quality), "moving":case.moving,
         "frames":frames, "duration_us":duration.as_micros(), "target_bps":bitrate,
@@ -302,11 +322,25 @@ fn sample(host: &Service, out: &Path, number: u64, case: Case) -> Test<()> {
         "read_p95_ms":m.read_p95_ms, "delivery_p95_ms":m.delivery_p95_ms,
         "conversion_p95_ms":m.conversion_p95_ms, "submit_p95_ms":m.submit_p95_ms,
     });
+    if job.is_some() {
+        receipt["cost"] = serde_json::json!({"extent":[w,h],"samples":costs});
+        if matches!(host, Service::New(_)) {
+            let checkpoints = m.stop_checkpoints_us.ok_or("missing stop observations")?;
+            receipt["cost"]["stop_us"] = serde_json::json!(checkpoints);
+        }
+    }
     println!("{receipt}");
     io::stdout().flush().map_err(|_| "receipt")
 }
 
-fn matrix(host: &Service, out: &Path, cards: [card::Card; 2], full: bool) -> Test<()> {
+fn matrix(
+    host: &Service,
+    out: &Path,
+    cards: [card::Card; 2],
+    full: bool,
+    extent: (u32, u32),
+    job: Option<&accounting::Job>,
+) -> Test<()> {
     let mut number = 0;
     for card in cards {
         for frame_rate in [FrameRate::Fps30, FrameRate::Fps60] {
@@ -324,7 +358,9 @@ fn matrix(host: &Service, out: &Path, cards: [card::Card; 2], full: bool) -> Tes
                                 quality,
                             },
                             moving: true,
+                            extent,
                         },
+                        job,
                     )?;
                 }
             }
@@ -343,7 +379,9 @@ fn matrix(host: &Service, out: &Path, cards: [card::Card; 2], full: bool) -> Tes
                     quality: Quality::High,
                 },
                 moving: false,
+                extent,
             },
+            job,
         )?;
     }
     Ok(())
@@ -355,7 +393,6 @@ fn run() -> Test<()> {
         return Err("command");
     };
     if arg != "--legacy-r10"
-        || !matches!(mode.as_str(), "Smoke" | "Matrix")
         || env::var("LEXIFT_RECORDING_FIXTURE").as_deref() != Ok("controlled")
         || env::var("LEXIFT_R10_ID").ok().as_ref() != Some(id)
         || id.len() != 32
@@ -365,9 +402,16 @@ fn run() -> Test<()> {
     {
         return Err("authorization");
     }
-    let legacy = match (index.as_str(), mode.as_str()) {
-        ("0", _) | ("3", "Matrix") => true,
-        ("1", _) | ("2", "Matrix") => false,
+    let (extent, metered) = match mode.as_str() {
+        "Smoke" | "Matrix" => ((640, 360), false),
+        "CostSmoke" | "CostMatrix" => ((640, 360), true),
+        "HdSmoke" | "HdMatrix" => ((1920, 1080), true),
+        _ => return Err("mode"),
+    };
+    let full = mode.ends_with("Matrix");
+    let legacy = match (index.as_str(), full) {
+        ("0", _) | ("3", true) => true,
+        ("1", _) | ("2", true) => false,
         _ => return Err("round"),
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -397,6 +441,15 @@ fn run() -> Test<()> {
             b.parse().map_err(|_| "source")?,
         ],
     )?;
+    if cards
+        .iter()
+        .any(|card| card.area.width() < extent.0 || card.area.height() < extent.1)
+    {
+        return Err("controlled window too small");
+    }
+    let job = metered
+        .then(|| accounting::Job::attach(legacy))
+        .transpose()?;
     let work = out.join("scratch");
     fs::create_dir(&work).map_err(|_| "scratch")?;
     WORK.set(work.clone()).map_err(|_| "workspace")?;
@@ -407,7 +460,7 @@ fn run() -> Test<()> {
         mode,
         index
     );
-    let result = matrix(&host, &out, cards, mode == "Matrix");
+    let result = matrix(&host, &out, cards, full, extent, job.as_ref());
     host.shutdown()?;
     result?;
     if !regular_dir(&work)

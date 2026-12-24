@@ -1,0 +1,145 @@
+//! Optional resource measurement for the controlled recording probe only.
+//! The unnamed job accounts for this host and descendants. No limit,
+//! breakaway setting, UI restriction, priority change or kill policy.
+use super::Test;
+use std::{
+    mem::size_of,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::addr_of_mut,
+    time::Instant,
+};
+use windows::Win32::{
+    Foundation::HANDLE,
+    System::{
+        JobObjects::*,
+        Threading::{
+            GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+        WindowsProgramming::QueryProcessCycleTime,
+    },
+};
+
+// Query only members of this new unnamed job. Never write process IDs,
+// paths or handles to receipts. CPU cycles are independent of the sampled
+// kernel/user times, not a wall-time estimate.
+#[repr(C)]
+#[derive(Default)]
+struct Members {
+    assigned: u32,
+    returned: u32,
+    ids: [usize; 2],
+}
+
+fn cycles(job: HANDLE, active: u32) -> Test<[u64; 2]> {
+    let mut members = Members::default();
+    let mut result = [0; 2];
+    // SAFETY: the two-DWORD header and aligned pointer slots match the
+    // Win32 variable-size ID list. Excess membership fails the bounded call.
+    unsafe {
+        QueryInformationJobObject(
+            Some(job),
+            JobObjectBasicProcessIdList,
+            addr_of_mut!(members).cast(),
+            size_of::<Members>() as u32,
+            None,
+        )
+        .map_err(|_| "job members")?;
+        if !matches!(active, 1 | 2) || members.assigned != active || members.returned != active {
+            return Err("job member count");
+        }
+        let host = GetCurrentProcessId();
+        if !members.ids[..active as usize].contains(&(host as usize)) {
+            return Err("job host");
+        }
+        QueryProcessCycleTime(GetCurrentProcess(), &mut result[0]).map_err(|_| "host cycles")?;
+        if active == 2 {
+            let id = members.ids[usize::from(members.ids[0] == host as usize)];
+            let id = u32::try_from(id).map_err(|_| "worker identity")?;
+            if id == 0 || id == host {
+                return Err("worker identity");
+            }
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id)
+                .map_err(|_| "worker query")?;
+            let _owner = OwnedHandle::from_raw_handle(handle.0);
+            let mut member = windows::core::BOOL::default();
+            IsProcessInJob(handle, Some(job), &mut member).map_err(|_| "worker scope")?;
+            if !member.as_bool() {
+                return Err("worker membership");
+            }
+            QueryProcessCycleTime(handle, &mut result[1]).map_err(|_| "worker cycles")?;
+        }
+    }
+    Ok(result)
+}
+
+pub(crate) struct Job {
+    handle: OwnedHandle,
+    origin: Instant,
+    children: bool,
+}
+
+impl Job {
+    pub fn attach(legacy: bool) -> Test<Self> {
+        // SAFETY: no name or inheritable handle. Only this process is
+        // assigned. The system accounts for children it creates later.
+        let job = unsafe {
+            let raw = CreateJobObjectW(None, None).map_err(|_| "job creation")?;
+            let handle = OwnedHandle::from_raw_handle(raw.0);
+            AssignProcessToJobObject(raw, GetCurrentProcess()).map_err(|_| "job membership")?;
+            handle
+        };
+        Ok(Self {
+            handle: job,
+            origin: Instant::now(),
+            children: !legacy,
+        })
+    }
+
+    pub fn sample(&self, id: u64, during: bool, complete: bool) -> Test<serde_json::Value> {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        let mut memory = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        let job = HANDLE(self.handle.as_raw_handle());
+        // SAFETY: each pointer and size matches the specific Win32 query.
+        // The handle remains owned by this same probe throughout the read.
+        unsafe {
+            QueryInformationJobObject(
+                Some(job),
+                JobObjectBasicAccountingInformation,
+                addr_of_mut!(info).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                None,
+            )
+            .map_err(|_| "job accounting")?;
+            QueryInformationJobObject(
+                Some(job),
+                JobObjectExtendedLimitInformation,
+                addr_of_mut!(memory).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                None,
+            )
+            .map_err(|_| "job memory")?;
+        }
+        let expected = if self.children {
+            id + u64::from(during || complete)
+        } else {
+            1
+        };
+        if u64::from(info.TotalProcesses) != expected
+            || info.ActiveProcesses != 1 + u32::from(during && self.children)
+            || info.TotalTerminatedProcesses != 0
+            || info.TotalUserTime < 0
+            || info.TotalKernelTime < 0
+            || memory.PeakJobMemoryUsed == 0
+        {
+            return Err("job scope");
+        }
+        let [host_cycles, worker_cycles] = cycles(job, info.ActiveProcesses)?;
+        Ok(serde_json::json!({
+            "host_cycles":host_cycles, "worker_cycles":worker_cycles,
+            "at_us":self.origin.elapsed().as_micros(),
+            "user_ticks":info.TotalUserTime, "kernel_ticks":info.TotalKernelTime,
+            "processes":info.TotalProcesses, "active":info.ActiveProcesses,
+            "terminated":info.TotalTerminatedProcesses, "job_peak":memory.PeakJobMemoryUsed
+        }))
+    }
+}
