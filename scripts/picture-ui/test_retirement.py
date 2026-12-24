@@ -59,6 +59,41 @@ def fixture(case, lang):
 
 
 class Tests(unittest.TestCase):
+    def test_each_reopen_requires_an_independent_stop_and_idle_proof(self):
+        original = fixture("mixedDrain", "en")
+        rows = {r["point"]: r for r in original}
+        second = copy.deepcopy(original[original.index(rows["replacement"]):])
+        second[2]["index"] = 2
+        second[-1].update(workers=3, tracked_windows=37)
+        closed = exited(True)
+        for part in closed:
+            part["processes"] = {"cycle": part["processes"].pop("first")}
+        rows["fresh"]["index"] = 1
+
+        def observation(tag, ms):
+            return rows["empty"] | dict(point=tag, time_ms=ms, app=rows["empty"]["app"] | dict(cpu_ms=ms//100))
+
+        samples = [observation("empty", 0)]
+        samples.extend(observation(f"empty-{s}s", s*1000) for s in (5, 62, 68))
+        samples.extend([rows["drained"], rows["replacement"], receipt("closed"), rows["fresh"],
+                        rows["worker-stop"], *closed, observation("cycle-empty", 70000),
+                        dict(point="cycle-closed", windows=5, index=1, archived=True)])
+        samples.extend(observation(f"cycle-{s}s", 70000+s*1000) for s in (5, 62, 68))
+        run = original[:original.index(rows["empty"])] + samples + second
+
+        def review(series):
+            return check.scenario(series, "mixedDrain", "en", 2, True)
+
+        self.assertEqual(review(run)["idle_delta"]["private"], 0)
+        for i, row in enumerate(run):
+            with self.subTest(missing=row["point"]), self.assertRaises(ValueError):
+                review(run[:i]+run[i+1:])
+        with self.assertRaises(ValueError):
+            check.scenario(run, "mixedDrain", "en", 1, True)
+        samples[-1]["time_ms"] -= 1
+        with self.assertRaises(ValueError):
+            review(run)
+
     def test_all_paths_and_missing_receipts(self):
         for case in check.CASES:
             for lang in ("zh", "en"):
@@ -93,6 +128,11 @@ class Tests(unittest.TestCase):
         busy = dict.fromkeys(check.GPU, 64.0) | dict(memory_instances=1)
         for good in (empty, busy):
             check.memory(good)
+        for field in check.GPU:
+            with self.assertRaises(ValueError):
+                check.memory(empty | {field: 0})
+            with self.assertRaises(ValueError):
+                check.memory(busy | {field: None})
         for bad in (empty | dict(committed=2048), empty | dict(memory_instances=1),
                     busy | dict(dedicated=-1), busy | dict(shared=float("nan")),
                     busy | dict(committed=True), busy | dict(committed=3.125)):

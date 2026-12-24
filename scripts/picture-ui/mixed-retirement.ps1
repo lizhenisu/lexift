@@ -26,6 +26,7 @@ function Read-MixedActor([Diagnostics.Process]$Actor) {
     $gpu=$proof.gpu.Read($Actor.Id)
     $windows=[Lexift.Lifecycle.Desktop]::Count($Actor.Id)
     return @{threads=$Actor.Threads.Count;handles=[MixedProbe]::Handles($Actor.SafeHandle)
+        cpu_ms=[long]$Actor.TotalProcessorTime.TotalMilliseconds
         gdi=[Lexift.Lifecycle.Desktop]::Objects($Actor,0);user=[Lexift.Lifecycle.Desktop]::Objects($Actor,1)
         windows=$windows.Total;visible=$windows.Visible;working=$Actor.WorkingSet64;private=$Actor.PrivateMemorySize64
         memory_instances=$gpu.MemoryInstances;engines=$gpu.EngineInstances;committed=$gpu.CommittedBytes
@@ -50,6 +51,7 @@ function Write-MixedActive([string]$Point,[Diagnostics.Process]$Worker) {
     # The script and the synthetic source have independent handle and UIA
     # lifetimes. Keep both distinct from the verified application and WGC.
     Write-Record 'retirement.jsonl' @{test=$tag;point=$Point;app=$client;worker=$capture
+        time_ms=$proof.duration.ElapsedMilliseconds
         source=$sourceActor;observer=(Read-MixedActor $proof.observer)}
 }
 
@@ -131,11 +133,13 @@ function Read-MixedReleased([Diagnostics.Process]$Actor) {
         shared=$gpu.SharedBytes;counter_retry=$gpu.RetriedStatus}
 }
 
-function Wait-MixedRelease([switch]$WorkerOnly) {
+function Wait-MixedRelease([switch]$WorkerOnly,[Diagnostics.Process]$CycleWorker) {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $confirmed=0
     do {
-        $actors=@{first=(Read-MixedReleased $proof.first)}
+        $actors=if ($CycleWorker) {@{cycle=(Read-MixedReleased $CycleWorker)}} else {
+            @{first=(Read-MixedReleased $proof.first)}
+        }
         $icon=$proof.probe.IconStatus()
         $hostNow=[TrayProbe]::Host($ownerId)
         if ($WorkerOnly) {
@@ -317,20 +321,21 @@ function Close-MixedOwners {
     Wait-MixedRelease -WorkerOnly
     Confirm-MixedQuiet
     Write-MixedActive 'empty' $null
-    if ($Settle) {
-        [Threading.Thread]::Sleep(5700)
-        Confirm-MixedQuiet
-        Write-MixedActive 'empty-5s' $null
-        [Threading.Thread]::Sleep(56600)
-        Confirm-MixedQuiet
-        Write-MixedActive 'empty-62s' $null
-    }
+    if ($Settle) {Measure-MixedIdle 'empty'}
     Write-Record 'retirement.jsonl' @{test=$tag;point='drained';visible_group_retired=$visible.Count
         hidden_group_retired=$retained.Count;manager_retired=$true;cancelled=$true;late_outputs=0;
         owner_alive=$true;settled=[bool]$Settle}
 }
 
-function Start-NextLivePin {
+function Measure-MixedIdle([string]$Prefix) {
+    foreach ($sample in @(@(5700,5),@(56600,62),@(6300,68))) {
+        [Threading.Thread]::Sleep($sample[0])
+        Confirm-MixedQuiet
+        Write-MixedActive "$Prefix-$($sample[1])s" $null
+    }
+}
+
+function Start-NextLivePin([int]$Index) {
     $script:stage="$tag/rearm"
     [void](Set-CaptureDocument $desktopSource -Axis Clear -Dpi $scale)
     [void][Desktop]::DwmFlush()
@@ -344,10 +349,10 @@ function Start-NextLivePin {
     Assert-PinEdges
     $proof.fresh=@($pin)+@($heldEdges)
     $proof.second=Get-MixedWorker
-    if ($pin -in $targets -or $proof.first.Id -eq $proof.second.Id -or !$proof.first.HasExited) {
+    if ($pin -in $targets -or !$proof.workers.Add($proof.second.Id) -or !$proof.first.HasExited) {
         throw 'mixed worker not replaced'
     }
-    $one=Save-Client $pin "$tag-new"
+    $one=Save-Client $pin "$tag-new-$Index"
     $color=if ($desktopSource.Displays[0].Hwnd -eq $desktopSource.Current.Hwnd){'29485F'}else{'55416E'}
     $base=$one.Count($color,3)
     if ($one.Width -ne 412 -or $one.Height -ne 330 -or $base -lt 412*330*0.70) {
@@ -358,7 +363,7 @@ function Start-NextLivePin {
     $attempt=0
     do {
         if ($clock.ElapsedMilliseconds -gt 4100) {throw 'live source did not update again'}
-        $two=Save-Client $pin "$tag-new-change-$attempt"
+        $two=Save-Client $pin "$tag-new-$Index-change-$attempt"
         ++$attempt
     } while ($base-$two.Count($color,3) -lt 412*330*0.015)
     if ($two.Width -ne 412 -or $two.Height -ne 330 -or
@@ -367,14 +372,49 @@ function Start-NextLivePin {
     Assert-MixedPublication
     Write-MixedActive 'replacement' $proof.second
     Confirm-MixedReceipt $true $false
-    Write-Record 'retirement.jsonl' @{test=$tag;point='fresh';new_process=$true;new_owner=$true
+    Write-Record 'retirement.jsonl' @{test=$tag;point='fresh';index=$Index;new_process=$true;new_owner=$true
         width=412;height=330;updated=$true;prior_publications=0}
+}
+
+function Close-ReopenedPin([int]$Index) {
+    $script:stage="$tag/reclose"
+    Confirm-PictureFixture
+    $pin=$proof.fresh[0]
+    if ($proof.fresh.Count -ne 5 -or ![Desktop]::Owned($ownerId,$pin) -or
+        $proof.probe.Child() -ne $proof.second.Id) {throw 'mixed owner not retained'}
+    # Keep the previous receipt in this nonce profile. Each new session
+    # must produce a new, exclusive file before the next image is accepted.
+    $file=Join-Path $directory 'live-retirement-closed'
+    $next=Join-Path $directory "live-retirement-closed-$Index"
+    $id=[Native]::Inspect($file,$false)
+    if (!$id -or [Native]::Inspect($next,$false) -or [IO.FileInfo]::new($file).Length -ne 0 -or
+        [Native]::Inspect($directory,$true) -cne $key) {throw 'mixed retirement lost permission'}
+    [IO.File]::Move($file,$next,$false)
+    if ([Native]::Inspect($next,$false) -cne $id -or [Native]::Inspect($file,$false) -or
+        [Native]::Inspect($directory,$true) -cne $key) {throw 'mixed retirement lost permission'}
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    [Desktop]::Close($ownerId,$pin)
+    Wait-MixedWorker $proof.second $clock
+    Wait-MixedWindows $proof.fresh
+    Wait-MixedRelease -WorkerOnly -CycleWorker $proof.second
+    Confirm-MixedQuiet
+    Write-MixedActive 'cycle-empty' $null
+    Write-Record 'retirement.jsonl' @{test=$tag;point='cycle-closed';index=$Index;windows=5;archived=$true}
+    $proof.second.Dispose()
+    [void]$leases.Remove($proof.second)
+    $proof.second=$null
+    $proof.fresh=@()
 }
 
 function Invoke-MixedRetirement {
     if ($case -eq 'mixedDrain') {
         Close-MixedOwners
-        Start-NextLivePin
+        for ($round=1;$round -lt $ReopenCount;$round++) {
+            Start-NextLivePin $round
+            Close-ReopenedPin $round
+        }
+        if ($Settle -and $ReopenCount -gt 1) {Measure-MixedIdle 'cycle'}
+        Start-NextLivePin $ReopenCount
         $script:stage="$tag/release"
         Set-TestFocus
         $proof.menu=Open-HotPanel 32
@@ -405,7 +445,7 @@ function Invoke-MixedRetirement {
     Assert-MixedPublication
     Confirm-MixedReceipt ($case -eq 'mixedDrain') $true
     Write-Record 'retirement.jsonl' @{test=$tag;point='complete';app_exit=0;upper_ms=$exitMs
-        workers=1+[int]($null -ne $proof.second);tracked_windows=$all.Count;shell_retired=$true
+        workers=$proof.workers.Count;tracked_windows=($all.Count+5*($ReopenCount-1));shell_retired=$true
         app_keys_free=2;selection_key_free=$true;source_retained=$true;cancelled=$copy;artifacts=0;
         owner_gpu_observed=$proof.ownerObserved;worker_gpu_observed=$proof.workerObserved}
     if (!$proof.ownerObserved -or !$proof.workerObserved){throw 'unavailable mixed GPU observation'}
@@ -430,8 +470,10 @@ function Test-MixedRetirement {
         $leases.Add($gpu)
         $proof=@{owner=$owner;observer=$observer;gpu=$gpu;host=$trayHost;explorer=$shell
             probe=[MixedProbe]::new($ownerId,$trayHost);first=$null;second=$null;fresh=@()
-            ownerObserved=$false;workerObserved=$false}
+            ownerObserved=$false;workerObserved=$false;duration=[Diagnostics.Stopwatch]::StartNew()
+            workers=[Collections.Generic.HashSet[int]]::new()}
         $proof.first=Get-MixedWorker
+        [void]$proof.workers.Add($proof.first.Id)
         Confirm-MixedReceipt $false $false
         Write-MixedActive 'live' $proof.first
         Test-MixedPictureShutdown

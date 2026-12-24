@@ -15,6 +15,7 @@ param(
         'annotationPin','annotationEdit','annotationEmpty','annotationReveal')][string[]]$Cases=@('client','frame'),
     [ValidateSet('Alt+A','Alt+F7')][string]$AnnotationShortcut='Alt+A',
     [ValidateRange(1,10)][int]$Retained=10,
+    [ValidateRange(1,40)][int]$ReopenCount=1,
     [switch]$Settle,
     [switch]$Check
 )
@@ -23,6 +24,9 @@ $ErrorActionPreference='Stop'
 $retirementCases='mixedDrain','mixedTrayEdit','mixedTrayPreview'
 $retirementTest=$Check -or @($Cases | Where-Object {$_ -in $retirementCases}).Count -gt 0
 if ($Settle -and 'mixedDrain' -notin $Cases){throw 'settling requires mixedDrain'}
+if ($ReopenCount -gt 1 -and ($Cases.Count -ne 1 -or $Cases[0] -ne 'mixedDrain' -or $Dpi.Count -ne 1)) {
+    throw 'use one mixedDrain session and one screen for repeated reopening'
+}
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1') -WithTrayProbe:$retirementTest
 Add-Type -Path (Join-Path $PSScriptRoot '../installation/Native.cs')
 Add-Type -Path (Join-Path $PSScriptRoot 'Pin.cs')
@@ -83,7 +87,7 @@ $lastTree=@{}
 $passed=0
 try{
     Write-Record 'session.json' @{sha256=$digest;dpi=$Dpi;locale=$Language;theme=$Theme;scenarios=$Cases;
-        clipboard=$false;fixture=$true;annotation=$AnnotationShortcut}
+        clipboard=$false;fixture=$true;annotation=$AnnotationShortcut;reopen=$ReopenCount;settle=[bool]$Settle}
     $uiaCache=New-Cache
     $cursor=[Lexift.Appearance.Desktop]::Cursor()
     $displays=@([Lexift.Appearance.Desktop]::Displays())

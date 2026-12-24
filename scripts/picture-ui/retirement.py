@@ -60,11 +60,11 @@ def memory(info):
     for field in GPU:
         value = info[field]
         if value is None:
-            require(field != "committed" or n == 0, "missing GPU commitment")
+            require(n == 0, "missing GPU bytes")
         else:
             require(type(value) in (int, float) and 0 <= value <= 2**63 and int(value) == value,
                     "GPU bytes")
-            require(field != "committed" or n > 0, "unattributed commitment")
+            require(n > 0, "unattributed GPU bytes")
 
 
 def actor(info):
@@ -87,9 +87,10 @@ def live(row, worker=True):
         fields(row["app"], visible=0)
 
 
-def clean_releases(rows, running, second):
+def clean_releases(rows, running, second, cycle=False):
     require(2 <= len(rows) <= 32, "release observations")
-    expected = {"first"} if running else ({"first", "app", "second"} if second else {"first", "app"})
+    expected = ({"cycle" if cycle else "first"} if running else
+                {"first", "app", "second"} if second else {"first", "app"})
     previous = -1
     stable = 0
     for row in rows:
@@ -118,14 +119,17 @@ def proof(row, closed, exited):
     fields(row["evidence"], closed=closed, exit=exited, unverified=False)
 
 
-def scenario(rows, case, lang):
+def scenario(rows, case, lang, reopen=1, settle=None):
     drain, copying = case == "mixedDrain", case != "mixedTrayPreview"
+    require(type(reopen) is int and 1 <= reopen <= 40 and (drain or reopen == 1), "session count")
+    require((settle is None and reopen == 1) or type(settle) is bool, "settling mode")
     points = defaultdict(list)
     for index, row in enumerate(rows):
         points[row["point"]].append((index, row))
     order = []
 
     def event(key, n=0):
+        require(n < len(points[key]), "missing " + key)
         index, row = points[key][n]
         require(not order or index > order[-1], "event order")
         order.append(index)
@@ -135,14 +139,36 @@ def scenario(rows, case, lang):
         require(len(points[key]) == 1, "missing or repeated " + key)
         return event(key)
 
-    def release(running):
-        releases = [(i, row) for i, row in points["released"] if row["app_running"] is running]
-        require(releases and releases[0][0] > order[-1], "release order")
-        order.append(releases[-1][0])
-        return clean_releases([row for _, row in releases], running, drain)
+    releases = iter(points["released"])
+    batches = []
+    for index, row in releases:
+        if not batches or batches[-1][-1][0]+1 != index:
+            batches.append([])
+        batches[-1].append((index, row))
+
+    def release(running, cycle=False):
+        require(batches and batches[0][0][0] > order[-1], "release order")
+        batch = batches.pop(0)
+        order.append(batch[-1][0])
+        return clean_releases([row for _, row in batch], running, drain, cycle)
+
+    def idle(prefix, start):
+        previous = start
+        for seconds in (5, 62, 68):
+            sample = once(f"{prefix}-{seconds}s")
+            live(sample, False)
+            require(nonnegative(sample["time_ms"]) and sample["time_ms"] > previous["time_ms"] and
+                    sample["time_ms"] - start["time_ms"] >= seconds*1000, "idle clock")
+            require(nonnegative(sample["app"]["cpu_ms"]) and
+                    sample["app"]["cpu_ms"] >= previous["app"]["cpu_ms"], "CPU time")
+            previous = sample
+        return previous["app"]
 
     require(rows[0]["point"] == "job-proof" and rows[-1]["point"] == "complete", "truncated case")
-    count = 2 if drain else 1
+    count = 1+reopen if drain else 1
+    require(len(batches) == count and len(points["fresh"]) == len(points["replacement"]) == count-1
+            and len(points["cycle-empty"]) == len(points["cycle-closed"]) == max(0, count-2), "cycle count")
+    idle_delta = {}
     require(len(points["job-proof"]) == count+1 and len(points["worker-stop"]) == count,
             "retirement receipts")
     proof(event("job-proof"), False, False)
@@ -157,19 +183,39 @@ def scenario(rows, case, lang):
         require(not points["tray"] and not points["selection"] and not points["bindings"], "unexpected menu")
         event("worker-stop")
         release(True)
-        live(once("empty"), False)
-        if points["empty-5s"] or points["empty-62s"]:
+        empty = once("empty")
+        live(empty, False)
+        if settle is True:
+            before = idle("empty", empty)
+        elif settle is None and (points["empty-5s"] or points["empty-62s"]):
             live(once("empty-5s"), False)
             live(once("empty-62s"), False)
+        else:
+            require(not any(points[f"empty-{s}s"] for s in (5, 62, 68)), "unexpected idle samples")
         fields(once("drained"), visible_group_retired=21, hidden_group_retired=5,
                manager_retired=True, cancelled=True, late_outputs=0, owner_alive=True,
                settled=bool(points["empty-62s"]))
-        replacement = once("replacement")
-        live(replacement)
-        active.append(replacement)
-        proof(event("job-proof", 1), True, False)
-        fields(once("fresh"), new_process=True, new_owner=True, width=412, height=330, updated=True,
-               prior_publications=0)
+        for i in range(reopen):
+            replacement = event("replacement", i)
+            live(replacement)
+            active.append(replacement)
+            proof(event("job-proof", i+1), True, False)
+            fresh = event("fresh", i)
+            fields(fresh, new_process=True, new_owner=True, width=412, height=330, updated=True,
+                   prior_publications=0)
+            if settle is not None:
+                fields(fresh, index=i+1)
+            if i+1 == reopen:
+                break
+            event("worker-stop", i+1)
+            release(True, cycle=True)
+            quiet = event("cycle-empty", i)
+            live(quiet, False)
+            fields(event("cycle-closed", i), index=i+1, windows=5, archived=True)
+            if settle and i+2 == reopen:
+                after = idle("cycle", quiet)
+                idle_delta = {key: after[key]-before[key] for key in (
+                    "working", "private", "handles", "threads", "user", "gdi", "windows")}
     else:
         require(not any(row["app_running"] for _, row in points["released"]), "premature drain")
         menu = once("tray")
@@ -190,12 +236,12 @@ def scenario(rows, case, lang):
     released = release(False)
     proof(event("job-proof", count), drain, True)
     done = once("complete")
-    fields(done, app_exit=0, workers=count, tracked_windows=pending["tracked"]+1+5*int(drain),
+    fields(done, app_exit=0, workers=count, tracked_windows=pending["tracked"]+1+5*(count-1),
            shell_retired=True, app_keys_free=2, selection_key_free=True, source_retained=True,
            cancelled=copying, artifacts=0, owner_gpu_observed=True, worker_gpu_observed=True)
     require(nonnegative(done["upper_ms"]), "exit clock")
     return dict(workers=count, windows=done["tracked_windows"], exit_ms=done["upper_ms"],
-                settled=bool(points["empty-62s"]), zero_ms=released)
+                settled=bool(points["empty-62s"]), zero_ms=released, idle_delta=idle_delta)
 
 
 def audit(stamp, digest):
@@ -215,7 +261,9 @@ def audit(stamp, digest):
     for row in read(stamp, "retirement.jsonl"):
         grouped[row["test"]].append(row)
     require(tags and list(grouped) == list(tags), "tag mismatch")
-    return {tag:scenario(grouped[tag], case, session["locale"]) for tag, case in tags.items()}
+    require(("reopen" in session) == ("settle" in session), "incomplete protocol")
+    return {tag:scenario(grouped[tag], case, session["locale"], session.get("reopen", 1),
+                         session.get("settle")) for tag, case in tags.items()}
 
 
 if __name__ == "__main__":
