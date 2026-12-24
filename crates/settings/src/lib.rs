@@ -90,6 +90,7 @@ pub struct Settings {
     resetting: bool,
     exiting: bool,
     focus: FocusHandle,
+    sidebar: FocusHandle,
     guide_manage: FocusHandle,
     shortcuts: Entity<Shortcuts>,
     feature_shortcuts: Vec<Entity<Shortcuts>>,
@@ -244,6 +245,7 @@ impl Settings {
             reading: Default::default(),
             resetting: false,
             exiting: false,
+            sidebar: cx.focus_handle(),
             guide_manage: cx.focus_handle().tab_stop(true),
             shortcuts,
             feature_shortcuts,
@@ -301,10 +303,10 @@ impl Settings {
             {
                 services.update(cx, |editor, cx| editor.left_page(window, cx));
             }
-            // A deep link can leave a text field alive on an unmounted page.
-            // Return keyboard routing to the settings window without changing
-            // the draft, activating the OS window, or taking a modal's focus.
-            if !window.has_active_dialog(cx) {
+            // An editor from the outgoing page must stop handling shortcuts.
+            // The sidebar stays mounted. Keep its roving keyboard focus so a
+            // second page change works without another Tab.
+            if !self.sidebar.contains_focused(window, cx) && !window.has_active_dialog(cx) {
                 self.focus.focus(window, cx);
             }
             self.reading = Default::default();
@@ -632,7 +634,14 @@ impl Render for Settings {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.navigation(layout, language, cx))
+                    .child(
+                        div()
+                            .track_focus(&self.sidebar)
+                            .w(layout.sidebar)
+                            .h_full()
+                            .flex_none()
+                            .child(self.navigation(layout, language, cx)),
+                    )
                     .child(
                         v_flex()
                             .flex_1()

@@ -367,3 +367,41 @@ fn deep_links_release_the_hidden_editor_but_reselecting_the_page_keeps_it(cx: &m
         .unwrap();
     cx.run_until_parked();
 }
+
+#[gpui_kit::test]
+fn sidebar_keeps_the_keyboard_for_consecutive_page_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Appearance::default().install(cx);
+        let key = Hotkey::default();
+        cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
+    });
+    let mut mounted = None;
+    let handle = cx.open_window(size(px(672.), px(492.)), |window, cx| {
+        let editor = cx.new(|cx| Settings::new(Page::Appearance, window, cx));
+        mounted = Some(editor.clone());
+        Root::new(editor, window, cx)
+    });
+    let editor = mounted.unwrap();
+    for (keys, expected) in [
+        (&["tab", "home", "enter"][..], Page::General),
+        (&["end", "space"], Page::About),
+        (&["up", "enter"], Page::Guide),
+        (&["down", "enter"], Page::About),
+        (&["tab", "shift-tab", "home", "space"], Page::General),
+    ] {
+        for key in keys {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update(|cx| assert_eq!(editor.read(cx).page, expected, "{keys:?}"));
+    }
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
