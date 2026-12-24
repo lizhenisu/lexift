@@ -1029,7 +1029,7 @@ fn rotated_extents(width: f32, height: f32, angle: f32) -> (f32, f32) {
 
 /// Bounding box of the drawn pixels of a rasterised watermark. Tiling follows the
 /// ink rather than the line box, which also carries ascent and descent.
-fn ink_extents(image: &Pixmap) -> Option<(f32, f32)> {
+fn ink_bounds(image: &Pixmap) -> Option<Bounds> {
     let width = image.width() as usize;
     if width == 0 {
         return None;
@@ -1046,7 +1046,12 @@ fn ink_extents(image: &Pixmap) -> Option<(f32, f32)> {
         min_y = min_y.min(y);
         max_y = max_y.max(y);
     }
-    (min_x <= max_x).then(|| ((max_x - min_x + 1) as f32, (max_y - min_y + 1) as f32))
+    (min_x <= max_x).then_some(Bounds {
+        left: min_x as f32,
+        top: min_y as f32,
+        right: (max_x + 1) as f32,
+        bottom: (max_y + 1) as f32,
+    })
 }
 
 /// Lattice steps for one tile: the column step runs at -45° and the row step at
@@ -1181,10 +1186,12 @@ pub fn draw_watermark(
     let top = layout_monitor.top as f32;
     let mw = (layout_monitor.right - layout_monitor.left) as f32;
     let mh = (layout_monitor.bottom - layout_monitor.top) as f32;
-    let margin = 16. * scale;
+    let Some(ink) = ink_bounds(&image) else {
+        return;
+    };
     if watermark.position == WatermarkPosition::Tile {
         let (tile_width, tile_height) = (width as f32, height as f32);
-        let ink = ink_extents(&image).unwrap_or((tile_width, tile_height));
+        let ink = (ink.width(), ink.height());
         for (center_x, center_y) in tile_centres(layout_monitor, ink, (tile_width, tile_height)) {
             composite(
                 target,
@@ -1202,28 +1209,35 @@ pub fn draw_watermark(
         }
         return;
     }
+    // The raster includes space for glyph overhangs and an editing caret.
+    // Anchor the painted bounds, preserving the monitor origin even when
+    // a partial capture or a preview tile only sees part of the text.
+    let (ink_width, ink_height) = (ink.width(), ink.height());
+    let margin = (16. * scale).round();
     let x = match watermark.position {
         WatermarkPosition::TopLeft | WatermarkPosition::BottomLeft => left + margin,
-        WatermarkPosition::TopRight | WatermarkPosition::BottomRight => left + mw - w - margin,
-        _ => left + (mw - w) / 2.,
-    };
+        WatermarkPosition::TopRight | WatermarkPosition::BottomRight => {
+            left + mw - ink_width - margin
+        }
+        _ => left + ((mw - ink_width) / 2.).floor(),
+    } - ink.left;
     let y = match watermark.position {
         WatermarkPosition::TopLeft | WatermarkPosition::TopRight | WatermarkPosition::TopCenter => {
             top + margin
         }
         WatermarkPosition::BottomLeft
         | WatermarkPosition::BottomRight
-        | WatermarkPosition::BottomCenter => top + mh - h - margin,
-        _ => top + (mh - h) / 2.,
-    };
+        | WatermarkPosition::BottomCenter => top + mh - ink_height - margin,
+        _ => top + ((mh - ink_height) / 2.).floor(),
+    } - ink.top;
     composite(
         target,
         &image,
         Bounds {
             left: x,
             top: y,
-            right: x + w,
-            bottom: y + h,
+            right: x + width as f32,
+            bottom: y + height as f32,
         },
         0.,
         region,
@@ -1943,6 +1957,80 @@ mod tests {
             left > 100 && right > 100,
             "tile pixels: left={left}, right={right}"
         );
+    }
+
+    #[test]
+    fn fixed_watermarks_position_visible_ink_and_keep_the_same_crop() {
+        use WatermarkPosition::*;
+        let monitor = Rect {
+            left: -872,
+            top: -247,
+            right: -71,
+            bottom: 252,
+        };
+        let positions = [
+            (TopLeft, 0, 0),
+            (TopCenter, 1, 0),
+            (TopRight, 2, 0),
+            (Center, 1, 1),
+            (BottomLeft, 0, 2),
+            (BottomCenter, 1, 2),
+            (BottomRight, 2, 2),
+        ];
+        for (scale, margin) in [(1., 16), (1.25, 20)] {
+            for (position, column, row) in positions {
+                let watermark = Watermark {
+                    template: "MWi 41780".into(),
+                    content: "MWi 41780".into(),
+                    font_family: "Segoe UI".into(),
+                    font_size: 28.,
+                    opacity: 100,
+                    color: [29, 158, 113],
+                    position,
+                };
+                let mut full = Pixmap::new(801, 499).unwrap();
+                draw_watermark(&mut full, &watermark, monitor, monitor, scale);
+                let mut min = [usize::MAX; 2];
+                let mut max = [0; 2];
+                for (i, pixel) in full.pixels().iter().enumerate() {
+                    if pixel.alpha() != 0 {
+                        for (axis, v) in [i % 801, i / 801].into_iter().enumerate() {
+                            min[axis] = min[axis].min(v);
+                            max[axis] = max[axis].max(v + 1);
+                        }
+                    }
+                }
+                for (axis, anchor, extent) in [(0, column, 801), (1, row, 499)] {
+                    let (near, far) = (min[axis], extent - max[axis]);
+                    assert!(near < extent && far < extent);
+                    let error = match anchor {
+                        0 => near.abs_diff(margin),
+                        1 => near.abs_diff(far),
+                        _ => far.abs_diff(margin),
+                    };
+                    assert!(
+                        error <= 1,
+                        "{position:?} scale={scale} axis={axis} offset={error}"
+                    );
+                }
+                // Crop across the ink. The capture origin must never move
+                // the anchor from the original monitor to the export box.
+                let x = ((min[0] + max[0]) / 2).min(801 - 64);
+                let y = (min[1] - 2).min(499 - 36);
+                let mut crop = Pixmap::new(64, 36).unwrap();
+                let region = Rect {
+                    left: monitor.left + x as i32,
+                    top: monitor.top + y as i32,
+                    right: monitor.left + x as i32 + 64,
+                    bottom: monitor.top + y as i32 + 36,
+                };
+                draw_watermark(&mut crop, &watermark, region, monitor, scale);
+                for (dy, line) in crop.pixels().as_chunks::<64>().0.iter().enumerate() {
+                    let start = (y + dy) * 801 + x;
+                    assert_eq!(line, &full.pixels()[start..start + 64]);
+                }
+            }
+        }
     }
 
     #[test]
