@@ -675,7 +675,19 @@ try {
   const dirs=args.filter(s=>!['--retirement','--self-test','--series','--snapshot-series'].includes(s));
   const out=join(root,'target/m7/analysis');
   let result,name;
-  if (retirement) {
+  if (args[0]==='--idle-comparison') {
+    const audit=args.at(-1)==='--audit';
+    valid(args.length===dirs.length && [5,7].includes(args.length-Number(audit)),'Pass two SHA256s, then AB or ABBA run IDs.');
+    const {idleArm,compareIdle}=await import('./idle-comparison.mjs');
+    const [,before,after,...ids]=audit ? args.slice(0,-1) : args;
+    const arms=ids.map(id=>{
+      valid(/^\d{8}T\d{6}\.\d{7}Z$/.test(id),'Expected a native run ID');
+      const s=readSuite('resident',id);
+      return idleArm(s.meta,analyzeResident(s,true),s.samples);
+    });
+    result=compareIdle(before,after,arms);
+    name=ids.join('_')+'_idle.json';
+  } else if (retirement) {
     valid(!series && dirs.length===1,'Pass one retirement run without --series.');
     const s=readSuite('resident',dirs[0],true);
     result={status:'diagnostic',os_build:s.meta.os_build,resident:analyzeResident(s,false,true),
@@ -702,10 +714,18 @@ try {
     name=a.id+'_'+b.id+'.json';
   }
   mkdirSync(out,{recursive:true});
-  writeFileSync(join(out,name),JSON.stringify(result,null,2)+'\n');
+  const report=JSON.stringify(result,null,2)+'\n';
+  if (result.design && args.at(-1)==='--audit') {
+    const path=join(out,name);
+    const file=lstatSync(path);
+    valid(file.isFile() && !file.isSymbolicLink() && file.size===Buffer.byteLength(report)
+          && readFileSync(path,'utf8')===report,'Stored idle comparison changed');
+  } else {
+    writeFileSync(join(out,name),report,result.design ? {flag:'wx'} : undefined);
+  }
   console.log('Verified raw measurements. Review remains open.');
   console.log('Output target/m7/analysis/'+name);
-  console.log('Resident: '+result.resident.review.join(', '));
+  if (result.resident) console.log('Resident: '+result.resident.review.join(', '));
   if (result.lifecycle) console.log('Lifecycle: '+result.lifecycle.review.join(', '));
   if(test) console.log('Negative controls rejected: '+result.invalid_inputs_rejected.length);
 } catch (error) {

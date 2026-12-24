@@ -95,6 +95,18 @@ node scripts/resident/analysis.mjs --series <这次的时间戳> --self-test
 
 `-LongIdle` 会让每轮都实际等待超过 121 秒，并测量长空闲 CPU 与对象。未指定时不评判两分钟工作集。每次关闭后的观测保存在 `recoveries.jsonl`，原始行与冷恢复、正常重开、退出分开，`report.json` 的 `idle` 保留第一次，`recovery_series` 汇总全部。内部设备计时文件仍只统计本进程的第一次。离线复核要求至少两次恢复，按原始数据重算各屏分位、资源变化和计时顺序。样本数不足 20 时冷恢复 P95 只作描述，不作达标判定。缺失记录、沿用旧标记、错屏、覆盖退出、改动统计及其他错误要拒绝。常规两份长空闲与四窗口探针对照仍沿用[复核步骤](analysis.md)。
 
+### 对照两版的真实休眠与恢复
+
+先按相同条件串行运行 `run.ps1`，每次都用新目录并保留对应测试程序。要求两台屏幕、标准 UIA 读取、真实热键和主题切换，恢复轮数为偶数。选择一种顺序，AB 或 ABBA。A、B 分别传入核验过的旧构建和待测构建 SHA256。下例的 `$a1` 等为 `target/resident` 下的原始运行编号。不要把 `-Quick`、`-NoSuspend` 或 `-SnapshotUia` 的诊断结果混入。
+
+```powershell
+node --test scripts/resident/idle-comparison.test.mjs scripts/resident/observer.test.mjs
+node scripts/resident/analysis.mjs --idle-comparison $shaA $shaB $a1 $b1
+node scripts/resident/analysis.mjs --idle-comparison $shaA $shaB $a1 $b1 $b2 $a2
+```
+
+[复核程序](analysis.mjs)从原始采样重算每次运行与原来相同的门槛，再由[对照脚本](idle-comparison.mjs)核对实际程序摘要、顺序、显示器工作区及缩放、操作系统、计数、CPU 分母和观察模式。输出写到 `target/m7/analysis`，已有同名报告则拒绝写入。对同一命令追加 `--audit` 会从原始输入重算并逐字节比较已有报告。每次休眠独立计算回收前到无图形会话观察期末尾的差值，负值代表下降。`after_reclose` 取唤醒后再次关闭窗口的读数。`difference_of_medians_mib` 为候选减去基准的中位数之差，不能把自然释放量都算到一个系统调用上。两分钟后的数据只来自 `-LongIdle`。分屏样本不足 20 次时不得据此判定 P95 达标。对照保留每组原始告警，不能替代最终构建的性能和资源验收。
+
 ## 可选分配诊断
 
 用 `heap-stats` 独立构建和 `-Rounds 1000 -NoSuspend` 采集。运行 `python -I -B scripts/resident-allocations.py --self-test <时间戳>` 首次生成报告。复查加 `--audit`，原报告不会被覆盖。第 1 次为预热，之后每 25 次采样。分别统计 Rust 活跃分配、当前进程默认堆与 VirtualQuery 的已提交区域。这些数值彼此有重叠，不能相加，也无法反推出某一个服务的分配。任一原生计数缺失会省略整组差值。长序列后半段的首尾分别取最多 4 个样本算中位数，再计算差值。诊断构建用于定位趋势，常规发布时延另测。
