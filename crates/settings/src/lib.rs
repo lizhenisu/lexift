@@ -19,7 +19,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme, Icon, Selectable, TitleBar, WindowExt,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         h_flex,
         kbd::Kbd,
         scroll::ScrollableElement,
@@ -423,6 +423,7 @@ impl Settings {
             .footer(
                 Button::new("open-panel")
                     .ghost()
+                    .when(layout.narrow, |button| button.px_2())
                     .w_full()
                     .h_10()
                     .accessibility_id("open-panel")
@@ -433,12 +434,10 @@ impl Settings {
                             .w_full()
                             .gap_2()
                             .text_color(cx.theme().muted_foreground)
-                            .child(icon(IconName::PanelTop).size_4())
-                            .child(div().flex_1().child(language.label(if layout.narrow {
-                                Msg::OpenPanelShort
-                            } else {
-                                Msg::OpenPanelButton
-                            })))
+                            .when(!layout.narrow, |row| {
+                                row.child(icon(IconName::PanelTop).size_4())
+                            })
+                            .child(div().flex_1().child(language.label(Msg::OpenPanelButton)))
                             .child(Kbd::label("Ctrl K")),
                     ),
             )
@@ -458,12 +457,29 @@ impl Settings {
                 let selected = lang == language;
                 Button::new(lang.tag())
                     .outline()
+                    .w(rems(8.))
                     .h_10()
-                    .px_4()
+                    .px_3()
                     .toggled(selected)
                     .selected(selected)
                     .accessibility_id(lang.tag())
-                    .label(label)
+                    .accessibility_label(label)
+                    .when(selected, |button| {
+                        button.custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(cx.theme().primary)
+                                .foreground(cx.theme().accent_foreground)
+                                .active(cx.theme().accent),
+                        )
+                    })
+                    .child(div().flex_1().child(label))
+                    .when(selected, |button| {
+                        button.child(
+                            icon(IconName::Check)
+                                .size_4()
+                                .text_color(cx.theme().primary),
+                        )
+                    })
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let pref = cx.global::<Appearance>().with_language(lang);
                         cx.emit(SettingsEvent::Appearance(pref))

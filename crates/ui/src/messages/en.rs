@@ -40,7 +40,6 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::SettingsTitle => "Settings",
         Msg::DisplayLanguage => "Display language",
         Msg::RestoringDefaults => "Restoring defaults…",
-        Msg::OpenPanelShort => "Open",
         Msg::OpenPanelButton => "Open panel",
 
         // About and confirmations

@@ -24,6 +24,43 @@ fn open(page: Page, cx: &mut TestAppContext) -> AnyWindowHandle {
 const LANGUAGES: [Language; 2] = [Language::English, Language::SimplifiedChinese];
 
 #[gpui_kit::test]
+fn language_choices_keep_their_names_and_hit_areas_after_switching(cx: &mut TestAppContext) {
+    use lexift_ui::{Accent, Mode};
+
+    let window = open(Page::General, cx);
+    let mut pair = None;
+    for mode in [Mode::Light, Mode::Dark] {
+        for accent in Accent::ALL {
+            for lang in LANGUAGES {
+                cx.update(|cx| {
+                    Appearance::default()
+                        .with_language(lang)
+                        .with_mode(mode)
+                        .with_accent(accent)
+                        .install(cx);
+                });
+                cx.update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    let [left, right] = Language::ALL.map(|choice| {
+                        let button = window.find(choice.tag());
+                        assert!(button.visible());
+                        assert_eq!(button.label(), Some(choice.label(super::Msg::LanguageName)));
+                        assert_eq!(button.checked(), Some(choice == lang));
+                        button.bounds()
+                    });
+                    assert_eq!(left.size, right.size);
+                    assert!(left.size.height >= px(40.));
+                    assert!(left.right() < right.left());
+                    assert_eq!(left.top(), right.top());
+                    assert_eq!(*pair.get_or_insert([left, right]), [left, right]);
+                })
+                .unwrap();
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn startup_description_tracks_read_failures_and_recovery(cx: &mut TestAppContext) {
     let window = open(Page::General, cx);
     for lang in LANGUAGES {

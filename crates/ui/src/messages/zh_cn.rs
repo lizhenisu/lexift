@@ -38,8 +38,7 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::SettingsTitle => "设置",
         Msg::DisplayLanguage => "显示语言",
         Msg::RestoringDefaults => "正在恢复默认设置…",
-        Msg::OpenPanelShort => "面板",
-        Msg::OpenPanelButton => "快捷面板",
+        Msg::OpenPanelButton => "打开面板",
 
         // About and confirmations
         Msg::ProjectWebsite => "项目主页",

@@ -57,6 +57,47 @@ function Assert-DisplayLanguage([string]$Tag) {
     Wait-TestValue ('(?m)^language\s*=\s*"'+$Tag+'"\s*$')
 }
 
+function Test-LanguageChoice([Pixels]$Frame,[int]$Dpi,[string]$Theme,[string]$Tag) {
+    $buttons=Wait-Controls $window @('zh-CN','en') @($Tag)
+    $left=$buttons['zh-CN']
+    $right=$buttons['en']
+    $scale=$Dpi/96.0
+    if ($left.width -ne $right.width -or $left.height -ne $right.height -or
+        $left.y -ne $right.y -or $left.x+$left.width -ge $right.x -or
+        $left.height -lt 40*$scale-1 -or $left.width -lt 120*$scale-1) {throw 'language hit areas'}
+    # Sample only the interior region at the trailing edge. Exclude label,
+    # focus line and border, including when activation came from Tab/Space.
+    $color=if ($Theme -eq 'dark') {'BCA6FF'} else {'7154BF'}
+    $ink=0
+    foreach ($id in 'zh-CN','en') {
+        $button=$buttons[$id]
+        $x=[int]($button.x+$button.width-32*$scale)
+        $y=[int]($button.y+$button.height/2-10*$scale)
+        $pixels=$Frame.CountRegion($color,36,$x,$y,[int](24*$scale),[int](20*$scale))
+        if ($id -eq $Tag) {$ink=$pixels}
+        elseif ($pixels -ne 0) {throw 'unexpected mark on the other language'}
+    }
+    if ($ink -lt 4) {throw 'missing selected language mark'}
+    return $ink
+}
+
+function Test-PanelEntry([int]$Dpi,[string]$Tag,[bool]$Keyboard) {
+    $entry=(Wait-Controls $window @('open-panel'))['open-panel']
+    $expected=if ($Tag -eq 'en') {'Open command panel'} else {'打开快捷面板'}
+    if (!$entry.enabled -or $entry.name -cne $expected) {throw 'panel entry label'}
+    if ($Keyboard) {Send-Key $window 75 17}
+    else {Invoke-Control $window 'open-panel'}
+    $panel=Wait-Window 'Lexift Next'
+    $search=(Wait-Controls $panel @('panel-search','app.settings'))['panel-search']
+    $name=if ($Tag -eq 'en') {'Search commands'} else {'搜索命令'}
+    if (!$search.focused -or $search.name -cne $name) {throw 'panel focus or display language'}
+    if ([Desktop]::GetDpiForWindow($panel) -ne $Dpi) {throw 'panel location'}
+    Save-Client $panel $stage | Out-Null
+    Send-Key $panel 27
+    Wait-Window 'Lexift Next' -Closed
+    Assert-DisplayLanguage $Tag
+}
+
 Invoke-PreferenceSuite 'bilingual' $program {
     $script:stage='set-independent-target'
     $window=Start-PreferenceProcess
@@ -85,19 +126,29 @@ Invoke-PreferenceSuite 'bilingual' $program {
     Invoke-Control $window 'nav-shortcuts'
     New-Candidate $window
     foreach ($display in ($displays | Sort-Object Dpi -Unique | Where-Object Dpi -in 96,120)) {
-        [Desktop]::Place($app.Id,$window,$display,768,558)
-        foreach ($tag in 'zh-CN','en') {
-            $script:stage="$tag-$($display.Dpi)-switch"
-            Invoke-Control $window 'nav-general'
-            Invoke-Control $window $tag
-            Assert-DisplayLanguage $tag
-            Save-Client $window $stage|Out-Null
-            $script:stage="$tag-$($display.Dpi)-content"
-            Assert-ContentLanguages ($tag -eq 'zh-CN')
-            Invoke-Control $window 'nav-shortcuts'
-            [void](Wait-Controls $window @('shortcut-candidate','shortcut-apply','shortcut-cancel'))
-            Assert-LanguageValue $(if($tag -eq 'en'){'New shortcut'}else{'新快捷键'}) 'Alt+F8'
-            Write-Record 'languages.jsonl' @{tag=$tag;dpi=$display.Dpi;draft=$true;target=$true;ocr=$true}
+        foreach ($theme in 'light','dark') {
+            $script:stage="$theme-$($display.Dpi)-layout"
+            Invoke-Control $window 'nav-appearance'
+            Set-PreferenceLayout $window $display.Dpi $theme
+            foreach ($tag in 'zh-CN','en') {
+                $script:stage="$tag-$theme-$($display.Dpi)-switch"
+                Invoke-Control $window 'nav-general'
+                if ($theme -eq 'light') {Invoke-Control $window $tag}
+                elseif ($tag -eq 'zh-CN') {Invoke-PreferenceKey $window $tag 13}
+                else {Invoke-PreferenceKey $window $tag 32}
+                Assert-DisplayLanguage $tag
+                $frame=Save-Client $window $stage
+                $check=Test-LanguageChoice $frame $display.Dpi $theme $tag
+                $script:stage="$tag-$theme-$($display.Dpi)-panel"
+                Test-PanelEntry $display.Dpi $tag ($theme -eq 'dark')
+                $script:stage="$tag-$theme-$($display.Dpi)-content"
+                Assert-ContentLanguages ($tag -eq 'zh-CN')
+                Invoke-Control $window 'nav-shortcuts'
+                [void](Wait-Controls $window @('shortcut-candidate','shortcut-apply','shortcut-cancel'))
+                Assert-LanguageValue $(if($tag -eq 'en'){'New shortcut'}else{'新快捷键'}) 'Alt+F8'
+                Write-Record 'languages.jsonl' @{tag=$tag;dpi=$display.Dpi;theme=$theme;check=$check
+                    keyboard=($theme -eq 'dark');panel=$true;draft=$true;target=$true;ocr=$true}
+            }
         }
     }
     Invoke-Control $window 'shortcut-cancel'
@@ -118,5 +169,5 @@ Invoke-PreferenceSuite 'bilingual' $program {
     Assert-ContentLanguages $true
     Close-PreferenceProcess $window
     Wait-KeyState 119 $true
-    if (@(Get-Content (Join-Path $evidence 'languages.jsonl')).Count -ne 4){throw 'incomplete display matrix'}
+    if (@(Get-Content (Join-Path $evidence 'languages.jsonl')).Count -ne 8){throw 'incomplete display matrix'}
 }

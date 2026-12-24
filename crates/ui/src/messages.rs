@@ -57,7 +57,6 @@ keys! {
     SettingsTitle,
     DisplayLanguage,
     RestoringDefaults,
-    OpenPanelShort,
     OpenPanelButton,
 
     // About and confirmations

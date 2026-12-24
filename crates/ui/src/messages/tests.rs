@@ -88,6 +88,15 @@ fn locale_picker_preserves_native_names_order_and_distinct_tags() {
 }
 
 #[test]
+fn opening_the_panel_is_distinct_from_navigating_to_its_settings() {
+    for language in Language::ALL {
+        let action = language.label(Msg::OpenPanelButton);
+        assert_ne!(action, language.label(Msg::PagePanelShort));
+        assert_ne!(action, language.label(Msg::CommandPanel));
+    }
+}
+
+#[test]
 fn counts_are_localized_and_do_not_confuse_unavailable_with_empty() {
     for (count, zh, en) in [
         (None, "暂时无法读取记录", "Recent commands unavailable"),
