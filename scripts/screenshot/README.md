@@ -92,3 +92,11 @@ python -I -B scripts/screenshot/pair_image.py --verify '<PairUTC>' (Get-FileHash
 - 先运行 `python -I -B scripts/screenshot/test_font_docs.py`。真实验证使用 `pwsh -NoProfile -File scripts/screenshot/font-docs.ps1 -Binary <隔离验证宿主> -Sha256 <事前核实的摘要> -Dpi 96 -Language en`。依次跑 96 和 120 DPI、`en` 和 `zh`。只在 Alt+A 已被其他程序占用时加 `-BusyAnnotation`，Alt+1 与 Alt+A 都已占用时用 `-BusyBindings`。两种模式都只在本次受控配置里将标注映射为 Alt+F7。不发送外部已占用的按键。
 - 使用专属合成来源和隔离复制通道。屏幕底部 605 × 335 的区域必须是已知底色。用 `-Untouched` 可单独检查打开字体框后无修改回车的效果。完整运行检查三类字体的初始值、筛选、无匹配、翻页、选择、放弃、跨语言和再次打开，记录输入框、选区尺寸与工具条的相对位置。实看 `field-*.png`、`empty-*.png` 及原图。
 - 运行 `python -I -B scripts/screenshot/font_docs.py --measure <时间编号> <事前核实的摘要>` 独立复算 `target/m11/font-docs/` 中的受控记录。用 FFmpeg 独立解码九张 PNG，对照文字、序号和水印三个色带的像素变化，检查仅一个工具改变时其余图层未变、重开和重置、另一块屏幕的历史副本以及同一字体中英文别名的逐像素一致性。水印按非背景像素检查相对完整显示器的中心与边距，容差 1 px。顶部和角落的固定位置及跨屏裁剪由 Rust 像素回归单列。
+
+### 水印的实际位置与时间
+
+用 `run.ps1 -Suite InkWatermark` 各跑一次双语双屏，用 `-ReverseDisplays` 调换首屏。Alt+A 被外部占用时仅本组和 `InkFamilies` 可用 `-BusyAnnotation` 切换本次临时配置。先核对宿主 SHA256，使用测试归档和受控的整屏窗口。每屏保留无标注参照、平铺、七种固定位置、一次真实模板、一次字面量参照，共 11 个原始 PNG，均在 `target/m10/screen/` 下。每次复制前后核对来源和输出身份，使用独立的测试出口。
+
+- `python -I -B scripts/screenshot/test_watermarks.py` 验证错误边距、缺字、错误时间、未跨秒、越界和无效测量。
+- `python -I -B scripts/screenshot/watermarks.py <时间编号> <事前核实的摘要>` 独立校验。检查 CRC、完整压缩流和 FFmpeg 解码。七种固定位置与未标注底图逐行比较，定位所有变化的像素，检查边距、中心和各处字形的一致性。平铺从九个分区分别取样。
+- 真实点击 11 种时间预设，在同一文档确认。控制器用应用前后同一秒的毫秒区间限制预期结果。跨秒后再改字体、大小、颜色、透明度和位置。第二份文档用系统日期生成相同内容的字面量，另带 9 行毫秒参照。等宽字形与整数行距用于逐行比较。毫秒按各列独立解析，必须与应用时间相符。只把合成时间和画面保存在本地证据区。若应用确认恰跨两秒，保留该组为无法比较的记录，重新运行完整用例。
