@@ -30,8 +30,67 @@ pub(super) struct Field {
     pub hsv: [i32; 3],
     pub channel: usize,
     pub page: usize,
+    // A highlighted result is local to the current query. It becomes a
+    // tool preference only on a deliberate confirmation.
+    pub(super) font_cursor: Option<usize>,
     pub(super) focus: bool,
     _events: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FontStep {
+    First,
+    Last,
+    Previous,
+    Next,
+    Page(bool),
+}
+
+fn centered(index: usize, count: usize, capacity: usize) -> usize {
+    index
+        .saturating_sub(capacity / 2)
+        .min(count.saturating_sub(capacity))
+}
+
+impl Field {
+    pub(super) fn font_index(&self, names: &[&str], current: &str, cx: &App) -> Option<usize> {
+        if names.is_empty() {
+            return None;
+        }
+        if let Some(index) = self.font_cursor.filter(|&i| i < names.len()) {
+            return Some(index);
+        }
+        let input = self.input.value(cx);
+        let query = input.trim();
+        if query.is_empty() {
+            names.iter().position(|&name| name == current)
+        } else {
+            Some(
+                names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(query))
+                    .unwrap_or(0),
+            )
+        }
+    }
+
+    pub(super) fn first_visible(
+        &self,
+        options: &[&str],
+        current: &str,
+        per: usize,
+        cx: &App,
+    ) -> usize {
+        if self.form == Form::Font {
+            centered(
+                self.font_index(options, current, cx).unwrap_or(0),
+                options.len(),
+                per,
+            )
+        } else {
+            self.page.min(options.len().div_ceil(per).saturating_sub(1)) * per
+        }
+    }
 }
 pub(super) fn hex(c: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
@@ -125,6 +184,46 @@ impl Field {
 }
 
 impl Toolbar {
+    pub(super) fn move_font(
+        &mut self,
+        step: FontStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.field.as_ref().filter(|f| f.form == Form::Font) else {
+            return;
+        };
+        if field.input.composing(cx) {
+            return;
+        }
+        let names = self.filtered_fonts(cx);
+        let Some(last) = names.len().checked_sub(1) else {
+            return;
+        };
+        let index = field
+            .font_index(&names, &self.values.settings.text.font_family, cx)
+            .unwrap_or(0);
+        let per = field.page_capacity(self.content_width());
+        let next = match step {
+            FontStep::First => 0,
+            FontStep::Last => last,
+            FontStep::Previous => index.saturating_sub(1),
+            FontStep::Next => (index + 1).min(last),
+            FontStep::Page(true) => index.saturating_add(per).min(last),
+            FontStep::Page(false) => index.saturating_sub(per),
+        };
+        if let Some(field) = &mut self.field {
+            field.font_cursor = Some(next);
+            if let FieldInput::Line(input) = &field.input
+                && !input.read(cx).focus_handle(cx).is_focused(window)
+            {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            }
+        }
+        self.error = None;
+        cx.notify();
+    }
+
     pub(super) fn translate_field(&self, window: &mut Window, cx: &mut App) {
         let Some(field) = &self.field else { return };
         let Some(hint) = field.form.placeholder(cx) else {
@@ -233,6 +332,7 @@ impl Toolbar {
             hsv: hsv_channels,
             channel: 0,
             page: 0,
+            font_cursor: None,
             focus: false,
             _events: events,
         });
@@ -331,8 +431,15 @@ impl Toolbar {
                 }
             }
             Form::Font => {
-                if let Some(font) = self.filtered_fonts(cx).into_iter().next() {
-                    next.settings.text.font_family.clone_from(font);
+                let names = self.filtered_fonts(cx);
+                if field.font_cursor.is_none() && raw.trim().is_empty() {
+                    // Reopening and accepting the unchanged field must not
+                    // turn a language default or a restored object into a preference.
+                    true
+                } else if let Some(index) =
+                    field.font_index(&names, &next.settings.text.font_family, cx)
+                {
+                    names[index].clone_into(&mut next.settings.text.font_family);
                     self.apply(p, next, false, cx)
                 } else {
                     false
@@ -344,7 +451,7 @@ impl Toolbar {
         self.resize(cx);
         success
     }
-    pub(super) fn filtered_fonts(&self, cx: &App) -> Vec<&'static String> {
+    pub(super) fn filtered_fonts(&self, cx: &App) -> Vec<&'static str> {
         let Some(field) = &self.field else {
             return vec![];
         };
@@ -355,6 +462,7 @@ impl Toolbar {
         lexift_annotation::font_families()
             .iter()
             .filter(|font| query.is_empty() || font.to_lowercase().contains(&query))
+            .map(String::as_str)
             .collect()
     }
 }
@@ -362,6 +470,21 @@ impl Toolbar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn font_results_keep_the_active_family_visible_from_one_to_five_columns() {
+        for count in 1..=27 {
+            for per in 1..=5 {
+                for index in 0..count {
+                    let first = centered(index, count, per);
+                    assert!(first <= index && index < first + per);
+                    assert!(first + per.min(count) <= count);
+                    if first != 0 && first + per < count {
+                        assert_eq!(first + per / 2, index);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn hex_and_hsv_preserve_primary_colors_grays_and_reject_invalid_input() {
         for expected in [

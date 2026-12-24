@@ -1,6 +1,9 @@
 //! Single-line properties and multi-line watermark text have different
 //! Enter semantics. Keep exactly one input entity alive for the open field.
-use super::{fields::Form, *};
+use super::{
+    fields::{FontStep, Form},
+    *,
+};
 use gpui_kit::{
     AnyElement, IntoElement as _, SharedString, Styled as _,
     component::{
@@ -90,7 +93,7 @@ impl FieldInput {
             match event {
                 InputEvent::Change => {
                     if field.form == Form::Font {
-                        field.page = 0;
+                        field.font_cursor = None;
                     }
                     this.error = None;
                     this.resize(cx);
@@ -110,7 +113,39 @@ impl FieldInput {
                 _ => {}
             }
         });
-        (Self::Line(input), vec![event])
+        let mut events = vec![event];
+        if form == Form::Font {
+            let owner = window.window_handle();
+            let weak = cx.weak_entity();
+            let field_id = input.entity_id();
+            events.push(cx.intercept_keystrokes(move |stroke, window, cx| {
+                let key = &stroke.keystroke;
+                if window.window_handle() != owner || key.modifiers != Default::default() {
+                    return;
+                }
+                let step = match key.key.as_str() {
+                    "pageup" => FontStep::Page(false),
+                    "pagedown" => FontStep::Page(true),
+                    "home" => FontStep::First,
+                    "end" => FontStep::Last,
+                    "up" => FontStep::Previous,
+                    "down" => FontStep::Next,
+                    _ => return,
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    let Some(field) = this.field.as_ref() else {return};
+                    if !matches!(&field.input, Self::Line(state)
+                        if state.entity_id() == field_id && state.read(cx).focus_handle(cx).is_focused(window))
+                        || field.input.composing(cx)
+                    {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    this.move_font(step, window, cx);
+                });
+            }));
+        }
+        (Self::Line(input), events)
     }
     pub(super) fn element(&self, width: f32, label: &'static str) -> AnyElement {
         match self {

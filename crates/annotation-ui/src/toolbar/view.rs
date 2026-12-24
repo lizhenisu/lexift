@@ -1,5 +1,5 @@
 use super::{
-    fields::{Form, hex},
+    fields::{FontStep, Form, hex},
     *,
 };
 use crate::labels::tool_meta;
@@ -294,7 +294,11 @@ impl Toolbar {
             caption.get(cx),
         )
         .disabled(!active)
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if field && this.field.as_ref().is_some_and(|f| f.form == Form::Font) {
+                this.move_font(FontStep::Page(next), window, cx);
+                return;
+            }
             let page = if field {
                 let Some(field) = this.field.as_mut() else {
                     return;
@@ -653,19 +657,16 @@ impl Toolbar {
                     );
                 }
                 let options = match field.form {
-                    Form::Font => self
-                        .filtered_fonts(cx)
-                        .into_iter()
-                        .map(|name| name.as_str())
-                        .collect(),
+                    Form::Font => self.filtered_fonts(cx),
                     Form::Template => TIMES.to_vec(),
                     _ => p.choices(cx),
                 };
                 let per = field.page_capacity(width);
-                let start = field
-                    .page
-                    .min(options.len().div_ceil(per).saturating_sub(1))
-                    * per;
+                let start =
+                    field.first_visible(&options, &self.values.settings.text.font_family, per, cx);
+                let active_font = (field.form == Form::Font)
+                    .then(|| field.font_index(&options, &self.values.settings.text.font_family, cx))
+                    .flatten();
                 let mut choices =
                     h_flex()
                         .gap_1()
@@ -673,7 +674,7 @@ impl Toolbar {
                 for (index, &text) in options.iter().enumerate().skip(start).take(per) {
                     let form = field.form;
                     let selected = match form {
-                        Form::Font => self.values.settings.text.font_family == text,
+                        Form::Font => active_font == Some(index),
                         Form::Template => false,
                         _ => p.selected(&self.values) == index,
                     };
@@ -696,7 +697,16 @@ impl Toolbar {
                                     }
                                     return;
                                 }
-                                Form::Font => values.settings.text.font_family = text.to_owned(),
+                                Form::Font => {
+                                    if !this.field.as_ref().is_some_and(|field| {
+                                        field.form == Form::Font && !field.input.composing(cx)
+                                    }) || this.filtered_fonts(cx).get(index).copied()
+                                        != Some(text)
+                                    {
+                                        return;
+                                    }
+                                    values.settings.text.font_family = text.to_owned();
+                                }
                                 _ => p.choose(&mut values, index),
                             }
                             this.apply(p, values, false, cx);
