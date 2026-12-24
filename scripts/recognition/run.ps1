@@ -8,17 +8,30 @@ param(
     [Parameter(Mandatory)][string]$Archives,
     [ValidateSet('en','zh')][string]$Language='zh',
     [ValidateRange(0,160)][int]$Cycles=2,
+    [ValidateSet('None','Seam','Gap','Late')][string]$RegionAudit='None',
+    [ValidateSet(96,120)][int]$AuditDpi=120,
     [switch]$Idle,
     [switch]$FirstUse,
     [switch]$SetupOnly,
     [switch]$Check
 )
+if ($RegionAudit -ne 'None') {
+    if ($Idle -or $FirstUse -or $SetupOnly -or $Check -or $PSBoundParameters.ContainsKey('Cycles') -or
+        ($RegionAudit -ne 'Late' -and $PSBoundParameters.ContainsKey('AuditDpi'))) {
+        throw 'run region observations separately from normal recognition checks'
+    }
+    $Language=$Language.ToLowerInvariant()
+    $Cycles=0
+}
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
 . (Join-Path $PSScriptRoot '../ocr/source.ps1')
 . (Join-Path $PSScriptRoot '../ocr-settings/integrity.ps1')
 . (Join-Path $PSScriptRoot '../translator/checks.ps1')
 . (Join-Path $PSScriptRoot 'session.ps1')
 . (Join-Path $PSScriptRoot 'workflow.ps1')
+if ($RegionAudit -ne 'None') {
+    . (Join-Path $PSScriptRoot 'audit.ps1')
+}
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $executable=[IO.Path]::GetFullPath($Binary,$root)
 Assert-OcrPath $executable (Join-Path $root 'target')
@@ -46,12 +59,16 @@ $requests=Join-Path $evidence 'requests.jsonl'
 New-Item -ItemType Directory -Path $evidence | Out-Null
 Write-Host "Evidence target/m9/recognition/$stamp"
 try {
+    if ($RegionAudit -ne 'None') { Assert-RegionBinary; $stage='setup' }
     Open-OcrArchives
     if ($Check) { Write-Host 'Verified input archives';return }
     $previous=[Desktop]::UsePhysicalCoordinates()
     $cursor=[Desktop]::Cursor()
     $displays=@([Desktop]::Displays())
-    if ($displays.Count -ne 2 -or 96 -notin $displays.Dpi -or 120 -notin $displays.Dpi) {throw 'two DPI displays required'}
+    if ($displays.Count -ne 2 -or 96 -notin $displays.Dpi -or 120 -notin $displays.Dpi) {
+        if ($RegionAudit -ne 'None') {$stage='audit-topology-unavailable'}
+        throw 'two DPI displays required'
+    }
     foreach ($key in 32,88,84) {if (-not [Lexift.Background.Source]::Free(1,$key)) {throw 'test binding occupied'}}
     $uiaCache=New-Cache
     $source=[Lexift.Background.Source]::new()
@@ -113,7 +130,9 @@ recent_limit = 5
     }
     $stage='color-cards'
     $desktopSource=Start-OcrSource -Dpi 120
-    Write-Record 'setup.json' @{hash=(Get-FileHash -LiteralPath $executable).Hash; owner='controlled'; physical_source='fixture HWND'; language=$Language; cycles=$Cycles}
+    $setup=@{hash=(Get-FileHash -LiteralPath $executable).Hash; owner='controlled'; physical_source='fixture HWND'; language=$Language; cycles=$Cycles}
+    if ($RegionAudit -ne 'None') { New-RegionAudit $setup }
+    Write-Record 'setup.json' $setup
     $stage='launch'
     $app=New-Launch @("--$Language",'--background','--test-ocr-source',$desktopSource.Argument,'--test-translation-port',[string]$port)
     $ready=Join-Path $directory 'ready'
@@ -123,11 +142,15 @@ recent_limit = 5
         [Threading.Thread]::Sleep(20)
     } until ([IO.File]::Exists($ready) -and [IO.File]::ReadAllText($ready) -ceq [string]$app.Id)
     Wait-KeyState 84 $false
-    if ($FirstUse) { Test-RegionFromPanel }
-    foreach ($scale in 120,96) {
-        $origin=$displays|Where-Object Dpi -eq $scale|Select-Object -First 1
-        Test-Recognition $scale
-        Write-Host "Passed $Language $scale DPI"
+    if ($RegionAudit -ne 'None') {
+        Test-RegionAudit
+    } else {
+        if ($FirstUse) { Test-RegionFromPanel }
+        foreach ($scale in 120,96) {
+            $origin=$displays|Where-Object Dpi -eq $scale|Select-Object -First 1
+            Test-Recognition $scale
+            Write-Host "Passed $Language $scale DPI"
+        }
     }
     for ($index=0;$index -lt $Cycles;++$index) {
         $scale=if ($index%2) {120}else{96}
@@ -157,6 +180,7 @@ recent_limit = 5
     $stage='quit'
     Quit-FromPanel
     Wait-KeyState 84 $true
+    if ($RegionAudit -ne 'None') { Confirm-RegionAudit }
     Write-Record 'result.json' @{status='passed'; requests=(Get-RequestCount); user_desktop=$false; idle=[bool]$Idle}
     $done=$true
 } catch {
@@ -165,6 +189,9 @@ recent_limit = 5
     if ($null -ne $app -and $app.HasExited) {
         $row.exit=$app.ExitCode
         if ($app.FixtureError.Result -match '([a-z_0-9]+\.rs:\d+:\d+)'){$row.panic=$Matches[1]}
+    }
+    if ($RegionAudit -ne 'None' -and $stage -eq 'audit-topology-unavailable') {
+        $row.status='not-covered'
     }
     Write-Record 'result.json' $row
     throw "OCR check failed at $stage ($($row.sites))"

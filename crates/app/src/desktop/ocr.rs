@@ -1,5 +1,7 @@
 //! Recognition is serialized across screen, editor and history. The ordinary
 //! dispatcher carries only opaque identities. Physical pixels never enter it.
+#[cfg(all(windows, feature = "native-tests"))]
+mod audit;
 pub(super) mod overlay;
 mod result;
 mod settings;
@@ -480,6 +482,8 @@ impl Desktop {
         }
         let monitor = Monitor::at_point(rect.right - 1, rect.bottom - 1)?;
         let engine = self.profile.ocr.clone();
+        #[cfg(all(windows, feature = "native-tests"))]
+        let proof = audit::profile(&self.profile);
         let Some(job) = work(id, self.dispatch.clone(), cx, move |cancel| {
             Work::Recognized((|| {
                 if !overlay::current(&target) {
@@ -488,8 +492,18 @@ impl Desktop {
                 let image = target
                     .crop_cancellable(rect, cancel)
                     .map_err(|_| Error::InvalidImage)?;
+                #[cfg(all(windows, feature = "native-tests"))]
+                let held = audit::before(proof.as_deref(), id, &target, &image)?;
                 drop(target);
-                engine.recognize(rect.width(), rect.height(), &image.pixels, strategy, cancel)
+                let answer =
+                    engine.recognize(rect.width(), rect.height(), &image.pixels, strategy, cancel);
+                // Hold only the completed response. The ordinary application
+                // ownership checks must reject a successful but retired task.
+                #[cfg(all(windows, feature = "native-tests"))]
+                if let Some(gate) = held {
+                    gate.wait(&answer, cancel)?;
+                }
+                answer
             })())
         }) else {
             return self.ocr_error(Error::Busy, monitor, cx).await;
