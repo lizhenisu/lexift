@@ -5,7 +5,7 @@ use crate::{Failure, Pause, Rect, Request, SLOT_BYTES};
 use lexift_capture::{WindowCandidate, WindowToken};
 use std::io::{self, ErrorKind, Read, Write};
 
-const MAGIC: i64 = i64::from_le_bytes(*b"LXTP\0\0\0\x01");
+const MAGIC: i64 = i64::from_le_bytes(*b"LXTP\0\0\0\x02");
 pub(super) fn denied<T>() -> io::Result<T> {
     Err(ErrorKind::PermissionDenied.into())
 }
@@ -31,12 +31,13 @@ pub(super) struct Config {
     pub nonce: [i64; 2],
     pub memory: isize,
     pub target: isize,
+    pub stop: isize,
     pub thread: u32,
 }
 impl Config {
     pub fn transmit(self, to: &mut impl Write) -> io::Result<()> {
         let window = self.request.candidate;
-        let mut values = [0; 17];
+        let mut values = [0; 18];
         values[..9].copy_from_slice(&[
             MAGIC,
             self.nonce[0],
@@ -48,7 +49,8 @@ impl Config {
             i64::from(self.thread),
             i64::from(self.request.region.is_some()),
         ]);
-        for (slot, area) in values[9..]
+        values[17] = self.stop as i64;
+        for (slot, area) in values[9..17]
             .as_chunks_mut::<4>()
             .0
             .iter_mut()
@@ -59,13 +61,15 @@ impl Config {
         send(to, &values)
     }
     pub fn receive(from: &mut impl Read) -> io::Result<Self> {
-        let wire = read::<17>(from)?;
+        let wire = read::<18>(from)?;
         let invalid = |_| io::Error::from(ErrorKind::InvalidData);
         if wire[0] != MAGIC
             || wire[1..3] == [0, 0]
             || wire[3] <= 0
             || wire[4] <= 0
             || wire[3] == wire[4]
+            || wire[17] <= 0
+            || wire[3..5].contains(&wire[17])
             || wire[7] <= 0
             || !(0..=1).contains(&wire[8])
         {
@@ -91,6 +95,7 @@ impl Config {
             nonce: [wire[1], wire[2]],
             memory: isize::try_from(wire[3]).map_err(invalid)?,
             target: isize::try_from(wire[4]).map_err(invalid)?,
+            stop: isize::try_from(wire[17]).map_err(invalid)?,
             thread: u32::try_from(wire[7]).map_err(invalid)?,
         })
     }
@@ -165,8 +170,32 @@ mod tests {
             nonce: [10, 20],
             memory: 123,
             target: 789,
+            stop: 456,
             thread: 24,
         }
+    }
+    #[test]
+    fn a_session_requires_its_distinct_wait_only_handle() {
+        let config = setup();
+        let mut packet = Vec::new();
+        config.transmit(&mut packet).unwrap();
+        assert_eq!(packet.len(), 18 * 8);
+        assert_eq!(Config::receive(&mut &packet[..]).unwrap().stop, config.stop);
+        for length in 0..packet.len() {
+            assert!(Config::receive(&mut &packet[..length]).is_err());
+        }
+        for bad in [0, -1, config.memory, config.target] {
+            let mut invalid = Vec::new();
+            Config {
+                stop: bad,
+                ..config
+            }
+            .transmit(&mut invalid)
+            .unwrap();
+            assert!(Config::receive(&mut &invalid[..]).is_err());
+        }
+        packet[7] = 1;
+        assert!(Config::receive(&mut &packet[..]).is_err());
     }
     #[test]
     fn reject_unidentified_or_replayed_frames() {

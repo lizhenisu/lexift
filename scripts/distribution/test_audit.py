@@ -127,6 +127,7 @@ class DistributionTests(unittest.TestCase):
             "pointer-proof-arm-", "pointer-proof-ready", "pointer-proof-clip.mp4", "pointer-proof-complete.json",
             "save-focus-delay", "save-focus-ready", "save-focus-cancelled", "save-focus-release",
             "save-focus-released", "save-focus-timeout",
+            "live-retirement-arm", "live-retirement-closed", "live-retirement-exit", "live-retirement-unverified",
             "ocr-region-proof", "unexpected-pixels", "stale-return", "mask-ocr-proof",
             "current-return",
             "compoundhandoff-", "ime-handoff-",

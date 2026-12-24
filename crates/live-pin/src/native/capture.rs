@@ -309,6 +309,7 @@ pub(super) fn run(
     request: Request,
     target: &Target,
     shared: &mut Shared,
+    stopping: impl Fn() -> bool,
     mut send: impl FnMut(Message) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let hwnd = HWND(target.token as _);
@@ -328,12 +329,18 @@ pub(super) fn run(
     let region = initial.accept(request)?;
     let first = region.project(initial, 0).map_err(|_| Failure::Limit)?;
     let mut fresh = now().map_err(unavailable)?;
+    if stopping() {
+        return Err(Failure::Cancelled);
+    }
     let mut source = Source::open(hwnd, first, target).map_err(unavailable)?;
     let start = Instant::now();
     let mut deadline = start;
     let mut previous = 0;
     let mut confirmed = Some(Ok(first));
     loop {
+        if stopping() {
+            return Err(Failure::Cancelled);
+        }
         if !target.current() || !source.notice.consume() {
             return Ok(());
         }
@@ -364,6 +371,9 @@ pub(super) fn run(
             thread::park_timeout(deadline - moment);
             continue;
         }
+        if stopping() {
+            return Err(Failure::Cancelled);
+        }
         if !source
             .sample(slot, shared.writable(slot.bytes)?, fresh)
             .map_err(unavailable)?
@@ -378,6 +388,9 @@ pub(super) fn run(
             || geometry(hwnd).and_then(|g| region.project(g, previous).ok()) != Some(slot)
         {
             continue;
+        }
+        if stopping() {
+            return Err(Failure::Cancelled);
         }
         previous = slot.bytes;
         deadline = (deadline + PERIOD).max(moment + PERIOD / 2);

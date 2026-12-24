@@ -98,6 +98,7 @@ pub(super) struct Hub {
     entries: BTreeMap<u64, Entry>,
     pins: Pins,
     live: Option<live::Active>,
+    live_retirement: Option<lexift_live_pin::Retirement>,
     text: BTreeMap<u64, text::Entry>,
     last: Option<Identity>,
     menu: Option<Popup>,
@@ -231,7 +232,7 @@ impl Desktop {
             .as_ref()
             .is_some_and(|live| live.id == id)
         {
-            self.pictures.live = None;
+            self.stop_live_pin();
         }
         self.pictures.reading.cancel(id, None);
         self.cancel_picture_copy(id, None, cx);

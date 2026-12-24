@@ -10,7 +10,7 @@ use std::{
     io::{self, ErrorKind},
     os::windows::{
         ffi::OsStringExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
     process::{self, Child, Command, Stdio},
@@ -26,7 +26,8 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+        DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     },
     System::{
         Diagnostics::ToolHelp::{
@@ -41,9 +42,9 @@ use windows_sys::Win32::{
         Memory::*,
         Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
         Threading::{
-            CREATE_NO_WINDOW, GetCurrentProcess, GetProcessId, OpenProcess,
+            CREATE_NO_WINDOW, CreateEventW, GetCurrentProcess, GetProcessId, INFINITE, OpenProcess,
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-            WaitForSingleObject,
+            SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
         },
     },
 };
@@ -232,15 +233,35 @@ fn open_target(request: Request) -> io::Result<Target> {
     Ok(target)
 }
 
-#[derive(Default)]
+// A static or minimized source already checks its geometry every 150/200 ms.
+// Allow a clean unwind, including WGC callbacks and RoUninitialize. A hung
+// GPU driver must not pin the reader in its synchronous response pipe.
+const STOP_GRACE_MS: u32 = 700;
+const REAP_MS: u32 = 300;
+
 pub(crate) struct Control {
     stopped: AtomicBool,
+    signal: OwnedHandle,
     job: Mutex<Option<OwnedHandle>>,
+    #[cfg(feature = "native-tests")]
+    clean: Arc<AtomicBool>,
 }
 impl Control {
+    fn new() -> io::Result<Self> {
+        // SAFETY: unnamed, manual-reset and non-inheritable. Only this
+        // process can signal it. The child will receive SYNCHRONIZE only.
+        let signal = owned(unsafe { CreateEventW(null(), 1, 0, null()) })?;
+        Ok(Self {
+            stopped: AtomicBool::new(false),
+            signal,
+            job: Mutex::new(None),
+            #[cfg(feature = "native-tests")]
+            clean: Arc::new(AtomicBool::new(false)),
+        })
+    }
     fn install(&self, job: OwnedHandle) -> io::Result<()> {
         let mut slot = self.job.lock().unwrap_or_else(|e| e.into_inner());
-        if self.stopped.load(Ordering::Acquire) {
+        if self.stopped.load(Ordering::Acquire) || slot.is_some() {
             return denied();
         }
         *slot = Some(job);
@@ -248,20 +269,71 @@ impl Control {
     }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
-        self.job.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // SAFETY: the owning request retains the event for this call. A
+        // failed notification must still tear down the contained worker.
+        if unsafe { SetEvent(self.signal.as_raw_handle()) } == 0 {
+            self.release_job(false);
+        }
+    }
+    fn release_job(&self, _already_exited: bool) {
+        let pending = self.job.lock().unwrap_or_else(|e| e.into_inner()).take();
+        #[cfg(feature = "native-tests")]
+        if pending.is_some() && _already_exited {
+            self.clean.store(true, Ordering::Release);
+        }
+        drop(pending);
+    }
+    fn supervise(self: &Arc<Self>, child: &Child) -> io::Result<thread::JoinHandle<()>> {
+        let process = child.as_handle().try_clone_to_owned()?;
+        let control = self.clone();
+        // One wait per active permit. No polling and no detached timers.
+        // The reader always joins this guard before releasing the permit.
+        thread::Builder::new()
+            .name("lexift-pin-retirement".into())
+            .spawn(move || {
+                let exited = wait_for_exit(&process, &control.signal, STOP_GRACE_MS);
+                // Closing a completed job is harmless. On a timeout or an
+                // invalid wait this is the original KILL_ON_JOB_CLOSE fence.
+                control.release_job(exited);
+            })
+    }
+}
+
+fn wait_for_exit(process: &OwnedHandle, signal: &OwnedHandle, grace: u32) -> bool {
+    let handles = [process.as_raw_handle(), signal.as_raw_handle()];
+    // SAFETY: both owned references remain valid through both waits.
+    unsafe {
+        match WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) {
+            WAIT_OBJECT_0 => true,
+            event if event == WAIT_OBJECT_0 + 1 => {
+                WaitForSingleObject(handles[0], grace) == WAIT_OBJECT_0
+            }
+            _ => false,
+        }
     }
 }
 struct ScopedChild {
     child: Child,
     control: Arc<Control>,
+    supervisor: Option<thread::JoinHandle<()>>,
 }
 impl Drop for ScopedChild {
     fn drop(&mut self) {
         self.control.stop();
-        let _ = self.child.wait();
+        // Drop our ends before waiting, including on partial initialization.
+        self.child.stdin.take();
+        self.child.stdout.take();
+        if let Some(supervisor) = self.supervisor.take() {
+            let _ = supervisor.join();
+        }
+        self.control.release_job(false);
+        // SAFETY: we still own this child. Never wait indefinitely on the
+        // failure path after closing the private job.
+        unsafe { WaitForSingleObject(self.child.as_raw_handle(), REAP_MS) };
+        let _ = self.child.try_wait();
     }
 }
-fn duplicate(handle: &OwnedHandle, child: &Child) -> io::Result<isize> {
+fn duplicate(handle: &OwnedHandle, child: &Child, wait_only: bool) -> io::Result<isize> {
     let mut other = null_mut();
     // SAFETY: The handle is live, non-inheritable and granted only to the
     // verified child. The child takes ownership of its own duplicate.
@@ -271,9 +343,13 @@ fn duplicate(handle: &OwnedHandle, child: &Child) -> io::Result<isize> {
             handle.as_raw_handle(),
             child.as_raw_handle(),
             &mut other,
+            if wait_only {
+                SYNCHRONIZATION_SYNCHRONIZE
+            } else {
+                0
+            },
             0,
-            0,
-            DUPLICATE_SAME_ACCESS,
+            if wait_only { 0 } else { DUPLICATE_SAME_ACCESS },
         )
     } == 0
     {
@@ -314,25 +390,32 @@ fn pump(
         .spawn()?;
     // SAFETY: No source information is released before containment.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        child.stdin.take();
+        child.stdout.take();
         let _ = child.kill();
-        let _ = child.wait();
+        // SAFETY: this is the new, unconfigured process returned by spawn.
+        unsafe { WaitForSingleObject(child.as_raw_handle(), REAP_MS) };
+        let _ = child.try_wait();
         return denied();
     }
     let mut scoped = ScopedChild {
         child,
         control: control.clone(),
+        supervisor: None,
     };
     control.install(job)?;
+    scoped.supervisor = Some(control.supervise(&scoped.child)?);
     let child = &mut scoped.child;
     same_image(child.id())?;
-    if !target.current() {
+    if control.stopped.load(Ordering::Acquire) || !target.current() {
         return denied();
     }
     let config = Config {
         request,
         nonce: nonce()?,
-        memory: duplicate(&section, child)?,
-        target: duplicate(&target.owner, child)?,
+        memory: duplicate(&section, child, false)?,
+        target: duplicate(&target.owner, child, false)?,
+        stop: duplicate(&control.signal, child, true)?,
         thread: target.thread,
     };
     let mut reader = io::BufReader::new(child.stdout.take().ok_or(ErrorKind::BrokenPipe)?);
@@ -341,7 +424,11 @@ fn pump(
     let mut serial = 0_i64;
     while !control.stopped.load(Ordering::Acquire) {
         serial = serial.checked_add(1).ok_or(ErrorKind::InvalidData)?;
-        let value = match config.event(&mut reader, serial)? {
+        let message = config.event(&mut reader, serial)?;
+        if control.stopped.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let value = match message {
             Message::Frame(width, height) => {
                 if !target.current() {
                     return Ok(());
@@ -371,6 +458,9 @@ fn pump(
                 return Ok(());
             }
         };
+        if control.stopped.load(Ordering::Acquire) {
+            return Ok(());
+        }
         config.release(&mut writer, serial)?;
         if events.force_send(value).is_err() {
             return Ok(());
@@ -380,7 +470,9 @@ fn pump(
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-struct Permit;
+struct Permit {
+    _finished: async_channel::Sender<()>,
+}
 impl Drop for Permit {
     fn drop(&mut self) {
         ACTIVE.store(false, Ordering::Release);
@@ -388,12 +480,13 @@ impl Drop for Permit {
 }
 pub(super) fn start(request: Request) -> Result<crate::Stream, Failure> {
     let target = open_target(request).map_err(|_| Failure::Changed)?;
+    let control = Arc::new(Control::new().map_err(|_| Failure::Unavailable)?);
     if ACTIVE.swap(true, Ordering::AcqRel) {
         return Err(Failure::Limit);
     }
-    let permit = Permit;
+    let (done, finished) = async_channel::bounded(1);
+    let permit = Permit { _finished: done };
     let (events, receiver) = async_channel::bounded(1);
-    let control = Arc::new(Control::default());
     let worker = control.clone();
     thread::Builder::new()
         .name("lexift-window-pin".into())
@@ -404,7 +497,16 @@ pub(super) fn start(request: Request) -> Result<crate::Stream, Failure> {
             }
         })
         .map_err(|_| Failure::Unavailable)?;
-    Ok(crate::Stream { receiver, control })
+    Ok(crate::Stream {
+        receiver,
+        retirement: crate::Retirement {
+            finished,
+            #[cfg(feature = "native-tests")]
+            clean: control.clean.clone(),
+            control: Arc::downgrade(&control),
+        },
+        control,
+    })
 }
 
 pub(super) fn serve() -> io::Result<()> {
@@ -413,18 +515,28 @@ pub(super) fn serve() -> io::Result<()> {
     let mut output = io::stdout().lock();
     let config = Config::receive(&mut input)?;
     let memory = owned(config.memory as HANDLE)?;
+    let signal = owned(config.stop as HANDLE)?;
+    // SAFETY: the wait-only duplicate belongs to this authenticated session.
+    // An invalid handle or failed wait also revokes capture permission.
+    let stopping = || unsafe { WaitForSingleObject(signal.as_raw_handle(), 0) != WAIT_TIMEOUT };
     let target = Target {
         pid: config.request.candidate.process_id,
         thread: config.thread,
         token: config.request.candidate.window.0,
         owner: owned(config.target as HANDLE)?,
     };
+    if stopping() {
+        return Ok(());
+    }
     if !target.current() {
         return denied();
     }
     let mut slot = Slot::open(&memory, SLOT_BYTES, FILE_MAP_WRITE)?;
     let mut serial = 0_i64;
-    let result = super::capture::run(config.request, &target, &mut slot, |outcome| {
+    let result = super::capture::run(config.request, &target, &mut slot, stopping, |outcome| {
+        if stopping() {
+            return Err(Failure::Cancelled);
+        }
         serial = serial.checked_add(1).ok_or(Failure::Limit)?;
         config
             .signal(&mut output, serial, outcome)
@@ -432,10 +544,106 @@ pub(super) fn serve() -> io::Result<()> {
             .map_err(|_| Failure::Cancelled)
     });
     let reason = result.err().unwrap_or(Failure::Changed);
-    if reason != Failure::Cancelled
+    if !stopping()
+        && reason != Failure::Cancelled
         && let Some(next) = serial.checked_add(1)
     {
         config.signal(&mut output, next, Message::End(reason))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signalled(event: &OwnedHandle) -> bool {
+        // SAFETY: this is a test-owned manual-reset event, never a child.
+        unsafe { WaitForSingleObject(event.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+
+    #[test]
+    fn cancellation_before_install_cannot_arm_a_worker_or_touch_another_request() {
+        let first = Arc::new(Control::new().unwrap());
+        let second = Control::new().unwrap();
+        let (_permit, finished) = async_channel::bounded(1);
+        let receipt = crate::Retirement {
+            finished,
+            control: Arc::downgrade(&first),
+            #[cfg(feature = "native-tests")]
+            clean: first.clean.clone(),
+        };
+        receipt.request();
+        receipt.request();
+        assert!(signalled(&first.signal));
+        assert!(first.install(job().unwrap()).is_err());
+        drop(first);
+        receipt.request();
+        assert!(receipt.control.upgrade().is_none());
+        assert!(!signalled(&second.signal));
+    }
+
+    #[test]
+    fn the_worker_cannot_signal_the_wait_only_duplicate() {
+        let control = Control::new().unwrap();
+        let mut duplicate = null_mut();
+        // SAFETY: duplicate only our own event, into this test process.
+        unsafe {
+            let process = GetCurrentProcess();
+            assert_ne!(
+                DuplicateHandle(
+                    process,
+                    control.signal.as_raw_handle(),
+                    process,
+                    &mut duplicate,
+                    SYNCHRONIZATION_SYNCHRONIZE,
+                    0,
+                    0,
+                ),
+                0
+            );
+            let copy = owned(duplicate).unwrap();
+            assert_eq!(SetEvent(copy.as_raw_handle()), 0);
+            assert!(!signalled(&control.signal));
+            control.stop();
+            assert!(signalled(&copy));
+        }
+    }
+
+    #[test]
+    fn an_idle_child_can_exit_but_a_stall_has_a_deadline() {
+        // Only these two synthetic events participate in the native wait.
+        // One is already signalled before each potentially blocking call.
+        let child = Control::new().unwrap();
+        let stop = Control::new().unwrap();
+        stop.stop();
+        assert!(signalled(&stop.signal));
+        assert!(!wait_for_exit(&child.signal, &stop.signal, 10));
+        child.stop();
+        assert!(wait_for_exit(&child.signal, &stop.signal, 0));
+        let live = Control::new().unwrap();
+        assert!(wait_for_exit(&child.signal, &live.signal, 0));
+        assert!(!signalled(&live.signal));
+    }
+
+    #[cfg(feature = "native-tests")]
+    #[test]
+    fn a_fallback_close_cannot_become_a_clean_receipt_on_another_wait() {
+        for ready in [false, true] {
+            let control = Arc::new(Control::new().unwrap());
+            control.install(job().unwrap()).unwrap();
+            assert!(control.install(job().unwrap()).is_err());
+            let (done, finished) = async_channel::bounded(1);
+            let receipt = crate::Retirement {
+                finished,
+                control: Arc::downgrade(&control),
+                clean: control.clean.clone(),
+            };
+            control.release_job(ready);
+            control.release_job(!ready);
+            assert!(!receipt.retired_before_job_close());
+            drop(done);
+            assert_eq!(receipt.retired_before_job_close(), ready);
+        }
+    }
 }

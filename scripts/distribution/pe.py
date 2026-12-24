@@ -33,6 +33,7 @@ TEST_STRINGS = (
     "picture-copy-delay", "picture-copy-cancelled", "picture-copy-timeout",
     "save-focus-delay", "save-focus-ready", "save-focus-cancelled", "save-focus-release",
     "save-focus-released", "save-focus-timeout",
+    "live-retirement-arm", "live-retirement-closed", "live-retirement-exit", "live-retirement-unverified",
     "ocr-region-proof", "unexpected-pixels", "stale-return", "mask-ocr-proof",
     "current-return",
     "compoundhandoff-", "ime-handoff-",

@@ -73,10 +73,46 @@ pub enum Update {
 }
 pub struct Stream {
     receiver: async_channel::Receiver<Update>,
+    retirement: Retirement,
     #[cfg(windows)]
     control: std::sync::Arc<native::Control>,
 }
+
+/// The completion of exactly one stream. Waiting does not retain the frame
+/// queue, the process, the authorized source, or any kernel object.
+#[derive(Clone)]
+pub struct Retirement {
+    finished: async_channel::Receiver<()>,
+    #[cfg(feature = "native-tests")]
+    clean: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
+    control: std::sync::Weak<native::Control>,
+}
+impl Retirement {
+    /// A signalled child while the original containment job was still held.
+    /// A forced job close can itself yield an exit code of zero.
+    #[cfg(feature = "native-tests")]
+    pub fn retired_before_job_close(&self) -> bool {
+        self.finished.is_closed() && self.clean.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Signal only this instance. Replays cannot cancel a later capture.
+    pub fn request(&self) {
+        #[cfg(windows)]
+        if let Some(control) = self.control.upgrade() {
+            control.stop();
+        }
+    }
+    pub async fn wait(&self) {
+        // The only sender is owned by the permit, until the reader and
+        // containment guard have retired and the slot can be reused.
+        let _ = self.finished.recv().await;
+    }
+}
 impl Stream {
+    pub fn retirement(&self) -> Retirement {
+        self.retirement.clone()
+    }
     pub fn start(request: Request) -> Result<Self, Failure> {
         let request = Request::new(request.candidate, request.region)?;
         #[cfg(windows)]

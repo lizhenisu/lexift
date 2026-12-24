@@ -7,13 +7,80 @@ use ui::{LiveFrame, LivePause};
 pub(super) struct Active {
     pub id: u64,
     _worker: Task<()>,
+    _shutdown: Subscription,
 }
 
 fn bitmap(frame: Frame) -> Result<LiveFrame, Error> {
     LiveFrame::new(frame.serial, frame.width, frame.height, frame.bgra)
 }
 
+#[cfg(feature = "native-tests")]
+fn record_retirement(
+    scope: save::destination::Scope,
+    at_exit: bool,
+    orderly: bool,
+) -> Result<(), Error> {
+    if scope.marker("live-retirement-arm").ok().as_deref() != Some("mixed") {
+        return Ok(());
+    }
+    let name = match (at_exit, orderly) {
+        (true, true) => "live-retirement-exit",
+        (false, true) => "live-retirement-closed",
+        (_, false) => "live-retirement-unverified",
+    };
+    let file = scope.root.as_ref().ok_or(Error::InvalidSource)?.join(name);
+    scope.verify(&file)?;
+    std::fs::File::create_new(file)
+        .map(drop)
+        .map_err(|_| Error::Write)
+}
+
 impl Desktop {
+    pub(super) fn stop_live_pin(&mut self) {
+        if let Some(retirement) = &self.pictures.live_retirement {
+            retirement.request();
+        }
+        self.pictures.live = None;
+    }
+
+    // A closed or frozen owner may still be releasing its last WGC surface.
+    // Wait only for this session. A timeout cannot release its single-stream
+    // permit or allow the next request to steal it.
+    pub(in crate::desktop) async fn drain_live_pin(&mut self, cx: &mut AsyncApp) -> bool {
+        #[cfg(feature = "native-tests")]
+        let at_exit = self.pictures.live.is_some();
+        self.stop_live_pin();
+        let Some(retirement) = &self.pictures.live_retirement else {
+            return true;
+        };
+        let timeout = cx.background_executor().timer(Duration::from_millis(1250));
+        let done = futures_lite::future::race(
+            async {
+                retirement.wait().await;
+                true
+            },
+            async move {
+                timeout.await;
+                false
+            },
+        )
+        .await;
+        #[cfg(feature = "native-tests")]
+        if self.profile.evidence.is_some() {
+            let orderly = done && retirement.retired_before_job_close();
+            let scope = save::destination::Scope::new(&self.profile);
+            // All test evidence is empty and profile-scoped. A missing or
+            // failed receipt remains an explicit failure in the harness.
+            let _ = cx
+                .background_spawn(async move { record_retirement(scope, at_exit, orderly) })
+                .await;
+        }
+        if done {
+            self.pictures.live_retirement = None;
+        }
+        done
+    }
+
     pub(in crate::desktop) fn raise_live_pin(&self, cx: &mut AsyncApp) {
         if let Some(live) = self.pictures.live.as_ref()
             && let Some(entry) = self.pictures.entries.get(&live.id)
@@ -31,7 +98,21 @@ impl Desktop {
             return Err(Error::Busy.into());
         }
         let request = Request::new(candidate, region)?;
+        if !self.drain_live_pin(cx).await {
+            return Err(Error::Busy.into());
+        }
         let stream = Stream::start(request)?;
+        let retirement = stream.retirement();
+        self.pictures.live_retirement = Some(retirement.clone());
+        // Also signal an external app shutdown which bypassed the regular
+        // command path. This callback never relies on the desktop inbox.
+        let shutdown = cx.update(|cx| {
+            cx.on_app_quit(move |_| {
+                let retirement = retirement.clone();
+                retirement.request();
+                async move { retirement.wait().await }
+            })
+        });
         let timer = cx.background_executor().timer(Duration::from_secs(5));
         let first = futures_lite::future::race(stream.receive(), async move {
             timer.await;
@@ -110,7 +191,11 @@ impl Desktop {
                 .send(ActionRequest::Pictures(Input::Freeze(id)))
                 .await;
         });
-        self.pictures.live = Some(Active { id, _worker: task });
+        self.pictures.live = Some(Active {
+            id,
+            _worker: task,
+            _shutdown: shutdown,
+        });
         self.refresh_manager(cx);
         Ok(())
     }
@@ -179,7 +264,7 @@ impl Desktop {
                 return Err(error.into());
             }
         };
-        self.pictures.live = None;
+        self.stop_live_pin();
         let document = self
             .pictures
             .pins

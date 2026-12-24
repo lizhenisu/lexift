@@ -632,6 +632,9 @@ impl Desktop {
                         .timer(Duration::from_millis(1800))
                         .await;
                 }
+                // GPUI's final 200 ms shutdown budget can be shorter than
+                // a minimized live source's wake interval. Retire it first.
+                let _ = self.drain_live_pin(cx).await;
                 cx.update(|cx| cx.quit());
             }
         }
