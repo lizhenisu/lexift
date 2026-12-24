@@ -80,8 +80,45 @@ pub struct Timing {
     pub read_ms: f64,
 }
 
+// The independent raw-frame observer reuses this module. Keep its
+// implementation free of recorder IPC and private worker state.
+#[cfg(feature = "prepare-profile")]
+pub(super) enum DeviceStep {
+    Dpi,
+    Apartment,
+    Monitor,
+    Device,
+    Dxgi,
+    WinRt,
+    WgcLibrary,
+    Staging,
+}
+
+#[cfg(feature = "prepare-profile")]
+pub(super) trait DeviceObserver {
+    fn approved(&self, monitor: Rect) -> bool;
+    fn stamp(&mut self, step: DeviceStep);
+}
+
+// The independent raw observer never supplies an override, including
+// --all-features. Only the authenticated producer can create this object.
+#[cfg(feature = "adapter-profile")]
+pub(super) trait AdapterExperiment {
+    fn choose(
+        &mut self,
+        monitor: HMONITOR,
+    ) -> Result<Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>>;
+    fn confirm(&mut self, monitor: HMONITOR, dxgi: &IDXGIDevice) -> Result<()>;
+}
+
 impl Device {
-    pub fn new(roi: Rect, monitor_bounds: Rect, clean: bool) -> Result<Self> {
+    pub fn new(
+        roi: Rect,
+        monitor_bounds: Rect,
+        clean: bool,
+        #[cfg(feature = "prepare-profile")] mut profile: Option<&mut dyn DeviceObserver>,
+        #[cfg(feature = "adapter-profile")] mut experiment: Option<&mut dyn AdapterExperiment>,
+    ) -> Result<Self> {
         let dpi = Dpi(unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         });
@@ -94,7 +131,15 @@ impl Device {
                 windows::Win32::Foundation::E_INVALIDARG,
             ));
         }
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(DeviceStep::Dpi);
+        }
         let apartment = Apartment::new()?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(DeviceStep::Apartment);
+        }
         let rect = windows::Win32::Foundation::RECT {
             left: roi.left,
             top: roi.top,
@@ -124,12 +169,38 @@ impl Device {
                 windows::Win32::Foundation::E_INVALIDARG,
             ));
         }
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            // This worker never reaches the ordinary WGC authorization.
+            // Recheck the passive synthetic HWND at physical DPI here too.
+            if !profile.approved(monitor_bounds) {
+                return Err(Error::from_hresult(
+                    windows::Win32::Foundation::E_ACCESSDENIED,
+                ));
+            }
+            profile.stamp(DeviceStep::Monitor);
+        }
         let mut device = None;
         let mut context = None;
+        #[cfg(feature = "adapter-profile")]
+        let explicit = match &mut experiment {
+            Some(probe) => probe.choose(monitor)?,
+            None => None,
+        };
         unsafe {
             D3D11CreateDevice(
+                #[cfg(not(feature = "adapter-profile"))]
                 None,
+                #[cfg(feature = "adapter-profile")]
+                explicit.as_deref(),
+                #[cfg(not(feature = "adapter-profile"))]
                 D3D_DRIVER_TYPE_HARDWARE,
+                #[cfg(feature = "adapter-profile")]
+                if explicit.is_some() {
+                    windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN
+                } else {
+                    D3D_DRIVER_TYPE_HARDWARE
+                },
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 None,
@@ -141,10 +212,30 @@ impl Device {
         }
         let device = device.unwrap();
         let context = context.unwrap();
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(DeviceStep::Device);
+        }
         let dxgi: IDXGIDevice = device.cast()?;
+        #[cfg(feature = "adapter-profile")]
+        if let Some(probe) = experiment {
+            probe.confirm(monitor, &dxgi)?;
+        }
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(DeviceStep::Dxgi);
+        }
         let winrt: IDirect3DDevice =
             unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(DeviceStep::WinRt);
+        }
         super::runtime::keep_code_loaded()?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(DeviceStep::WgcLibrary);
+        }
         let desc = D3D11_TEXTURE2D_DESC {
             Width: (roi.right - roi.left) as u32,
             Height: (roi.bottom - roi.top) as u32,
@@ -162,6 +253,10 @@ impl Device {
         let mut staging = None;
         unsafe {
             device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+        }
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = profile {
+            profile.stamp(DeviceStep::Staging);
         }
         Ok(Self {
             include_cursor: !clean && !cfg!(feature = "native-tests"),

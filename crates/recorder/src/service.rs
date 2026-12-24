@@ -11,7 +11,13 @@ use std::{
 };
 
 pub(super) enum Message {
-    Prepare(Prepare, Listener, Option<crate::layer::Active>),
+    Prepare {
+        request: Prepare,
+        listener: Listener,
+        layer: Option<crate::layer::Active>,
+        #[cfg(feature = "prepare-profile")]
+        probe: Option<Box<crate::windows::preparation::Host>>,
+    },
     Control(Identity, Control, u64),
     Wake,
 }
@@ -174,7 +180,26 @@ impl Recorder {
         })
     }
     pub fn prepare(&self, request: Prepare, listener: Listener) -> Result<()> {
-        self.begin(request, listener, None)
+        self.begin(
+            request,
+            listener,
+            None,
+            #[cfg(feature = "prepare-profile")]
+            None,
+        )
+    }
+
+    /// Only the explicit diagnostic can request the fixed timing reply.
+    /// The ordinary authorization and request gates are retained.
+    #[cfg(feature = "prepare-profile")]
+    pub fn profile_prepare_for_test(
+        &self,
+        request: Prepare,
+        listener: Listener,
+    ) -> Result<crate::PreparationTicket> {
+        let (probe, ticket) = crate::windows::preparation::Host::arm(&request)?;
+        self.begin(request, listener, None, Some(probe))?;
+        Ok(ticket)
     }
 
     /// The compositor owns both the recording ink and the system pointer.
@@ -185,7 +210,13 @@ impl Recorder {
         listener: Listener,
         layer: Box<dyn crate::FrameLayer>,
     ) -> Result<()> {
-        self.begin(request, listener, Some(crate::layer::Active::new(layer)))
+        self.begin(
+            request,
+            listener,
+            Some(crate::layer::Active::new(layer)),
+            #[cfg(feature = "prepare-profile")]
+            None,
+        )
     }
 
     fn begin(
@@ -193,6 +224,9 @@ impl Recorder {
         request: Prepare,
         listener: Listener,
         layer: Option<crate::layer::Active>,
+        #[cfg(feature = "prepare-profile")] mut probe: Option<
+            Box<crate::windows::preparation::Host>,
+        >,
     ) -> Result<()> {
         request.validate()?;
         let mut gate = self.gate.lock().unwrap();
@@ -215,7 +249,17 @@ impl Recorder {
         });
         let epoch = gate.window_epoch.checked_add(1).ok_or(Error::Unavailable)?;
         let stop = layer.as_ref().map(|v| v.cancelled.clone());
-        self.send(Message::Prepare(request, observed, layer))?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut probe {
+            profile.stamp(crate::windows::preparation::Phase::Submit);
+        }
+        self.send(Message::Prepare {
+            request,
+            listener: observed,
+            layer,
+            #[cfg(feature = "prepare-profile")]
+            probe,
+        })?;
         gate.cancel_layer = stop;
         gate.repaint = false;
         gate.window_epoch = epoch;

@@ -133,7 +133,9 @@ def fingerprint_number(file: Path) -> int:
 
 def require_production(name: str, features: list[str], local: bool):
     if local or name == "accesskit_windows":
-        require(not {"native-tests", "heap-stats", "retirement-stats", "test-support", "pointer-proof"}.intersection(features),
+        require(not {"native-tests", "heap-stats", "retirement-stats", "test-support",
+                     "pointer-proof", "prepare-profile", "adapter-profile", "adapter-low-power",
+                     "adapter-output"}.intersection(features),
                 f"Unexpected diagnostic feature in {name}")
     if name.startswith("gpui"):
         require("test-support" not in features, f"GPUI test support enabled for {name}")

@@ -11,6 +11,21 @@ const run = (exe, ...args) => execFileSync(exe, args, { cwd: root, encoding: 'ut
 const workspace = JSON.parse(run('cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'))
 const local = new Set(workspace.packages.map(p => p.name))
 const errors = checkGraph(workspace.packages)
+const recorder = workspace.packages.find(pkg => pkg.name === 'lexift-recorder')
+const adapters = new Map([
+  ['adapter-profile', ['native-tests']],
+  ['adapter-low-power', ['native-tests', 'adapter-profile']],
+  ['adapter-output', ['native-tests', 'adapter-profile']],
+])
+for (const [name, expected] of adapters) {
+  const actual = recorder?.features?.[name] || []
+  if (actual.length !== expected.length || !expected.every(feature => actual.includes(feature))) {
+    errors.push('Invalid isolated recorder adapter experiment ' + name)
+  }
+}
+if (JSON.stringify(recorder?.features?.['prepare-profile']) !== '["native-tests"]') {
+  errors.push('Recording preparation profiling must require native-tests')
+}
 // Only a deliberately selected test binary can arm the private cursor source.
 const proof = new Map([
   ['lexift-next', ['native-tests', 'lexift-desktop-capture/pointer-proof']],
@@ -26,12 +41,22 @@ if (/^name = "(?:i-)?slint(?:-|")/m.test(read('Cargo.lock'))) errors.push('Slint
 
 for (const pkg of workspace.packages) {
   for (const [name, enables] of Object.entries(pkg.features)) {
+    if (adapters.has(name) ? pkg !== recorder :
+        enables.some(feature => adapters.has(feature.split('/').at(-1)))) {
+      errors.push(pkg.name + ' may activate a recording adapter experiment')
+    }
+    if ((name === 'prepare-profile' && pkg !== recorder) ||
+        enables.some(feature => feature === 'prepare-profile' || feature.endsWith('/prepare-profile'))) {
+      errors.push(pkg.name + ' implicitly enables recording preparation profiling')
+    }
     if (name === 'pointer-proof' ? !proof.has(pkg.name) :
         enables.some(feature => feature === 'pointer-proof' || feature.endsWith('/pointer-proof'))) {
       errors.push(pkg.name + ' may enable the private cursor outside pointer-proof')
     }
   }
   for (const dep of pkg.dependencies) {
+    if (dep.features.some(feature => adapters.has(feature))) errors.push(pkg.name + ' enables an adapter experiment')
+    if (dep.features.includes('prepare-profile')) errors.push(pkg.name + ' unconditionally enables prepare-profile')
     if (dep.features.includes('pointer-proof')) errors.push(pkg.name + ' unconditionally enables pointer-proof')
     // Use the resolved package name, including renamed, development and
     // platform-specific dependencies. GPUI Kit owns every lower-level import.

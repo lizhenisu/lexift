@@ -1,16 +1,18 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [ValidateSet('Smoke','Matrix','Long','Faults','Lifecycle','Raw')][string]$Mode='Smoke',
+    [ValidateSet('Smoke','Matrix','Long','Faults','Lifecycle','Raw','Prepare')][string]$Mode='Smoke',
     [switch]$Desktop,
     [switch]$Dense,
     [switch]$Flip,
     [switch]$SkipBuild,
     [ValidatePattern('^[A-F0-9]{64}$')][string]$ObserverSha256,
-    [ValidatePattern('^[A-F0-9]{64}$')][string]$ProbeSha256
+    [ValidatePattern('^[A-F0-9]{64}$')][string]$ProbeSha256,
+    [ValidateSet('baseline','low-power','output')][string]$Adapter
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if ($Adapter -and $Mode -ne 'Prepare') {throw 'GPU selection is restricted to preparation'}
 if($Dense -and $Mode -notin 'Smoke','Long','Raw'){throw 'use the moving field on the dedicated 1080p routes'}
 if($Flip -or $Mode -eq 'Raw'){
     if(!$Dense -or !$SkipBuild -or !$ObserverSha256){throw 'use the dedicated observer and the moving field'}
@@ -18,6 +20,15 @@ if($Flip -or $Mode -eq 'Raw'){
 }elseif($ObserverSha256){throw 'observer only used for raw reads or the flip source'}
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $exe=Join-Path $root 'target/platform-check/release/examples/record_probe.exe'
+if ($Mode -eq 'Prepare') {
+    $Mode='Prepare'
+    $features='prepare-profile'
+    if ($Adapter) {
+        $Adapter=$Adapter.ToLowerInvariant()
+        $features+=if ($Adapter -eq 'baseline'){',adapter-profile'}else{",adapter-$Adapter"}
+    }
+    $exe=Join-Path $root 'target/prepare-profile/release/examples/record_probe.exe'
+}
 function Get-VerifiedTool([ValidateSet('probe','watch')][string]$Kind,[string]$Sha){
     $digest=$Sha.ToUpperInvariant()
     $binary=Join-Path $root "target/m14/bin/$Kind-$($digest.Substring(0,12)).exe"
@@ -37,11 +48,42 @@ if ($ProbeSha256) {
 if (-not $SkipBuild) {
     Push-Location $root
     try {
-        cargo build --locked --release -j 2 -p lexift-recorder --features native-tests --example record_probe --target-dir target/platform-check
+        if ($Mode -eq 'Prepare') {
+            cargo build --locked --offline --release -j 1 -p lexift-recorder --features $features --example record_probe --target-dir target/prepare-profile
+        } else {
+            cargo build --locked --release -j 2 -p lexift-recorder --features native-tests --example record_probe --target-dir target/platform-check
+        }
         if ($LASTEXITCODE -ne 0) {throw 'record probe build failed'}
     } finally {Pop-Location}
 }
 if (-not $Desktop) {return}
+if ($Mode -eq 'Prepare') {
+    # Only our offline deployment or the existing digest-pinned probe. No
+    # parameter can select a live monitor backend, flip source or recording.
+    $file=[IO.FileInfo]::new($exe)
+    if (!$file.Exists) {throw 'missing preparation probe'}
+    foreach ($part in $file,$file.Directory,$file.Directory.Parent,$file.Directory.Parent.Parent,
+        [IO.DirectoryInfo]::new((Join-Path $root 'target'))) {
+        if (!$part.Exists -or ($part.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'linked preparation probe'
+        }
+    }
+    if ($file.Length -le 0 -or $file.Length -gt 128MB) {throw 'unexpected preparation image'}
+    $image=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($exe))
+    foreach ($marker in '--recording-prepare-only','prepared 24 released 24') {
+        if (!$image.Contains($marker)) {throw 'missing isolated preparation feature'}
+    }
+    foreach ($candidate in 'baseline','low-power','output') {
+        if ($image.Contains("r10-gpu-$candidate") -ne ($candidate -ceq $Adapter)) {
+            throw 'wrong preparation GPU build'
+        }
+    }
+    $image=$null
+    $profileHash=(Get-FileHash -LiteralPath $exe).Hash
+    $target=[IO.DirectoryInfo]::new((Join-Path $root 'target/m14'))
+    if (!$target.Exists) {$target.Create();$target.Refresh()}
+    if ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'linked run root'}
+}
 function New-FixtureProcess([string]$Binary,[string[]]$Arguments) {
     $child=[Diagnostics.Process]::new()
     $start=$child.StartInfo
@@ -60,7 +102,10 @@ function New-FixtureProcess([string]$Binary,[string[]]$Arguments) {
 }
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmss.fffffffZ')
 $folder=Join-Path $root "target/m14/$stamp"
-[void][IO.Directory]::CreateDirectory($folder)
+if ($Mode -eq 'Prepare') {
+    [void](New-Item -ItemType Directory -Path $folder -ErrorAction Stop)
+    if (([IO.DirectoryInfo]$folder).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'linked evidence'}
+} else {[void][IO.Directory]::CreateDirectory($folder)}
 $log=Join-Path $folder 'native.log'
 [IO.File]::WriteAllText((Join-Path $folder 'probe.sha256'),(Get-FileHash $exe -Algorithm SHA256).Hash)
 $sourceFile=if($Flip){$observer}else{Join-Path $PSScriptRoot 'Surface.cs'}
@@ -76,7 +121,7 @@ function Write-RecordLine([string]$Line) {
     [IO.File]::AppendAllText($log,$Line+[Environment]::NewLine)
     Write-Host $Line
 }
-Write-RecordLine "mode $Mode"
+if ($Adapter) {Write-RecordLine "mode $Mode $Adapter"} else {Write-RecordLine "mode $Mode"}
 if ($Mode -eq 'Lifecycle') {Add-Type -Path (Join-Path $PSScriptRoot '../lifecycle/Counters.cs')}
 $arguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'source.ps1'))
 if($Dense){
@@ -88,6 +133,10 @@ $source=if ($Flip){New-FixtureProcess $observer @('--cards')}
 try {
     $header=$source.StandardOutput.ReadLineAsync()
     if (-not $header.Wait(7000) -or $header.Result -notmatch '^ready (\d+) (\d+)$') {throw 'source failed'}
+    if ($Mode -eq 'Prepare' -and ($source.HasExited -or (Get-FileHash -LiteralPath $exe).Hash -cne $profileHash -or
+        (Get-FileHash -LiteralPath $sourceFile).Hash -cne [IO.File]::ReadAllText((Join-Path $folder 'source.sha256')))) {
+        throw 'preparation input changed'
+    }
     $probe=New-FixtureProcess $exe @($stamp,$Mode,$source.Id,$Matches[1],$Matches[2])
     $query=$null
     try {

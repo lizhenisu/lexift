@@ -61,7 +61,15 @@ pub(super) fn run(pid: u32, handle: isize) -> Result<()> {
         bounds.top.checked_add(1080).ok_or_else(deny)?,
     );
     let screen = Rect::new(bounds.left, bounds.top, bounds.right, bounds.bottom);
-    let device = Device::new(region, screen, true)?;
+    let device = Device::new(
+        region,
+        screen,
+        true,
+        #[cfg(feature = "prepare-profile")]
+        None,
+        #[cfg(feature = "adapter-profile")]
+        None,
+    )?;
     command(bounds, 1)?;
     let (notify, wake) = sync_channel(1);
     let notice = Notice::new(move || {

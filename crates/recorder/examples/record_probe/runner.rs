@@ -23,6 +23,8 @@ pub(super) struct Camera {
     out: PathBuf,
     seq: u64,
 }
+#[cfg(feature = "prepare-profile")]
+mod preparation;
 mod resilience;
 fn next(id: &mut Identity) -> Identity {
     id.request += 1;
@@ -245,6 +247,8 @@ impl Camera {
             quality: Quality::High,
         };
         match mode {
+            #[cfg(feature = "prepare-profile")]
+            "Prepare" => self.measure_preparation(),
             "Faults" => self.faults(),
             "Lifecycle" => self.lifecycle(),
             "Smoke" => {
@@ -301,6 +305,10 @@ pub fn run() -> Result<()> {
         .join("target/m14")
         .join(&args[1])
         .join("clips");
+    #[cfg(feature = "prepare-profile")]
+    if args[2] == "Prepare" {
+        preparation::verify_root(&out, &args[1])?;
+    }
     fs::create_dir(&out)?;
     let pid = args[3].parse().map_err(|_| Error::PermissionDenied)?;
     let sources = [

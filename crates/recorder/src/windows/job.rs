@@ -17,6 +17,10 @@ enum Phase {
 }
 struct Job {
     workspace: PathBuf,
+    #[cfg(feature = "prepare-profile")]
+    probe: Option<Box<preparation::Host>>,
+    #[cfg(feature = "prepare-profile")]
+    prepare_only: bool,
     #[cfg(feature = "native-tests")]
     audio_proof: Option<guarded::AudioProof>,
     runtime: Option<Runtime>,
@@ -54,6 +58,10 @@ struct Job {
 impl Job {
     fn prepare(request: Prepare, listener: Listener, workspace: PathBuf) -> Self {
         Self {
+            #[cfg(feature = "prepare-profile")]
+            probe: None,
+            #[cfg(feature = "prepare-profile")]
+            prepare_only: false,
             #[cfg(feature = "native-tests")]
             audio_proof: None,
             workspace,
@@ -106,6 +114,8 @@ impl Job {
                     self.request.monitor_bounds,
                     self.arrival_notice(),
                     self.layer.is_some(),
+                    #[cfg(feature = "prepare-profile")]
+                    self.probe.as_deref_mut(),
                 )
                 .map_err(err)?,
             );
@@ -138,21 +148,41 @@ impl Job {
         {
             self.audio_proof = guarded::AudioProof::new(&self.workspace, &self.request);
         }
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut self.probe {
+            profile.stamp(preparation::Phase::Checked);
+        }
         self.runtime = Some(Runtime::start()?);
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut self.probe {
+            profile.stamp(preparation::Phase::Runtime);
+        }
         let b = self.request.bounds;
         let (w, h) = ((b.right - b.left) as u32, (b.bottom - b.top) as u32);
         self.runtime
             .as_ref()
             .ok_or(Error::Unavailable)?
             .validate(w, h, self.request.video)?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut self.probe {
+            profile.stamp(preparation::Phase::Validated);
+        }
         self.current = vec![0; w as usize * h as usize * 4];
         self.next = vec![0; self.current.len()];
         self.pixels = vec![0; w as usize * h as usize * 3 / 2];
         self.pending = vec![0; self.pixels.len()];
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut self.probe {
+            profile.stamp(preparation::Phase::Buffers);
+        }
         // No graphics capture session, writable media file or input stream
         // exists at this point. The child blocks until a fresh Start grant.
         self.prewarm()?;
         self.phase = Phase::Ready;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = self.probe.take() {
+            profile.ready(self.request.identity)?;
+        }
         (self.listener)(Notice::Prepared(self.request.identity));
         Ok(())
     }
@@ -188,6 +218,12 @@ impl Job {
         }
     }
     fn control(&mut self, id: Identity, action: Control, window_epoch: u64) -> Result<()> {
+        #[cfg(feature = "prepare-profile")]
+        if self.prepare_only {
+            // Cancellation and shutdown retire through the existing gate.
+            // No audio configuration, encoder or frame grant is possible.
+            return Err(Error::PermissionDenied);
+        }
         if id.session != self.request.identity.session
             || id.operation != self.request.identity.operation
             || id.request < self.request.identity.request
@@ -1042,8 +1078,20 @@ pub(crate) fn run(
         };
         let cancelled = gate.lock().unwrap().cancelling;
         match message {
-            Ok(Message::Prepare(request, listener, layer)) => {
+            Ok(Message::Prepare {
+                request,
+                listener,
+                layer,
+                #[cfg(feature = "prepare-profile")]
+                probe,
+            }) => {
                 let mut next = Job::prepare(request, listener, workspace.clone());
+                #[cfg(feature = "prepare-profile")]
+                if let Some(mut probe) = probe {
+                    probe.stamp(preparation::Phase::Dispatch);
+                    next.prepare_only = true;
+                    next.probe = Some(probe);
+                }
                 next.layer = layer;
                 next.wake = Some(sender.clone());
                 if !cancelled && let Err(error) = next.initialize() {

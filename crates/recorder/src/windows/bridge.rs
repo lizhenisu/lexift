@@ -1,5 +1,7 @@
 //! Each native WGC stream owns one child job and one unnamed shared BGRA
 //! slot. Provider or injected overlay allocations cannot survive its process.
+#[cfg(feature = "prepare-profile")]
+use super::preparation::{self, Phase, Producer, Worker};
 use super::{
     arrival::Notice,
     capture::{self, Timing},
@@ -255,9 +257,15 @@ struct Config {
     roi: Rect,
     monitor: Rect,
 }
-fn receive_config() -> io::Result<Config> {
+fn receive_config(
+    #[cfg(feature = "prepare-profile")] profile: Option<&mut Producer>,
+) -> io::Result<Config> {
     let mut data = [0; 56];
     io::stdin().lock().read_exact(&mut data)?;
+    #[cfg(feature = "prepare-profile")]
+    if let Some(profile) = profile {
+        profile.stamp(Worker::ConfigRead);
+    }
     let clean = data[..4] == CLEAN;
     if !clean && data[..4] != MAGIC {
         return denied();
@@ -292,10 +300,23 @@ fn receive_config() -> io::Result<Config> {
 /// The producer writes a single mapped frame and then waits for an explicit
 /// release. WGC coalesces arrivals while the GUI process owns the slot.
 pub fn serve() -> io::Result<()> {
+    #[cfg(feature = "prepare-profile")]
+    let mut profile = Producer::enter();
     if private_parent().is_err() {
         return Ok(());
     }
-    let cfg = receive_config()?;
+    #[cfg(feature = "prepare-profile")]
+    if let Some(profile) = &mut profile {
+        profile.stamp(Worker::Parent);
+    }
+    let cfg = receive_config(
+        #[cfg(feature = "prepare-profile")]
+        profile.as_mut(),
+    )?;
+    #[cfg(feature = "prepare-profile")]
+    if let Some(profile) = &mut profile {
+        profile.stamp(Worker::ConfigChecked);
+    }
     let slot = Slot::open(&cfg.section, bytes(cfg.roi, cfg.monitor)?, FILE_MAP_WRITE)?;
     enum Wake {
         Arrived,
@@ -305,11 +326,33 @@ pub fn serve() -> io::Result<()> {
     }
     let (events, wait) = mpsc::sync_channel(2);
     let mut stdout = io::stdout().lock();
-    let Ok(device) = capture::Device::new(cfg.roi, cfg.monitor, cfg.clean) else {
+    #[cfg(feature = "prepare-profile")]
+    if let Some(profile) = &mut profile {
+        profile.stamp(Worker::Mapping);
+    }
+    #[cfg(feature = "adapter-profile")]
+    let mut experiment = super::adapter::Selection::default();
+    let Ok(device) = capture::Device::new(
+        cfg.roi,
+        cfg.monitor,
+        cfg.clean,
+        #[cfg(feature = "prepare-profile")]
+        profile
+            .as_mut()
+            .map(|p| p as &mut dyn capture::DeviceObserver),
+        #[cfg(feature = "adapter-profile")]
+        Some(&mut experiment),
+    ) else {
         return write(&mut stdout, [ERROR, 0, 0]);
     };
     let clock = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
     write(&mut stdout, [READY, 0, clock])?;
+    #[cfg(feature = "prepare-profile")]
+    if let Some(profile) = &mut profile {
+        #[cfg(feature = "adapter-profile")]
+        profile.adapter(experiment.header()?);
+        profile.write(&mut stdout, clock)?;
+    }
     let mut authority = Authority::Prepared(clock);
     let mut active: Option<capture::Capture<'_>> = None;
     let ready = events.clone();
@@ -350,6 +393,11 @@ pub fn serve() -> io::Result<()> {
         match wake {
             Ok(Wake::Exit) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             Ok(Wake::Authorize(op, time)) => {
+                #[cfg(feature = "prepare-profile")]
+                if profile.is_some() {
+                    // Even an unexpected controller grant cannot open WGC.
+                    return denied();
+                }
                 let now = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
                 authority = authority.grant(op, time, now)?;
                 // The parent abandons any outstanding slot before granting.
@@ -452,11 +500,25 @@ impl Capture {
         monitor: Rect,
         notice: Arc<Notice>,
         clean: bool,
+        #[cfg(feature = "prepare-profile")] profile: Option<&mut preparation::Host>,
     ) -> windows::core::Result<Self> {
-        Self::start(roi, monitor, notice, clean)
-            .map_err(|_| windows::core::Error::from_hresult(E_FAIL))
+        Self::start(
+            roi,
+            monitor,
+            notice,
+            clean,
+            #[cfg(feature = "prepare-profile")]
+            profile,
+        )
+        .map_err(|_| windows::core::Error::from_hresult(E_FAIL))
     }
-    fn start(roi: Rect, monitor: Rect, notice: Arc<Notice>, clean: bool) -> io::Result<Self> {
+    fn start(
+        roi: Rect,
+        monitor: Rect,
+        notice: Arc<Notice>,
+        clean: bool,
+        #[cfg(feature = "prepare-profile")] mut profile: Option<&mut preparation::Host>,
+    ) -> io::Result<Self> {
         let len = bytes(roi, monitor)?;
         #[cfg(feature = "native-tests")]
         let (pid, hwnd) = {
@@ -486,6 +548,10 @@ impl Capture {
         };
         #[cfg(not(feature = "native-tests"))]
         let (pid, hwnd) = (0, 0);
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(Phase::Guard);
+        }
         // SAFETY: Anonymous pagefile mapping. Only the verified spawned child
         // receives a duplicated handle, the host view is read-only.
         let section = owned(unsafe {
@@ -500,13 +566,25 @@ impl Capture {
         })?;
         let slot = Slot::open(&section, len, FILE_MAP_READ)?;
         let job = job()?;
-        let mut child = Command::new(env::current_exe()?)
-            .arg("--recording-source-worker")
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut child = {
+            let mut command = Command::new(env::current_exe()?);
+            command
+                .arg("--recording-source-worker")
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            #[cfg(feature = "prepare-profile")]
+            if let Some(profile) = &mut profile {
+                command.arg(preparation::ONLY);
+                profile.stamp(Phase::Spawn);
+            }
+            command.spawn()?
+        };
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(Phase::Spawned);
+        }
         // SAFETY: Unassigned or mismatched processes never receive config.
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
             let _ = child.kill();
@@ -528,6 +606,10 @@ impl Capture {
             return denied();
         }
         same_image(source.child.id())?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(Phase::Assigned);
+        }
         let mut mapped = std::ptr::null_mut();
         if unsafe {
             DuplicateHandle(
@@ -544,11 +626,34 @@ impl Capture {
             return denied();
         }
         let mut output = source.child.stdout.take().ok_or(ErrorKind::BrokenPipe)?;
+        #[cfg(feature = "prepare-profile")]
+        let extension = profile
+            .as_ref()
+            .map(|_| Arc::new(std::sync::OnceLock::new()));
+        #[cfg(feature = "prepare-profile")]
+        let incoming = extension.clone();
         source.pump = Some(
             thread::Builder::new()
                 .name("lexift-source-reader".into())
                 .spawn(move || {
                     while let Ok(response) = read(&mut output) {
+                        #[cfg(feature = "prepare-profile")]
+                        if let Some(target) = &incoming {
+                            if response[0] != READY
+                                || response[1] != 0
+                                || response[2] <= 0
+                                || target.get().is_some()
+                            {
+                                break;
+                            }
+                            let Ok(packet) = preparation::Packet::read(&mut output, response[2])
+                            else {
+                                break;
+                            };
+                            if target.set(packet).is_err() {
+                                break;
+                            }
+                        }
                         if tx.try_send(response).is_err() {
                             break;
                         }
@@ -561,13 +666,30 @@ impl Capture {
                 })?,
         );
         let input = source.child.stdin.as_mut().ok_or(ErrorKind::BrokenPipe)?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(Phase::Pump);
+        }
         input.write_all(&request(roi, monitor, mapped, pid, hwnd, clean))?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = &mut profile {
+            profile.stamp(Phase::Sent);
+        }
         let reply = source
             .updates
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| ErrorKind::TimedOut)?;
         if reply[0] != READY || reply[1] != 0 || reply[2] <= 0 {
             return denied();
+        }
+        #[cfg(feature = "prepare-profile")]
+        if let Some(profile) = profile {
+            profile.accept(
+                extension
+                    .as_ref()
+                    .and_then(|slot| slot.get())
+                    .ok_or(ErrorKind::InvalidData)?,
+            );
         }
         Ok(source)
     }

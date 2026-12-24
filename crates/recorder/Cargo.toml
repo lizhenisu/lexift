@@ -11,6 +11,10 @@ workspace = true
 
 [features]
 native-tests = ["lexift-media/native-tests"]
+prepare-profile = ["native-tests"]
+adapter-profile = ["native-tests"]
+adapter-low-power = ["native-tests", "adapter-profile"]
+adapter-output = ["native-tests", "adapter-profile"]
 
 [dependencies]
 lexift-capture.workspace = true

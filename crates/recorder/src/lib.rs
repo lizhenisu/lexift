@@ -14,6 +14,8 @@ mod windows;
 pub use service::Recorder;
 #[cfg(all(windows, feature = "native-tests"))]
 pub use windows::guarded::{Fault, inject_recording_fault_for_test, restrict_recording_for_test};
+#[cfg(all(windows, feature = "prepare-profile"))]
+pub use windows::preparation::{PreparationTicket, PreparationTiming};
 #[cfg(not(windows))]
 mod unsupported;
 pub use lexift_media::{

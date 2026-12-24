@@ -1,6 +1,8 @@
 //! A request-scoped recording backend. No native object or path crosses
 //! back to the UI before successful finalization.
 mod activation;
+#[cfg(feature = "adapter-profile")]
+mod adapter;
 mod arrival;
 mod audio;
 #[cfg(not(feature = "native-tests"))]
@@ -19,6 +21,8 @@ mod diagnostics;
 #[cfg(feature = "native-tests")]
 pub(crate) mod guarded;
 mod job;
+#[cfg(feature = "prepare-profile")]
+pub(crate) mod preparation;
 
 // Three missed 500 ms endpoint health windows. Also bounds stop acknowledgement.
 const AUDIO_RESPONSE_LIMIT: std::time::Duration = std::time::Duration::from_millis(1_500);

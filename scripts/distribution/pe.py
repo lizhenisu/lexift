@@ -46,6 +46,8 @@ TEST_STRINGS = (
     "scroll-loss-stitch",
     "picture-fault", "empty-clipboard", "lexift-pin-reveal", "record-ink", "stroke_bins",
     "--recording-pointer-proof", "LEXIFT_POINTER_PROOF_ID", "lexift-next-pointer-proof.exe",
+    "--recording-prepare-only", "LXPREP01", "prepared 24 released 24",
+    "r10-gpu-baseline", "r10-gpu-low-power", "r10-gpu-output",
     "pointer-proof-arm-", "pointer-proof-ready", "pointer-proof-clip.mp4", "pointer-proof-complete.json",
     "reject-ink-confirmation", "ink-denied.json", "ink-interrupted.txt",
     "adapter-settings.json", "adapter-both.json", "adapter-panel.json",

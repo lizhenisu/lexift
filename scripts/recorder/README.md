@@ -308,6 +308,54 @@ pwsh -NoProfile -File scripts/recorder/host.ps1 -Desktop -Binary $hostImage -Vis
 
 两语都用 `-Hotkeys -PreviewReadLock Direct -ExportReadLock` 和 `-Hotkeys -PreviewReadLock Retry -ExportReadLock`。重试可叠加 `-KeyboardProbe` 检查 Tab 和 Enter。先核对标题、恢复提示、可聚焦按钮及其相互位置，再在跨屏窄窗分开核对主操作和时间轴。预览不可用时另存仍显示强调色，时间轴处于禁用状态。重试成功后恢复时间轴及相应颜色。以 `recovery.jsonl` 核对实际 UIA 流程。首次写入成片审核后用 `python -B scripts/recorder/host-output.py <时间戳> --audit` 只读复核。
 
+## R-10 准备耗时分段
+
+单独的 `prepare-profile` 特性依赖 `native-tests`。只在上述受控双屏环境中运行。每次都走实际服务的请求校验、运行时、编码器校验、缓冲分配和新建工作进程。仅创建 D3D11 设备、WinRT 桥接和暂存纹理。色卡始终在后方静止，两侧禁止本次会话进入录制或音频配置。不会打开 WGC 采集会话、读取画面、启动媒体写入或接触音频端点。
+
+~~~powershell
+python -I -B scripts/recorder/test_preparation.py
+cargo test --locked --offline --release -j 1 -p lexift-recorder --features prepare-profile --lib windows::preparation::tests
+cargo clippy --locked --offline --release -j 1 -p lexift-recorder --all-features --all-targets -- -D warnings
+pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Prepare
+pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Prepare -Desktop -SkipBuild
+python -I -B scripts/recorder/preparation.py <本次时间戳>
+~~~
+
+不带 `-Desktop` 的第一条 PowerShell 命令只在 `target/prepare-profile` 离线构建；同时传 `-Desktop` 可以在构建后直接测量。另可按原来的 `-SkipBuild -ProbeSha256` 路线指定同一工作树的固定摘要副本。两块屏各测 30、60 帧与标准、高画质的全部组合，三轮交错，共 24 条。每条覆盖全新进程和制备会话，从收到 Prepared 到主动 release、收到 Retired，核对测试目录始终无媒体文件。只保留相对时间及测试序号。
+
+原 56 字节配置与 24 字节 READY 不变。专用工作进程只有通过私有管道、父进程、相同映像、合成窗口与几何校验后，才在同一输出管道附加一条 120 字节的时间表。时间表通过原 READY 时钟绑定。失败、取消和超时均沿原作业对象与关闭路径回收。普通构建与原有 `native-tests` 不编译这条扩展路径。
+
+报告位于 `target/m14/<时间戳>/preparation-<复核时间>.json`，可加 `--read-only` 仅输出摘要。原始时间轴单位为 100 ns，汇总为微秒。
+
+- `outer` 包含夹具额外身份校验和票据创建。`timeline` 从提交前的服务检查到实际 Prepared 通知，`retire` 单独测量。分别列出首条、后续和每屏结果。每个画质组合仅有三条，用于定位。
+- `critical` 按同机 QPC 从控制器跟踪到工作进程入口、父进程认证、配置接收、映射、DPI、WinRT 初始化、显示器与色卡复验、D3D11、DXGI、WinRT 桥接、系统 WGC 库加载、暂存纹理，再回到控制器的原始 READY、诊断扩展与通知。各段只计一次。`parallel` 单列控制器在进程启动、加入私有作业、核对映像、复制句柄、配置写入及等候期间的重叠观察。
+- `p95_path_us` 是总耗时达到最近秩 P95 那一条请求的全部分段。分段各自的 P95 不能相加。若 D3D11 占主导，可用物理显示器所属适配器做一次受控 A/B，或在授权检查后让独立的进程准备与媒体初始化并行，理论节省不超过两条重叠路径的较短者。若启动至工作进程入口占主导，先在同一机器复测映像及静态导入。若首条和后续显著不同，应区分首次库加载与每轮设备创建。不得复用已退出会话的进程、跳过身份验证或提前读帧。
+
+本项只作定位。原 `verify.py`、`compare.py`、宿主和 [rc.18 静音后端对照](legacy/README.md) 的历史证据与验收口径保持不变。优化后仍需使用原有成片验证和性能门槛重新比较。
+
+### R-10 硬件适配器对照
+
+下列专用构建各自包含 `native-tests`。刻意分开运行，每轮使用新的时间戳。未指定 `-Adapter` 时仍使用原始准备诊断。三种实验共用 `target/prepare-profile` 下的构建缓存，复用二进制时须指定同一策略，脚本会核对内嵌标记。
+
+~~~powershell
+pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Prepare -Adapter baseline -Desktop
+pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Prepare -Adapter low-power -Desktop
+pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Prepare -Adapter output -Desktop
+python -I -B scripts/recorder/preparation.py <对应时间戳>
+~~~
+
+[选择器](../../crates/recorder/src/windows/adapter.rs) 使用与 [设备成本探针](../../crates/platform/examples/graphics_cost.rs) 相同的 DXGI 接口。三组保留原始 BGRA 标记、默认特性级别和独立工作进程，均禁止软件和远程适配器。找不到符合条件的硬件或实际创建的设备不匹配即失败。原始帧观察器始终使用自己的默认路径。
+
+| 参数 | 附加特性 | D3D11 创建及复核 |
+|---|---|---|
+| `baseline` | `adapter-profile` | 保留空适配器和 `D3D_DRIVER_TYPE_HARDWARE`，创建后才读取实际适配器 |
+| `low-power` | `adapter-low-power` | 通过 `IDXGIFactory6::EnumAdapterByGpuPreference` 选择 `MINIMUM_POWER` 顺序中的首个本地硬件 |
+| `output` | `adapter-output` | 枚举硬件的 `EnumOutputs`，核对其已连接桌面的 `HMONITOR` 等于受控色卡所在显示器 |
+
+两种指定适配器的实验均采用 `D3D_DRIVER_TYPE_UNKNOWN`。设备创建后从 `IDXGIDevice::GetAdapter` 读回实际适配器，在本次工作进程内比较 LUID。不会记录设备名称、厂商或 LUID。准备探针从专用 120 字节时间表的版本头核对策略标识及三个结果字段。观察 `adapter` 中每屏的实际分布，`dxgi_ordinal` 表示当前 DXGI 枚举序号，`is_minimum_power` 表示实际设备是低功耗优先的首个硬件，`owns_output` 表示该设备驱动选定输出。前两者均无法证明显卡的集成或独立类型。单硬件机器通常三组一致。若控制组本身已命中低功耗首选或输出所属硬件，相应实验不会切换显卡。显示拓扑或枚举顺序发生变化时应重新配对，切勿跨机器或跨重启将序号当设备身份。
+
+`d3d11_device` 包含实验组的选择成本。`dxgi_cast` 计入设备读回和以上分布复核，应与其他实验组的同一阶段比较。
+
 ## R-04 私有指针与录制笔迹
 
 `pwsh -NoProfile -File scripts/recorder/pointer.ps1 -Check` 仅校验握手和合成帧。真实成片检查使用同一工作树编译的专用测试程序。必须在上述双屏环境中单独运行，FFmpeg 与 ffprobe 均须支持可寻址的 `fd:` 输入。

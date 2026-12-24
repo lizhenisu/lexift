@@ -82,6 +82,9 @@ class DistributionTests(unittest.TestCase):
     def test_reject_diagnostic_features(self):
         for name, feature in [("lexift-next", "native-tests"), ("lexift-platform", "native-tests"),
                               ("lexift-next", "pointer-proof"), ("lexift-desktop-capture", "pointer-proof"),
+                              ("lexift-recorder", "prepare-profile"),
+                              ("lexift-recorder", "adapter-profile"), ("lexift-recorder", "adapter-low-power"),
+                              ("lexift-recorder", "adapter-output"),
                               ("lexift-next", "heap-stats"), ("accesskit_windows", "retirement-stats"),
                               ("gpui-kit", "test-support")]:
             with self.assertRaises(AuditError):
@@ -124,6 +127,8 @@ class DistributionTests(unittest.TestCase):
         probes = (
             "record-ink", "stroke_bins", "reject-ink-confirmation", "ink-denied.json", "lexift-pin-reveal",
             "--recording-pointer-proof", "LEXIFT_POINTER_PROOF_ID", "lexift-next-pointer-proof.exe",
+            "--recording-prepare-only", "LXPREP01", "prepared 24 released 24",
+            "r10-gpu-baseline", "r10-gpu-low-power", "r10-gpu-output",
             "pointer-proof-arm-", "pointer-proof-ready", "pointer-proof-clip.mp4", "pointer-proof-complete.json",
             "save-focus-delay", "save-focus-ready", "save-focus-cancelled", "save-focus-release",
             "save-focus-released", "save-focus-timeout",
