@@ -30,7 +30,7 @@ function Start-Style {
     if ($null -ne $app -or [Lexift.Installation.Native]::Hash($executable) -cne $sha){throw 'application identity changed'}
     Assert-TestBindings $bindings
     if ($Case -eq 'shared-folder'){Start-SharedSource}
-    elseif ($Case -in 'replay-shapes','history-static','history-ink-edit','history-reuse','manager-reuse','history-browse','history-ink-output'){Start-ReplaySource}
+    elseif ($Case -in 'replay-shapes','replay-seam','history-static','history-ink-edit','history-reuse','manager-reuse','history-browse','history-ink-output'){Start-ReplaySource}
     else{$script:desktopSource=Start-OcrSource -Dpi $scale}
     if ($Case -eq 'parameters'){Initialize-StylePresets}
     $script:app=New-Launch @("--$Language",'--background','--test-ocr-source',$desktopSource.Argument)

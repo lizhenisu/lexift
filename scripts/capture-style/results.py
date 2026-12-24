@@ -22,6 +22,9 @@ PICTURE_SPEC.loader.exec_module(PICTURE)
 STATIC_SPEC = importlib.util.spec_from_file_location("static_history", Path(__file__).with_name("static_history.py"))
 STATIC = importlib.util.module_from_spec(STATIC_SPEC)
 STATIC_SPEC.loader.exec_module(STATIC)
+SEAM_SPEC = importlib.util.spec_from_file_location("replay_seam", Path(__file__).with_name("replay_seam.py"))
+SEAM = importlib.util.module_from_spec(SEAM_SPEC)
+SEAM_SPEC.loader.exec_module(SEAM)
 
 
 def require(condition):
@@ -541,7 +544,7 @@ def verify(suite, expected, stamp):
     reuse = suite in ("history-reuse", "manager-reuse")
     availability = suite in ("history-browse", "history-ink-output")
     require(preview or shared_suite or static or reuse or availability
-            or suite in ("replay", "replay-shapes", "history-ink-edit"))
+            or suite in ("replay", "replay-shapes", "replay-seam", "history-ink-edit"))
     folder, config, key = (("save-preview", "session.json", "release_sha256") if preview
                            else ("style", "setup.json", "sha"))
     setup = json.loads(read(folder, stamp, config))
@@ -559,6 +562,9 @@ def verify(suite, expected, stamp):
     locales = setup.get("locales") or [setup["locale"]]
     displays = setup["dpi"]
     require(locales and displays and len(set(locales)) == len(locales) and len(set(displays)) == len(displays))
+    if suite == "replay-seam":
+        result = json.loads(read(folder, stamp, "result.json"))
+        require(len(locales) == 1 and len(checks) == 7 * len(displays) and result["outputs"] == 6 * len(displays))
     profiles = []
     for lang in locales:
         for dpi in displays:
@@ -582,6 +588,9 @@ def verify(suite, expected, stamp):
                     result = verify_availability(stamp, suite, dpi, rows)
                 elif suite == "replay-shapes":
                     result = replay_shapes(stamp, dpi, rows)
+                elif suite == "replay-seam":
+                    result = SEAM.verify(dpi, rows, lambda name: read("style", stamp, name + ".png"),
+                                         decode, STATIC.stroke)
                 elif static or suite == "history-ink-edit":
                     def get(label, full=False, scale=dpi):
                         return decode(read("style", stamp, f"{scale}-{label}.png"), full_window=full)
@@ -647,6 +656,7 @@ def rejection_controls():
 def control():
     mask_controls()
     STATIC.controls()
+    require(SEAM.controls(STATIC.stroke, decode) == 26)
     rejection_controls()
 
     def chunk(kind, value):
@@ -717,6 +727,11 @@ def control():
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--check-seam"]:
+            rejected = SEAM.controls(STATIC.stroke, decode)
+            require(rejected == 26)
+            print(json.dumps({"rejected": rejected}))
+            sys.exit(0)
         if sys.argv[1:] == ["--check"]:
             print(json.dumps(control()))
             sys.exit(0)

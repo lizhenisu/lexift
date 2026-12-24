@@ -6,7 +6,7 @@ param(
     [string]$Binary='target/m10/lexift-next-native.exe',
     [ValidateSet('zh','en')][string]$Language='zh',
     [ValidateSet(96,120)][int[]]$Dpi=@(120,96),
-    [ValidateSet('all','radius','shadow','border','seam','shaped','quick','shared-folder','automatic','queue','quit','drain','pin-failure','accessibility','history-entry','history-mouse','history-ink-edit','history-browse','history-ink-output','history-reuse','manager-reuse','parameters','history-ocr','history-static','replay','replay-shapes')][string]$Case='all',
+    [ValidateSet('all','radius','shadow','border','seam','shaped','quick','shared-folder','automatic','queue','quit','drain','pin-failure','accessibility','history-entry','history-mouse','history-ink-edit','history-browse','history-ink-output','history-reuse','manager-reuse','parameters','history-ocr','history-static','replay','replay-shapes','replay-seam')][string]$Case='all',
     [switch]$TrayHistory,
     [switch]$LongCrop,
     [switch]$InkAfterOcr,
@@ -21,7 +21,7 @@ if ($InkAfterOcr -and $Case -ne 'history-static'){throw 'choose the static histo
 if ($SameSource -and $Case -notin 'history-reuse','manager-reuse'){throw 'choose a source reuse scenario'}
 if ($OcrStyle -ne 'Plain' -and $Case -ne 'history-ocr'){throw 'choose the OCR history scenario'}
 if ($BusyBindings -and $Case -notin 'history-entry','history-mouse','history-ink-edit','history-ink-output',
-    'history-reuse','manager-reuse','history-browse','history-static','history-ocr'){
+    'history-reuse','manager-reuse','history-browse','history-static','history-ocr','replay-seam'){
     throw 'use the history trials without custom capture hotkeys'
 }
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1') -WithTrayProbe:($TrayHistory -or $Check)
@@ -40,9 +40,10 @@ $bindings=New-TestBindings -BusyBindings:$BusyBindings
 . (Join-Path $PSScriptRoot 'history-entry.ps1')
 . (Join-Path $PSScriptRoot 'history-ocr.ps1')
 . (Join-Path $PSScriptRoot 'replay.ps1')
-if ($Case -in 'replay-shapes','history-static','history-ink-edit','history-reuse','manager-reuse','history-browse','history-ink-output' -or $Check) {
+if ($Case -in 'replay-shapes','replay-seam','history-static','history-ink-edit','history-reuse','manager-reuse','history-browse','history-ink-output' -or $Check) {
     . (Join-Path $PSScriptRoot '../screenshot/masks.ps1')
     . (Join-Path $PSScriptRoot 'replay-shapes.ps1')
+    . (Join-Path $PSScriptRoot 'replay-seam.ps1')
 }
 if ($Case -in 'history-browse','history-ink-output' -or $Check) {
     . (Join-Path $PSScriptRoot 'history-availability.ps1')
@@ -184,6 +185,7 @@ $outputPrefs
         if ($Case -eq 'history-static'){Test-StaticHistory}
         if ($Case -eq 'replay'){Test-ReplayHistory}
         if ($Case -eq 'replay-shapes'){Test-ReplayShapes}
+        if ($Case -eq 'replay-seam'){Test-ReplaySeam}
         if ($null -ne $app){Stop-Style}
         Write-Host "Passed $Language $scale DPI $Case"
     }
