@@ -34,7 +34,7 @@
 |---|---|---|---|---|---|
 | N-17 | 统一隐藏和恢复，用户隐藏与截图临时隐藏分开 | 保留目标快照、原状态和部分成功 | 混合三类贴图，隐藏后新建一张不受旧批次影响。恢复不激活。失败项独立保留并可重试。编辑、拖动、截图、OCR 或输出期间拒绝冲突，不登记延后动作。用户已隐藏项不因截图返回、恢复穿透而显示 | `domain/pinned_image/visibility.rs` `releases/pin-visibility.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
 | N-18 | 管理贴图按创建顺序显示缩略图或摘要，可逐张显隐、定位、恢复输入或关闭 | 保留不同类型复合身份与键盘访问 | 键盘选择，图片和文字同编号不串项。定位边框按目标所在屏绘制，捕获排除、不抢焦点并到期销毁。实时关闭需确认，Esc 后回列表，冻结后保留选中位置。开始截图时管理窗口与边框都退役 | `domain/pinned_image/manager.rs` `bridge/pin_manager.rs` `releases/pin-manager.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
-| N-19 | 托盘恢复上一次关闭的普通图片 | 保留进程内单条快照，成功消费 | 旧 HWND 已毁，新实例无激活。检查可重新编辑对象及扩大裁剪，撤销从恢复状态起步。保留位置、倍率、锁、阴影、置顶和透明度，穿透关闭。原屏缺失按入口工作区重放，失败可重试。新一次关闭替换旧记录，退出后清空 | `domain/pinned_image.rs` `releases/restore-closed-pin.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
+| N-19 | 托盘恢复上一次关闭的普通图片 | 保留进程内单条快照，成功消费 | 旧 HWND 已毁，新实例无激活。检查可重新编辑对象及扩大裁剪，撤销从恢复状态起步。保留位置、倍率、锁、阴影、置顶和透明度，穿透关闭。原屏缺失按入口工作区重放，失败可重试。新一次关闭替换旧记录，退出后清空 | `domain/pinned_image.rs` `releases/restore-closed-pin.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、[自动化通过](../style-save-results.md)、待验 |
 | N-20 | 多贴图退出与闭合回调 | 保留逐实例资源所有权 | 开启普通、穿透、编辑、文字、实时和用户隐藏窗口，分别挂起复制、预览和识别，再依次关闭及整进程退出。验证输入桥、定时器、视图、采集线程和纹理全部退役，无法以已隐藏代替已关闭 | `releases/pin-exit-stability.md` `windows/pinned_image.rs` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
 
 ## 证据边界

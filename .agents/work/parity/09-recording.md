@@ -6,7 +6,7 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| R-01 | 静态截图确认后按 G 或录屏按钮，范围限定单屏 | 保留物理坐标与原选区独立 | 矩形及异形外接框，跨屏和间隙拒绝。奇数边向外补一像素不越所属屏幕，右下角回补左上边。显示实际编码范围，取消后原截图尺寸、标注及贴图行为不变。预检 3 个 BGRA 和 2 个 NV12 缓冲不超过 64 MiB | `domain/screen_recording.rs` `annotation/screenshot_recording.rs` `releases/screen-recording-mp4.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
+| R-01 | 静态截图确认后按 G 或录屏按钮，范围限定单屏 | 保留物理坐标与原选区独立 | 矩形及异形外接框，跨屏和间隙拒绝。奇数边向外补一像素不越所属屏幕，右下角回补左上边。显示实际编码范围，取消后原截图尺寸、标注及贴图行为不变。预检 3 个 BGRA 和 2 个 NV12 缓冲不超过 64 MiB | `domain/screen_recording.rs` `annotation/screenshot_recording.rs` `releases/screen-recording-mp4.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[实际失败](../media-results.md)、待验 |
 | R-02 | 开始按钮立即录制，旁侧可选 3、5、10 秒倒计时 | 保留单次选项、非激活提示与取消 | 提示真正显示后起算，录制前不得采集。倒计时隐藏操作条，保留范围与已确认标注，外部 Esc 由原应用处理。取消恢复区域、配置和工具条位置。到期先退役提示再捕获，双击、迟到回调与恰好取消不重复启动 | `annotation/recording_countdown.rs` `releases/recording-countdown.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
 | R-03 | 视频选择 30／60 fps、标准／高清，每次默认 30 高清 | 保留按源像素和帧率换算码率，拒绝静默降档 | 1080p30 目标 8／12 Mbps，1080p60 为 16／24 Mbps。准备只协商，不创建成品。开始及暂停时锁定选项，换音源失败不改已生效值。实测码率、编码协商和实际内容更新率分别报告 | `domain/screen_recording.rs` `windows/screen_recording/encoder.rs` `releases/recording-video-options.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
 | R-04 | 录屏控制条与标注工具条独立可移动，工具条保留范围反馈 | 保留鼠标操作与绘图切换 | 下层受控窗口真实计数点击、拖动、滚轮。绘图限制录制范围，移控制条进区、展开菜单、显示被动反馈，逐帧验视频无范围框、按钮、控制点和提示。录制含系统指针，原桌面标注及可见贴图只读，用户隐藏贴图不出现 | `annotation/recording_chrome.rs` `windows/recording_capture.rs` `windows/recording_window.rs` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、[实际失败](../media-results.md)、待验 |
@@ -19,7 +19,7 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| R-09 | 软件 H.264 High、NV12、BT.709 有限范围 MP4 | 保留已验证软件路径，硬件须单测 | Windows Release 两屏各四种视频组合各 10 轮共 80 成品，交替静音与系统声。ffprobe 核对真实流、分辨率、时基及每帧色彩元数据，FFmpeg 全解码。核对帧数、单调 PTS、无间隙，活动时长差不超过一帧加容器时基 | `windows/recording_pixels.rs` `windows/screen_recording/encoder.rs` `scripts/validate-screen-recording.py` | [原生通过](../media-results.md)、待验 |
+| R-09 | 软件 H.264 High、NV12、BT.709 有限范围 MP4 | 保留已验证软件路径，硬件须单测 | Windows Release 两屏各四种视频组合各 10 轮共 80 成品，交替静音与系统声。ffprobe 核对真实流、分辨率、时基及每帧色彩元数据，FFmpeg 全解码。核对帧数、单调 PTS、无间隙，活动时长差不超过一帧加容器时基 | `windows/recording_pixels.rs` `windows/screen_recording/encoder.rs` `scripts/validate-screen-recording.py` | [原生通过](../media-results.md)、[自动化通过](../media-results.md)、待验 |
 | R-10 | 实际动态帧率、静止容错和启停耗时 | 保留严格的动态更新率，补旧脚本缺口 | 源以高于目标频率刷新可校验编号。逐帧读出标记，动态片最少 27／54 次变化每秒对应 30／60 档。静态片不误判为丢失。输入至首编码确认 P95 ≤750 ms，停止至封尾可用 P95 ≤2 s，同机代表路径退化不超过 10%。分别记录采集、转换、写入、解码耗时 | `scripts/validate-screen-recording.ps1` `scripts/validate-screen-recording-final.ps1` `releases/recording-video-options.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[实际失败](../media-results.md)、待验 |
 | R-11 | 画面质量与检查器可信度 | 保留独立读回和负夹具 | 色块、编号、细线、指针、变化背景和区域边缘逐帧对照，标记与提交记录匹配。向验证器提供截断、失踪、帧数错误、颜色错误、重复编号及低更新率文件，应各自失败并保留原始结果 | `scripts/validate-screen-recording-verifier.py` `scripts/validate-screen-recording.py` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |
 | R-12 | 过载、来源失效、显示变化与异常封尾 | 保留可恢复中断成品，独立区分失败和取消 | 注入 20／50／100 ms 编码积压，设备失效、源关闭、布局改变和捕获错误分开复测。有有效片段则标中断并完整解码，布局已失效不复活旧截图。无有效数据时无伪成品，后续立即同进程重试成功 | `windows/recording_gate/fault.rs` `scripts/validate-screen-recording-layout.py` `releases/screen-recording-gate.md` | [原生通过](../media-results.md)、[环境未覆盖](../media-results.md)、待验 |

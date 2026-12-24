@@ -54,7 +54,7 @@
 | S-31 | PNG 和 JPEG，异形用透明 PNG | 保留无损和有损不同语义 | 独立解码核对尺寸、透明孔洞、直通 Alpha、半透明边缘和 JPEG 质量 95 白底。测试 JPG／JPEG 大小写、格式与后缀冲突、写入中断、同名竞争、取消以及 4000 万像素上限。历史保留压缩前可编辑资源 | `windows/annotation_save.rs` `features/image-save-formats.md` `releases/image-save-formats.md` | [原生通过](../m10-results.md)、[自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md) |
 | S-32 | 快速保存 PNG、更改共用目录、可配置文件名前缀 | 保留静态、采集长图、长图编辑器统一目标 | 首次选择、再次免对话框、更改取消和重启复用。中文、内部点、空白、设备名、1 至 32 字符边界及非法字符校验。旧默认 Lexift 加时间戳，冲突从 -2 顺延不覆盖，普通保存和批量命名独立 | `domain/screenshot_save_name.rs` `releases/screenshot-save-prefix.md` `releases/quick-image-save.md` | [原生通过](../m10-results.md)、[自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md) |
 | S-33 | 复制后自动保存、贴图并复制均默认关闭 | 保留可选副作用，独立报告部分失败 | 启用无目录时先选目录，取消保留旧值。复制成功后自动保存同图，故障不影响粘贴。队列满给明确反馈，退出取消待处理项。贴图已成但复制失败可从贴图重试。分别检查矩形、异形及长图，不凭复制图标判成功 | `lexift-app/src/screenshot_auto_save.rs` `releases/screenshot-auto-save.md` | [自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md)、待验 |
-| S-34 | R／Shift+R 复用几何，逗号／句号浏览冻结画面 | 保留几何、整帧和可编辑图片历史各自边界 | 同一几何配不同色标时间帧，各自向前向后到边界。历史帧禁刷新、长截图、录屏和实时窗口贴图。切回本次画面清旧选区。对应容量、重启及失败规则见历史矩阵 | `lexift-app/src/screenshot_frame_history.rs` `releases/screenshot-region-history.md` | [原生通过](../m10-results.md)、待验 |
+| S-34 | R／Shift+R 复用几何，逗号／句号浏览冻结画面 | 保留几何、整帧和可编辑图片历史各自边界 | 同一几何配不同色标时间帧，各自向前向后到边界。历史帧禁刷新、长截图、录屏和实时窗口贴图。切回本次画面清旧选区。对应容量、重启及失败规则见历史矩阵 | `lexift-app/src/screenshot_frame_history.rs` `releases/screenshot-region-history.md` | [原生通过](../m10-results.md)、[自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md)、待验 |
 
 ## 长截图
 
