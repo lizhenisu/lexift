@@ -85,6 +85,77 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(report["parallel"]["spawn_call"]["median_us"],1.0)
         self.assertTrue(all(sum(row["critical_ticks"].values()) == row["timeline_ticks"] for row in rows))
 
+    def test_concurrent_preparation_keeps_both_orders_and_exact_total(self):
+        for mode in (None, "baseline", "low-power", "output"):
+            step = 4 if mode else 3
+            lines = timeline(mode)
+            for i in range(24):
+                # The host and worker start concurrently. First return
+                # buffers, then race the reply at each host checkpoint.
+                read = 81 + i
+                sent = 29 if i % 3 else read + 1
+                done = read + 5 if i % 2 else read - 3
+                host = [0,1,2,3,4,8,18,20,25,sent,sent+1,sent+2,max(sent+3,done),read,read+10,read+20]
+                lines[2+i*step] = f"controller-v2 {i+1} " + " ".join(map(str, host))
+            with self.assertRaises(ValueError):
+                prep.parse(lines)
+            lines[-2:-2] = ["probe held 25 96 105000 27000", "probe retried 26 96 97000 28000",
+                             "probe held 27 120 109000 27000", "probe retried 28 120 96000 29000"]
+            rows = prep.parse(lines)
+            report = prep.explain(rows)
+            self.assertEqual(report["p95_sample"],23)
+            self.assertEqual(report["p95_path_us"]["d3d11_device"],4.3)
+            self.assertEqual(report["parallel"]["spawn_call"]["median_us"],1.0)
+            self.assertEqual(rows[0]["critical_ticks"]["host_after_ready"],4)
+            self.assertEqual(rows[1]["critical_ticks"]["host_after_ready"],5)
+            self.assertEqual(rows[2]["parallel_ticks"]["await_ready_after_host"],3)
+            self.assertEqual(rows[2]["critical_ticks"]["host_after_ready"],0)
+            self.assertNotIn("video_buffers", report["critical"])
+            self.assertIn("video_buffers", report["parallel"])
+            for row in rows:
+                self.assertEqual(sum(row["critical_ticks"].values()), row["timeline_ticks"])
+            for line, column, word in [(2, 0, "controller"), (2+step, 0, "controller"),
+                                       (2, 12, "27"), (2, 14, "120"), (2, 15, "60"),
+                                       (3, 2, "6"), (3, 4, "24"), (3, 15, "90")]:
+                bad = lines.copy()
+                parts = bad[line].split()
+                parts[column] = word
+                bad[line] = " ".join(parts)
+                with self.subTest(mode=mode, line=line, column=column), self.assertRaises(ValueError):
+                    prep.parse(bad)
+
+    def test_cancellation_is_distinct_from_the_five_second_timeout(self):
+        lines = ["probe held 25 96 3000000 1500000", "probe retried 26 96 97000 28000",
+                 "probe held 27 120 109000 27000", "probe retried 28 120 96000 29000"]
+        self.assertEqual([r["route"] for r in prep.interruptions(lines)], ["held", "retried"]*2)
+        for bad in (lines[1:], lines[::-1], lines + lines[-1:], lines[:2]*2):
+            with self.assertRaises(ValueError):
+                prep.interruptions(bad)
+        for column, word in [(0, "old"), (1, "retried"), (2, "26"), (3, "120"), (4, "3000001"),
+                             (5, "0"), (5, "1500001"), (5, "5000000"), (5, "-1"), (5, "25 extra")]:
+            fields = lines[0].split()
+            fields[column] = word
+            with self.assertRaises(ValueError):
+                prep.interruptions([" ".join(fields)] + lines[1:])
+        with self.assertRaises(ValueError):
+            v1 = timeline()
+            prep.parse(v1[:-2] + lines + v1[-2:])
+
+    def test_concurrent_preparation_keeps_worker_unarmed_until_ready(self):
+        base = prep.ROOT / "crates/recorder"
+        job = (base / "src/windows/job.rs").read_text("utf8")
+        initialize = job[job.index("fn initialize("):job.index("fn fail(")]
+        ordered = ["self.request.validate()", "exclusions(&self.request)", "self.begin_capture(gate)",
+                   "Runtime::missing_for_test()", "pending.verify_exit()", "Runtime::start()", ".validate(w, h", "self.allocate_frames(",
+                   "self.accept_capture(pending)", "Phase::Ready", "Notice::Prepared("]
+        offsets = [initialize.index(name) for name in ordered]
+        self.assertEqual(offsets, sorted(offsets))
+        for operation in ["Writer::new(", "authorize(", ".bind(", ".start("]:
+            self.assertNotIn(operation, initialize)
+        diagnostic = (base / "examples/record_probe/preparation.rs").read_text("utf8")
+        self.assertIn('points("controller-v2"', diagnostic)
+        self.assertIn("profile_wait_for_test(request,listener)?.blocked()", "".join(diagnostic.split()))
+
     def test_writing_thread_may_resume_after_the_reader(self):
         lines=timeline()
         host=lines[2].split(" ")

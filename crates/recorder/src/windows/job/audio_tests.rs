@@ -113,7 +113,8 @@ fn tail_failures_preserve_the_accepted_slot_and_seal_only_on_finish() {
                 request: 4,
                 ..task.request.identity
             };
-            task.control(next, Control::Finish, 0).unwrap();
+            task.control(next, Control::Finish, 0, &Mutex::new(Gate::default()))
+                .unwrap();
             assert_eq!(task.request.identity, next);
         }
         assert!(task.phase == Phase::Finishing);

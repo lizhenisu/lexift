@@ -396,11 +396,37 @@ pub fn serve() -> io::Result<()> {
     }
 }
 
+// The pump alone owns the sender. Keeping a second strong sender in
+// the capture or the gate would mask EOF after an unexpected child exit.
+struct Replies {
+    tx: mpsc::SyncSender<[i64; 3]>,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+impl crate::service::CaptureWait for Replies {
+    fn interrupt(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        // A full queue already wakes the receiver. The flag also rejects
+        // an older READY or GRANTED which got to the queue first.
+        let _ = self.tx.try_send([ERROR, 0, 0]);
+    }
+}
+
+/// A worker whose configuration has been sent, but which has not yet
+/// acknowledged readiness. This type cannot grant access to any frame.
+/// If media setup fails, dropping it retires the job and the reader.
+pub(super) struct PendingCapture {
+    source: Capture,
+    sent: Instant,
+    #[cfg(feature = "prepare-profile")]
+    extension: Option<Arc<std::sync::OnceLock<preparation::Packet>>>,
+}
 pub(super) struct Capture {
     child: Child,
     job: Option<OwnedHandle>,
     pump: Option<JoinHandle<()>>,
     updates: Receiver<[i64; 3]>,
+    replies: std::sync::Weak<Replies>,
     slot: Slot,
     notice: Arc<Notice>,
     texture: u64,
@@ -428,13 +454,13 @@ impl Capture {
         }
         Ok(())
     }
-    pub fn new(
+    pub(super) fn begin(
         roi: Rect,
         monitor: Rect,
         notice: Arc<Notice>,
         clean: bool,
         #[cfg(feature = "prepare-profile")] profile: Option<&mut preparation::Host>,
-    ) -> windows::core::Result<Self> {
+    ) -> windows::core::Result<PendingCapture> {
         Self::start(
             roi,
             monitor,
@@ -451,7 +477,7 @@ impl Capture {
         notice: Arc<Notice>,
         clean: bool,
         #[cfg(feature = "prepare-profile")] mut profile: Option<&mut preparation::Host>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<PendingCapture> {
         let len = bytes(roi, monitor)?;
         #[cfg(feature = "native-tests")]
         let (pid, hwnd) = {
@@ -525,11 +551,16 @@ impl Capture {
             return denied();
         }
         let (tx, updates) = mpsc::sync_channel(3);
+        let replies = Arc::new(Replies {
+            tx,
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+        });
         let mut source = Self {
             child,
             job: Some(job),
             pump: None,
             updates,
+            replies: Arc::downgrade(&replies),
             slot,
             notice: notice.clone(),
             texture: 0,
@@ -562,6 +593,8 @@ impl Capture {
             .map(|_| Arc::new(std::sync::OnceLock::new()));
         #[cfg(feature = "prepare-profile")]
         let incoming = extension.clone();
+        #[cfg(feature = "prepare-profile")]
+        let hold = profile.as_ref().and_then(|probe| probe.hold.clone());
         source.pump = Some(
             thread::Builder::new()
                 .name("lexift-source-reader".into())
@@ -583,15 +616,21 @@ impl Capture {
                             if target.set(packet).is_err() {
                                 break;
                             }
+                            if let Some(hold) = &hold {
+                                if hold.try_send(preparation::WaitPoint::Reader).is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
                         }
-                        if tx.try_send(response).is_err() {
+                        if replies.tx.try_send(response).is_err() {
                             break;
                         }
                         if response[0] != READY {
                             notice.signal()
                         }
                     }
-                    drop(tx);
+                    drop(replies);
                     notice.signal();
                 })?,
         );
@@ -605,11 +644,73 @@ impl Capture {
         if let Some(profile) = &mut profile {
             profile.stamp(Phase::Sent);
         }
+        Ok(PendingCapture {
+            source,
+            sent: Instant::now(),
+            #[cfg(feature = "prepare-profile")]
+            extension,
+        })
+    }
+}
+impl PendingCapture {
+    pub(super) fn interrupt_handle(&self) -> std::sync::Weak<dyn crate::service::CaptureWait> {
+        self.source.replies.clone()
+    }
+
+    #[cfg(feature = "native-tests")]
+    pub(super) fn verify_exit(self) -> io::Result<()> {
+        use std::os::windows::io::AsHandle;
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+
+        let worker = self.source.child.as_handle().try_clone_to_owned()?;
+        // SAFETY: This private duplicate identifies exactly the process
+        // launched above, even after the job and its original handle close.
+        let status = || unsafe { WaitForSingleObject(worker.as_raw_handle(), 0) };
+        if status() != WAIT_TIMEOUT {
+            return denied();
+        }
+        drop(self);
+        if status() != WAIT_OBJECT_0 {
+            return denied();
+        }
+        Ok(())
+    }
+
+    pub(super) fn wait(
+        self,
+        #[cfg(feature = "prepare-profile")] profile: Option<&mut preparation::Host>,
+    ) -> windows::core::Result<Capture> {
+        self.ready(
+            #[cfg(feature = "prepare-profile")]
+            profile,
+        )
+        .map_err(|_| windows::core::Error::from_hresult(E_FAIL))
+    }
+    fn ready(
+        self,
+        #[cfg(feature = "prepare-profile")] profile: Option<&mut preparation::Host>,
+    ) -> io::Result<Capture> {
+        let PendingCapture {
+            source,
+            sent,
+            #[cfg(feature = "prepare-profile")]
+            extension,
+        } = self;
+        // Time spent setting up the encoder on the calling thread counts
+        // towards this same deadline, even if the producer has not replied.
+        let remaining = Duration::from_secs(5)
+            .checked_sub(sent.elapsed())
+            .ok_or(ErrorKind::TimedOut)?;
+        #[cfg(feature = "prepare-profile")]
+        if let Some(hold) = profile.as_ref().and_then(|profile| profile.hold.as_ref()) {
+            hold.try_send(preparation::WaitPoint::Host)
+                .map_err(|_| ErrorKind::Interrupted)?;
+        }
         let reply = source
             .updates
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(remaining)
             .map_err(|_| ErrorKind::TimedOut)?;
-        if reply[0] != READY || reply[1] != 0 || reply[2] <= 0 {
+        if source.interrupted() || reply[0] != READY || reply[1] != 0 || reply[2] <= 0 {
             return denied();
         }
         #[cfg(feature = "prepare-profile")]
@@ -623,6 +724,14 @@ impl Capture {
         }
         Ok(source)
     }
+}
+impl Capture {
+    fn interrupted(&self) -> bool {
+        self.replies
+            .upgrade()
+            .is_none_or(|reader| reader.cancelled.load(std::sync::atomic::Ordering::Acquire))
+    }
+
     pub fn authorize(&mut self, finishing: bool) -> windows::core::Result<i64> {
         let command = if finishing {
             if self.texture == 0 {
@@ -642,6 +751,9 @@ impl Capture {
         self.grant(REFRESH)
     }
     fn grant(&mut self, command: u8) -> windows::core::Result<i64> {
+        if self.interrupted() {
+            return Err(windows::core::Error::from_hresult(E_FAIL));
+        }
         let time = capture::qpc_100ns()?;
         let mut grant = [command; 9];
         grant[1..].copy_from_slice(&time.to_le_bytes());
@@ -658,6 +770,9 @@ impl Capture {
                 .updates
                 .recv_timeout(end.saturating_duration_since(Instant::now()))
                 .map_err(|_| reject())?;
+            if self.interrupted() {
+                return Err(reject());
+            }
             match reply {
                 [FRAME, _, _] if matches!(command, REFRESH | FINAL) => continue,
                 [GRANTED, stamp, texture] if stamp == time && texture > 0 => {
@@ -733,6 +848,29 @@ fn last_slot(finishing: bool, timestamp: i64, grant: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_wakes_an_empty_wait_and_invalidates_a_full_reply_queue() {
+        use crate::service::CaptureWait;
+        for full in [false, true] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let replies = Arc::new(Replies {
+                tx,
+                cancelled: std::sync::atomic::AtomicBool::new(false),
+            });
+            let weak = Arc::downgrade(&replies);
+            if full {
+                replies.tx.try_send([READY, 0, 15]).unwrap();
+            }
+            replies.interrupt();
+            assert!(replies.cancelled.load(std::sync::atomic::Ordering::Acquire));
+            let code = rx.try_recv().unwrap()[0];
+            assert_eq!(code, if full { READY } else { ERROR });
+            drop(replies);
+            assert!(weak.upgrade().is_none());
+            assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
+        }
+    }
 
     #[test]
     fn only_a_fresh_final_slot_closes_the_producer_pipe() {

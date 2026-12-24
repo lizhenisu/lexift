@@ -68,8 +68,15 @@ fn points(name: &str, seq: u64, marks: &[i64]) {
     println!("{row}");
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trial {
+    Sample,
+    Withhold,
+    Recovery,
+}
+
 impl Camera {
-    fn prepare_only(&mut self, index: usize, video: Video) -> Result<()> {
+    fn prepare_only(&mut self, index: usize, video: Video, trial: Trial) -> Result<()> {
         let hwnd = HWND(self.sources[index] as _);
         let dpi = [96u32, 120][index];
         let mut rect = RECT::default();
@@ -111,16 +118,28 @@ impl Camera {
             let _ = send.try_send(event);
         });
         let start = Instant::now();
-        let ticket = self.host.profile_prepare_for_test(request, listener)?;
         let wait = || {
             inbox
                 .recv_timeout(Duration::from_secs(8))
                 .map_err(|_| Error::Unavailable)
         };
-        if !matches!(wait()?,Notice::Prepared(owner) if owner==id) {
-            return Err(Error::SourceLost);
-        }
-        let timing = ticket.observed(id)?;
+        let timing = if trial == Trial::Withhold {
+            self.host
+                .profile_wait_for_test(request, listener)?
+                .blocked()?;
+            // The real reader has the validated READY, but the controller
+            // cannot complete. Only release may wake it before its timeout.
+            if !matches!(inbox.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                return Err(Error::Stale);
+            }
+            None
+        } else {
+            let ticket = self.host.profile_prepare_for_test(request, listener)?;
+            if !matches!(wait()?,Notice::Prepared(owner) if owner==id) {
+                return Err(Error::SourceLost);
+            }
+            Some(ticket.observed(id)?)
+        };
         let preparation = start.elapsed().as_micros();
         let stop = Instant::now();
         self.host.release(next(&mut id))?;
@@ -133,6 +152,24 @@ impl Camera {
         {
             return Err(Error::SourceLost);
         }
+        if trial != Trial::Sample {
+            // Stay well inside the normal five-second READY deadline. A
+            // natural timeout followed by cancellation must never count.
+            if preparation > 3_000_000 || retirement > 1_500_000 {
+                return Err(Error::Unavailable);
+            }
+            let action = if trial == Trial::Withhold {
+                "held"
+            } else {
+                "retried"
+            };
+            println!(
+                "probe {action} {} {dpi} {preparation} {retirement}",
+                self.seq
+            );
+            return Ok(());
+        }
+        let timing = timing.ok_or(Error::Stale)?;
         println!(
             "prepare {} {} {} {:?} {} {}",
             self.seq,
@@ -142,7 +179,7 @@ impl Camera {
             preparation,
             retirement
         );
-        points("controller", self.seq, &timing.host);
+        points("controller-v2", self.seq, &timing.host);
         points("producer", self.seq, &timing.worker);
         #[cfg(feature = "adapter-profile")]
         {
@@ -175,10 +212,15 @@ impl Camera {
                                 frame_rate,
                                 quality,
                             },
+                            Trial::Sample,
                         )?;
                     }
                 }
             }
+        }
+        for index in 0..2 {
+            self.prepare_only(index, Video::default(), Trial::Withhold)?;
+            self.prepare_only(index, Video::default(), Trial::Recovery)?;
         }
         if fs::read_dir(&self.out)?.take(2).count() != 1 {
             return Err(Error::Stale);

@@ -4,7 +4,11 @@ use super::capture::{DeviceObserver, DeviceStep, qpc_100ns};
 use crate::{Error, Identity, Prepare, Result};
 use std::{
     io::{self, ErrorKind, Read, Write},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
+    time::Duration,
 };
 
 pub(super) const ONLY: &str = "--recording-prepare-only";
@@ -19,15 +23,16 @@ pub(crate) enum Phase {
     Submit,
     Dispatch,
     Checked,
-    Runtime,
-    Validated,
-    Buffers,
     Guard,
     Spawn,
     Spawned,
     Assigned,
     Pump,
     Sent,
+    Runtime,
+    Validated,
+    Buffers,
+    // Stamped by the reader thread, possibly before Sent or Buffers.
     ReadyRead,
     Prepared,
     Observed,
@@ -64,7 +69,35 @@ struct Sample {
     adapter: [u8; 3],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WaitPoint {
+    Host,
+    Reader,
+}
+
+/// One signal proves the real reader received the validated device reply.
+/// The other proves that the controller has reached its bounded wait.
+pub struct PreparationWait {
+    arrivals: Receiver<WaitPoint>,
+}
+impl PreparationWait {
+    pub fn blocked(self) -> Result<()> {
+        let receive = || {
+            self.arrivals
+                .recv_timeout(Duration::from_secs(3))
+                .map_err(|_| Error::Unavailable)
+        };
+        let first = receive()?;
+        let second = receive()?;
+        if first == second {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Host {
+    pub(super) hold: Option<SyncSender<WaitPoint>>,
     owner: Identity,
     sample: Sample,
     result: Arc<OnceLock<Sample>>,
@@ -96,9 +129,9 @@ impl Sample {
         // The pump may receive the reply before the writing thread gets
         // scheduled again. Only require real happens-before relationships.
         if start <= 0
-            || !host[..=Phase::Sent as usize].is_sorted()
+            || !host[..=Phase::Buffers as usize].is_sorted()
             || !host[Phase::ReadyRead as usize..].is_sorted()
-            || host[Phase::Sent as usize] > host[Phase::Prepared as usize]
+            || host[Phase::Buffers as usize] > host[Phase::Prepared as usize]
             || !worker.is_sorted()
             || worker[Worker::Entry as usize] < host[Phase::Spawn as usize]
             || worker[Worker::ConfigRead as usize] < host[Phase::Pump as usize]
@@ -141,6 +174,7 @@ impl Host {
         let owner = request.identity;
         let result = Arc::new(OnceLock::new());
         let mut probe = Box::new(Self {
+            hold: None,
             owner,
             sample: Sample::default(),
             result: result.clone(),
@@ -148,6 +182,12 @@ impl Host {
         probe.stamp(Phase::Begin);
         Ok((probe, PreparationTicket { owner, result }))
     }
+    pub(crate) fn withhold(&mut self) -> PreparationWait {
+        let (send, arrivals) = sync_channel(2);
+        self.hold = Some(send);
+        PreparationWait { arrivals }
+    }
+
     pub(crate) fn stamp(&mut self, phase: Phase) {
         self.sample.host[phase as usize] = now();
     }
@@ -294,12 +334,31 @@ mod tests {
     }
 
     #[test]
+    fn withheld_reply_requires_both_independent_signals_in_either_order() {
+        use WaitPoint::{Host, Reader};
+        for first in [Host, Reader] {
+            for second in [Some(Reader), Some(Host), None] {
+                let (tx, arrivals) = sync_channel(2);
+                tx.try_send(first).unwrap();
+                if let Some(point) = second {
+                    tx.try_send(point).unwrap();
+                }
+                drop(tx);
+                assert_eq!(
+                    PreparationWait { arrivals }.blocked().is_ok(),
+                    second.is_some_and(|other| other != first)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn overlap_is_permitted_but_neither_side_can_precede_its_source() {
         let sample = Sample {
             #[cfg(feature = "adapter-profile")]
             adapter: [0, 1, 1],
             host: [
-                100, 110, 120, 130, 140, 150, 160, 170, 180, 220, 230, 240, 500, 480, 510, 520,
+                100, 110, 120, 130, 140, 180, 220, 230, 240, 470, 480, 490, 500, 480, 510, 520,
             ],
             worker: [
                 190, 200, 250, 260, 270, 280, 290, 300, 405, 420, 430, 440, 450, 460,
@@ -308,11 +367,20 @@ mod tests {
         let result = sample.timing().unwrap();
         assert_eq!(result.host[0], 0);
         assert_eq!(result.worker[0], 90);
+        // Both early and late READY deliveries are legal. A caller cannot
+        // report Prepared before the worker and the codec have both finished.
+        for at in [465, 478, 491, 509] {
+            let mut race = sample;
+            race.host[Phase::ReadyRead as usize] = at;
+            assert!(race.timing().is_ok());
+        }
         for (worker, index, tick) in [
             (true, 0, 175),
             (true, 2, 235),
             (true, 13, 481),
+            (false, 10, 469),
             (false, 12, 511),
+            (false, 13, 511),
             (false, 3, 0),
             (false, 15, 505),
         ] {

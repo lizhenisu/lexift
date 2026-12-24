@@ -61,14 +61,59 @@ def intervals(host,worker):
     return stages,dict(zip(PARALLEL,overlap,strict=True))
 
 
+# Controller v2 starts the device before codec setup. Keep the original
+# reader for sealed reports, and bind every line to its declared ordering.
+PATH_V2 = PATH[:3] + PATH[6:-2] + ("host_after_ready",) + PATH[-2:]
+PARALLEL_V2 = PARALLEL[:4] + PATH[3:6] + ("await_ready_after_host", "reply_before_host_return")
+
+
+def concurrent(host, worker):
+    require(len(host) == 16 and len(worker) == 14 and host[0] == 0 and host[-1] > 0 and
+            host[:13] == sorted(host[:13]) and host[13:] == sorted(host[13:]) and host[12] <= host[14]
+            and worker == sorted(worker) and host[5] <= worker[0] and host[8] <= worker[2]
+            and worker[-1] <= host[13], "cross-process order")
+    # Producer stages include the time waiting for the configuration. The
+    # host can finish allocating buffers either before or after READY. Add
+    # only the portion that extends beyond the reader's timestamp.
+    critical = host[:6] + worker + [host[13], max(host[12], host[13])] + host[14:]
+    stages = dict(zip(PATH_V2, [b-a for a, b in zip(critical, critical[1:])], strict=True))
+    overlap = [host[i+1]-host[i] for i in range(5, 12)]
+    overlap += [max(0, host[13]-host[12]), max(0, host[12]-host[13])]
+    require(sum(stages.values()) == host[-1] and min(stages.values()) >= 0 and
+            sum(overlap[:-1])-overlap[-1] == host[13]-host[5] and
+            stages["host_after_ready"] == overlap[-1], "non-additive ownership")
+    return stages, dict(zip(PARALLEL_V2, overlap, strict=True))
+
+
+def interruptions(lines):
+    require(len(lines) == 4, "missing wait cancellation")
+    result = []
+    for seq, line in enumerate(lines, 25):
+        route = "held" if seq % 2 else "retried"
+        dpi = 96 if seq < 27 else 120
+        parts = line.split(" ")
+        require(len(parts) == 6 and parts[:4] == ["probe", route, str(seq), str(dpi)],
+                "unexpected cancellation order")
+        prepare, retire = map(positive_number, parts[4:])
+        require(prepare <= 3_000_000 and retire <= 1_500_000, "worker release deadline")
+        result.append(dict(dpi=dpi, route=route, sequence=seq, prepare_us=prepare, retire_us=retire))
+    return result
+
+
 def parse(lines):
     specs = list(combinations())
     require(lines and lines[0] in ("mode Prepare","mode Prepare baseline","mode Prepare low-power",
                                    "mode Prepare output"), "preparation mode")
     gpu = lines[0].removeprefix("mode Prepare").strip()
     step = 4 if gpu else 3
-    require(len(lines)==step*len(specs)+3 and
+    require(len(lines) >= 3, "missing handshake")
+    controller = "controller-v2" if lines[2].startswith("controller-v2 ") else "controller"
+    extra = 4 if controller == "controller-v2" else 0
+    require(len(lines)==step*len(specs)+3+extra and
             lines[-2:]==["prepared 24 released 24","passed release"], "retirement evidence")
+    if extra:
+        interruptions(lines[-6:-2])
+    split = concurrent if controller == "controller-v2" else intervals
     rows,seen=[],set()
     for index,(dpi,fps,quality) in enumerate(specs,1):
         pos=1+step*(index-1)
@@ -77,12 +122,12 @@ def parse(lines):
                 "unexpected preparation case")
         wall,release=map(positive_number,intro[5:])
         readings=[]
-        for i,label in enumerate(("controller","producer"),1):
+        for i,label in enumerate((controller,"producer"),1):
             parts=lines[pos+i].split(" ")
             require(parts[:2]==[label,str(index)], "missing timeline owner")
             readings.append([positive_number(value,True) for value in parts[2:]])
         host,worker=readings
-        critical,side=intervals(host,worker)
+        critical,side=split(host,worker)
         key=tuple(host+worker)
         require(key not in seen and host[-1]<=wall*10+10, "replayed or inconsistent wall clock")
         seen.add(key)
@@ -125,10 +170,10 @@ def stats(values):
 def explain(rows):
     total=sum(r["timeline_ticks"] for r in rows)
     critical={}
-    for phase in PATH:
+    for phase in rows[0]["critical_ticks"]:
         values=[r["critical_ticks"][phase] for r in rows]
         critical[phase]=dict(**stats(values),share=round(sum(values)/total,6))
-    side={p:stats([r["parallel_ticks"][p] for r in rows]) for p in PARALLEL}
+    side={p:stats([r["parallel_ticks"][p] for r in rows]) for p in rows[0]["parallel_ticks"]}
     by_cost=sorted(rows,key=lambda row:row["timeline_ticks"])
     p95=by_cost[math.ceil(0.95*len(by_cost))-1]
     # The fastest route to an actionable finding is the *same* P95 sample.
@@ -178,10 +223,13 @@ def review(stamp,save):
     checked(clips/"scratch",True)
     require({p.name for p in clips.iterdir()}=={"scratch"} and not any((clips/"scratch").iterdir()),
             "unexpected media")
-    report=dict(schema=1,scope="prepare and retire only",probe=probe,source=card,
+    schema = 2 if "host_after_ready" in rows[0]["critical_ticks"] else 1
+    report=dict(schema=schema,scope="prepare and retire only",probe=probe,source=card,
                 native_sha256=sha256(raw).hexdigest(),overall=explain(rows),first=rows[0],
                 remaining=explain(rows[1:]),displays={str(d):explain([r for r in rows if r["dpi"]==d])
                                                    for d in (96,120)},samples=rows)
+    if schema == 2:
+        report["cancellation"] = interruptions(raw.decode("ascii").splitlines()[-6:-2])
     if "adapter" in rows[0]:
         report["adapter"]=adapters(rows)
     if save:

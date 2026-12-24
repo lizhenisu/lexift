@@ -21,8 +21,15 @@ pub(super) enum Message {
     Control(Identity, Control, u64),
     Wake,
 }
+/// The private reader is the only strong owner. Waking it must be a
+/// non-blocking send, never a native call or a wait on the recorder thread.
+pub(super) trait CaptureWait: Send + Sync {
+    fn interrupt(&self);
+}
+
 #[derive(Default)]
 pub(super) struct Gate {
+    capture_wait: Option<std::sync::Weak<dyn CaptureWait>>,
     pub latest: Option<Identity>,
     pub cancelling: bool,
     pub closed: bool,
@@ -84,7 +91,30 @@ impl Gate {
         std::mem::take(&mut self.repaint).then_some(epoch)
     }
 
-    fn cancel_layer(&mut self) {
+    pub(super) fn register_capture(
+        &mut self,
+        id: Identity,
+        wait: std::sync::Weak<dyn CaptureWait>,
+    ) -> Result<()> {
+        if self.closed || self.cancelling || self.latest != Some(id) {
+            return Err(Error::Stale);
+        }
+        if self
+            .capture_wait
+            .as_ref()
+            .and_then(|current| current.upgrade())
+            .is_some()
+        {
+            return Err(Error::Busy);
+        }
+        self.capture_wait = Some(wait);
+        Ok(())
+    }
+
+    fn cancel_work(&mut self) {
+        if let Some(wait) = self.capture_wait.take().and_then(|w| w.upgrade()) {
+            wait.interrupt();
+        }
         self.repaint = false;
         if let Some(cancel) = self.cancel_layer.take() {
             cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -200,6 +230,20 @@ impl Recorder {
         let (probe, ticket) = crate::windows::preparation::Host::arm(&request)?;
         self.begin(request, listener, None, Some(probe))?;
         Ok(ticket)
+    }
+
+    /// A diagnostic producer can withhold its verified READY response.
+    /// Only prepare-profile enables this test, without any frame grants.
+    #[cfg(feature = "prepare-profile")]
+    pub fn profile_wait_for_test(
+        &self,
+        request: Prepare,
+        listener: Listener,
+    ) -> Result<crate::PreparationWait> {
+        let (mut probe, _) = crate::windows::preparation::Host::arm(&request)?;
+        let wait = probe.withhold();
+        self.begin(request, listener, None, Some(probe))?;
+        Ok(wait)
     }
 
     /// The compositor owns both the recording ink and the system pointer.
@@ -345,7 +389,7 @@ impl Recorder {
             return Err(Error::Stale);
         }
         gate.latest = Some(id);
-        gate.cancel_layer();
+        gate.cancel_work();
         gate.cancelling = true;
         let _ = self.sender.try_send(Message::Wake);
         Ok(())
@@ -357,7 +401,7 @@ impl Recorder {
         }
         gate.closed = true;
         gate.shutdown = Some(done);
-        gate.cancel_layer();
+        gate.cancel_work();
         gate.cancelling = true;
         let _ = self.sender.try_send(Message::Wake);
         Ok(())
@@ -387,6 +431,50 @@ mod tests {
             ..Gate::default()
         }));
         (Recorder { sender, gate }, rx, owner)
+    }
+
+    #[test]
+    fn only_the_active_reader_may_be_woken_on_release_or_shutdown() {
+        struct Signal(SyncSender<()>);
+        impl CaptureWait for Signal {
+            fn interrupt(&self) {
+                self.0.try_send(()).unwrap();
+            }
+        }
+        for shutdown in [false, true] {
+            let (service, _commands, id) = recording();
+            let (tx, rx) = sync_channel(1);
+            let current: Arc<dyn CaptureWait> = Arc::new(Signal(tx));
+            let stale = Identity {
+                operation: id.operation + 1,
+                ..id
+            };
+            let mut gate = service.gate.lock().unwrap();
+            assert_eq!(
+                gate.register_capture(stale, Arc::downgrade(&current)),
+                Err(Error::Stale)
+            );
+            gate.register_capture(id, Arc::downgrade(&current)).unwrap();
+            assert_eq!(
+                gate.register_capture(id, Arc::downgrade(&current)),
+                Err(Error::Busy)
+            );
+            drop(gate);
+            assert_eq!(service.release(stale), Err(Error::Stale));
+            assert!(rx.try_recv().is_err());
+            if shutdown {
+                service.shutdown(Box::new(|| {})).unwrap();
+            } else {
+                service.release(id).unwrap();
+            }
+            rx.try_recv().unwrap();
+            let mut gate = service.gate.lock().unwrap();
+            assert!(gate.capture_wait.is_none());
+            assert_eq!(
+                gate.register_capture(id, Arc::downgrade(&current)),
+                Err(Error::Stale)
+            );
+        }
     }
 
     #[test]

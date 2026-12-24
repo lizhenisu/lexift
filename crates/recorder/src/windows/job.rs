@@ -112,24 +112,37 @@ impl Job {
             }
         })
     }
-    fn prewarm(&mut self) -> Result<()> {
-        if self.capture.is_none() {
-            self.capture = Some(
-                Capture::new(
-                    self.request.bounds,
-                    self.request.monitor_bounds,
-                    self.arrival_notice(),
-                    self.layer.is_some(),
+    fn begin_capture(&mut self, gate: &Mutex<Gate>) -> Result<bridge::PendingCapture> {
+        let pending = Capture::begin(
+            self.request.bounds,
+            self.request.monitor_bounds,
+            self.arrival_notice(),
+            self.layer.is_some(),
+            #[cfg(feature = "prepare-profile")]
+            self.probe.as_deref_mut(),
+        )
+        .map_err(err)?;
+        gate.lock()
+            .unwrap()
+            .register_capture(self.request.identity, pending.interrupt_handle())?;
+        Ok(pending)
+    }
+    fn accept_capture(&mut self, pending: bridge::PendingCapture) -> Result<()> {
+        self.capture = Some(
+            pending
+                .wait(
                     #[cfg(feature = "prepare-profile")]
                     self.probe.as_deref_mut(),
                 )
                 .map_err(err)?,
-            );
-        }
+        );
         Ok(())
     }
-    fn authorize(&mut self, finishing: bool) -> Result<()> {
-        self.prewarm()?;
+    fn authorize(&mut self, gate: &Mutex<Gate>, finishing: bool) -> Result<()> {
+        if self.capture.is_none() {
+            let pending = self.begin_capture(gate)?;
+            self.accept_capture(pending)?;
+        }
         exclusions(&self.request)?;
         self.fresh = self
             .capture
@@ -148,16 +161,9 @@ impl Job {
         self.pending = vec![0; w as usize * h as usize * 3 / 2];
     }
 
-    fn initialize(&mut self) -> Result<()> {
+    fn initialize(&mut self, gate: &Mutex<Gate>) -> Result<()> {
         self.request.validate()?;
         exclusions(&self.request)?;
-        #[cfg(feature = "native-tests")]
-        if guarded::missing_media(&self.workspace, &self.request) {
-            // Exercise a real missing-library error only on this pilot
-            // request. A previously loaded binding would invalidate the test.
-            Runtime::missing_for_test()?;
-            return Err(Error::Stale);
-        }
         #[cfg(feature = "native-tests")]
         {
             self.audio_proof = guarded::AudioProof::new(&self.workspace, &self.request);
@@ -165,6 +171,19 @@ impl Job {
         #[cfg(feature = "prepare-profile")]
         if let Some(profile) = &mut self.probe {
             profile.stamp(preparation::Phase::Checked);
+        }
+        // Only create the worker and its device here. Opening a target and
+        // starting capture require a later, separately validated command.
+        let pending = self.begin_capture(gate)?;
+        #[cfg(feature = "native-tests")]
+        if guarded::missing_media(&self.workspace, &self.request) {
+            // Resolve the real missing-library error with a live, unarmed
+            // worker. Do not report successful recovery if the process
+            // was already gone or survived the ordinary drop path.
+            let missing = Runtime::missing_for_test();
+            pending.verify_exit().map_err(|_| Error::Stale)?;
+            missing?;
+            return Err(Error::Stale);
         }
         self.runtime = Some(Runtime::start()?);
         #[cfg(feature = "prepare-profile")]
@@ -188,7 +207,7 @@ impl Job {
         }
         // No graphics capture session, writable media file or input stream
         // exists at this point. The child blocks until a fresh Start grant.
-        self.prewarm()?;
+        self.accept_capture(pending)?;
         self.phase = Phase::Ready;
         #[cfg(feature = "prepare-profile")]
         if let Some(profile) = self.probe.take() {
@@ -227,7 +246,13 @@ impl Job {
             self.progress_at = Instant::now();
         }
     }
-    fn control(&mut self, id: Identity, action: Control, window_epoch: u64) -> Result<()> {
+    fn control(
+        &mut self,
+        id: Identity,
+        action: Control,
+        window_epoch: u64,
+        gate: &Mutex<Gate>,
+    ) -> Result<()> {
         #[cfg(feature = "prepare-profile")]
         if self.prepare_only {
             // Cancellation and shutdown retire through the existing gate.
@@ -324,7 +349,7 @@ impl Job {
                         self.audio.mode,
                         self.request.video,
                     )?);
-                    self.authorize(false)?;
+                    self.authorize(gate, false)?;
                     Ok(())
                 })();
                 if let Err(error) = started {
@@ -351,7 +376,7 @@ impl Job {
             (Phase::Paused, Control::Resume) => {
                 self.window_epoch = window_epoch;
                 self.audio.clear_segment();
-                self.authorize(false)?;
+                self.authorize(gate, false)?;
                 self.audio.start();
                 self.phase = Phase::Resuming;
                 self.start_deadline = Instant::now() + Duration::from_secs(5);
@@ -369,7 +394,7 @@ impl Job {
                 self.window_epoch = window_epoch;
                 self.clock.as_mut().unwrap().stop(self.origin.elapsed());
                 self.audio.stop();
-                if self.authorize(true).is_err() {
+                if self.authorize(gate, true).is_err() {
                     self.capture.take();
                     self.interrupted = Some(Interruption::CaptureUnavailable);
                     self.phase = Phase::Finishing;
@@ -1119,7 +1144,7 @@ pub(crate) fn run(
                 }
                 next.layer = layer;
                 next.wake = Some(sender.clone());
-                if !cancelled && let Err(error) = next.initialize() {
+                if !cancelled && let Err(error) = next.initialize(&gate) {
                     next.fail(error);
                 }
                 job = Some(next)
@@ -1127,7 +1152,7 @@ pub(crate) fn run(
             Ok(Message::Control(id, action, epoch)) => {
                 if !cancelled
                     && let Some(current) = &mut job
-                    && let Err(e) = current.control(id, action, epoch)
+                    && let Err(e) = current.control(id, action, epoch, &gate)
                 {
                     current.fail(e);
                 }
