@@ -8,10 +8,27 @@ function Get-HandoffBlur([object]$Origin,[object]$Other,[switch]$RightEdge) {
 }
 
 function Assert-HandoffFocus([IntPtr]$Window) {
+    $watch=[Diagnostics.Stopwatch]::StartNew()
     $tree=Wait-Controls $Window @('translation-input')
-    if ([Desktop]::GetForegroundWindow() -ne $Window -or !$tree['translation-input'].focused) {
-        throw 'translation editor did not take keyboard focus'
+    $foreground=[Desktop]::GetForegroundWindow() -eq $Window
+    $initialForeground=$foreground
+    $focused=$tree['translation-input'].focused
+    $immediate=$foreground -and $focused
+    $first=[Math]::Round($watch.Elapsed.TotalMilliseconds,2)
+    $checks=1
+    # Observe the same click. Do not send any input, refocus or retry it.
+    while ((!$foreground -or !$focused) -and $watch.ElapsedMilliseconds -lt 250) {
+        if ($app.HasExited -or ![Desktop]::Owned($app.Id,$Window)) {throw 'focus target retired'}
+        [Threading.Thread]::Sleep(5)
+        $next=Read-Controls $Window
+        $foreground=[Desktop]::GetForegroundWindow() -eq $Window
+        $focused=$next.ContainsKey('translation-input') -and $next['translation-input'].focused
+        $checks++
     }
+    Write-Record 'activation.jsonl' @{stage=$stage;first_ms=$first;immediate=$immediate;queries=$checks
+        initial_foreground=$initialForeground;initial_focus=$tree['translation-input'].focused;foreground=$foreground;focused=$focused
+        elapsed_ms=[Math]::Round($watch.Elapsed.TotalMilliseconds,2)}
+    if (!$immediate) {throw 'translation editor did not take keyboard focus'}
 }
 
 function Assert-HandoffTitle([IntPtr]$Window,[IntPtr]$Except=[IntPtr]::Zero) {
@@ -89,6 +106,7 @@ function Test-HandoffWindows([IntPtr]$Owner) {
     Assert-Request 1 '  测试 β🚀  '
     [void](Wait-Controls $a @('translation-pending'))
     if ([Desktop]::GetForegroundWindow() -ne $Owner) {throw 'selection stole focus'}
+    $script:stage='handoff/first-click'
     Invoke-Control $a 'translation-input'
     Assert-HandoffFocus $a
     Send-Key $a 65 17
@@ -97,6 +115,7 @@ function Test-HandoffWindows([IntPtr]$Owner) {
     Assert-CompoundValue $a 'translation-input' 'Seed-'
     Invoke-Control $a 'translator-pin'
     [void](Wait-Controls $a @('translator-pin') @('translator-pin'))
+    $script:stage='handoff/pinned-refocus'
     Invoke-Control $a 'translation-input'
     Send-Key $a 35
     Assert-HandoffFocus $a
