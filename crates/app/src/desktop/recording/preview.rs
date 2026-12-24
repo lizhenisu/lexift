@@ -22,6 +22,12 @@ impl Session {
             return Ok(());
         }
         let artifact = self.artifact.clone().ok_or(Error::Stale)?;
+        #[cfg(all(windows, feature = "native-tests"))]
+        let artifact = artifact.with_preview_fixture_for_test(
+            self.id(),
+            placement::region(self.monitor.bounds()),
+            lexift_recorder::recording_fixture_for_test,
+        );
         let display = Monitor::all()?
             .into_iter()
             .find(|m| *m == self.monitor)

@@ -89,6 +89,7 @@ struct Session {
     countdown: Option<Handle>,
     timer: Option<Task<()>>,
     view: Option<Handle>,
+    preview_wait: Option<gpui_kit::EntityId>,
     shown: bool,
     preview_failed: bool,
     missing_media: bool,
@@ -166,6 +167,7 @@ impl Session {
             countdown: None,
             timer: None,
             view: None,
+            preview_wait: None,
             artifact: None,
             shown: false,
             preview_failed: false,
@@ -205,6 +207,7 @@ impl Session {
     }
     fn close(&mut self, cx: &mut AsyncApp) {
         self.retire_tools(cx);
+        self.preview_wait = None;
         self.saving = None;
         remove(self.view.take(), cx);
     }

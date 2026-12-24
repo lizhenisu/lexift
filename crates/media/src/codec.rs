@@ -157,6 +157,8 @@ impl Writer {
         Ok(Artifact {
             info,
             file: Arc::new(file),
+            #[cfg(feature = "native-tests")]
+            preview_fixture: None,
         })
     }
 }

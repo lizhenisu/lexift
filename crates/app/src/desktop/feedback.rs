@@ -94,12 +94,20 @@ fn layer(w: &Window, cx: &App) -> Entity<Layer> {
 
 pub(super) fn show(kind: NotificationType, message: Msg, w: &mut Window, cx: &mut App) {
     layer(w, cx).update(cx, |layer, cx| {
-        layer.push(Message::App(kind, message), w, cx)
+        layer.push(Message::App(kind, message), w, cx);
     });
 }
 
-pub(super) fn preview(message: Feedback, w: &mut Window, cx: &mut App) {
-    layer(w, cx).update(cx, |layer, cx| layer.push(Message::Preview(message), w, cx));
+pub(super) fn preview(message: Feedback, w: &mut Window, cx: &mut App) -> EntityId {
+    layer(w, cx).update(cx, |layer, cx| layer.push(Message::Preview(message), w, cx))
+}
+
+/// A decoder can finish after the user dismissed its warning or another
+/// recording error took its place. Only dismiss the exact item it supersedes.
+pub(super) fn dismiss_preview(expected: EntityId, w: &mut Window, cx: &mut App) {
+    layer(w, cx).update(cx, |layer, cx| {
+        layer.dismiss(Channel::Preview, Some(expected), w, cx)
+    });
 }
 
 pub(super) fn clear(w: &mut Window, cx: &mut App) {
@@ -107,7 +115,7 @@ pub(super) fn clear(w: &mut Window, cx: &mut App) {
 }
 
 impl Layer {
-    fn push(&mut self, message: Message, w: &mut Window, cx: &mut Context<Self>) {
+    fn push(&mut self, message: Message, w: &mut Window, cx: &mut Context<Self>) -> EntityId {
         let channel = message.channel();
         let stack = self.stack.get_or_insert_with(|| {
             Box::new(Stack {
@@ -123,6 +131,7 @@ impl Layer {
             message,
             close: cx.focus_handle().tab_stop(true),
         });
+        let id = item.entity_id();
         stack.items.push(
             channel,
             item,
@@ -133,6 +142,7 @@ impl Layer {
         );
         self.start(cx);
         cx.notify();
+        id
     }
 
     fn dismiss(

@@ -23,6 +23,8 @@ pub struct ArtifactInfo {
 pub struct Artifact {
     pub(crate) info: ArtifactInfo,
     pub(crate) file: Arc<SealedFile>,
+    #[cfg(all(windows, feature = "native-tests"))]
+    pub(crate) preview_fixture: Option<Arc<crate::preview::delay::Source>>,
 }
 impl std::fmt::Debug for Artifact {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

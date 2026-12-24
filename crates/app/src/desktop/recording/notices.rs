@@ -47,6 +47,7 @@ impl Session {
         self.shown = false;
         self.preview_failed = true;
         self.timer = None;
+        self.preview_wait = None;
         remove(self.view.take(), cx);
         if let Some(overlay) = self.overlay.take() {
             overlay.close(cx)
@@ -375,7 +376,15 @@ impl Session {
                 if self.view.is_some() =>
             {
                 self.show_preview(cx)?;
-                controls::present(self.view.ok_or(Error::Stale)?, cx).await?;
+                let handle = self.view.ok_or(Error::Stale)?;
+                // Primed only starts painting. Ready follows the matching
+                // presentation acknowledgement. A decode failure has its
+                // own recovery UI. Neither should leave the wait alert up.
+                if let Some(id) = self.preview_wait.take() {
+                    let _ = AnyWindowHandle::from(handle)
+                        .update(cx, |_, w, cx| feedback::dismiss_preview(id, w, cx));
+                }
+                controls::present(handle, cx).await?;
                 self.retire_tools(cx);
                 return Ok(());
             }
@@ -383,11 +392,13 @@ impl Session {
                 if self.view == Some(handle) && self.timer.is_some() =>
             {
                 self.show_preview(cx)?;
-                self.report(
+                let warning = bar::Feedback::new(
                     "预览尚未就绪，可以直接保存",
                     "Preview isn’t ready. You can still save.",
-                    cx,
                 );
+                self.preview_wait = AnyWindowHandle::from(handle)
+                    .update(cx, |_, w, cx| feedback::preview(warning, w, cx))
+                    .ok();
                 return Ok(());
             }
             Message::Preview(video::Event::Save(edit)) if phase == Phase::PendingSave => {

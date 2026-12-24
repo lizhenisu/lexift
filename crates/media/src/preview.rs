@@ -4,6 +4,9 @@
 use crate::{Artifact, DecodedFrame, Edit, Error, Result};
 use std::sync::Arc;
 
+#[cfg(all(windows, feature = "native-tests"))]
+pub(crate) mod delay;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
     pub request: u64,
@@ -353,6 +356,12 @@ mod worker {
                 .source_frame(active, output)
                 .ok_or(Error::Decode)?;
             let frame = reader.read(index, crop, cancel)?;
+            #[cfg(feature = "native-tests")]
+            if output == 0
+                && let Some(source) = artifact.preview_fixture.as_deref()
+            {
+                source.before_first_frame(artifact, view, cancel, |d| shared.wait(d, cancel))?;
+            }
             if let Some(ref time) = clock {
                 time.until(shared, Range::time(output, fps), cancel)?;
             }

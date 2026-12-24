@@ -1,5 +1,6 @@
 use super::{
-    Channel, Feedback, Item, Msg, NotificationType, Root, clear, install, layer, preview, show,
+    Channel, Feedback, Item, Msg, NotificationType, Root, clear, dismiss_preview, install, layer,
+    preview, show,
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
@@ -136,6 +137,94 @@ fn app_feedback_tracks_language_without_replacing_the_toast_or_resetting_its_lif
     cx.update_window(window, |_, w, _| w.remove_window())
         .unwrap();
     cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn preview_wait_retraction_returns_keyboard_focus_and_releases_the_paused_stack(
+    cx: &mut TestAppContext,
+) {
+    let (window, focus) = open(cx, 720.);
+    let id = cx
+        .update_window(window, |_, w, cx| {
+            preview(Feedback::new("等待预览", "Waiting for preview"), w, cx)
+        })
+        .unwrap();
+    advance(cx, 1);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(focus.is_focused(w));
+        w.press("tab", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("record-preview-feedback-close").focused(),
+            Some(true)
+        );
+    })
+    .unwrap();
+    advance(cx, 8);
+    let item = cx
+        .update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(layer(w, cx).read(cx).clock.is_none());
+            let item = mounted(w, cx)[0].downgrade();
+            dismiss_preview(id, w, cx);
+            assert!(focus.is_focused(w));
+            assert!(layer(w, cx).read(cx).clock.is_some());
+            item
+        })
+        .unwrap();
+    advance(cx, 1);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(focus.is_focused(w));
+        assert!(w.try_find("record-preview-feedback").is_none());
+        assert!(w.try_find("record-preview-feedback-close").is_none());
+        assert!(layer(w, cx).read(cx).stack.is_none());
+        assert!(layer(w, cx).read(cx).clock.is_none());
+        dismiss_preview(id, w, cx);
+        assert!(layer(w, cx).read(cx).clock.is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(item.upgrade().is_none());
+}
+
+#[gpui_kit::test]
+fn obsolete_preview_wait_cannot_clear_a_later_error_or_other_channel(cx: &mut TestAppContext) {
+    let (window, focus) = open(cx, 920.);
+    cx.update_window(window, |_, w, cx| {
+        show(NotificationType::Error, Msg::QueueFull, w, cx);
+        let old = preview(Feedback::new("等待预览", "Waiting for preview"), w, cx);
+        let current = preview(Feedback::new("录制已中断", "Recording interrupted"), w, cx);
+        assert_ne!(old, current);
+        dismiss_preview(old, w, cx);
+    })
+    .unwrap();
+    advance(cx, 1);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(focus.is_focused(w));
+        assert_eq!(mounted(w, cx).len(), 2);
+        assert_eq!(
+            w.find("record-preview-feedback").label(),
+            Some("Recording interrupted")
+        );
+        assert_eq!(
+            w.find("app-feedback").label(),
+            Some(English.label(Msg::QueueFull))
+        );
+    })
+    .unwrap();
+    advance(cx, 6);
+    advance(cx, 1);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(mounted(w, cx).is_empty());
+        assert!(focus.is_focused(w));
+        w.remove_window();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
