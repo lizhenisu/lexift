@@ -18,7 +18,7 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| F-08 | 主页四类使用指南，显示实际已注册快捷键和不可用原因 | 合并到设置中心，保留托盘和面板直达 | 检测按键冲突、无键、OCR 停用、记录后未保存、注册失败旧键保留。指南实时显示有效值，不启动服务或下载。重开时只读取当前状态 | `lexift-ui/src/usage_guide.rs` `features/main-usage-guide.md` `releases/main-usage-guide.md` | [原生通过](../system-results.md)、待验 |
+| F-08 | 主页四类使用指南，显示实际已注册快捷键和不可用原因 | 合并到设置中心，保留托盘和面板直达 | 检测按键冲突、无键、OCR 停用、记录后未保存、注册失败旧键保留。指南实时显示有效值，不启动服务或下载。重开时只读取当前状态 | `lexift-ui/src/usage_guide.rs` `features/main-usage-guide.md` `releases/main-usage-guide.md` | [自动化通过](../system-results.md)、[原生通过](../system-results.md) |
 | F-09 | 设置分区、收窄侧栏、独立滚动、键盘导航 | 重做通用、外观、快捷面板、快捷键、隐私与数据、使用指南、关于，逐功能接入服务和工具选项 | 从托盘和面板分别打开，重复请求复用窗口并从最小化恢复。窄宽切换、放大字号、中英双向切换，Tab、Shift+Tab、方向键、Enter、空格、Esc 逐层操作，所有真选项可到达，无占位项 | `ui/settings.slint` `bridge/settings_window.rs` `features/settings-ergonomics.md` 计划 | [原生通过](../m7-results.md)、[原生通过](../system-results.md)、待验 |
 | F-10 | 浅、深、系统主题，窗口即时更新 | 保留三种，新增六色和可辨识的预览 | 默认柔紫，依次试湖蓝、青绿、暖橙、玫粉、石墨，在浅深模式逐项检查正文、弱化文字、选中、悬停、按下、禁用、错误和键盘焦点。系统切换仅影响跟随项，各窗口同步，重启复核 | `lexift-ui/src/theme.rs` `settings_theme_tests.rs` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
 | F-11 | 主题选择图、颜色切换与图标可访问性 | 重做为三个主题缩略图、六个带名称色块，Lucide SVG | 每次仅一项已选，颜色外圈和勾选图标与键盘焦点独立，窄窗 100%／125% 不截断，定位相同列与间距的实际像素。图标按钮用本地化名称，工具提示在边缘翻转，滚动、切页和最小化退役 | `settings_hint_tests.rs` `ui/settings.slint` 计划 | [原生通过](../m7-results.md) |
