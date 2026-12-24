@@ -2,8 +2,8 @@
 use super::*;
 use crate::labels::Label;
 use gpui_kit::{
-    AnyElement, InteractiveElement as _, MouseButton, Role, StatefulInteractiveElement as _,
-    TestSupportExt as _,
+    AnyElement, Focusable as _, InteractiveElement as _, MouseButton, Role,
+    StatefulInteractiveElement as _, TestSupportExt as _, WeakFocusHandle,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
@@ -19,6 +19,7 @@ use lexift_annotation::{Kind, TextRequest};
 pub(super) struct Inline {
     request: TextRequest,
     input: Entity<TextareaState>,
+    previous: Option<WeakFocusHandle>,
     _keys: Subscription,
     _locale: Subscription,
     error: bool,
@@ -26,8 +27,17 @@ pub(super) struct Inline {
 
 impl AnnotationView {
     pub(super) fn edit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.inline = None;
+        let old = self.inline.take();
         let Some(request) = self.canvas.read(cx).text_request() else {
+            // A removed text input otherwise leaves no path for the next
+            // canvas shortcut. A later click or another display owns its
+            // own focus and must never be redirected by this retirement.
+            if let Some(field) = old
+                && field.input.read(cx).focus_handle(cx).is_focused(window)
+                && let Some(previous) = field.previous.and_then(|handle| handle.upgrade())
+            {
+                previous.focus(window, cx);
+            }
             cx.notify();
             return;
         };
@@ -58,6 +68,7 @@ impl AnnotationView {
         }) {
             return;
         }
+        let previous = window.focused(cx).map(|handle| handle.downgrade());
         let label = Label::EditText.get(cx);
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -106,6 +117,7 @@ impl AnnotationView {
             }
         });
         self.inline = Some(Inline {
+            previous,
             input,
             request,
             error: false,

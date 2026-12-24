@@ -304,3 +304,83 @@ fn tab_is_scoped_to_the_focused_unconfirmed_capture_surface(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn inline_keyboard_completion_returns_tool_keys_to_the_capture(cx: &mut TestAppContext) {
+    use gpui_kit::{base::Root, px, size, test::TestWindowExt};
+    use lexift_screen_ui::Surface;
+
+    let view = setup(cx);
+    let f = Frame::new(
+        Rect::new(0, 0, 1120, 690),
+        96,
+        Arc::new([40, 90, 126, 255].repeat(1120 * 690)),
+    )
+    .unwrap();
+    let surface = Surface::from_frame(&f).unwrap();
+    let canvas = view.update(cx, |b, cx| {
+        let mut scene = source(8, false);
+        scene.frozen = Frozen::new(vec![f]).unwrap();
+        scene.point = Physical { x: 120, y: 170 };
+        *b = Board::new(scene, &Default::default(), cx);
+        b.arm(cx);
+        assert!(b.selection.select(Rect::new(128, 80, 756, 398)));
+        b.canvas.clone()
+    });
+    let window = cx.open_window(size(px(1120.), px(690.)), |w, cx| {
+        let viewport = cx.new(|cx| super::Viewport::new(0, view.clone(), surface, w, cx));
+        w.activate_window();
+        Root::new(viewport, w, cx)
+    });
+    for (i, key) in ["ctrl-enter", "escape"].into_iter().enumerate() {
+        canvas.update(cx, |c, cx| {
+            assert!(c.set_tool(Tool::Text, cx));
+        });
+        cx.run_until_parked();
+        canvas.update(cx, |c, cx| {
+            let point = (198., 135. + i as f32 * 92.);
+            assert!(c.begin(point, 1., cx));
+            assert!(c.finish(point, false, cx));
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("input-state").focused(), Some(true));
+            w.input("test", cx);
+            w.press(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("anno-text-input").is_none());
+            assert_eq!(canvas.read(cx).snapshot().objects.len(), 1);
+            w.press("shift-1", cx);
+            assert_eq!(canvas.read(cx).tool(), Tool::Rectangle);
+        })
+        .unwrap();
+    }
+    // Closing an editor from another command must not undo a subsequent
+    // focus change in the same window.
+    canvas.update(cx, |c, cx| {
+        assert!(c.set_tool(Tool::Text, cx));
+        assert!(c.begin((411., 185.), 1., cx));
+        assert!(c.finish((411., 185.), false, cx));
+    });
+    cx.run_until_parked();
+    let later = cx
+        .update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("input-state").focused(), Some(true));
+            let later = cx.focus_handle();
+            later.focus(w, cx);
+            later
+        })
+        .unwrap();
+    canvas.update(cx, |c, cx| assert!(c.cancel(cx)));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, _| assert!(later.is_focused(w)))
+        .unwrap();
+    cx.update_window(window.into(), |_, w, _| w.remove_window())
+        .unwrap();
+}
