@@ -344,6 +344,10 @@ impl Toolbar {
                     item("anno-prop-font", label).icon(icon(IconId::Type))
                 };
                 button
+                    .tooltip(format!(
+                        "{label} · {}",
+                        self.values.settings.text.font_family
+                    ))
                     .disabled(editing)
                     .aria_expanded(selected)
                     .selected(selected)
@@ -661,16 +665,34 @@ impl Toolbar {
                     Form::Template => TIMES.to_vec(),
                     _ => p.choices(cx),
                 };
+                if field.form == Form::Font && options.is_empty() {
+                    let message = Label::NoMatchingFonts.get(cx);
+                    return body
+                        .child(
+                            h_flex()
+                                .id("anno-font-empty")
+                                .test_support()
+                                .accessibility_id("anno-font-empty")
+                                .role(Role::Status)
+                                .aria_label(message)
+                                .h_7()
+                                .px_2()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(message),
+                        )
+                        .into_any_element();
+                }
                 let per = field.page_capacity(width);
                 let start =
                     field.first_visible(&options, &self.values.settings.text.font_family, per, cx);
                 let active_font = (field.form == Form::Font)
                     .then(|| field.font_index(&options, &self.values.settings.text.font_family, cx))
                     .flatten();
-                let mut choices =
-                    h_flex()
-                        .gap_1()
-                        .child(self.page_button(true, false, start > 0, cx));
+                let pages = field.form != Form::Font || options.len() > per;
+                let mut choices = h_flex().gap_1().when(pages, |row| {
+                    row.child(self.page_button(true, false, start > 0, cx))
+                });
                 for (index, &text) in options.iter().enumerate().skip(start).take(per) {
                     let form = field.form;
                     let selected = match form {
@@ -685,6 +707,9 @@ impl Toolbar {
                     };
                     let choice = item(format!("anno-option-{index}"), text_label)
                         .selected(selected)
+                        .when(form == Form::Font && selected, |b| {
+                            b.icon(icon(IconId::Check))
+                        })
                         .when(form != Form::Template, |b| b.toggled(selected))
                         .max_w(px(if form == Form::Font { 162. } else { 114. }))
                         .tooltip(text_label)
@@ -715,15 +740,13 @@ impl Toolbar {
                         }));
                     choices = choices.child(choice);
                 }
-                choices =
-                    choices.child(self.page_button(true, true, start + per < options.len(), cx));
-                if field.form == Form::Font {
-                    body = body.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.values.settings.text.font_family.clone()),
-                    );
+                if pages {
+                    choices = choices.child(self.page_button(
+                        true,
+                        true,
+                        start + per < options.len(),
+                        cx,
+                    ));
                 }
                 body = body.child(choices);
             }

@@ -154,7 +154,7 @@ impl Field {
             }
             Form::Numeric => 44.,
             Form::Template => 126.,
-            Form::Font => 112.,
+            Form::Font => 80.,
             Form::Choice => 48.,
         }
     }
@@ -442,7 +442,9 @@ impl Toolbar {
                     names[index].clone_into(&mut next.settings.text.font_family);
                     self.apply(p, next, false, cx)
                 } else {
-                    false
+                    // The empty result row already explains this query.
+                    // Keep focus without adding a second generic error.
+                    return false;
                 }
             }
             Form::Choice => true,

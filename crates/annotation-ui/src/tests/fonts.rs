@@ -85,6 +85,24 @@ fn accepting_an_untouched_font_does_not_pin_a_language_default(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn a_single_font_result_needs_no_paging_controls(cx: &mut TestAppContext) {
+    init(cx);
+    let fixture = Fixture::open(cx, Host::Screenshot, 940.);
+    fixture.tool(cx, Tool::Text);
+    fixture.click(cx, "anno-prop-font");
+    let longest = font_families().iter().max_by_key(|s| s.len()).unwrap();
+    fixture.frame(cx, |w, cx| w.input(longest.as_str(), cx));
+    fixture.frame(cx, |w, _| {
+        assert!(w.try_find("anno-field-previous").is_none());
+        assert!(w.try_find("anno-field-next").is_none());
+        let item = w.find("anno-option-0");
+        assert_eq!(item.label(), Some(longest.as_str()));
+        assert_eq!(item.checked(), Some(true));
+        assert!(item.bounds().bottom() <= w.find("annotation-toolbar").bounds().bottom());
+    });
+}
+
+#[gpui_kit::test]
 fn navigating_fonts_is_local_until_confirmed_and_survives_resizing(cx: &mut TestAppContext) {
     init(cx);
     let f = Fixture::open(cx, Host::Screenshot, 940.);
@@ -118,10 +136,15 @@ fn navigating_fonts_is_local_until_confirmed_and_survives_resizing(cx: &mut Test
     f.click(cx, "anno-prop-font");
     assert_current_option(&f, cx, last);
     f.frame(cx, |w, cx| w.input("NoSuchLexiftFamily000", cx));
+    f.frame(cx, |w, _| {
+        assert_eq!(w.find("anno-font-empty").label(), Some("No matching fonts"));
+    });
     f.frame(cx, |w, cx| w.press("enter", cx));
     assert_eq!(current(&f, cx), names[last]);
     f.frame(cx, |w, cx| {
         assert!(w.try_find("anno-option-0").is_none());
+        assert!(w.try_find("anno-input-error").is_none());
+        assert_eq!(w.find("input-state").focused(), Some(true));
         w.press("secondary-a", cx);
         w.input(names[0].as_str(), cx);
     });

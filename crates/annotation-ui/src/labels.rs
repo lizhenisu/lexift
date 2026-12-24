@@ -116,6 +116,7 @@ labels! {
     Shadow:"阴影","Shadow";
     Font:"字体","Font";
     SearchFonts:"搜索字体","Find a font";
+    NoMatchingFonts:"没有匹配的字体","No matching fonts";
     LoadingFonts:"正在载入字体…","Loading fonts…";
     FontError:"无法读取系统字体","Couldn’t load fonts";
     Size:"字号","Size";
