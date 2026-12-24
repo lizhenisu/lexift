@@ -983,6 +983,15 @@ class HostEvidence(unittest.TestCase):
                   {**lock, "phase": "export"},
                   dict(step="read-release", phase="export", visible=True, published=False, preserved=True)]
         interaction_proof(setup, events)
+        detailed = dict(setup, source_read_hint=True, edited=False, gif=False, crop_probe=False,
+                        speed="1x", sound="Original")
+        precise = events[:-1]+[dict(events[-1], reason="source-read", hint="overlay")]
+        interaction_proof(detailed, precise)
+        with self.assertRaisesRegex(AssertionError, "read lock"):
+            interaction_proof(detailed, events)
+        for key, value in (("reason", "destination"), ("hint", "empty")):
+            with self.assertRaisesRegex(AssertionError, "read lock"):
+                interaction_proof(detailed, precise[:-1]+[precise[-1] | {key: value}])
         for index, field, wrong in [(0, "denied", False), (0, "length", 45), (1, "retry", False),
                                      (1, "save", False), (2, "digest", "1B"*32), (3, "published", True)]:
             bad = list(events)

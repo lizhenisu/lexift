@@ -422,6 +422,12 @@ def interaction_proof(setup, events, reference=None):
     if setup.get("export_lock"):
         phases.append("export")
         released.append(dict(step="read-release", phase="export", visible=True, preserved=True, published=False))
+    if "source_read_hint" in setup:
+        require(setup["source_read_hint"] is True and setup.get("export_lock") is True and
+                locked in ("Direct", "Retry") and setup.get("edited") is False and
+                setup.get("gif") is False and setup.get("crop_probe") is False and
+                setup.get("speed") == "1x" and setup.get("sound") == "Original", "source read scenario")
+        released[-1].update(reason="source-read", hint="empty" if locked == "Direct" else "overlay")
     leases = rows("read-lock")
     require([e["phase"] for e in leases] == phases and rows("read-release") == released and
             all(e["denied"] and 512 <= e["length"] <= 64*1024*1024 and

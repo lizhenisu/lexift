@@ -133,7 +133,7 @@ function Assert-PreviewRecovery([IntPtr]$Preview,[ValidateSet('preview','compact
     $help=if ($zh) {'仍可另存这段录制。'} else {'You can still save this recording.'}
     if ($Sample -eq 'export') {
         $title=if ($zh) {'保存失败'} else {"Couldn’t save"}
-        $help=if ($zh) {'请更换位置后重试。'} else {'Try another location.'}
+        $help=if ($zh) {'暂时无法读取录制。请稍后重试。'} else {"Can’t read the recording. Try again shortly."}
     }
     $picture=$tree['video-stage']
     $heading=$tree['video-issue']
@@ -228,11 +228,22 @@ function Test-ExportReadLock([IntPtr]$Preview) {
             throw 'failed export changed destination or edit'
         }
         [Threading.Thread]::Sleep(320)
-        if ($PreviewReadLock -eq 'Direct') {Assert-PreviewRecovery $Preview 'export'}
         Save-Client $Preview 'export-error'|Out-Null
+        if ($PreviewReadLock -eq 'Direct') {
+            Assert-PreviewRecovery $Preview 'export'
+        } elseif ($setup.ContainsKey('source_read_hint')) {
+            $notice=(Read-RecordControls $Preview)['video-issue']
+            $expected=if ($Language -eq 'zh') {'保存失败，暂时无法读取录制。请稍后重试。'}
+                else {"Couldn’t save. Can’t read the recording. Try again shortly."}
+            if (!$notice -or $notice.name -cne $expected) {throw 'incorrect read error while previewing'}
+        }
     } finally {$block.Dispose()}
-    Write-Record 'review.jsonl' @{step='read-release';phase='export';visible=$true;
-        published=$false;preserved=$true}
+    $release=@{step='read-release';phase='export';visible=$true;published=$false;preserved=$true}
+    if ($setup.ContainsKey('source_read_hint')) {
+        $release.reason='source-read'
+        $release.hint=if ($PreviewReadLock -eq 'Direct') {'empty'} else {'overlay'}
+    }
+    Write-Record 'review.jsonl' $release
 }
 
 function Test-HostTermination {

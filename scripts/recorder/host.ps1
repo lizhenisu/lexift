@@ -388,6 +388,10 @@ try{
         clock_sha256=$ClockSha256;missing_media=[bool]$MissingMedia;media_modules=$MediaModules;ink_probe=$InkProbe;
         switch_proof=[bool]$SwitchProof;repeat_drawing=[bool]$RepeatDrawing;reject_switch=[bool]$RejectSwitch}
     if ($ReadOnlyScene -or $InkProbe -ne 'None'){$setup.ink_affinity=17}
+    if ($ExportReadLock -and $PreviewReadLock -in 'Direct','Retry' -and !$Gif -and !$Edited -and
+        !$CropProbe -and $PlaybackRate -eq '1x' -and $OutputSound -eq 'Original') {
+        $setup.source_read_hint=$true
+    }
     if ($SlowPreview) {
         $setup.slow_preview=$true
         $setup.preview_notice_revision=2
