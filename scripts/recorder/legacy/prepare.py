@@ -32,7 +32,7 @@ BLOBS = {
     "screen_recording/mod.rs": "4b39c52e5e5efc0582f3ecd3f021c6335f96067c",
 }
 EXE = "lexift-r10-isolated.exe"
-ACTUAL = ("crates/recorder", "crates/media", "crates/capture", "crates/platform", "third_party/accesskit_windows")
+ACTUAL = ("crates/recorder", "crates/media", "crates/capture", "crates/platform", "crates/worker", "third_party/accesskit_windows")
 
 
 def require(ok, why):
@@ -264,7 +264,7 @@ def warp_manifest(project):
     workspace = tomllib.loads(checked(ROOT / "Cargo.toml").read_text("utf-8"))["workspace"]
     for key in ("version", "license", "publish", "rust-version", "edition"):
         text = text.replace(f"\n{key}.workspace = true", f"\n{key} = {json.dumps(workspace['package'][key])}")
-    for name in ("capture", "media", "platform"):
+    for name in ("capture", "media", "platform", "worker"):
         text = text.replace(f"lexift-{name}.workspace = true",
                             f'lexift-{name} = {{path="{rel}/crates/{name}"}}')
     text = text.replace("[lints]\nworkspace = true", '[lints.rust]\nunsafe_op_in_unsafe_fn = "deny"')
@@ -409,7 +409,7 @@ def lock_compatible(folder):
     require(registry(staged) <= registry(current), "changed external dependency")
     local = {p["name"] for p in staged if "source" not in p}
     require(local == {"lexift-r10-isolated", "lexift-core", "lexift-capture", "lexift-media",
-                      "lexift-platform", "lexift-recorder", "accesskit_windows"}, "unexpected crate")
+                      "lexift-platform", "lexift-recorder", "lexift-worker", "accesskit_windows"}, "unexpected crate")
     return digest(folder / "Cargo.lock")
 
 

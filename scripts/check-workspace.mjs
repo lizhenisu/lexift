@@ -17,6 +17,21 @@ if (JSON.stringify(recorder?.features?.['heap-stats']) !== '["native-tests","lex
     recorder.dependencies.some(d => d.name === 'lexift-platform' && d.kind !== 'dev')) {
   errors.push('Recording heap measurements require an isolated test executable')
 }
+const worker = workspace.packages.find(pkg => pkg.name === 'lexift-worker')
+const workerClients = new Set([
+  'lexift-platform', 'lexift-desktop-capture', 'lexift-recorder', 'lexift-live-pin', 'lexift-media',
+])
+if (!worker || worker.dependencies.some(d => d.kind !== 'dev' && d.name !== 'windows-sys')) {
+  errors.push('Worker verification must remain independent of feature and UI crates')
+}
+for (const pkg of workspace.packages) {
+  for (const dep of pkg.dependencies.filter(d => d.name === 'lexift-worker')) {
+    if (!workerClients.delete(pkg.name) || dep.target !== 'cfg(windows)' || dep.kind !== null || dep.optional) {
+      errors.push(pkg.name + ' has an invalid worker verification dependency')
+    }
+  }
+}
+if (workerClients.size) errors.push('Missing worker verification in ' + [...workerClients].join(', '))
 const adapters = new Map([
   ['adapter-profile', ['native-tests']],
   ['adapter-low-power', ['native-tests', 'adapter-profile']],
@@ -70,6 +85,7 @@ for (const pkg of workspace.packages) {
     }
     if (!local.has(dep.name)) continue
     if (dep.name === 'lexift-next') errors.push(pkg.name + ' depends on the application shell')
+    if (pkg.name === 'lexift-platform' && dep.name === 'lexift-worker') continue
     if (['lexift-ui', 'lexift-platform'].includes(pkg.name) &&
         !['lexift-commands', 'lexift-model'].includes(dep.name)) {
       errors.push(pkg.name + ' depends on ' + dep.name)

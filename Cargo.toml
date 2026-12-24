@@ -43,6 +43,7 @@ lexift-desktop-capture = { path = "crates/desktop-capture" }
 lexift-service-settings = { path = "crates/service-settings" }
 lexift-translate-ui = { path = "crates/translate-ui" }
 lexift-platform = { path = "crates/platform" }
+lexift-worker = { path = "crates/worker" }
 lexift-ui = { path = "crates/ui" }
 gpui-kit = "=0.13.0"
 anyhow = "1"

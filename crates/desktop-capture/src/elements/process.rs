@@ -2,14 +2,13 @@
 //! host and releases every provider at session end or after a missed deadline.
 use super::{Hit, Request, wire};
 use std::{
-    env, fs,
+    env,
     io::{self, ErrorKind},
     os::windows::{
-        ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
-    process::{self, Child, Command, Stdio},
+    process::{Child, Command, Stdio},
     ptr::null,
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     thread::{self, JoinHandle},
@@ -18,20 +17,12 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE},
     System::{
-        Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-            TH32CS_SNAPPROCESS,
-        },
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JobObjectExtendedLimitInformation, SetInformationJobObject,
         },
-        Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
-        Threading::{
-            CREATE_NO_WINDOW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-            QueryFullProcessImageNameW,
-        },
+        Threading::CREATE_NO_WINDOW,
     },
 };
 fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
@@ -90,6 +81,11 @@ impl Session {
         // SAFETY: This process owns both the job and this exact child.
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
             let error = io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        if let Err(error) = lexift_worker::verify_child(&child) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);
@@ -171,57 +167,4 @@ impl Drop for Session {
     }
 }
 
-fn actual_parent() -> io::Result<u32> {
-    // SAFETY: Only read the parent ID of the current helper. Never inspect
-    // any foreign process's memory, command line or documents.
-    unsafe {
-        let list = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))?;
-        let mut info = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut more = Process32FirstW(list.as_raw_handle(), &mut info);
-        while more != 0 {
-            if info.th32ProcessID == process::id() {
-                return Ok(info.th32ParentProcessID);
-            }
-            more = Process32NextW(list.as_raw_handle(), &mut info);
-        }
-    }
-    crate::denied()
-}
-
-pub(super) fn private_parent() -> io::Result<()> {
-    let parent = actual_parent()?;
-    for pipe in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle()] {
-        let (mut server, mut client) = (0, 0);
-        // SAFETY: Inputs must be local anonymous pipes with both creating
-        // endpoints in the verified image, not a console or arbitrary file.
-        if unsafe {
-            GetNamedPipeServerProcessId(pipe, &mut server) == 0
-                || GetNamedPipeClientProcessId(pipe, &mut client) == 0
-        } || parent == 0
-            || server != parent
-            || client != parent
-        {
-            return crate::denied();
-        }
-    }
-    let mut buffer = vec![0u16; 32768];
-    let mut length = buffer.len() as u32;
-    // SAFETY: Query only the image path for the already validated parent,
-    // with a full-size buffer. The path is never logged or sent to the host.
-    unsafe {
-        let handle = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, parent))?;
-        if QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buffer.as_mut_ptr(), &mut length)
-            == 0
-        {
-            return crate::denied();
-        }
-    }
-    let path = std::ffi::OsString::from_wide(&buffer[..length as usize]);
-    if fs::canonicalize(path)? != fs::canonicalize(env::current_exe()?)? {
-        return crate::denied();
-    }
-    Ok(())
-}
+pub(super) use lexift_worker::verified_parent as private_parent;

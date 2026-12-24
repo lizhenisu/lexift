@@ -4,7 +4,7 @@
 const independent = new Set([
   'lexift-annotation', 'lexift-capture', 'lexift-commands', 'lexift-history',
   'lexift-locale', 'lexift-media', 'lexift-ocr', 'lexift-picture', 'lexift-platform',
-  'lexift-recorder', 'lexift-storage', 'lexift-tools', 'lexift-translation',
+  'lexift-recorder', 'lexift-storage', 'lexift-tools', 'lexift-translation', 'lexift-worker',
 ])
 const isUi = name => name === 'lexift-ui' || name === 'lexift-panel' ||
   name === 'lexift-settings' || name.endsWith('-ui') || name.endsWith('-settings')

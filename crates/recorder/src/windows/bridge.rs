@@ -7,15 +7,15 @@ use super::{
     capture::{self, Timing},
 };
 use lexift_capture::Rect;
+use lexift_worker::verified_parent as private_parent;
 use std::{
-    env, fs,
+    env,
     io::{self, ErrorKind, Read, Write},
     os::windows::{
-        ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
-    process::{self, Child, Command, Stdio},
+    process::{Child, Command, Stdio},
     ptr::null,
     sync::{
         Arc,
@@ -30,21 +30,13 @@ use windows_sys::Win32::{
         DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     },
     System::{
-        Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-            TH32CS_SNAPPROCESS,
-        },
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JobObjectExtendedLimitInformation, SetInformationJobObject,
         },
         Memory::*,
-        Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
-        Threading::{
-            CREATE_NO_WINDOW, GetCurrentProcess, GetProcessId, OpenProcess,
-            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
-        },
+        Threading::{CREATE_NO_WINDOW, GetCurrentProcess, WaitForSingleObject},
     },
 };
 fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
@@ -74,65 +66,6 @@ fn job() -> io::Result<OwnedHandle> {
         }
         Ok(handle)
     }
-}
-
-fn actual_parent() -> io::Result<u32> {
-    // SAFETY: Only read the parent ID of the current helper. Never inspect
-    // any foreign process's memory, command line or documents.
-    unsafe {
-        let list = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))?;
-        let mut info = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut more = Process32FirstW(list.as_raw_handle(), &mut info);
-        while more != 0 {
-            if info.th32ProcessID == process::id() {
-                return Ok(info.th32ParentProcessID);
-            }
-            more = Process32NextW(list.as_raw_handle(), &mut info);
-        }
-    }
-    denied()
-}
-
-pub(super) fn private_parent() -> io::Result<()> {
-    let parent = actual_parent()?;
-    for pipe in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle()] {
-        let (mut server, mut client) = (0, 0);
-        // SAFETY: Inputs must be local anonymous pipes with both creating
-        // endpoints in the verified image, not a console or arbitrary file.
-        if unsafe {
-            GetNamedPipeServerProcessId(pipe, &mut server) == 0
-                || GetNamedPipeClientProcessId(pipe, &mut client) == 0
-        } || parent == 0
-            || server != parent
-            || client != parent
-        {
-            return denied();
-        }
-    }
-    same_image(parent)
-}
-
-fn same_image(parent: u32) -> io::Result<()> {
-    let mut buffer = vec![0u16; 32768];
-    let mut length = buffer.len() as u32;
-    // SAFETY: Query only the image path for the already validated parent,
-    // with a full-size buffer. The path is never logged or sent to the host.
-    unsafe {
-        let handle = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, parent))?;
-        if QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buffer.as_mut_ptr(), &mut length)
-            == 0
-        {
-            return denied();
-        }
-    }
-    let path = std::ffi::OsString::from_wide(&buffer[..length as usize]);
-    if fs::canonicalize(path)? != fs::canonicalize(env::current_exe()?)? {
-        return denied();
-    }
-    Ok(())
 }
 
 fn denied<T>() -> io::Result<T> {
@@ -602,10 +535,7 @@ impl Capture {
             texture: 0,
         };
         let h = source.child.as_raw_handle();
-        if unsafe { GetProcessId(h) } != source.child.id() {
-            return denied();
-        }
-        same_image(source.child.id())?;
+        lexift_worker::verify_child(&source.child)?;
         #[cfg(feature = "prepare-profile")]
         if let Some(profile) = &mut profile {
             profile.stamp(Phase::Assigned);

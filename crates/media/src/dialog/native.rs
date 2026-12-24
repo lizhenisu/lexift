@@ -1,9 +1,10 @@
 use super::*;
 use crate::{Format, export::Approval};
+#[cfg(any(feature = "native-tests", test))]
+use std::fs;
 use std::{
     env,
     ffi::OsString,
-    fs,
     io::{self, Read, Write},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
@@ -18,13 +19,13 @@ use std::{
 use windows::{
     Win32::{
         Foundation::*,
-        System::{Diagnostics::ToolHelp::*, JobObjects::*, Pipes::*, Threading::*},
+        System::{JobObjects::*, Threading::*},
         UI::{
             Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
             WindowsAndMessaging::*,
         },
     },
-    core::{PCWSTR, PWSTR, w},
+    core::{PCWSTR, w},
 };
 mod shell;
 
@@ -44,61 +45,6 @@ impl Drop for Kernel {
 }
 fn denied<T>() -> io::Result<T> {
     Err(io::ErrorKind::PermissionDenied.into())
-}
-fn reject(_: windows::core::Error) -> io::Error {
-    io::ErrorKind::PermissionDenied.into()
-}
-
-fn same_image(process: HANDLE) -> io::Result<()> {
-    let mut name = vec![0u16; 32768];
-    let mut count = name.len() as u32;
-    // SAFETY: Never expose the image or query any user-defined command line.
-    unsafe {
-        QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_FORMAT(0),
-            PWSTR(name.as_mut_ptr()),
-            &mut count,
-        )
-    }
-    .map_err(reject)?;
-    let observed = PathBuf::from(OsString::from_wide(&name[..count as usize]));
-    if fs::canonicalize(observed)? != fs::canonicalize(env::current_exe()?)? {
-        return denied();
-    }
-    Ok(())
-}
-
-fn authenticate() -> io::Result<u32> {
-    // SAFETY: Locate only this helper's parent. Match the creating PID
-    // of both anonymous pipes and validate both executable images.
-    unsafe {
-        let list = Kernel(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(reject)?);
-        let mut item = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        Process32FirstW(list.0, &mut item).map_err(reject)?;
-        while item.th32ProcessID != process::id() {
-            Process32NextW(list.0, &mut item).map_err(reject)?
-        }
-        let parent = item.th32ParentProcessID;
-        if parent == 0 {
-            return denied();
-        }
-        for pipe in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle()] {
-            let (mut server, mut client) = (0, 0);
-            GetNamedPipeServerProcessId(HANDLE(pipe), &mut server).map_err(reject)?;
-            GetNamedPipeClientProcessId(HANDLE(pipe), &mut client).map_err(reject)?;
-            if server != parent || client != parent {
-                return denied();
-            }
-        }
-        let owner =
-            Kernel(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, parent).map_err(reject)?);
-        same_image(owner.0)?;
-        Ok(parent)
-    }
 }
 
 #[cfg(feature = "native-tests")]
@@ -245,7 +191,9 @@ impl SaveDialog {
             .spawn()?;
         let h = HANDLE(child.as_raw_handle());
         // SAFETY: Only the exact newly launched same-image child is admitted.
-        if unsafe { AssignProcessToJobObject(job.0, h) }.is_err() || same_image(h).is_err() {
+        if unsafe { AssignProcessToJobObject(job.0, h) }.is_err()
+            || lexift_worker::verify_child(&child).is_err()
+        {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Error::PermissionDenied);
@@ -386,7 +334,7 @@ fn check_scope(path: &Path, profile: [u8; 32]) -> Result<()> {
 }
 
 pub(super) fn serve() -> io::Result<()> {
-    let Ok(pid) = authenticate() else {
+    let Ok(pid) = lexift_worker::verified_parent() else {
         return Ok(());
     };
     let mut packet = [0u8; 58];

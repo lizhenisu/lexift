@@ -6,11 +6,10 @@ use super::{
 };
 use crate::Rect;
 use std::{
-    env, fs,
+    env,
     io::{self, Read, Write},
     mem::size_of,
     os::windows::{
-        ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
@@ -22,20 +21,13 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
-        Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-            TH32CS_SNAPPROCESS,
-        },
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JobObjectExtendedLimitInformation, SetInformationJobObject,
         },
-        Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, PeekNamedPipe},
-        Threading::{
-            CREATE_NO_WINDOW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-            QueryFullProcessImageNameW, WaitForSingleObject,
-        },
+        Pipes::PeekNamedPipe,
+        Threading::{CREATE_NO_WINDOW, WaitForSingleObject},
     },
 };
 use zeroize::Zeroizing;
@@ -291,6 +283,7 @@ fn exchange<T>(
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
         return Err(Error::Unavailable);
     }
+    lexift_worker::verify_child(child).map_err(|_| Error::Unavailable)?;
     child
         .stdin
         .take()
@@ -346,66 +339,10 @@ fn exchange<T>(
     }
 }
 
-fn parent_id() -> io::Result<u32> {
-    // SAFETY: Snapshot entries are read into a properly sized caller buffer.
-    // Only the current process's parent ID is inspected.
-    unsafe {
-        let snapshot = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))?;
-        let mut item = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut valid = Process32FirstW(snapshot.as_raw_handle(), &mut item);
-        while valid != 0 {
-            if item.th32ProcessID == process::id() {
-                return Ok(item.th32ParentProcessID);
-            }
-            valid = Process32NextW(snapshot.as_raw_handle(), &mut item);
-        }
-    }
-    Err(io::ErrorKind::PermissionDenied.into())
-}
-
-fn qualified_parent() -> io::Result<u32> {
-    let parent = parent_id()?;
-    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
-    for pipe in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle()] {
-        let (mut server, mut client) = (0, 0);
-        // SAFETY: Both sides of each inherited pipe were created by our
-        // launcher. Windows rejects non-pipe handles and invalid endpoints.
-        unsafe {
-            if GetNamedPipeServerProcessId(pipe, &mut server) == 0
-                || GetNamedPipeClientProcessId(pipe, &mut client) == 0
-                || server != parent
-                || client != parent
-            {
-                return Err(denied());
-            }
-        }
-    }
-    let mut path = vec![0_u16; 32768];
-    let mut length = path.len() as u32;
-    // SAFETY: Query-only access to the identified parent. No memory or
-    // document data is requested. path has room for length UTF-16 units.
-    unsafe {
-        let handle = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, parent))?;
-        if QueryFullProcessImageNameW(handle.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
-            == 0
-        {
-            return Err(denied());
-        }
-    }
-    let parent_path = std::ffi::OsString::from_wide(&path[..length as usize]);
-    if fs::canonicalize(parent_path)? != fs::canonicalize(env::current_exe()?)? {
-        return Err(denied());
-    }
-    Ok(parent)
-}
-
 pub(super) fn serve() -> io::Result<()> {
     // Unqualified shell invocations quietly do nothing. No input is read and
     // no errors, provider details or paths are emitted to the terminal.
-    let Ok(parent) = qualified_parent() else {
+    let Ok(parent) = lexift_worker::verified_parent() else {
         return Ok(());
     };
     let mut request = [0; REQUEST_BYTES];
