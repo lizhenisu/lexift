@@ -381,10 +381,9 @@ impl PictureEditor {
             .into_any_element()
     }
 
-    fn handles(&self, cx: &App) -> Vec<AnyElement> {
+    pub(super) fn handles(&self, cx: &App) -> Vec<AnyElement> {
         let mut items = Vec::new();
-        if self.hide_marks || !self.tools || self.edit_input.is_some() || self.browsing_during_ocr()
-        {
+        if self.hide_marks || !self.show_tool_surface() {
             return items;
         }
         let Some(item) = self.canvas.read(cx).editor().selected() else {
@@ -1008,11 +1007,7 @@ impl Render for PictureEditor {
         if !passive {
             if let Some(Draft::Crop { model, .. }) = &self.draft {
                 area = area.child(self.crop_overlay(model, cx));
-            } else if self.tools
-                && !self.browsing_during_ocr()
-                && self.draft.is_none()
-                && self.edit_input.is_none()
-            {
+            } else if self.show_tool_surface() {
                 area = area.child(self.tool_surface(cx));
             }
             area = area.children(self.editor_text(cx));

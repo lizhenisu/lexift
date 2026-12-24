@@ -446,6 +446,12 @@ impl PictureEditor {
     fn sync_actions(&self, cx: &mut Context<Self>) {
         self.toolbar.update(cx, |bar, cx| bar.set_actions(&[], cx));
     }
+    fn show_tool_surface(&self) -> bool {
+        self.tools
+            && self.draft.is_none()
+            && self.edit_input.is_none()
+            && !self.browsing_during_ocr()
+    }
     fn adjust_toolbar(&mut self, cx: &mut Context<Self>) {
         let width = (self.layout.width() - 24.).max(264.);
         self.toolbar

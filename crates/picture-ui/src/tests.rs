@@ -219,6 +219,60 @@ fn close_cancels_output_and_failed_save_keeps_dirty_document(cx: &mut TestAppCon
     );
 }
 #[gpui_kit::test]
+fn draft_hides_ink_handles_without_clearing_the_selected_object(cx: &mut TestAppContext) {
+    init(cx);
+    for pin in [false, true] {
+        let f = Fixture::open(920., pin, cx);
+        f.modify(cx, |e, w, cx| {
+            if pin {
+                e.set_editing(true, w, cx)
+            } else {
+                e.toggle_tools(cx)
+            }
+            e.set_tool(Tool::Rectangle, cx);
+            e.canvas.update(cx, |canvas, cx| {
+                assert!(canvas.begin((-20., 40.), 1., cx));
+                assert!(canvas.finish((59., 78.), false, cx));
+            });
+        });
+        f.modify(cx, |e, _, cx| {
+            assert!(!e.handles(cx).is_empty());
+        });
+        for action in ["picture-crop", "picture-resize"] {
+            f.click(action, cx);
+            f.modify(cx, |e, _, cx| {
+                assert!(e.draft.is_some());
+                assert!(e.handles(cx).is_empty());
+                assert!(e.canvas.read(cx).editor().selected().is_some());
+            });
+            f.press("escape", cx);
+            f.modify(cx, |e, _, cx| {
+                assert!(e.draft.is_none());
+                assert!(!e.handles(cx).is_empty());
+            });
+        }
+    }
+}
+
+#[test]
+fn initial_size_leaves_the_normal_ink_strip_outside_small_images_where_space_permits() {
+    let large = Rect::new(-1920, -330, 0, 710);
+    for dpi in [1., 1.25] {
+        for height in [120, 240, 348] {
+            let [_, outer] = editor_size([400, height], large, dpi);
+            let available =
+                (outer as f32 - height as f32) / dpi - geometry::HEADER - geometry::FOOTER;
+            let below = available / 2. - Toolbar::STANDARD_HEIGHT_DIP - 14.;
+            assert!(below >= 9.);
+        }
+    }
+    assert_eq!(
+        editor_size([400, 240], Rect::new(-640, 0, 0, 536), 1.25),
+        [576, 482]
+    );
+}
+
+#[gpui_kit::test]
 fn crop_and_resize_are_transactions(cx: &mut TestAppContext) {
     init(cx);
     let f = Fixture::open(920., false, cx);

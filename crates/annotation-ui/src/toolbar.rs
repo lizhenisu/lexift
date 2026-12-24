@@ -130,6 +130,9 @@ impl Focusable for Toolbar {
     }
 }
 impl Toolbar {
+    /// One row of tools and one row of properties, without an expanded field.
+    pub const STANDARD_HEIGHT_DIP: f32 = ROW + PAD + TEXT_HEIGHT;
+
     pub fn new(canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = canvas.read(cx);
         let host = state.host;

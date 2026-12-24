@@ -18,7 +18,11 @@ pub fn editor_size(image: [u32; 2], work_area: Rect, dpi_scale: f32) -> [u32; 2]
     std::array::from_fn(|i| {
         let min = [780., 540.][i] * dpi;
         let ideal = [1160., 820.][i] * dpi;
-        let border = [96., 190.][i] * dpi;
+        // Keep the centered image clear of the normal two-row annotation
+        // toolbar when the work area permits. A zoomed image can still
+        // extend beneath the movable toolbar.
+        let inset = lexift_annotation_ui::Toolbar::STANDARD_HEIGHT_DIP + GUTTER as f32;
+        let border = [96., HEADER + FOOTER + 2. * inset][i] * dpi;
         let cap = (area[i] as f32 * 0.9).floor();
         (image[i] as f32 + border)
             .clamp(min, ideal)
