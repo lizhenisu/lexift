@@ -51,7 +51,7 @@ pub fn compare() -> Result<()> {
     });
     let mut timings = Vec::new();
     for spin in [false, true, true, false, true, false, false, true] {
-        crate::inference::DURING_RUN.set(spin);
+        crate::inference::TRIAL_SPIN.set(spin);
         engine.release();
         for (name, image) in &images {
             let initial = scan(&engine, image, Strategy::Automatic);
@@ -73,7 +73,7 @@ pub fn compare() -> Result<()> {
     }
     engine.release();
     record("comparison", json!(timings));
-    crate::inference::DURING_RUN.set(true);
+    crate::inference::TRIAL_SPIN.set(crate::inference::INTRA_SPIN);
     let cycles = if std::env::var("LEXIFT_OCR_STRESS").as_deref() == Ok("200") {
         200
     } else {

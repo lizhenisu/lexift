@@ -7,6 +7,19 @@ mod crops;
 mod metrics;
 mod performance;
 mod seams;
+mod threads;
+
+#[test]
+#[ignore = "dedicated CPU comparison using controlled local models and layouts"]
+fn thread_comparison() -> Result<()> {
+    threads::compare(false)
+}
+
+#[test]
+#[ignore = "same balanced series with spinning limited to active inference"]
+fn spinning_comparison() -> Result<()> {
+    threads::compare(true)
+}
 
 #[test]
 #[ignore = "dedicated real ONNX tile seams, payload limits and in-flight cancellation"]

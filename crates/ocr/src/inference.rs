@@ -23,29 +23,32 @@ pub(crate) struct Engine {
     batch_limit: usize,
 }
 
+pub(crate) const INTRA_SPIN: bool = false;
+
 #[cfg(test)]
 thread_local! {
-    pub(crate) static DURING_RUN:std::cell::Cell<bool> = const{std::cell::Cell::new(true)};
+    pub(crate) static TRIAL_THREADS: std::cell::Cell<Option<usize>> = const{std::cell::Cell::new(None)};
+    pub(crate) static TRIAL_SPIN:std::cell::Cell<bool> = const{std::cell::Cell::new(INTRA_SPIN)};
 }
 
 fn session(root: &Path, pack: Pack, name: &str, cancel: &AtomicBool) -> Result<Session> {
     let body = files::model(root, pack, name, cancel)?;
     cancelled(cancel)?;
     #[cfg(test)]
-    let during_run = DURING_RUN.get();
+    let allow_spin = TRIAL_SPIN.get();
     #[cfg(not(test))]
-    let during_run = true;
-    // Begin asleep. ORT 1.22's per-session switch enables spinning inside
-    // Run and disables it when the last outstanding inference returns.
+    let allow_spin = INTRA_SPIN;
+    #[cfg(test)]
+    let workers = TRIAL_THREADS.get().unwrap_or(2);
+    #[cfg(not(test))]
+    let workers = 2;
+    // The pool's constructor controls whether threads may spin at all.
+    // The session switch alone cannot undo a zero spin count. Keep the
+    // stop-between-runs request independent of that construction choice.
     Session::builder()
-        .and_then(|b| b.with_intra_threads(2))
-        .and_then(|b| b.with_intra_op_spinning(false))
-        .and_then(|b| {
-            b.with_config_entry(
-                "session.force_spinning_stop",
-                if during_run { "1" } else { "0" },
-            )
-        })
+        .and_then(|b| b.with_intra_threads(workers))
+        .and_then(|b| b.with_intra_op_spinning(allow_spin))
+        .and_then(|b| b.with_config_entry("session.force_spinning_stop", "1"))
         .and_then(|b| b.with_inter_op_spinning(false))
         .and_then(|b| b.commit_from_memory(&body))
         .map_err(|_| Error::Runtime)

@@ -105,7 +105,7 @@ try {
 
 本轮资源完整复核 34.12 毫秒，指纹命中均值 0.392 毫秒。8 轮手动释放后进程句柄保持 159，私有字节由 15.1 MiB 到 16.6 MiB。运行库仍保留在进程中。4,000 万像素白底图 412.3 毫秒返回空文字，峰值提交约 433.1 MiB，峰值工作集约 409.7 MiB。超过边界返回 TooLarge。两秒短时静置中进程 CPU 时间增量为零。
 
-最终配置依照 [ONNX Runtime 1.22 线程控制](https://github.com/microsoft/onnxruntime/blob/v1.22.0/onnxruntime/core/session/inference_session.cc#L2372-L2391) 在 Run 结束后立即关停自旋。交替比较启用和禁用该控制时，四种版式各自的两组中位数相差不足 1%，两组的四段 500 毫秒空闲期内均未测到进程 CPU 时间增加。
+此前测试依据 [ONNX Runtime 1.22 线程控制](https://github.com/microsoft/onnxruntime/blob/v1.22.0/onnxruntime/core/session/inference_session.cc#L2372-L2391) 请求在 Run 结束后停止自旋。两组创建时都不允许自旋，交替比较启用和禁用会话停止控制时，四种版式各自的两组中位数相差不足 1%，两组的四段 500 毫秒空闲期内均未测到进程 CPU 时间增加。
 
 另一个独立进程先做线程对照，再连续 200 次创建、识别、释放。每轮释放后句柄均为 159，按每 20 轮分组，私有内存中位数从 34.8 MiB 增至 51.2 MiB。第 61–80 轮为 49.2 MiB，第 101–120 轮为 49.4 MiB。后段仍有小幅增长，不能据此认定长期不再增长。首次加载后保留进程级运行库。本测试没有主动裁剪进程工作集。
 
@@ -146,3 +146,21 @@ python -I -B scripts/ocr/test_crop_review.py
 [原生诊断](../../crates/ocr/src/acceptance/crops.rs)按实际识别入口、整张图、不同行框分别记录字符编辑距离、去空白距离和类别数，不保留候选文本。裁框采用左闭右开坐标。另将每个单框分别推理，尝试直接连接、加空格或按程序几何规则重建。`matched` 仅表示几何重建与程序实际字符串相同，`exact` 表示与参考标签相同。独立单框和正式批量推理分开记录。不能用已知答案逐图挑选最好的候选。
 
 [离线检查器](crop_review.py)核对原 114 张图、补充图集的编号、标签及每个像素文件的摘要、重复图像、坐标、字符类别、编辑距离边界以及每组原生测试回执。结果只适用于生成的单行样本。旧版横向对照、长图分块、取消、错误恢复和性能仍须分别执行。
+
+## 算子线程对照
+
+`-Mode Threads` 使用同一组本地归档与隔离 Python。它单独运行，不并入 `All`。至少需要 4 个可用处理器。按 [ONNX Runtime 的算子内线程配置](https://onnxruntime.ai/docs/performance/tune-performance/threading.html) 分别指定 2、3、4 个线程，保持推理外停止自旋的配置。依次执行全部六种排列。每组开始前释放模型，组内按相同顺序读六种页面和一张校准集英汉韩混排行。每个输入先读一次，再计 4 次热运行。每次逐字核对结果，记录的 CPU 时间来自测试进程。各形状的第一次运行只表示该组中第一次读此输入，不都包含重新载入模型。
+
+```powershell
+pwsh -NoProfile -File scripts/ocr/run.ps1 -Mode Threads -ArchiveDirectory $packages -Python $python
+python -I -B scripts/ocr/threads.py $runId --host $expectedTestProgramSha256
+python -I -B scripts/ocr/test_threads.py
+```
+
+[离线复算](threads.py)检查程序身份、原图与标签、轮换顺序、进程计数、空闲观察间隔与结果一致性。每形状每档各 24 个热样本，用最近秩计算 P95。比较时同时看 CPU 时间、空闲、退出和资源变化。线程数是模型会话的算子内配置，不代表同时受理多个识别请求。
+
+### 区分允许自旋与运行结束停止自旋
+
+此前 `Stress` 对照两种设置时，两组创建线程池时均禁止自旋，只有控制会话在推理结束时停止自旋的设置发生变化。两组的时间记录保留。它们不能用于判断推理过程中自旋的收益。
+
+在依赖版本的 [线程池实现](https://github.com/microsoft/onnxruntime/blob/v1.22.0/include/onnxruntime/core/platform/EigenNonBlockingThreadPool.h#L1443-L1460)中，禁止自旋会将循环次数设为零。[会话实现](https://github.com/microsoft/onnxruntime/blob/v1.22.0/onnxruntime/core/session/inference_session.cc#L2371-L2440)则在运算开始和结束时调整线程池状态。现在两种实验都请求运算结束后停止自旋，`-Mode Threads` 禁止算子内线程自旋，`-Mode Spinning` 允许自旋。后一种报告应追加 `--active`。两组按相同顺序和检查规则运行，单独比较相同线程数的数据。每次推理后的 CPU 消耗以实际进程时钟为准，不能从配置推断。
