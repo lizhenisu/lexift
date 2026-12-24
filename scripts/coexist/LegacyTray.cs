@@ -68,6 +68,33 @@ namespace Lexift.Coexist
             return (extended & (app | tool)) == (settings ? app : tool);
         }
 
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        private static extern int GetWindowTextW(IntPtr window,StringBuilder text,int max);
+
+        // Several rc.18 helper windows can have an empty caption. Check the
+        // foreground menu against the actual pin and its originating UI thread.
+        public static bool IsImageMenu(int pid, IntPtr pin, IntPtr menu)
+        {
+            if (pin == menu || !IsOwnedRole(pid,pin,false) || !IsOwnedRole(pid,menu,false)
+                || menu != Desktop.GetForegroundWindow() || (GetWindowLongW(menu,-20) & 8) == 0)
+                return false;
+            uint a = GetWindowThreadProcessId(pin,out uint left);
+            uint b = GetWindowThreadProcessId(menu,out uint right);
+            var name = new StringBuilder(2);
+            return a != 0 && a == b && left == pid && right == pid
+                && GetWindowTextW(menu,name,name.Capacity) == 0 && Desktop.Owned(pid,menu);
+        }
+
+        [DllImport("user32.dll")] private static extern bool GetWindowDisplayAffinity(IntPtr window,out uint affinity);
+
+        public static uint MenuExclusion(int pid, IntPtr pin, IntPtr menu)
+        {
+            if (!IsImageMenu(pid,pin,menu) || !GetWindowDisplayAffinity(menu,out uint affinity))
+                throw new InvalidOperationException("unknown image menu exclusion");
+            return affinity;
+        }
+
         public static void BackMenu(int pid, IntPtr menu, IntPtr backdrop)
         {
             // The old popup is topmost. A regular static backing may be put
