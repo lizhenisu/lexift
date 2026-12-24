@@ -49,6 +49,9 @@ def source():
     assert soft == doc
     recorder = tomllib.loads(p.warp_manifest(isolated))
     assert recorder["package"]["publish"] is False
+    assert recorder["features"]["heap-stats"] == ["native-tests", "lexift-platform/native-tests"]
+    assert "lexift-platform" not in recorder["dependencies"]
+    assert recorder["target"]["cfg(windows)"]["dev-dependencies"]["lexift-platform"]["path"].endswith("/crates/platform")
     assert "Win32_System_JobObjects" in doc["dependencies"]["windows"]["features"]
     assert "Win32_System_JobObjects" not in p.manifest(isolated, accounting=False)
     assert "Win32_System_WindowsProgramming" in doc["dependencies"]["windows"]["features"]

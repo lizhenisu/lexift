@@ -26,6 +26,8 @@ pub(super) struct Camera {
 #[cfg(feature = "prepare-profile")]
 mod preparation;
 mod resilience;
+#[cfg(feature = "heap-stats")]
+mod soak;
 fn next(id: &mut Identity) -> Identity {
     id.request += 1;
     *id
@@ -251,6 +253,10 @@ impl Camera {
             "Prepare" => self.measure_preparation(),
             "Faults" => self.faults(),
             "Lifecycle" => self.lifecycle(),
+            #[cfg(feature = "heap-stats")]
+            "Soak" => self.soak(false),
+            #[cfg(feature = "heap-stats")]
+            "SoakTrim" => self.soak(true),
             "Smoke" => {
                 self.capture(0, Video::default(), AudioMode::Silent, 1, 1.6, false)?;
                 self.capture(1, full, AudioMode::Mixed, 2, 1.25, true)
@@ -301,6 +307,18 @@ pub fn run() -> Result<()> {
     {
         return Err(Error::PermissionDenied);
     }
+    // Do not mix allocation counters into latency or codec measurements.
+    let soak_mode = matches!(args[2].as_str(), "Soak" | "SoakTrim");
+    if soak_mode != cfg!(feature = "heap-stats")
+        || (soak_mode
+            && cfg!(any(
+                debug_assertions,
+                feature = "adapter-profile",
+                feature = "prepare-profile"
+            )))
+    {
+        return Err(Error::PermissionDenied);
+    }
     let out = env::current_dir()?
         .join("target/m14")
         .join(&args[1])
@@ -340,6 +358,11 @@ pub fn run() -> Result<()> {
     outcome?;
     if fs::read_dir(scratch)?.next().is_some() {
         return Err(Error::new("workspace leak"));
+    }
+    #[cfg(feature = "heap-stats")]
+    {
+        drop(camera);
+        soak::after_shutdown()?;
     }
     println!("passed release");
     Ok(())

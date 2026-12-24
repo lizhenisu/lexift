@@ -35,7 +35,7 @@ fn observed(tag: &str, step: &str, fault: AudioFailure) {
 // Keep a full second clear of the AAC priming/tail for both channels.
 const SOUND_SEGMENT: Duration = Duration::from_millis(1350);
 
-fn checkpoint(sequence: usize, tag: &str) -> Result<()> {
+pub(super) fn checkpoint(sequence: usize, tag: &str) -> Result<()> {
     println!("retired {sequence} {tag}");
     io::stdout().flush()?;
     let mut input = String::new();
@@ -86,26 +86,30 @@ impl Camera {
         Ok(())
     }
 
+    pub(super) fn retire_recording(&mut self, i: usize, cancel: bool) -> Result<()> {
+        let index = i % 2;
+        let mode = if index == 0 {
+            AudioMode::Silent
+        } else {
+            AudioMode::Mixed
+        };
+        let (mut id, rx) = self.awake(index, mode)?;
+        if !cancel {
+            wait_for(&rx, Duration::from_millis(76))?;
+            self.command(index, 3)?;
+            self.host.control(next(&mut id), Control::Finish)?;
+            if !matches!(event(&rx)?,Notice::Finished{artifact,..} if artifact.info().frames>0 && artifact.info().interrupted.is_none())
+            {
+                return Err(Error::Finalize);
+            }
+        }
+        self.dispose(id, rx)?;
+        self.command(index, 0)
+    }
+
     pub(super) fn lifecycle(&mut self) -> Result<()> {
         for i in 1..=120 {
-            let index = i % 2;
-            let mode = if index == 0 {
-                AudioMode::Silent
-            } else {
-                AudioMode::Mixed
-            };
-            let (mut id, rx) = self.awake(index, mode)?;
-            if i > 20 {
-                wait_for(&rx, Duration::from_millis(76))?;
-                self.command(index, 3)?;
-                self.host.control(next(&mut id), Control::Finish)?;
-                if !matches!(event(&rx)?,Notice::Finished{artifact,..} if artifact.info().frames>0 && artifact.info().interrupted.is_none())
-                {
-                    return Err(Error::Finalize);
-                }
-            }
-            self.dispose(id, rx)?;
-            self.command(index, 0)?;
+            self.retire_recording(i, i <= 20)?;
             checkpoint(i, if i <= 20 { "cancel" } else { "seal" })?;
         }
         std::thread::sleep(Duration::from_secs(2));

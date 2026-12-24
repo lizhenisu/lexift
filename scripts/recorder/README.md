@@ -43,6 +43,21 @@ cargo test --release --locked -p lexift-recorder --lib -- --exact pixels::tests:
 - `packet_sync.py` 从原成品再次解码。按实际首张白色帧 PTS 和相邻安静区后首个超阈值 PCM 样本配对。比较 0.10、0.12、0.14 三档幅度阈值，将观测差及两个时基各一刻度计入误差，要求最大偏差上限不超过 50 ms、漂移上限不超过 20 ms。这里衡量文件内部的解码事件，不测量 WGC 之前的系统时延或实体发光、发声。
 - 模式启动前画面是未授权标记，只有开始前才切换到动态编号。暂停期间使用禁入标记，结束前换新末帧。后置测试完整解码，检查这些标记、动态更新、颜色和音频。工作线程终止后必须能清空临时目录。
 
+### 录制进程长时内存诊断
+
+仅在专用 x64 Release 验证程序上使用。构建 `cargo build --release --locked --offline -p lexift-recorder --features heap-stats --example record_probe`，计算完整 SHA256 并将生成的程序独立复制到 `target/m14/bin/probe-<大写摘要前12位>.exe`。沿用上面的受控 HWND 与合成音频源。常规探针拒绝 Soak，内存探针拒绝其它录制模式。不要把它的计时与正常矩阵合并。
+
+```powershell
+pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Soak -Desktop -SkipBuild -ProbeSha256 $sha
+python -I -B scripts/recorder/soak.py $stamp --sha256 $sha
+python -I -B scripts/recorder/test_soak.py
+```
+
+- 在同一进程上取一次基线，接着 20 次取消和 500 次封尾。交替使用两屏和静音、合成双源。每次收到服务退役确认后检查临时目录，再让外部观察者采样。没有录像留存。
+- 第 2、15、45、75、105、135 秒观察同一空闲服务，再在关闭回调到达且释放控制器后第 2、15 秒取值。每个时间点都有原生和外部计时。末段 CPU 指观察间隔 105 到 135 秒内该进程在一个逻辑处理器上的占比，包含测量开销。
+- [独立复核](soak.py)要求 529 对连续回执、来源和程序摘要一致、无残留可见窗或文件。通过 [HeapSummary](https://learn.microsoft.com/windows/win32/api/heapapi/nf-heapapi-heapsummary) 读取当前进程的默认堆，分别报告 [HEAP_SUMMARY](https://learn.microsoft.com/windows/win32/api/heapapi/ns-heapapi-heap_summary) 中的分配、提交与保留字节。该观察程序需要 Windows 10 Build 20348 及以上。每百次封尾取中位数，末 250 次另报线性斜率。表中保留 Rust 仍在使用的请求字节、默认进程堆已分配和已提交字节、虚拟内存各类提交量以及整个进程私有字节。它们的范围重叠，不能相加。缺失计数单列。诊断程序只报告观测结果，需另行判断增长和回收。
+- 独立试验中用同一程序把 `-Mode Soak` 换为 `-Mode SoakTrim`。复核该组时须加 `--optimized`，保留自然静置组不变。试验在最后一次退役 65 秒后，仅请求本诊断进程的默认堆执行一次 [HeapOptimizeResources](https://learn.microsoft.com/windows/win32/api/heapapi/nf-heapapi-heapsetinformation)。传入非空堆句柄和 [当前版本结构](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-heap_optimize_resources_information)，记录发生时刻与调用耗时。该操作允许 Windows 回收空闲内存，不能保证回收量。未调用工作集裁减，也未修改其它堆。两种模式都可以用原复核命令再加 `--audit` 只读重算。
+
 ## 实机记录
 
 | 证据时间戳 | 结果 |

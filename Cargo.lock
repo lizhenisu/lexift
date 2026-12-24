@@ -4465,6 +4465,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "lexift-capture",
  "lexift-media",
+ "lexift-platform",
  "tempfile",
  "windows 0.62.2",
  "windows-core 0.62.2",

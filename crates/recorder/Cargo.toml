@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 native-tests = ["lexift-media/native-tests"]
+heap-stats = ["native-tests", "lexift-platform/native-tests"]
 prepare-profile = ["native-tests"]
 adapter-profile = ["native-tests"]
 adapter-low-power = ["native-tests", "adapter-profile"]
@@ -60,3 +61,6 @@ windows = { version = "0.62.2", features = [
     "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_HiDpi",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+lexift-platform.workspace = true

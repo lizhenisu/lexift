@@ -28,8 +28,6 @@ pub use feature_keys::{FeatureHotkeyEvent, FeatureHotkeys, FeatureKey, PendingFe
 pub use geometry::{Monitor, Rect};
 pub use links::ProjectLink;
 #[cfg(all(windows, feature = "native-tests"))]
-pub use native::diagnostic_memory;
-#[cfg(all(windows, feature = "native-tests"))]
 pub use native::fixture::{restrict_pointer_for_test, restrict_selection_for_test};
 pub use native::{
     DismissWatcher, Foreground, Instance, NativeShell, NativeWindow, PendingHotkey, Shortcut,
@@ -38,6 +36,8 @@ pub use native::{
 };
 #[cfg(windows)]
 pub use native::{ProviderBatch, provider_retirements};
+#[cfg(all(windows, feature = "native-tests"))]
+pub use native::{diagnostic_memory, optimize_diagnostic_heap};
 pub use native::{flush_compositor, pictures};
 pub use shell::{Invocation, ShellEvent, ShellStatus, TrayIcon, TrayLabels, TrayMenuRequest};
 pub use speech::{Speech, SpeechError, SpeechEvent, SpeechSide, SpeechState};

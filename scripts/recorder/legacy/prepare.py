@@ -264,7 +264,7 @@ def warp_manifest(project):
     workspace = tomllib.loads(checked(ROOT / "Cargo.toml").read_text("utf-8"))["workspace"]
     for key in ("version", "license", "publish", "rust-version", "edition"):
         text = text.replace(f"\n{key}.workspace = true", f"\n{key} = {json.dumps(workspace['package'][key])}")
-    for name in ("capture", "media"):
+    for name in ("capture", "media", "platform"):
         text = text.replace(f"lexift-{name}.workspace = true",
                             f'lexift-{name} = {{path="{rel}/crates/{name}"}}')
     text = text.replace("[lints]\nworkspace = true", '[lints.rust]\nunsafe_op_in_unsafe_fn = "deny"')

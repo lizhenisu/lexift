@@ -12,6 +12,11 @@ const workspace = JSON.parse(run('cargo', 'metadata', '--no-deps', '--format-ver
 const local = new Set(workspace.packages.map(p => p.name))
 const errors = checkGraph(workspace.packages)
 const recorder = workspace.packages.find(pkg => pkg.name === 'lexift-recorder')
+if (JSON.stringify(recorder?.features?.['heap-stats']) !== '["native-tests","lexift-platform/native-tests"]' ||
+    !recorder.dependencies.some(d => d.name === 'lexift-platform' && d.kind === 'dev') ||
+    recorder.dependencies.some(d => d.name === 'lexift-platform' && d.kind !== 'dev')) {
+  errors.push('Recording heap measurements require an isolated test executable')
+}
 const adapters = new Map([
   ['adapter-profile', ['native-tests']],
   ['adapter-low-power', ['native-tests', 'adapter-profile']],

@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [ValidateSet('Smoke','Matrix','Long','Faults','Lifecycle','Raw','Prepare')][string]$Mode='Smoke',
+    [ValidateSet('Smoke','Matrix','Long','Faults','Lifecycle','Soak','SoakTrim','Raw','Prepare')][string]$Mode='Smoke',
     [switch]$Desktop,
     [switch]$Dense,
     [switch]$Flip,
@@ -12,6 +12,12 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+$extended = $Mode -in 'Soak','SoakTrim'
+$memoryRun = $Mode -eq 'Lifecycle' -or $extended
+if ($extended) {
+    if (!$SkipBuild -or !$ProbeSha256) {throw 'a digest-pinned allocation observer is required'}
+    $Mode=if ($Mode -eq 'SoakTrim') {'SoakTrim'} else {'Soak'}
+}
 if ($Adapter -and $Mode -ne 'Prepare') {throw 'GPU selection is restricted to preparation'}
 if($Dense -and $Mode -notin 'Smoke','Long','Raw'){throw 'use the moving field on the dedicated 1080p routes'}
 if($Flip -or $Mode -eq 'Raw'){
@@ -102,7 +108,7 @@ function New-FixtureProcess([string]$Binary,[string[]]$Arguments) {
 }
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmss.fffffffZ')
 $folder=Join-Path $root "target/m14/$stamp"
-if ($Mode -eq 'Prepare') {
+if ($Mode -eq 'Prepare' -or $extended) {
     [void](New-Item -ItemType Directory -Path $folder -ErrorAction Stop)
     if (([IO.DirectoryInfo]$folder).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'linked evidence'}
 } else {[void][IO.Directory]::CreateDirectory($folder)}
@@ -122,7 +128,7 @@ function Write-RecordLine([string]$Line) {
     Write-Host $Line
 }
 if ($Adapter) {Write-RecordLine "mode $Mode $Adapter"} else {Write-RecordLine "mode $Mode"}
-if ($Mode -eq 'Lifecycle') {Add-Type -Path (Join-Path $PSScriptRoot '../lifecycle/Counters.cs')}
+if ($memoryRun) {Add-Type -Path (Join-Path $PSScriptRoot '../lifecycle/Counters.cs')}
 $arguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'source.ps1'))
 if($Dense){
     $arguments+='-Dense'
@@ -139,8 +145,9 @@ try {
     }
     $probe=New-FixtureProcess $exe @($stamp,$Mode,$source.Id,$Matches[1],$Matches[2])
     $query=$null
+    $elapsed=[Diagnostics.Stopwatch]::StartNew()
     try {
-        if ($Mode -eq 'Lifecycle') {
+        if ($memoryRun) {
             $query=[Lexift.Lifecycle.GpuCounters]::new()
         } else {$probe.StandardInput.Close()}
         $last=''
@@ -150,7 +157,7 @@ try {
             if ($null -eq $read.Result) {break}
             $last=$read.Result
             Write-RecordLine $last
-            if ($Mode -eq 'Lifecycle' -and $last -cmatch '^retired (\d+) (cancel|seal|idle)$') {
+            if ($memoryRun -and $last -cmatch '^retired (\d+) (cancel|seal|idle|baseline|shutdown)$') {
                 $round=[int]$Matches[1]
                 $kind=$Matches[2]
                 $probe.Refresh()
@@ -171,6 +178,10 @@ try {
                     gpu_committed_bytes=$gpu.CommittedBytes
                     gpu_dedicated_bytes=$gpu.DedicatedBytes
                     gpu_shared_bytes=$gpu.SharedBytes
+                }
+                if ($extended){
+                    $sample['wall_ms']=$elapsed.ElapsedMilliseconds
+                    $sample['cpu_ticks']=$probe.TotalProcessorTime.Ticks
                 }
                 [IO.File]::AppendAllText((Join-Path $folder 'lifetime.jsonl'),($sample | ConvertTo-Json -Compress)+[Environment]::NewLine)
                 $probe.StandardInput.WriteLine('ok')

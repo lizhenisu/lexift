@@ -4,7 +4,7 @@ pub(crate) mod credentials;
 #[cfg(feature = "native-tests")]
 mod memory_report;
 #[cfg(feature = "native-tests")]
-pub use memory_report::diagnostic_memory;
+pub use memory_report::{diagnostic_memory, optimize_diagnostic_heap};
 mod dismissal;
 #[cfg(feature = "native-tests")]
 pub(crate) mod fixture;

@@ -65,6 +65,37 @@ fn committed() -> Option<[usize; 3]> {
     None
 }
 
+/// Ask only the isolated probe's default heap to release unused resources.
+/// The OS decides how much can be decommitted. Do not touch other heaps.
+pub fn optimize_diagnostic_heap() -> std::io::Result<()> {
+    use windows_sys::Win32::System::{
+        Memory::{HeapOptimizeResources, HeapSetInformation},
+        SystemServices::{
+            HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+        },
+    };
+    let options = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        Flags: 0,
+    };
+    // SAFETY: A non-null default heap belongs to this process for its
+    // lifetime. The stack record has the matching SDK version, flags and size.
+    unsafe {
+        let heap = GetProcessHeap();
+        if heap.is_null()
+            || HeapSetInformation(
+                heap,
+                HeapOptimizeResources,
+                (&raw const options).cast(),
+                size_of::<HEAP_OPTIMIZE_RESOURCES_INFORMATION>(),
+            ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
