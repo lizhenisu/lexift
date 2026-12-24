@@ -5,6 +5,7 @@ import unittest
 
 reviewer = runpy.run_path(str(Path(__file__).with_name("host-lifetime.py")))
 changes = reviewer["page_changes"]
+decisions = reviewer["decisions_by_key"]
 
 
 class IdleInterval(unittest.TestCase):
@@ -44,6 +45,22 @@ class IdleInterval(unittest.TestCase):
         for key, changed in (("before", self.after), ("delta", "-1"), ("status", 1)):
             with self.assertRaises(AssertionError):
                 reviewer["compare_summary"](sample, {**sample, key: changed})
+
+    def test_decision_requires_focus_and_preservation(self):
+        schedule = [("initial-enter", 13), ("escape", 27), ("keep", 13), ("discard", 13)]
+        rows = [dict(action=a, key=k, initial="dialog", active="video-"+a if i > 1 else "dialog",
+                     preserved=i < 3, reverse=i == 3) for i,(a,k) in enumerate(schedule)]
+        self.assertEqual(decisions(rows), 4)
+        for bad in (rows[:-1], rows[::-1], rows + rows[:1]):
+            with self.assertRaises(AssertionError):
+                decisions(bad)
+        for i, key, value in ((0,"initial","video-discard"), (1,"key",13), (0,"active","video-discard"),
+                              (3,"active","video-keep"), (2,"preserved",False), (3,"reverse",False),
+                              (2,"preserved",1), (2,"key",13.0)):
+            trial = [r.copy() for r in rows]
+            trial[i][key]=value
+            with self.assertRaises(AssertionError):
+                decisions(trial)
 
     def test_reject_bad_counters(self):
         for key, wrong in (("private_bytes", 0), ("working_set_bytes", False), ("visible", True),

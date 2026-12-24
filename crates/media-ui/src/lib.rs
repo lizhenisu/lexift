@@ -294,7 +294,7 @@ impl Editor {
                     description: Some(
                         lang.text(
                             "录制尚未保存，丢弃后无法恢复。",
-                            "This recording hasn’t been saved. Discarding it can’t be undone.",
+                            "You’ll lose this unsaved recording permanently.",
                         )
                         .into(),
                     ),

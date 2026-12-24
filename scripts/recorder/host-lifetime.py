@@ -44,6 +44,19 @@ def compare_summary(actual, stored):
     require(canonical(actual) == canonical(stored), "changed host report")
 
 
+def decisions_by_key(rows):
+    expected = [("initial-enter", 13), ("escape", 27), ("keep", 13), ("discard", 13)]
+    require(len(rows) == len(expected), "decision keyboard coverage")
+    for row, (action, key) in zip(rows, expected, strict=True):
+        require(row["action"] == action and type(row["key"]) is int and row["key"] == key,
+                "wrong decision key")
+        require(row["initial"] in ("dialog", "video-keep"), "unsafe initial decision")
+        target = "video-" + action if action in ("keep", "discard") else row["initial"]
+        require(row["active"] == target and row["preserved"] is (action != "discard") and
+                row["reverse"] is (action == "discard"), "wrong decision or lost edit")
+    return len(rows)
+
+
 def review(stamp, audit=False):
     require(re.fullmatch(r"\d{8}T\d{6}\.\d{7}Z", stamp), "run ID")
     folder = ROOT / "host" / stamp
@@ -69,6 +82,12 @@ def review(stamp, audit=False):
     report = {"cycles": count, "complete_100": count == 100, "dialog_cancelled": count // 5,
               "sound_cycles": count // (2 if setup.get("timing_matrix") else 4), "median_cycle_ms": median(times),
               "p95_cycle_ms": p95(times), "manual_trend_review_required": True}
+    keylog = folder / "decision-keys.jsonl"
+    if setup.get("decision_keys") or keylog.exists():
+        require(setup.get("decision_keys") is True and setup["keys"] is True and count == 1,
+                "dedicated decision run")
+        report["decision_keys"] = decisions_by_key(
+            [json.loads(line) for line in keylog.read_text(encoding="utf8").splitlines()])
     if setup.get("cycle_interruptions"):
         schedule = [(i, phase, close) for i, phase, close in (
             (1, "Colors", False), (2, "Encoding", True), (3, "Encoding", False),

@@ -116,9 +116,14 @@ function Test-RecordCycles([int]$Count){
             }
             Wait-RecordControl $preview 'video-start' $cut | Out-Null
             $script:stage='cycle-discard'
+            if($DecisionKeys){$savedEdit=Get-DecisionEdit $preview}
             [Desktop]::Close($app.Id,$preview)
             Wait-RecordControl $preview 'video-discard' |Out-Null
-            Invoke-PreviewDecision $preview 'video-discard' ($index -eq 1)
+            if ($DecisionKeys) {
+                Test-PreviewDecisionKeys $preview $cut $savedEdit
+            } else {
+                Invoke-PreviewDecision $preview 'video-discard' ($index -eq 1)
+            }
             $retire=[Diagnostics.Stopwatch]::StartNew()
             foreach ($window in $preview,$bar,$pair.main,$pair.second){
                 while ([Desktop]::Alive($app.Id,$window)){

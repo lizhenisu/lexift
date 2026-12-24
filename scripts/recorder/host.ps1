@@ -76,6 +76,7 @@ param(
     [switch]$RejectSwitch,
     [ValidateRange(0,100)][int]$Cycles=0,
     [switch]$CycleInterruptions,
+    [switch]$DecisionKeys,
     [ValidateSet('None','Recording','Playing','Export')][string]$QuitDuring='None',
     [switch]$BusyBindings,
     [switch]$BusyAnnotation,
@@ -95,6 +96,9 @@ if ($AudioProof -and (!$Audio -or !$SceneProof -or $SyntheticInput -ne 'Mixed' -
     throw 'Audio proof requires its own mixed-source recording with -Audio and -SceneProof'
 }
 if (!$ReadOnlyScene -and 'SceneEnd' -in $hostOptionNames){throw 'SceneEnd requires the dedicated read-only scene'}
+if ($DecisionKeys -and ($Cycles -ne 1 -or !$Hotkeys -or @($hostOptionNames | Where-Object {
+    $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','Hotkeys','Cycles','DecisionKeys'
+}).Count)){throw 'use one isolated recording cycle with the controlled preview keys'}
 if ($SlowPreview -and @($hostOptionNames | Where-Object {
     $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyBindings','BusyAnnotation','SlowPreview'
 }).Count) {throw 'use the isolated silent preview timeout run'}
@@ -120,6 +124,7 @@ if ($SlowPreview) {. (Join-Path $PSScriptRoot 'host-delay.ps1')}
 . (Join-Path $PSScriptRoot 'host-cases.ps1')
 . (Join-Path $PSScriptRoot 'host-options.ps1')
 . (Join-Path $PSScriptRoot 'host-cycles.ps1')
+if ($DecisionKeys) {. (Join-Path $PSScriptRoot 'host-confirmation.ps1')}
 . (Join-Path $PSScriptRoot 'host-timing.ps1')
 . (Join-Path $PSScriptRoot 'host-visible.ps1')
 . (Join-Path $PSScriptRoot 'host-timeline.ps1')
@@ -377,7 +382,7 @@ try{
         source='guarded synthetic rear HWND';fixture_version=2;audio=[bool]$Audio;audio_proof=[bool]$AudioProof;countdown=[bool]$Delay;delay_seconds=$DelaySeconds;edited=[bool]$Edited;gif=[bool]$Gif;keys=[bool]$Hotkeys;conflict=$Conflict;
         shell=[bool]$ShellProof;history=[bool]$HistoryProof;quit_during=$QuitDuring;drawing=[bool]$Drawing;cancel_with=$CancelWith;check_locks=$true;pointer_probe=[bool]$PointerProbe;scene_proof=[bool]$SceneProof;cycles=$Cycles;fps=$FrameRate;
         odd_selection=[bool]$OddSelection;shaped=[bool]$ShapedSelection;save_minimum=[bool]$SaveMinimum;tiny_record=[bool]$TinyRecord;fine_lines=[bool]$FineLines;
-        cycle_interruptions=[bool]$CycleInterruptions;timing_matrix=[bool]$TimingMatrix;
+        cycle_interruptions=[bool]$CycleInterruptions;decision_keys=[bool]$DecisionKeys;timing_matrix=[bool]$TimingMatrix;
         speed=$PlaybackRate;sound=$OutputSound;replay=[bool]$Replay;measure_idle=[bool]$MeasureIdle;idle_transition=[int][bool]$MeasureIdle;
         keep_playing=[bool]$KeepPlaying;playback_probe=[bool]$PlaybackProbe;publish_one=[bool]$PublishOne;
         timeline=[bool]$TimelineProbe;crop_probe=[bool]$CropProbe;capture_loss=[bool]$CaptureLoss;helper_exit=[bool]$HelperExitProbe;abort_host=$AbortHost;

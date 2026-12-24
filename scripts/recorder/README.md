@@ -444,3 +444,9 @@ python -B scripts/recorder/host-output.py <本次时间戳>
 `host.ps1 -Cycles 100 -Hotkeys -Audio -MeasureIdle` 仍使用合成画面与受控声源。在最后一次关闭预览后等待图形会话自动退出。检测到 `headless` 后 1.6 秒采集一次计数并确认尚未收到 `pages`，再等到进程确认内存操作结束，静置 15 秒后取得原有的空闲读数。确认过早、进程退出或仍有可见窗口则失败。读取的都是测试进程自身的计数器。
 
 先对最终片段运行 [host-output.py](host-output.py)，然后用 [host-lifetime.py](host-lifetime.py) 复核整段运行。对运行编号追加 `--audit` 会从原始记录复算并核对已保存报告。报告的 `release.delta` 为本次静置完成减去确认前读数，包含系统和后台线程在这段时间的变化。正数代表增加。旧记录缺少操作前的采样时不计算差值。[离线检查](test_idle_pages.py)覆盖工作集下降但私有字节增加、计数异常、时序错误与漏信号。
+
+### 预览关闭确认与焦点
+
+`host.ps1 -Desktop -Binary $exe -Cycles 1 -Hotkeys -DecisionKeys` 使用受控画面、静音和一次完整的取消流程。分别传 `-Language zh` 或 `-Language en`、`-Dpi 96` 或 `-Dpi 120`、`-Theme light` 或 `-Theme dark` 检查真实布局。脚本先用鼠标保留一次，再依次检查未切换焦点直接按 Enter、Escape、聚焦继续按钮回车、Tab 与 Shift+Tab 往返后聚焦丢弃回车。
+
+[键盘脚本](host-confirmation.ps1)每次核对前台所有权、两个按钮的无障碍名称、可用性、焦点和几何。非破坏性操作返回同一预览，裁切点、播放位置和暂停状态必须一致。最后一次确认后，原有窗口和资源退役检查继续执行，用新会话完成另存和独立解码。记录只含操作、焦点、按键和比较结果。两种聚焦态的客户区截图留在对应测试目录，不进入 Git。
