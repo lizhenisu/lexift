@@ -86,7 +86,7 @@ impl Viewport {
             return items;
         }
         if let Some(r) = current {
-            items.push(self.size_label(space, r, cx))
+            items.push(self.size_label(space, r, None, cx))
         }
         if dragging {
             return items;

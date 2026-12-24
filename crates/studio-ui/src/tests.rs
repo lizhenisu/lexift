@@ -305,32 +305,74 @@ fn tab_is_scoped_to_the_focused_unconfirmed_capture_surface(cx: &mut TestAppCont
     .unwrap();
 }
 
-#[gpui_kit::test]
-fn inline_keyboard_completion_returns_tool_keys_to_the_capture(cx: &mut TestAppContext) {
-    use gpui_kit::{base::Root, px, size, test::TestWindowExt};
+fn capture_window(cx: &mut TestAppContext) -> (Entity<Board>, gpui_kit::AnyWindowHandle) {
+    use gpui_kit::{base::Root, px, size};
     use lexift_screen_ui::Surface;
 
     let view = setup(cx);
-    let f = Frame::new(
+    let frame = Frame::new(
         Rect::new(0, 0, 1120, 690),
         96,
         Arc::new([40, 90, 126, 255].repeat(1120 * 690)),
     )
     .unwrap();
-    let surface = Surface::from_frame(&f).unwrap();
-    let canvas = view.update(cx, |b, cx| {
+    let surface = Surface::from_frame(&frame).unwrap();
+    view.update(cx, |b, cx| {
         let mut scene = source(8, false);
-        scene.frozen = Frozen::new(vec![f]).unwrap();
+        scene.frozen = Frozen::new(vec![frame]).unwrap();
         scene.point = Physical { x: 120, y: 170 };
         *b = Board::new(scene, &Default::default(), cx);
         b.arm(cx);
-        assert!(b.selection.select(Rect::new(128, 80, 756, 398)));
-        b.canvas.clone()
     });
     let window = cx.open_window(size(px(1120.), px(690.)), |w, cx| {
         let viewport = cx.new(|cx| super::Viewport::new(0, view.clone(), surface, w, cx));
         w.activate_window();
         Root::new(viewport, w, cx)
+    });
+    (view, window.into())
+}
+
+#[gpui_kit::test]
+fn selection_size_stays_clear_of_the_toolbar_at_the_edges(cx: &mut TestAppContext) {
+    use gpui_kit::{px, test::TestWindowExt};
+    let (view, window) = capture_window(cx);
+    for r in [
+        Rect::new(240, 350, 845, 685),
+        Rect::new(460, 350, 1020, 685),
+        Rect::new(0, 360, 1120, 690),
+        Rect::new(0, 0, 1120, 220),
+        Rect::new(150, 0, 920, 684),
+        Rect::new(0, 0, 1120, 690),
+    ] {
+        view.update(cx, |b, cx| {
+            assert!(b.selection.select(r));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let label = w.find("capture-size").bounds();
+            let bar = w.find("annotation-toolbar").bounds();
+            assert!(!label.intersects(&bar), "{label:?} overlaps {bar:?}");
+            assert!(label.left() >= px(0.) && label.right() <= px(1120.));
+            assert!(label.top() >= px(0.) && label.bottom() <= px(690.));
+            if r.left == 460 {
+                let edge = px(r.left as f32 / w.scale_factor());
+                assert_eq!(edge - label.right(), px(8.));
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn inline_keyboard_completion_returns_tool_keys_to_the_capture(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let (view, window) = capture_window(cx);
+    let canvas = view.update(cx, |b, cx| {
+        assert!(b.selection.select(Rect::new(128, 80, 756, 398)));
+        cx.notify();
+        b.canvas.clone()
     });
     for (i, key) in ["ctrl-enter", "escape"].into_iter().enumerate() {
         canvas.update(cx, |c, cx| {
@@ -343,7 +385,7 @@ fn inline_keyboard_completion_returns_tool_keys_to_the_capture(cx: &mut TestAppC
             assert!(c.finish(point, false, cx));
         });
         cx.run_until_parked();
-        cx.update_window(window.into(), |_, w, cx| {
+        cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             assert_eq!(w.find("input-state").focused(), Some(true));
             w.input("test", cx);
@@ -351,7 +393,7 @@ fn inline_keyboard_completion_returns_tool_keys_to_the_capture(cx: &mut TestAppC
         })
         .unwrap();
         cx.run_until_parked();
-        cx.update_window(window.into(), |_, w, cx| {
+        cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             assert!(w.try_find("anno-text-input").is_none());
             assert_eq!(canvas.read(cx).snapshot().objects.len(), 1);
@@ -369,7 +411,7 @@ fn inline_keyboard_completion_returns_tool_keys_to_the_capture(cx: &mut TestAppC
     });
     cx.run_until_parked();
     let later = cx
-        .update_window(window.into(), |_, w, cx| {
+        .update_window(window, |_, w, cx| {
             w.render_frame(cx);
             assert_eq!(w.find("input-state").focused(), Some(true));
             let later = cx.focus_handle();
@@ -379,8 +421,8 @@ fn inline_keyboard_completion_returns_tool_keys_to_the_capture(cx: &mut TestAppC
         .unwrap();
     canvas.update(cx, |c, cx| assert!(c.cancel(cx)));
     cx.run_until_parked();
-    cx.update_window(window.into(), |_, w, _| assert!(later.is_focused(w)))
+    cx.update_window(window, |_, w, _| assert!(later.is_focused(w)))
         .unwrap();
-    cx.update_window(window.into(), |_, w, _| w.remove_window())
+    cx.update_window(window, |_, w, _| w.remove_window())
         .unwrap();
 }

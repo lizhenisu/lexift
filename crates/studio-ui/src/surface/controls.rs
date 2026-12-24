@@ -67,6 +67,48 @@ fn toolbar_position(
     )
 }
 
+// Prefer the normal reading position above the selection. If the toolbar
+// flips above it or has been dragged across it, try the two sides before
+// placing the measurement next to the toolbar. Keep the control clickable
+// even when the selection itself fills the monitor.
+fn size_label_slot(
+    view: Size<Pixels>,
+    area: Bounds<Pixels>,
+    toolbar: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
+    let gap = px(8.);
+    let size = size(px(136.), px(28.));
+    let clamp = |x: Pixels, y: Pixels| {
+        point(
+            x.clamp(gap, (view.width - size.width - gap).max(gap)),
+            y.clamp(gap, (view.height - size.height - gap).max(gap)),
+        )
+    };
+    let top = clamp(area.left(), area.top() - size.height - gap);
+    let left = clamp(area.left() - size.width - gap, area.top() + gap);
+    let right = clamp(area.right() + gap, area.top() + gap);
+    let below = clamp(area.left(), area.bottom() + gap);
+    let clear = |p: Point<Pixels>, other: Bounds<Pixels>| {
+        p.x + size.width + gap <= other.left()
+            || p.x >= other.right() + gap
+            || p.y + size.height + gap <= other.top()
+            || p.y >= other.bottom() + gap
+    };
+    let mut candidates = [top, left, right, below, top, top];
+    if let Some(bar) = toolbar {
+        candidates[4] = clamp(area.left(), bar.top() - size.height - gap);
+        candidates[5] = clamp(area.left(), bar.bottom() + gap);
+    }
+    let accessible = |p| toolbar.is_none_or(|bar| clear(p, bar));
+    let origin = candidates
+        .iter()
+        .copied()
+        .find(|&p| accessible(p) && clear(p, area))
+        .or_else(|| candidates.into_iter().find(|&p| accessible(p)))
+        .unwrap_or(top);
+    Bounds::new(origin, size)
+}
+
 impl Viewport {
     fn modes(&self, lang: Language, cx: &mut Context<Self>) -> AnyElement {
         let board = self.board.read(cx);
@@ -205,7 +247,13 @@ impl Viewport {
             .into_any_element()
     }
 
-    fn size_label(&self, s: Space, r: Rect, cx: &Context<Self>) -> AnyElement {
+    fn size_label(
+        &self,
+        s: Space,
+        r: Rect,
+        toolbar: Option<Bounds<Pixels>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let board = self.board.read(cx);
         let editable = board.selection.confirmed() == Some(r)
             && board.selection.mode() == Mode::Rectangle
@@ -220,33 +268,16 @@ impl Viewport {
         let view = s.area(s.bounds).size;
         let a = s.area(r);
         let label = format!("{} × {}", r.width(), r.height());
-        let x = a.left().clamp(px(8.), (view.width - px(144.)).max(px(8.)));
-        let y = if a.top() >= px(40.) {
-            a.top() - px(36.)
-        } else if a.left() > px(144.) || a.right() + px(144.) <= view.width {
-            a.top() + px(6.)
-        } else if a.bottom() + px(42.) <= view.height {
-            a.bottom() + px(8.)
-        } else {
-            px(8.)
-        };
-        let x = if a.top() < px(40.) && a.left() > px(144.) {
-            a.left() - px(142.)
-        } else if a.top() < px(40.) && a.right() + px(144.) <= view.width {
-            a.right() + px(8.)
-        } else {
-            x
-        };
-        card(cx)
-            .absolute()
-            .left(x)
-            .top(y.min(view.height - px(36.)).max(px(4.)))
+        let slot = size_label_slot(view, a, toolbar);
+        let badge = card(cx)
+            .flex_none()
             .h_7()
             .justify_center()
             .px_3()
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
             .id("capture-size")
+            .test_support()
             .accessibility_id("capture-size")
             .role(if editable { Role::Button } else { Role::Status })
             .when(editable, |v| {
@@ -261,7 +292,15 @@ impl Viewport {
                     }))
             })
             .aria_label(label.clone())
-            .child(label)
+            .child(label);
+        h_flex()
+            .absolute()
+            .left(slot.left())
+            .top(slot.top())
+            .w(slot.size.width)
+            .h(slot.size.height)
+            .when(slot.right() < a.left(), |row| row.justify_end())
+            .child(badge)
             .into_any_element()
     }
     fn adjusters(
@@ -501,22 +540,44 @@ impl Viewport {
         if help {
             children.push(self.help(lang, cx));
         }
+        let picking = host && state.picking && !active && !state.confirm_reset;
+        let toolbar = selected.filter(|_| picking || want_tools).map(|r| {
+            let (bar, shift) = if picking {
+                (size(px(260.), px(48.)), Point::default())
+            } else {
+                (self.tools.read(cx).preferred_size(), self.shift)
+            };
+            Bounds::new(toolbar_position(view, s.area(r), bar, shift), bar)
+        });
+        let adjusters = toolbar
+            .filter(|_| !picking && selection.mode() != Mode::Rectangle)
+            .map(|bar| {
+                let y = if bar.bottom() + px(52.) < view.height {
+                    bar.bottom() + px(6.)
+                } else {
+                    (bar.top() - px(44.)).max(px(8.))
+                };
+                point(bar.left(), y)
+            });
         if let Some(rect) = candidate
             && (if selection.dragging() { pointer } else { host })
             && !drawing
             && !adjusting
             && !state.style.editing_color()
         {
-            children.push(self.size_label(s, rect, cx));
+            let reserved = toolbar.map(|mut bar| {
+                if let Some(origin) = adjusters {
+                    let bottom = bar.bottom().max(origin.y + px(40.));
+                    bar.origin.y = bar.top().min(origin.y);
+                    bar.size.height = bottom - bar.top();
+                }
+                bar
+            });
+            children.push(self.size_label(s, rect, reserved, cx));
         }
-        if host && state.picking && !active && !state.confirm_reset {
-            let bar = if let Some(rect) = selected {
-                let pos = toolbar_position(
-                    view,
-                    s.area(rect),
-                    size(px(260.), px(48.)),
-                    point(px(0.), px(0.)),
-                );
+        if picking {
+            let bar = if let Some(bounds) = toolbar {
+                let pos = bounds.origin;
                 h_flex()
                     .absolute()
                     .left(pos.x)
@@ -565,11 +626,9 @@ impl Viewport {
                     .shadow_lg()
                     .into_any_element(),
             );
-        } else if want_tools && let Some(r) = selected {
-            let area = s.area(r);
-            let bar = self.tools.read(cx).preferred_size();
-            let at = toolbar_position(view, area, bar, self.shift);
-            let shaped = selection.mode() != Mode::Rectangle;
+        } else if let Some(bounds) = toolbar {
+            let bar = bounds.size;
+            let at = bounds.origin;
             children.push(
                 div()
                     .absolute()
@@ -581,13 +640,8 @@ impl Viewport {
                     .child(self.tools.clone())
                     .into_any_element(),
             );
-            if shaped {
-                let top = if at.y + bar.height + px(52.) < view.height {
-                    at.y + bar.height + px(6.)
-                } else {
-                    (at.y - px(44.)).max(px(8.))
-                };
-                children.push(self.adjusters(lang, point(at.x, top), cx));
+            if let Some(at) = adjusters {
+                children.push(self.adjusters(lang, at, cx));
             }
         }
         if want_modes {
