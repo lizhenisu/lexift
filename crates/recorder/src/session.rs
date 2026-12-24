@@ -44,8 +44,9 @@ pub fn recording_bounds(selection: Rect, monitor: Rect) -> Result<Rect> {
     Ok(region)
 }
 
-/// Three BGRA source buffers and two NV12 buffers; native codec/GPU allocations
-/// and the annotation renderer have separate ownership and must be reported separately.
+/// Admission reserves three BGRA and two NV12 buffers under the original
+/// 64 MiB limit. A single pending NV12 allocation is now reused at runtime.
+/// Native codec, GPU and annotation allocations are reported separately.
 pub fn capture_bytes(bounds: Rect) -> Result<u64> {
     let width = i64::from(bounds.right) - i64::from(bounds.left);
     let height = i64::from(bounds.bottom) - i64::from(bounds.top);
@@ -609,7 +610,11 @@ mod tests {
     }
     #[test]
     fn capture_budget_checks_before_allocation() {
+        // Keep the original headroom even when a frame can be reused.
         assert_eq!(capture_bytes(rect(0, 0, 1920, 1080)).unwrap(), 31_104_000);
+        assert_eq!(capture_bytes(rect(0, 0, 2560, 1746)).unwrap(), 67_046_400);
+        assert!(capture_bytes(rect(0, 0, 2560, 1748)).is_err());
+        assert!(capture_bytes(rect(0, 0, 2560, 1940)).is_err());
         assert!(capture_bytes(rect(i32::MIN, i32::MIN, i32::MAX - 1, i32::MAX - 1)).is_err());
         assert!(capture_bytes(rect(0, 0, 3840, 2160)).is_err());
     }

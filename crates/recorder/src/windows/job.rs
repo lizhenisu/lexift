@@ -15,6 +15,14 @@ enum Phase {
     Sealed,
     Failed,
 }
+/// Resolve the layer before submitting the previous sample. A rejected layer
+/// must leave the last accepted NV12 frame available for recovery.
+enum Update {
+    Repeat,
+    Clean(Duration),
+    Composed(Duration),
+}
+
 struct Job {
     workspace: PathBuf,
     #[cfg(feature = "prepare-profile")]
@@ -44,7 +52,6 @@ struct Job {
     sequence: u64,
     current: Vec<u8>,
     next: Vec<u8>,
-    pixels: Vec<u8>,
     pending: Vec<u8>,
     changed: bool,
     have_frame: bool,
@@ -86,7 +93,6 @@ impl Job {
             sequence: 0,
             current: Vec::new(),
             next: Vec::new(),
-            pixels: Vec::new(),
             pending: Vec::new(),
             changed: true,
             have_frame: false,
@@ -134,6 +140,14 @@ impl Job {
         Ok(())
     }
 
+    /// Called only for a validated, admitted even region. The worker
+    /// mapping is the third BGRA allocation and never aliases these two.
+    fn allocate_frames(&mut self, w: u32, h: u32) {
+        self.current = vec![0; w as usize * h as usize * 4];
+        self.next = vec![0; self.current.len()];
+        self.pending = vec![0; w as usize * h as usize * 3 / 2];
+    }
+
     fn initialize(&mut self) -> Result<()> {
         self.request.validate()?;
         exclusions(&self.request)?;
@@ -167,10 +181,7 @@ impl Job {
         if let Some(profile) = &mut self.probe {
             profile.stamp(preparation::Phase::Validated);
         }
-        self.current = vec![0; w as usize * h as usize * 4];
-        self.next = vec![0; self.current.len()];
-        self.pixels = vec![0; w as usize * h as usize * 3 / 2];
-        self.pending = vec![0; self.pixels.len()];
+        self.allocate_frames(w, h);
         #[cfg(feature = "prepare-profile")]
         if let Some(profile) = &mut self.probe {
             profile.stamp(preparation::Phase::Buffers);
@@ -196,7 +207,6 @@ impl Job {
         self.runtime.take();
         self.current = Vec::new();
         self.next = Vec::new();
-        self.pixels = Vec::new();
         self.pending = Vec::new();
 
         (self.listener)(Notice::Failed {
@@ -438,7 +448,6 @@ impl Job {
         self.phase = Phase::Sealed;
         self.current = Vec::new();
         self.next = Vec::new();
-        self.pixels = Vec::new();
         self.pending = Vec::new();
         self.runtime.take();
         let d = &self.diagnostics;
@@ -624,11 +633,11 @@ impl Job {
                     // Repeat the previously accepted pixels for late slots, then
                     // encode the freshly presented content exactly at the tail.
                     while self.frames < target {
-                        self.write_pixels()?;
+                        self.write_pixels(Update::Repeat)?;
                     }
-                    match self.convert_current(gate) {
-                        Ok(true) => self.pending.copy_from_slice(&self.pixels),
-                        Ok(false) => return self.seal(Some(Interruption::CaptureUnavailable)),
+                    match self.resolve_frame(gate) {
+                        Ok(Some(update)) => self.install(update),
+                        Ok(None) => return self.seal(Some(Interruption::CaptureUnavailable)),
                         Err(error) => return self.layer_failed(error),
                     }
                     return self.seal(None);
@@ -732,14 +741,16 @@ impl Job {
         // alias two independent 60Hz clocks into duplicate/dropped pairs. A
         // static/late source still advances at the next absolute frame deadline.
         if clock.frame_ready(now, self.frames, self.changed) {
-            if self.phase != Phase::Finishing {
-                match self.convert_current(gate) {
-                    Ok(true) => {}
-                    Ok(false) => return Ok(()),
+            let update = if self.phase == Phase::Finishing {
+                Update::Repeat
+            } else {
+                match self.resolve_frame(gate) {
+                    Ok(Some(update)) => update,
+                    Ok(None) => return Ok(()),
                     Err(error) => return self.layer_failed(error),
                 }
-            }
-            self.write_pixels()?;
+            };
+            self.write_pixels(update)?;
         }
         if self.progress_at.elapsed() >= Duration::from_millis(250) {
             self.progress();
@@ -776,7 +787,7 @@ impl Job {
 
     /// A live render is allowed to use only the current, clean WGC crop.
     /// Never feed a composed image into a later lens, eraser or mosaic.
-    fn convert_current(&mut self, gate: &Mutex<Gate>) -> Result<bool> {
+    fn resolve_frame(&mut self, gate: &Mutex<Gate>) -> Result<Option<Update>> {
         use crate::{LayerOutput, LayerSample};
         let started = Instant::now();
         let region = self.request.bounds;
@@ -785,7 +796,7 @@ impl Job {
             let valid = || gate.lock().unwrap().window_ticket(owner);
             let epoch = self.window_epoch;
             if valid()? != Some(epoch) {
-                return Ok(false);
+                return Ok(None);
             }
             let sample = LayerSample {
                 owner,
@@ -801,7 +812,7 @@ impl Job {
             let source = layer.render(sample, &self.current, &mut self.next)?;
             if valid()? != Some(epoch) {
                 self.changed = true;
-                return Ok(false);
+                return Ok(None);
             }
             source
         } else if self.changed {
@@ -809,25 +820,39 @@ impl Job {
         } else {
             LayerOutput::Unchanged
         };
-        let pixels = match output {
+        Ok(match output {
             LayerOutput::Superseded => {
                 self.changed = true;
-                return Ok(false);
+                None
             }
-            LayerOutput::Unchanged => return Ok(true),
-            LayerOutput::Source => &self.current,
-            LayerOutput::Composed => &self.next,
+            LayerOutput::Unchanged => Some(Update::Repeat),
+            LayerOutput::Source => Some(Update::Clean(started.elapsed())),
+            LayerOutput::Composed => Some(Update::Composed(started.elapsed())),
+        })
+    }
+
+    /// A single replaceable slot is sufficient once the previous sample has
+    /// been submitted (or the final presentation replaces it). Conversion
+    /// time excludes the intervening writer and audio drain.
+    fn install(&mut self, update: Update) {
+        let (pixels, render) = match update {
+            Update::Repeat => return,
+            Update::Clean(elapsed) => (&self.current, elapsed),
+            Update::Composed(elapsed) => (&self.next, elapsed),
         };
+        let started = Instant::now();
+        let region = self.request.bounds;
         nv12(
             pixels,
             (region.right - region.left) as usize,
             (region.bottom - region.top) as usize,
-            &mut self.pixels,
+            &mut self.pending,
         );
-        self.diagnostics.conversion.record(started.elapsed());
+        self.diagnostics
+            .conversion
+            .record(render + started.elapsed());
         self.diagnostics.content_updates += 1;
         self.changed = false;
-        Ok(true)
     }
 
     /// A failed mask is a capture interruption, never permission to encode
@@ -853,7 +878,7 @@ impl Job {
         });
         Ok(())
     }
-    fn write_pixels(&mut self) -> Result<()> {
+    fn write_pixels(&mut self, update: Update) -> Result<()> {
         // Keep one unsubmitted slot so Finish can install the final presented
         // annotation frame without adding pause time or rewriting encoded samples.
         if self.frames > 0 {
@@ -865,7 +890,7 @@ impl Job {
                 .ok_or_else(|| Error::new("Recording timeline overflow"))?;
             self.submit_pending(pts, duration, false)?;
         }
-        self.pending.copy_from_slice(&self.pixels);
+        self.install(update);
         self.frames += 1;
         Ok(())
     }
@@ -1153,3 +1178,6 @@ pub(crate) fn run(
 
 #[cfg(all(test, not(feature = "native-tests")))]
 mod audio_tests;
+
+#[cfg(test)]
+mod frame_tests;
