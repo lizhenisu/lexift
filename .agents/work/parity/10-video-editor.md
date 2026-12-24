@@ -29,7 +29,7 @@
 |---|---|---|---|---|---|
 | V-12 | 保存对话框中的 GIF，MP4 为每次默认 | 保留固定分享参数，不自动截短 | 按裁剪及变速后时长检查 60 秒边界，超限提示用户改范围或 MP4。15 fps、最长边 960 px、等比、小图不放大、静音、无限循环。独立解析帧延迟，最少 20 ms，检查总时长和多帧首尾。单帧、奇数宽和不足整帧尾段逐一测 | `domain/recording_gif.rs` `windows/screen_recording/gif/mod.rs` `releases/recording-gif-export.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
 | V-13 | 两遍流式 GIF 编码，全局调色板、固定空间抖动 | 保留质量和内存边界 | 颜色分析最多 60 张代表帧，不保留整段像素。64 MiB 工作缓冲与解码器分开报告。正负行距、裁剪右边缘、强对比色条、渐变、静态与高速运动源逐帧比对。分析、编码、封尾前各取消，源与旧目标不变 | `domain/recording_gif/palette.rs` `windows/screen_recording/gif/reader.rs` `releases/recording-gif-export.md` | [自动化通过](../media-results.md)、[原生通过](../media-results.md)、待验 |
-| V-14 | 原生保存对话框、重名确认、同目录原子发布 | 保留选择路径后才处理，隔离 Shell 生存期 | 切换格式同步正确扩展名，大小写、中文长文件名、错误后缀、同名拒绝和显式替换。模拟助手退出、共享冲突、写入及封尾错误、导出取消。保留原片、编辑参数和暂停位置供重试，禁止遗留临时文件、隐藏窗口与辅助进程 | `windows/screen_recording/save/host.rs` `windows/screen_recording/save.rs` `releases/recording-preview-validation.md` | [原生通过](../media-results.md)、[自动化通过](../media-results.md)、待验 |
+| V-14 | 原生保存对话框、重名确认、同目录原子发布 | 保留选择路径后才处理，隔离 Shell 生存期 | 切换格式同步正确扩展名，大小写、中文长文件名、错误后缀、同名拒绝和显式替换。模拟助手退出、共享冲突、写入及封尾错误、导出取消。保留原片、编辑参数和暂停位置供重试，禁止遗留临时文件、隐藏窗口与辅助进程 | `windows/screen_recording/save/host.rs` `windows/screen_recording/save.rs` `releases/recording-preview-validation.md` | [原生通过](../media-results.md)、[自动化通过](../media-results.md)、[实际失败](../media-results.md)、待验 |
 | V-15 | 关闭后播放器、绘制表面、文件、声音会话与导出任务退役 | 保留可测资源所有权 | 交替播放、定位、撤销导出、重试、关窗及打开新片 100 轮。检查真实窗口、线程、解码器、GPU、临时路径锁、文件可删除性和延迟回调。退出收尾顺序早于原成品释放，不改图片历史和 R | `preview/resource_test.rs` `windows/screen_recording/preview/worker.rs` `releases/recording-preview-validation.md` | [原生通过](../media-results.md)、待验 |
 
 ## 旧版合成样本独立复核
