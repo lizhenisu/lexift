@@ -214,8 +214,8 @@ impl Session {
             });
         } else if error != Error::Cancelled {
             self.report(
-                "保存失败，请更换位置后重试",
-                "Couldn’t save. Try another location.",
+                video::Editor::save_failure_message(error, lexift_ui::Language::SimplifiedChinese),
+                video::Editor::save_failure_message(error, lexift_ui::Language::English),
                 cx,
             );
         }

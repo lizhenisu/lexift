@@ -220,7 +220,7 @@ impl Export {
         if destination.format == Format::Gif && info.gif_plan(edit).is_err() {
             return Err(Error::new("GIF selection exceeds export limits"));
         }
-        let original = source.path()?;
+        let original = source.path().map_err(|_| Error::SourceLost)?;
         if original == destination.path.as_path() {
             return Err(Error::PermissionDenied);
         }
@@ -250,7 +250,7 @@ impl Export {
                 total,
             })
         };
-        let source = self.source.path()?;
+        let source = self.source.path().map_err(|_| Error::SourceLost)?;
         #[cfg(windows)]
         {
             let mut output = output::Output::new(parent, suffix)?;
@@ -310,15 +310,17 @@ fn copy(
     cancel: &AtomicBool,
     notify: &impl Fn(ExportStage, u64, u64),
 ) -> Result<()> {
-    let mut input = File::open(source)?;
-    let total = input.metadata()?.len();
+    // Source and output can both fail with the same OS code. Preserve
+    // which one failed so the editor can offer the right recovery.
+    let mut input = File::open(source).map_err(|_| Error::SourceLost)?;
+    let total = input.metadata().map_err(|_| Error::SourceLost)?.len();
     let mut buffer = vec![0; 128 * 1024];
     let mut written = 0;
     let mut last = Instant::now();
     notify(ExportStage::Copying, 0, total);
     loop {
         check(cancel)?;
-        let n = input.read(&mut buffer)?;
+        let n = input.read(&mut buffer).map_err(|_| Error::SourceLost)?;
         if n == 0 {
             break;
         }
@@ -329,9 +331,36 @@ fn copy(
             last = Instant::now();
         }
     }
-    if total == 0 || total != written || out.metadata()?.len() != total {
+    if total == 0 || total != written {
         return Err(Error::SourceLost);
+    }
+    if out.metadata()?.len() != written {
+        return Err(Error::Io(std::io::ErrorKind::WriteZero));
     }
     notify(ExportStage::Copying, written, total);
     Ok(())
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn source_read_failure_is_distinct_from_destination_write_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("sealed.mp4");
+        let mut output = tempfile::tempfile().unwrap();
+        let cancel = AtomicBool::new(false);
+        let transfer = |file: &mut File| copy(&original, file, &cancel, &|_, _, _| {});
+        assert_eq!(transfer(&mut output), Err(Error::SourceLost));
+        fs::write(&original, b"recording").unwrap();
+        let target = directory.path().join("readonly");
+        fs::write(&target, b"").unwrap();
+        let mut readonly = File::open(target).unwrap();
+        let failed = transfer(&mut readonly).unwrap_err();
+        assert_ne!(failed, Error::SourceLost);
+        assert_eq!(fs::read(&original).unwrap(), b"recording");
+        transfer(&mut output).unwrap();
+        assert_eq!(output.metadata().unwrap().len(), 9);
+    }
 }

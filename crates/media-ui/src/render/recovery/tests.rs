@@ -44,11 +44,33 @@ fn failed_preview_keeps_a_centered_retry_and_the_actionable_reason(cx: &mut Test
                     language.text("请重新选择保存位置。", "Choose the file again."),
                 ),
                 (
-                    Some(Error::Busy),
+                    Some(Error::SourceLost),
+                    language.text("保存失败", "Couldn’t save"),
+                    language.text(
+                        "暂时无法读取录制。请稍后重试。",
+                        "Can’t read the recording. Try again shortly.",
+                    ),
+                ),
+                (
+                    Some(Error::PermissionDenied),
                     language.text("保存失败", "Couldn’t save"),
                     language.text("请更换位置后重试。", "Try another location."),
                 ),
+                (
+                    Some(Error::Busy),
+                    language.text("保存失败", "Couldn’t save"),
+                    language.text(
+                        "录制仍在，请重试。",
+                        "Your recording is still available. Try again.",
+                    ),
+                ),
             ] {
+                if let Some(reason) = error {
+                    assert_eq!(
+                        super::Editor::save_failure_message(reason, language),
+                        format!("{title}{}{detail}", language.text("，", ". "))
+                    );
+                }
                 let window: AnyWindowHandle = cx
                     .open_window(size(px(width), px(height)), |w, cx| {
                         let recovery = cx.new(|_| Recovery {
