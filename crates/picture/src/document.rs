@@ -453,29 +453,27 @@ impl Snapshot {
 }
 
 #[derive(Default)]
-pub(crate) struct MemoryLedger {
+pub(crate) struct MemoryLedger<'a> {
     sessions: std::collections::HashSet<*const Session>,
     frames: std::collections::HashSet<*const Vec<u8>>,
-    masks: std::collections::HashSet<*const lexift_capture::Mask>,
+    masks: lexift_capture::mask::MaskStorage<'a>,
     published: std::collections::HashSet<*const Image>,
     pub(crate) bytes: usize,
 }
-impl MemoryLedger {
-    pub(crate) fn add_published(&mut self, published: Option<&Published>) {
+impl<'a> MemoryLedger<'a> {
+    pub(crate) fn add_published(&mut self, published: Option<&'a Published>) {
         if let Some(value) = published
             && self.published.insert(Arc::as_ptr(&value.frame))
         {
             self.bytes = self.bytes.saturating_add(value.frame.pixels.capacity());
         }
     }
-    pub(crate) fn add(&mut self, source: &Frozen, session: &Session) {
+    pub(crate) fn add(&mut self, source: &'a Frozen, session: &'a Session) {
         let mut size = session
-            .image_snapshot_bytes()
+            .image_snapshot_bytes_without_mask()
             .saturating_add(session.history_bytes()) as usize;
-        if let Some(mask) = &session.image_mask
-            && !self.masks.insert(Arc::as_ptr(mask))
-        {
-            size = size.saturating_sub(mask.owned_bytes());
+        if let Some(mask) = &session.image_mask {
+            size = size.saturating_add(self.masks.charge(mask));
         }
         for frame in source.frames() {
             let pixels = frame.shared_rgba();

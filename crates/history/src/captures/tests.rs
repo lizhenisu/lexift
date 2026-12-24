@@ -145,3 +145,101 @@ fn malformed_geometry_and_mismatched_raw_frames_are_never_replayed() {
         h.record(Capture::new(source, Region::rectangle(B)).with_raw(frozen(&[A], 96, 3)));
     assert!(partial.region.is_some() && partial.frame.is_none());
 }
+
+#[test]
+fn shared_mask_buffers_do_not_evict_earlier_selections() {
+    let source = frozen(&[A], 96, 7);
+    let mut parts = Vec::with_capacity(512);
+    parts.extend([Rect::new(-8, 0, -5, 8), Rect::new(-3, 0, 0, 8)]);
+    let parts = Arc::new(parts);
+    let bytes = parts.capacity() * size_of::<Rect>();
+    let region_budget = bytes + 2 * size_of::<Rect>();
+    let frame_budget = region_budget + A.pixel_bytes().unwrap();
+    let mut history = History::new();
+    let mut first = None;
+    for mode in [Mode::Windows, Mode::Polygon] {
+        let region = Region {
+            mode,
+            bounds: A,
+            mask: Some(Arc::new(Mask::from(parts.clone()))),
+        };
+        let recorded = history.admit(
+            Capture::new(source.clone(), region),
+            region_budget,
+            frame_budget,
+        );
+        assert!(recorded.frame.is_some() && recorded.region.is_some());
+        first.get_or_insert(recorded);
+    }
+    assert_eq!(history.region_count(), 2);
+    assert_eq!(history.frame_count(), 2);
+    assert_eq!(history.region_bytes(), region_budget);
+    assert_eq!(history.frame_bytes(), frame_budget);
+
+    // Another allocation with equal values still consumes the whole budget.
+    let mut separate = Vec::with_capacity(512);
+    separate.extend_from_slice(&parts);
+    let other = Region {
+        mode: Mode::Freehand,
+        bounds: A,
+        mask: Some(Arc::new(Mask::from(separate))),
+    };
+    history.admit(Capture::new(source, other), region_budget, frame_budget);
+    assert_eq!(history.region_count(), 1);
+    assert_eq!(history.frame_count(), 1);
+    let old = first.unwrap();
+    assert!(history.region(old.region, true, &[A]).is_none());
+    assert!(matches!(
+        history.frame(old.frame, true, &[A]),
+        Step::Boundary
+    ));
+    assert_eq!(Arc::strong_count(&parts), 1);
+}
+
+#[test]
+fn real_region_and_frame_budgets_count_spare_capacity_and_retire_independently() {
+    assert_eq!(MAX_REGION_BYTES, 32 << 20);
+    assert_eq!(MAX_FRAME_BYTES, 512 << 20);
+    assert_eq!(MAX_ITEMS, 100);
+    let mut history = History::new();
+    let accepted = history.record(Capture::new(frozen(&[A], 96, 7), Region::rectangle(A)));
+    let mut parts = Vec::new();
+    parts
+        .try_reserve_exact(MAX_REGION_BYTES / size_of::<Rect>())
+        .unwrap();
+    parts.push(A);
+    let region = Region {
+        mode: Mode::Polygon,
+        bounds: A,
+        mask: Some(Arc::new(Mask::from(parts))),
+    };
+    let large = history.record(Capture::new(frozen(&[A], 96, 9), region));
+    assert!(large.region.is_none() && large.frame.is_some());
+    assert_eq!(history.region_count(), 1);
+    assert_eq!(
+        history.region(None, false, &[A]).map(|p| p.0),
+        accepted.region
+    );
+    assert_eq!(history.frame_count(), 2);
+    let before = history.frame_bytes();
+    let mut pixels = Vec::new();
+    // Reserve real backing storage, touching only the tiny declared image.
+    pixels.try_reserve_exact(MAX_FRAME_BYTES).unwrap();
+    pixels.resize(A.pixel_bytes().unwrap(), 4);
+    let owner = Arc::new(pixels);
+    let weak = Arc::downgrade(&owner);
+    let frame = Frame::new(A, 96, owner).unwrap();
+    let bounds = Rect::new(-7, 0, 0, 8);
+    let over = history.record(Capture::new(
+        Frozen::new(vec![frame]).unwrap(),
+        Region::rectangle(bounds),
+    ));
+    assert!(over.region.is_some() && over.frame.is_none());
+    assert!(weak.upgrade().is_none());
+    assert_eq!(history.frame_bytes(), before);
+    assert_eq!(history.frame_count(), 2);
+    assert_eq!(history.region(None, false, &[A]).unwrap().1.bounds, bounds);
+    assert!(matches!(history.frame(None,false,&[A]),Step::Frame(id,_) if Some(id)==large.frame));
+    history.clear();
+    assert_eq!(history.region_bytes() + history.frame_bytes(), 0);
+}

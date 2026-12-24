@@ -8,7 +8,6 @@ use super::{
 use crate::{Error, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::size_of,
     sync::Arc,
 };
 
@@ -85,21 +84,14 @@ impl Outline {
         })
     }
 
-    pub fn owned_bytes(&self) -> usize {
-        self.contours.capacity() * size_of::<Arc<Vec<Vertex>>>()
-            + self
-                .contours
-                .iter()
-                .map(|path| path.capacity() * size_of::<Vertex>())
-                .sum::<usize>()
-            + self.displays.capacity() * size_of::<Rect>()
-            + self.paint.as_ref().map_or(0, |paths| {
-                paths.capacity() * size_of::<Arc<Vec<Vertex>>>()
-                    + paths
-                        .iter()
-                        .map(|p| p.capacity() * size_of::<Vertex>())
-                        .sum::<usize>()
-            })
+    pub(super) fn account(&self, buffers: &mut super::mask::Buffers<'_>) {
+        buffers.add(&self.displays);
+        for paths in std::iter::once(&self.contours).chain(self.paint.iter()) {
+            buffers.add(paths);
+            for path in paths {
+                buffers.add(path);
+            }
+        }
     }
 
     pub fn combine(&self, edit: &Self, mode: Mode) -> Result<Merge> {

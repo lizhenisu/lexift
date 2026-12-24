@@ -1052,6 +1052,15 @@ impl Session {
     /// Allocation charge for an undo-free image snapshot, including variable-size
     /// object payloads. Call on `restored_image`, whose transaction buffers are empty.
     pub fn image_snapshot_bytes(&self) -> u64 {
+        self.image_snapshot_bytes_without_mask().saturating_add(
+            self.image_mask
+                .as_ref()
+                .map_or(0, |mask| mask.owned_bytes() as u64),
+        )
+    }
+
+    /// Snapshot charge for undo or for a caller accounting shared mask buffers separately.
+    pub fn image_snapshot_bytes_without_mask(&self) -> u64 {
         use std::mem::size_of;
         fn erased_bytes(items: &Vec<super::annotation_erase::ErasedCoverage>) -> usize {
             items.capacity() * size_of::<super::annotation_erase::ErasedCoverage>()
@@ -1069,10 +1078,6 @@ impl Session {
             t.content.capacity() + t.font_family.capacity()
         }
         (size_of::<Self>()
-            + self
-                .image_mask
-                .as_ref()
-                .map_or(0, |mask| mask.owned_bytes())
             + self.image_cursor.as_deref().map_or(0, |cursor| {
                 size_of::<crate::cursor::Cursor>()
                     + match &cursor.pixels {
@@ -1192,11 +1197,7 @@ impl Session {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             // Undo entries share no image pixels or immutable selection masks.
-            bytes: self.image_snapshot_bytes().saturating_sub(
-                self.image_mask
-                    .as_ref()
-                    .map_or(0, |m| m.owned_bytes() as u64),
-            ),
+            bytes: self.image_snapshot_bytes_without_mask(),
             image_scale: self.image_scale,
             image_color: self.image_color,
             image_orientation: self.image_orientation,

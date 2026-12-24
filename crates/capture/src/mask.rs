@@ -1,3 +1,7 @@
+mod storage;
+pub(super) use storage::Buffers;
+pub use storage::MaskStorage;
+
 use super::{
     combine::Mode,
     geometry::{Point, Rect},
@@ -278,19 +282,6 @@ impl Mask {
             }
         }
         Ok(())
-    }
-
-    pub fn owned_bytes(&self) -> usize {
-        self.parts.capacity() * std::mem::size_of::<Rect>()
-            + self.edges.capacity() * std::mem::size_of::<Span>()
-            + self.coverage.as_ref().map_or(0, |coverage| {
-                coverage.parts.capacity() * std::mem::size_of::<Rect>()
-                    + coverage.edges.capacity() * std::mem::size_of::<(Rect, u8)>()
-            })
-            + self
-                .outline
-                .as_ref()
-                .map_or(0, |outline| outline.owned_bytes())
     }
 
     pub fn combine(&self, edit: &Self, mode: Mode) -> Result<Self> {

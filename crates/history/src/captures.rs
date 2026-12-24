@@ -118,7 +118,8 @@ struct Record<T> {
 }
 
 #[derive(Default)]
-struct Charges {
+struct Charges<'a> {
+    mask_storage: lexift_capture::mask::MaskStorage<'a>,
     pixels: HashSet<*const Vec<u8>>,
     masks: HashSet<*const Mask>,
     cursors: HashSet<*const Cursor>,
@@ -126,19 +127,20 @@ struct Charges {
     windows: HashSet<*const [WindowCandidate]>,
     bytes: usize,
 }
-impl Charges {
+impl<'a> Charges<'a> {
     fn add(&mut self, n: usize) {
         self.bytes = self.bytes.saturating_add(n)
     }
-    fn geometry(&mut self, item: &Region, layout: &[Rect]) {
+    fn geometry(&mut self, item: &'a Region, layout: &[Rect]) {
         self.add(size_of_val(layout));
         if let Some(mask) = &item.mask
             && self.masks.insert(Arc::as_ptr(mask))
         {
-            self.add(mask.owned_bytes());
+            let bytes = self.mask_storage.charge(mask);
+            self.add(bytes);
         }
     }
-    fn capture(&mut self, item: &Capture, layout: &[Rect]) {
+    fn capture(&mut self, item: &'a Capture, layout: &[Rect]) {
         self.geometry(&item.region, layout);
         if self.windows.insert(Arc::as_ptr(&item.windows)) {
             self.add(size_of_val(item.windows.as_ref()));
@@ -200,7 +202,7 @@ pub struct History {
 fn append<T>(
     records: &mut VecDeque<Record<T>>,
     value: Record<T>,
-    charge: fn(&mut Charges, &T, &[Rect]),
+    charge: for<'a> fn(&mut Charges<'a>, &'a T, &[Rect]),
     limit: usize,
 ) -> Option<usize> {
     let mut ledger = Charges::default();
@@ -315,7 +317,7 @@ impl History {
                 layout: layout.clone(),
                 item: capture.region.clone(),
             },
-            Charges::geometry,
+            |ledger, item, layout| ledger.geometry(item, layout),
             region_limit,
         ) {
             self.region_bytes = bytes;
@@ -335,7 +337,7 @@ impl History {
                 layout,
                 item: capture,
             },
-            Charges::capture,
+            |ledger, item, layout| ledger.capture(item, layout),
             frame_limit,
         ) {
             self.frame_bytes = bytes;

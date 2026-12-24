@@ -299,3 +299,29 @@ fn dimensions_accept_whole_width_digits_without_losing_the_fraction() {
     assert!(!form.apply(&mut doc).unwrap());
     assert!(!doc.session().can_undo());
 }
+
+#[test]
+fn history_and_pins_charge_shared_mask_buffers_once_even_with_distinct_wrappers() {
+    use lexift_capture::Mask;
+    let doc = fixture();
+    let bounds = doc.frozen().bounds();
+    let mut buffers = Vec::with_capacity(100);
+    buffers.push(bounds);
+    let bytes = buffers.capacity() * size_of::<Rect>();
+    let buffers = Arc::new(buffers);
+    let make = |parts| {
+        let mut session = doc.session().clone();
+        session.image_mask = Some(Arc::new(Mask::from(parts)));
+        Snapshot::from_session(doc.frozen().clone(), session, Origin::Screenshot).unwrap()
+    };
+    let a = make(buffers.clone());
+    let b = make(buffers.clone());
+    let mut copy = Vec::with_capacity(100);
+    copy.extend_from_slice(&buffers);
+    let c = make(Arc::new(copy));
+    assert_eq!(b.resident_bytes(), c.resident_bytes());
+    let shared = Snapshot::unique_bytes([&a, &b]);
+    let separate = Snapshot::unique_bytes([&a, &c]);
+    assert_eq!(shared + bytes, separate);
+    assert_eq!(Snapshot::unique_bytes([&b, &a, &a]), shared);
+}
