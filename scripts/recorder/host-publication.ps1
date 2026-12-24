@@ -66,30 +66,75 @@ function Test-DialogRefusal([IntPtr]$Preview,[ValidateSet('gif-limit','wrong-ext
     Write-Record 'review.jsonl' @{step=$Reason;visible=$true;preserved=$true;published=$false}
 }
 
+function Select-PreviewAfterHelper([IntPtr]$Preview,[IntPtr]$Target) {
+    if (![Desktop]::Owned($PID,$Target) -or [Desktop]::GetForegroundWindow() -ne $Target -or
+        ![Desktop]::Owned($app.Id,$Preview) -or $app.HasExited) {throw 'lost controlled preview focus'}
+    # Click the centre of the test preview's title bar. Click rechecks
+    # ownership, the physical pointer location and the exact hit HWND.
+    $box=[Desktop]::Client($app.Id,$Preview)
+    $y=$box.Top+[int](22*[Desktop]::GetDpiForWindow($Preview)/96)
+    [Desktop]::Click($app.Id,$Preview,($box.Left+[int]($box.Width/2)),$y)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    while ([Desktop]::GetForegroundWindow() -ne $Preview) {
+        if ($clock.ElapsedMilliseconds -ge 1200 -or ![Desktop]::Owned($app.Id,$Preview)){
+            throw 'preview did not accept input'
+        }
+        [Threading.Thread]::Sleep(15)
+    }
+}
+
 function Test-HelperExit([IntPtr]$Preview) {
     $script:stage='helper-exit'
     $before=Get-PublishState $Preview
-    Invoke-RecordControl $Preview 'video-save'
-    $dialog=Wait-RecordDialog $Preview
-    $previewSaveTitle=if($Language -ceq 'zh'){'保存录制'}else{'Save recording'}
-    try {
-        if ($dialog.Worker.HasExited -or $dialog.Worker.Id -eq $app.Id -or
-            $dialog.Worker.Id -ne [Lexift.Recording.Host]::Dialog($app.Id,$Preview,$previewSaveTitle) -or
-            $dialog.Worker.MainModule.FileName -ine $executable) {throw 'isolated helper identity lost'}
-        $dialog.Worker.Kill()
-        if (-not $dialog.Worker.WaitForExit(4000) -or $dialog.Worker.ExitCode -eq 0 -or
-            [Desktop]::Alive($dialog.Pid,$dialog.Handle)){throw 'helper exit injection failed'}
-    } finally {$dialog.Worker.Dispose()}
-    Wait-RecordControl $Preview 'video-issue' "保存失败|Couldn’t save"|Out-Null
-    if ((Get-PublishState $Preview) -cne $before -or [IO.Directory]::GetFileSystemEntries($exports).Count) {
-        throw 'helper failure changed the edit'
+    $title=if($Language -ceq 'zh'){'保存录制'}else{'Save recording'}
+    foreach ($route in 'dialog','external') {
+        # A disabled Shell owner may be skipped by Windows when its modal
+        # process dies. Put a test-owned ordinary window behind it. Separately
+        # exercise a user who switched away before the helper exited.
+        $target=$source.Window
+        if ($route -eq 'dialog') {
+            Set-TestFocus
+            Select-PreviewAfterHelper $Preview $target
+        }
+        if ([Desktop]::GetForegroundWindow() -ne $Preview){throw 'lost preview before save'}
+        Invoke-RecordControl $Preview 'video-save'
+        $dialog=Wait-RecordDialog $Preview
+        try {
+            if ($route -eq 'external') {Set-TestFocus}
+            $expected=if ($route -eq 'external'){$target}else{$dialog.Handle}
+            if ($dialog.Worker.HasExited -or $dialog.Worker.Id -eq $app.Id -or
+                $dialog.Worker.Id -ne $dialog.Pid -or $dialog.Worker.MainModule.FileName -ine $executable -or
+                $dialog.Worker.Id -ne [Lexift.Recording.Host]::OwnedDialog($app.Id,$Preview,$dialog.Handle,$title) -or
+                ![Desktop]::Owned($PID,$target) -or [Desktop]::GetForegroundWindow() -ne $expected) {
+                throw 'isolated helper identity lost'
+            }
+            $dialog.Worker.Kill()
+            if (-not $dialog.Worker.WaitForExit(4000) -or $dialog.Worker.ExitCode -eq 0 -or
+                [Desktop]::Alive($dialog.Pid,$dialog.Handle)){throw 'helper exit injection failed'}
+        } finally {$dialog.Worker.Dispose()}
+        Wait-RecordControl $Preview 'video-issue' "保存失败|Couldn’t save"|Out-Null
+        if ((Get-PublishState $Preview) -cne $before -or [IO.Directory]::GetFileSystemEntries($exports).Count) {
+            throw 'helper failure changed the edit'
+        }
+        [Threading.Thread]::Sleep(320)
+        $front=[Desktop]::GetForegroundWindow()
+        $focus=if ($front -eq $target){'source'}elseif ($front -eq $Preview){'preview'}else{'outside'}
+        Write-Record 'helper-focus.jsonl' @{route=$route;focus=$focus;
+            kind=[Lexift.Background.Source]::FocusKind();no_foreground=($front -eq [IntPtr]::Zero)}
+        if ($focus -eq 'outside' -or ($route -eq 'external' -and $focus -ne 'source')){
+            throw 'unexpected foreground after dialog failure'
+        }
+        if ($focus -eq 'source') {Select-PreviewAfterHelper $Preview $target}
+        if ([Desktop]::GetForegroundWindow() -ne $Preview){throw 'helper focus receiver still active'}
+        Wait-RecordControl $Preview 'video-issue' "保存失败|Couldn’t save"|Out-Null
+        if ((Get-PublishState $Preview) -cne $before -or [IO.Directory]::GetFileSystemEntries($exports).Count) {
+            throw 'delayed edit change after helper failure'
+        }
+        $stem=if ($route -eq 'dialog'){'helper-error'}else{'helper-error-return'}
+        Save-Client $Preview $stem|Out-Null
+        Write-Record 'review.jsonl' @{step='helper-exit';route=$route;focus=$focus;restored=$true;
+            same_edit=$true;published=$false;error_shown=$true}
     }
-    # DWM can finish the closed Shell window's exit animation after its HWND
-    # and process are already gone. Observe the settled error surface.
-    [Threading.Thread]::Sleep(320)
-    if ((Get-PublishState $Preview) -cne $before){throw 'delayed edit change after helper failure'}
-    Save-Client $Preview 'helper-error'|Out-Null
-    Write-Record 'review.jsonl' @{step='helper-exit';same_edit=$true;published=$false;error_shown=$true}
 }
 
 function Test-CancelGif([IntPtr]$Preview,[ValidateSet('Colors','Encoding')]$Phase,

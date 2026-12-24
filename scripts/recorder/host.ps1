@@ -363,7 +363,7 @@ try{
     Assert-ExternalBindings $bindings
     foreach($key in $recordingHostKeys){if (-not [Lexift.Background.Source]::Free(1,$key)){$stage="held-$key";throw 'shortcut in use'}}
     foreach($key in 120,121){if (-not [Lexift.Background.Source]::Free(3,$key)){throw 'recording shortcut in use'}}
-    $source=[Lexift.Background.Source]::new()
+    $source=[Lexift.Background.Source]::new(0,0,[bool]$HelperExitProbe)
     $uiaCache=New-Cache
     $stage='source'
     Start-RecordCards
@@ -385,7 +385,8 @@ try{
         cycle_interruptions=[bool]$CycleInterruptions;decision_keys=[bool]$DecisionKeys;timing_matrix=[bool]$TimingMatrix;
         speed=$PlaybackRate;sound=$OutputSound;replay=[bool]$Replay;measure_idle=[bool]$MeasureIdle;idle_transition=[int][bool]$MeasureIdle;
         keep_playing=[bool]$KeepPlaying;playback_probe=[bool]$PlaybackProbe;publish_one=[bool]$PublishOne;
-        timeline=[bool]$TimelineProbe;crop_probe=[bool]$CropProbe;capture_loss=[bool]$CaptureLoss;helper_exit=[bool]$HelperExitProbe;abort_host=$AbortHost;
+        timeline=[bool]$TimelineProbe;crop_probe=[bool]$CropProbe;capture_loss=[bool]$CaptureLoss;helper_exit=[bool]$HelperExitProbe;
+        helper_focus=[bool]$HelperExitProbe;abort_host=$AbortHost;
         swap_keys=[bool]$SwapHotkeys;external_focus=[bool]$ExternalFocus;input_probe=[bool]$InputProbe;standard=[bool]$Standard;
         move_bars=[bool]$MoveBars;cross_bar=[bool]$CrossBar;window_probe=[bool]$WindowProbe;
         synthetic_input=$SyntheticInput;finish_paused=[bool]$FinishPaused;

@@ -980,6 +980,26 @@ class HostEvidence(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "minimum size"):
                 interaction_proof({key: True}, [dict(step=step, width=48, height=48)])
 
+    def test_terminated_helper_preserves_the_edit_and_respects_external_focus(self):
+        setup = dict(helper_exit=True, helper_focus=True)
+        base = dict(step="helper-exit", same_edit=True, published=False, error_shown=True)
+        events = [dict(base, route="dialog", focus="preview", restored=True),
+                  dict(base, route="external", focus="source", restored=True)]
+        interaction_proof(setup, events)
+        interaction_proof(setup, [{**events[0], "focus":"source"}, events[1]])
+        interaction_proof(dict(helper_exit=True), [base])
+        for bad in ([base], events[:1], events[::-1], events + [events[1]]):
+            with self.assertRaises(AssertionError):
+                interaction_proof(setup, bad)
+        for i, key, value in [(0,"published",True), (1,"restored",False), (1,"same_edit",False),
+                              (1,"focus","preview"), (0,"focus","outside"), (0,"error_shown",False)]:
+            bad = list(events)
+            bad[i] = {**bad[i], key:value}
+            with self.assertRaises(AssertionError):
+                interaction_proof(setup, bad)
+        with self.assertRaises(AssertionError):
+            interaction_proof(dict(helper_exit=True), events[:1])
+
     def test_wrong_extension_requires_specific_refusal_and_dialog_retirement(self):
         setup = dict(wrong_extension=True)
         events = [dict(step="wrong-extension", visible=True, preserved=True, published=False),

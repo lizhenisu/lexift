@@ -81,7 +81,9 @@ namespace Lexift.Recording {
     // The shell helper must own the modal window, have exactly our parent's
     // image and be directly owned by the synthetic app's preview HWND.
     public static int Dialog(int app,IntPtr owner,string title) {
-      var h=GetForegroundWindow();
+      return OwnedDialog(app,owner,GetForegroundWindow(),title);
+    }
+    public static int OwnedDialog(int app,IntPtr owner,IntPtr h,string title) {
       if(h==IntPtr.Zero||GetWindow(h,4)!=owner||!IsWindowVisible(h))return 0;
       if(GetWindowThreadProcessId(owner,out uint ourPid)==0||ourPid!=app)return 0;
       if(GetWindowThreadProcessId(h,out uint childPid)==0||childPid==0||childPid==ourPid)return 0;

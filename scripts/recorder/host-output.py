@@ -598,8 +598,15 @@ def interaction_proof(setup, events, reference=None):
                 "annotation window leaked")
     if setup.get("helper_exit"):
         helper = rows("helper-exit")
-        require(len(helper) == 1 and helper[0]["same_edit"] and not helper[0]["published"]
-                and helper[0]["error_shown"], "failed helper recovery")
+        if setup.get("helper_focus"):
+            require([e.get("route") for e in helper] == ["dialog", "external"] and
+                    helper[0].get("focus") in ("source", "preview") and
+                    helper[1].get("focus") == "source" and
+                    all(e.get("restored") is True for e in helper), "helper focus")
+        else:
+            require(len(helper) == 1 and "route" not in helper[0], "legacy helper proof")
+        require(all(e["same_edit"] is True and e["published"] is False and e["error_shown"] is True
+                    for e in helper), "failed helper recovery")
     cancelled = setup.get("cancel_gif", "None")
     phases = {"None": [], "Colors": ["Colors"], "Encoding": ["Encoding"], "Both": ["Colors", "Encoding"]}
     require([e["phase"] for e in rows("cancel-gif")] == phases[cancelled] and

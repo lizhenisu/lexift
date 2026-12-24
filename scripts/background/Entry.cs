@@ -25,6 +25,7 @@ namespace Lexift.Background
         readonly Thread thread;
         readonly ManualResetEventSlim started = new ManualResetEventSlim();
         readonly uint modifiers, key;
+        readonly bool application;
         int error;
         public IntPtr Window { get; private set; }
         public bool Active() => SetForegroundWindow(Window);
@@ -40,8 +41,9 @@ namespace Lexift.Background
                 if(front == FindWindowW(cls, null)) return cls;
             return "other";
         }
-        public Source(uint modifiers = 0, uint key = 0)
+        public Source(uint modifiers = 0, uint key = 0, bool application = false)
         {
+            this.application = application;
             this.modifiers = modifiers;
             this.key = key;
             thread = new Thread(Pump) { IsBackground = true };
@@ -51,7 +53,9 @@ namespace Lexift.Background
         }
         void Pump()
         {
-            Window = CreateWindowExW(0x08000080, "STATIC", "Lexift controlled source",
+            // A modal helper can disappear while its owner is disabled.
+            // Only that test needs an ordinary task-switchable window.
+            Window = CreateWindowExW(application ? 0x00040000u : 0x08000080u, "STATIC", "Lexift controlled source",
                 0x90000301, 96, 160, 220, 54, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             if (Window == IntPtr.Zero) { error = Marshal.GetLastWin32Error(); started.Set(); return; }
             if (key != 0 && !RegisterHotKey(Window, 41, modifiers | 0x4000u, key)) {
