@@ -42,3 +42,17 @@ python -I -B scripts/recognition/audit.py --verify '<UTC>' $digest
 ```
 
 `--check` 只运行内存中的正负对照。Windows 原生结果还须有完整的 `result.json` 和 `verified.json`。这些增量场景不用于评价识别耗时，也不覆盖真实桌面或其它分辨率。
+
+## 连续识别、空闲回收和重载
+
+在独占测试桌面使用[专用流程](retirement.ps1)。需先核对本轮受控应用和色卡程序的 SHA256。沿用上面的包路径。不要使用日常账户中的应用或模型。本次不触发复制。
+
+~~~powershell
+python -I -B scripts/recognition/test_retirement.py
+pwsh -NoProfile -File scripts/recognition/run.ps1 -Binary $binary -Archives $packages -Retirement -AppSha256 $hostDigest -SourceSha256 $cardDigest -Language zh
+python -I -B scripts/recognition/retirement.py --verify $stamp $hostDigest $cardDigest
+~~~
+
+同一进程在 120 DPI 框选固定字形并关闭结果，至少等 18 秒，再在 96 DPI 重复。拖动开始、结果就绪与关闭分别计时。第二次识别必须延后第一次的回收期限。自第二次开始拖动 120 秒后至少还观察一次未释放，随后在结果就绪 130 秒以内收到同进程的标记。记录最后一次未出现和首次出现的时间。等待期间收起两个测试窗口，若外部输入有变化则中止。释放后至少再等 3 秒，在原 120 DPI 来源重新识别。三次均须由实际 OCR 提供预期内容，回环服务只收到对应的三次正确请求。
+
+[独立核验](retirement.py)复算三个交互的时间、主进程身份、期限及 14 组资源观察。进程 CPU 是 Windows 累积的 100 ns 时间单位，空闲差值来自第二轮关闭后约第 5 和 110 秒。未出现 GPU 实例时保留空值。标记表明宿主的回收操作已返回，卸载进程级 DLL、每个原生对象的寿命以及推理内部的模型复用另行验证。结果时间包含拖动手势、翻译和观察，不视为纯推理耗时。保留原始 `target/m9/recognition/<UTC>` 目录，只有实际退出且最终复算通过才可入账。

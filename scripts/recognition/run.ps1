@@ -11,10 +11,21 @@ param(
     [ValidateSet('None','Seam','Gap','Late')][string]$RegionAudit='None',
     [ValidateSet(96,120)][int]$AuditDpi=120,
     [switch]$Idle,
+    [switch]$Retirement,
+    [ValidatePattern('\A[A-F0-9]{64}\z')][string]$AppSha256,
+    [ValidatePattern('\A[A-F0-9]{64}\z')][string]$SourceSha256,
     [switch]$FirstUse,
     [switch]$SetupOnly,
     [switch]$Check
 )
+if ($Retirement) {
+    if (!$AppSha256 -or !$SourceSha256 -or $Idle -or $FirstUse -or $SetupOnly -or $RegionAudit -ne 'None' -or
+        $PSBoundParameters.ContainsKey('Cycles') -or $PSBoundParameters.ContainsKey('AuditDpi')) {
+        throw 'run retirement separately with both executable digests'
+    }
+    $Language=$Language.ToLowerInvariant()
+    $Cycles=0
+} elseif ($AppSha256 -or $SourceSha256) {throw 'retirement parameters only'}
 if ($RegionAudit -ne 'None') {
     if ($Idle -or $FirstUse -or $SetupOnly -or $Check -or $PSBoundParameters.ContainsKey('Cycles') -or
         ($RegionAudit -ne 'Late' -and $PSBoundParameters.ContainsKey('AuditDpi'))) {
@@ -29,9 +40,10 @@ if ($RegionAudit -ne 'None') {
 . (Join-Path $PSScriptRoot '../translator/checks.ps1')
 . (Join-Path $PSScriptRoot 'session.ps1')
 . (Join-Path $PSScriptRoot 'workflow.ps1')
-if ($RegionAudit -ne 'None') {
+if ($RegionAudit -ne 'None' -or $Retirement) {
     . (Join-Path $PSScriptRoot 'audit.ps1')
 }
+if ($Retirement) { . (Join-Path $PSScriptRoot 'retirement.ps1') }
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $executable=[IO.Path]::GetFullPath($Binary,$root)
 Assert-OcrPath $executable (Join-Path $root 'target')
@@ -61,6 +73,7 @@ Write-Host "Evidence target/m9/recognition/$stamp"
 try {
     if ($RegionAudit -ne 'None') { Assert-RegionBinary; $stage='setup' }
     Open-OcrArchives
+    if ($Retirement) { Lock-RetirementInputs; $stage='setup' }
     if ($Check) { Write-Host 'Verified input archives';return }
     $previous=[Desktop]::UsePhysicalCoordinates()
     $cursor=[Desktop]::Cursor()
@@ -129,9 +142,12 @@ recent_limit = 5
         Install-RecognitionInput
     }
     $stage='color-cards'
-    $desktopSource=Start-OcrSource -Dpi 120
+    $desktopSource=if ($Retirement) {
+        Start-OcrSource -Dpi 120 -RecognitionStamp $stamp -ExpectedHash $SourceSha256
+    } else { Start-OcrSource -Dpi 120 }
     $setup=@{hash=(Get-FileHash -LiteralPath $executable).Hash; owner='controlled'; physical_source='fixture HWND'; language=$Language; cycles=$Cycles}
     if ($RegionAudit -ne 'None') { New-RegionAudit $setup }
+    if ($Retirement) { $setup.retirement=$true; $setup.source_sha256=$SourceSha256 }
     Write-Record 'setup.json' $setup
     $stage='launch'
     $app=New-Launch @("--$Language",'--background','--test-ocr-source',$desktopSource.Argument,'--test-translation-port',[string]$port)
@@ -144,6 +160,8 @@ recent_limit = 5
     Wait-KeyState 84 $false
     if ($RegionAudit -ne 'None') {
         Test-RegionAudit
+    } elseif ($Retirement) {
+        Test-RecognitionRetirement
     } else {
         if ($FirstUse) { Test-RegionFromPanel }
         foreach ($scale in 120,96) {
@@ -181,6 +199,12 @@ recent_limit = 5
     Quit-FromPanel
     Wait-KeyState 84 $true
     if ($RegionAudit -ne 'None') { Confirm-RegionAudit }
+    if ($Retirement) {
+        $stage='retirement-proof'
+        $verification=python -I -B (Join-Path $PSScriptRoot 'retirement.py') --measure $stamp $AppSha256 $SourceSha256
+        if ($LASTEXITCODE) {throw 'invalid retirement evidence'}
+        Write-Record 'retirement.json' ($verification | ConvertFrom-Json)
+    }
     Write-Record 'result.json' @{status='passed'; requests=(Get-RequestCount); user_desktop=$false; idle=[bool]$Idle}
     $done=$true
 } catch {

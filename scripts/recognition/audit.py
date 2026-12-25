@@ -36,8 +36,8 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def read(stamp, leaf):
-    require(re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{7}Z", stamp) and leaf in SIZE, "scope")
+def read(stamp, leaf, *, limits=SIZE):
+    require(re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{7}Z", stamp) and leaf in limits, "scope")
     path = ROOT
     for part in ("target", "m9", "recognition", stamp, leaf):
         path /= part
@@ -51,7 +51,7 @@ def read(stamp, leaf):
                 stat.FILE_ATTRIBUTE_REPARSE_POINT, "links")
         if part != leaf:
             require(stat.S_ISDIR(info.st_mode), "folder")
-    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= SIZE[leaf], "file size")
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limits[leaf], "file size")
     with path.open("rb") as stream:
         require(os.path.samestat(info, os.fstat(stream.fileno())), "file changed")
         data = stream.read(info.st_size + 1)

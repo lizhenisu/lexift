@@ -66,8 +66,15 @@ function Set-OcrSourceForeground {
 }
 
 function Start-OcrSource {
-    param([ValidateSet(96,120)][int]$Dpi=120,[switch]$Selectable)
+    param([ValidateSet(96,120)][int]$Dpi=120,[switch]$Selectable,
+        [ValidatePattern('\A[0-9]{8}T[0-9]{6}\.[0-9]{7}Z\z')][string]$RecognitionStamp,
+        [ValidatePattern('\A[A-F0-9]{64}\z')][string]$ExpectedHash)
     $binary=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../target/platform-check/release/examples/freeze.exe'))
+    if ($RecognitionStamp -or $ExpectedHash) {
+        if (!$RecognitionStamp -or !$ExpectedHash -or $Selectable) {throw 'private source mode'}
+        $binary=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../target/m9/recognition/$RecognitionStamp/freeze.exe"))
+        if ([Lexift.Installation.Native]::Hash($binary) -cne $ExpectedHash) {throw 'changed source image'}
+    }
     if (-not [IO.File]::Exists($binary)) {throw 'build scripts/ocr/freeze.ps1 first'}
     if (-not ('Lexift.Appearance.Desktop' -as [type])) {
         Add-Type -Path (Join-Path $PSScriptRoot '../appearance/Desktop.cs')
