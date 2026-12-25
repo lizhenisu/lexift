@@ -24,6 +24,11 @@ foreach ($name in 'lexift_platform','windows_sys','raw_window_handle') {
     if ($libraries.Count -ne 1) { throw "ambiguous library $name" }
     $arguments += @('--extern',"$name=$($libraries[0])")
 }
+$controls = Join-Path $target 'selection-controls.exe'
+rustc @arguments --test -o $controls (Join-Path $PSScriptRoot 'driver.rs')
+if ($LASTEXITCODE -ne 0) { throw 'fixture check build failed' }
+& $controls
+if ($LASTEXITCODE -ne 0) { throw 'fixture checks failed' }
 $executable = Join-Path $target 'selection-fixture.exe'
 rustc @arguments -o $executable (Join-Path $PSScriptRoot 'driver.rs')
 if ($LASTEXITCODE -ne 0) { throw 'fixture build failed' }

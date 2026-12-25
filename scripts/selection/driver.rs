@@ -1,5 +1,7 @@
 //! Standalone harness linked against the exact tested platform artifact.
 //! Never print selection data, handles or process metadata.
+mod ranges;
+
 use lexift_platform::{
     Foreground, NativeWindow,
     selection::{Error, SelectionTarget, serve_worker},
@@ -90,6 +92,7 @@ fn main() -> io::Result<()> {
         Some("--selection-worker") => serve_worker(),
         Some("--transport") => transport(),
         Some("--fixture") => fixture(),
+        Some("--ranges") => ranges::run(),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

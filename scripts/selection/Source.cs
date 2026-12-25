@@ -6,7 +6,7 @@ namespace Lexift.SelectionTests
 {
     // This fixture manipulates only windows it creates. There are no calls
     // to keyboard injection, clipboard APIs or external control discovery.
-    public sealed class Source : IDisposable
+    public sealed partial class Source : IDisposable
     {
         [StructLayout(LayoutKind.Explicit, Size=48)]
         struct Message { [FieldOffset(8)] public uint Id; }
