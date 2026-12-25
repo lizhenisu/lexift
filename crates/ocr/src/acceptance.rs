@@ -3,11 +3,18 @@
 use super::*;
 use std::{fs, time::Instant};
 mod calibration;
+mod cold;
 mod crops;
 mod metrics;
 mod performance;
 mod seams;
 mod threads;
+
+#[test]
+#[ignore = "one controlled process comparing bounded resource verification strategies"]
+fn cold_inspection() -> Result<()> {
+    cold::run()
+}
 
 #[test]
 #[ignore = "dedicated CPU comparison using controlled local models and layouts"]

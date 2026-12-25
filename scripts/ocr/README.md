@@ -22,6 +22,7 @@ pwsh -NoProfile -File scripts/ocr/reference.ps1 -Run $runId -LegacyOcr $referenc
 | Seams | 在分块界限上下复核六种重复行版式、4,000 万像素稀疏长页、运行中取消、延迟释放和重试。 |
 | Performance | 8 次双模型加载与释放、句柄、CPU、工作集、提交内存、4,000 万像素边界。 |
 | Stress | 均衡交替检查推理线程策略，再做 50 次模型加载和释放。可用 `-Cycles 200` 延长。 |
+| Cold | 冷校验串行对照，两个资源状态、九种输入组合按顺序轮换，共 162 轮。 |
 | Endurance | 同一进程 1,000 次加载、热读和分步释放。单独运行，逐轮写出计数。 |
 | Public | 从[固定公开地址](https://github.com/lizhenisu/lexift/releases/tag/ocr-v1)下载两套 ZIP，验证逐文件大小和摘要、启用以及独立移除。会访问网络。 |
 | All | 上述各项顺序运行。 |
@@ -177,3 +178,17 @@ python -I -B scripts/ocr/endurance.py $run --host $digest
 ~~~
 
 [受控测试](../../crates/ocr/src/acceptance/performance.rs)逐行输出，不随轮数保留采样列表。报告分别列出十个百轮区间的中位数、后五百轮的斜率和最后一百轮的范围。比较进程 CPU、句柄、私有内存和工作集。释放后句柄不得超过首轮加一，时间、工作集变化和真实应用空闲证据单独分析。该过程不测试屏幕取图或联网服务。
+
+## 校验和会话重载对照
+
+独立运行一次 `-Mode Cold`。真实两包由已核定的本地归档安装到当前案例，先做一次双识别器预热。以下测量不含文件系统冷启动或进程首次装入运行库的成本。每轮先释放会话和检查缓存，按一、二、三个工作线程的六种顺序轮换，调用资源检查、识别、缓存复查和热识别。只在受控目录中移除韩文扩展后，再跑基础包。两种状态各自完整计算，不能合并韩文扩展与单包的统计量。
+
+~~~powershell
+python -I -B scripts/ocr/test_cold.py
+pwsh -NoProfile -File scripts/ocr/run.ps1 -Mode Cold -ArchiveDirectory $packages -Python $python
+python -I -B scripts/ocr/cold.py $run --host $digest
+~~~
+
+[受控测量](../../crates/ocr/src/acceptance/cold.rs)对照单行、十行、28 行、长短混排，双包还须按启用韩文的策略复核单行。单次运行共 162 轮，每轮两次识别都核对已固定的期望文本。计时中资源校验与加载后首识别分开记录，另列两段合计和热读。进程 CPU 和内存另测，不作线程百分比推算。[复核脚本](cold.py)独立验证试验顺序、连续计数、程序身份、资源峰值和退出状态。只有六个样本时 P95 等于样本最大值，不能当作长时间运行的分位数。该对照不提供联网或实际屏幕截图的证据。
+
+每种资源状态还需核对一次未指定试验配置时的实际工作线程数，连续查询相同文件应不再派发。仅对引入默认策略前的历史对照可用 `--trials-only`，结果中的 `defaults` 为空，不能用作默认行为的证据。比较中按相同版式与同一轮次成对计算，保留较慢的样本。单包最多需要两个线程，三线程额度下仍只使用两个。CPU 的原始计数单位为 100 ns，仅在全组均有测量时汇总。

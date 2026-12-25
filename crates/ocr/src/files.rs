@@ -13,6 +13,8 @@ use std::{
     time::SystemTime,
 };
 
+pub(super) mod checks;
+
 pub(crate) const MARKER: &str = "pending-removal";
 pub(crate) const INTENT: &[u8] = b"LexiftNext.OCR/v1+korean-v1\n";
 const BUFFER: usize = 65536;
@@ -323,7 +325,11 @@ fn resource(kind: Pack, stamp: &Stamp) -> Result<Resource> {
 }
 
 pub(crate) fn verify(folder: &Path, manifest: &Manifest, cancel: &AtomicBool) -> Result<bool> {
-    for entry in &manifest.files {
+    verify_entries(folder, &manifest.files, cancel)
+}
+
+fn verify_entries(folder: &Path, files: &[Entry], cancel: &AtomicBool) -> Result<bool> {
+    for entry in files {
         cancelled(cancel)?;
         if stat(&folder.join(&entry.name), false)?.is_none() {
             return Ok(false);
@@ -373,19 +379,7 @@ pub(crate) fn inspect(
             report.korean.status = Status::PendingRemoval
         }
     } else {
-        for (kind, item) in [
-            (Pack::Base, &mut report.base),
-            (Pack::Korean, &mut report.korean),
-        ] {
-            if item.status == Status::Damaged
-                && verify(&root.join(kind.version()), kind.manifest(), cancel)?
-            {
-                item.status = Status::Ready;
-            }
-        }
-        if report.korean.ready() && !report.base.ready() {
-            report.korean.status = Status::Damaged;
-        }
+        checks::inspect_ready(root, &mut report, cancel)?;
     }
     if stamps != snapshot(root)? || deleted != pending(root)? {
         return Err(Error::Busy);
