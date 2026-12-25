@@ -91,14 +91,27 @@ impl Interval {
 }
 
 fn wait_for(rx: &Receiver<Notice>, duration: Duration) -> Result<()> {
-    observe(rx, duration, Instant::now()).map(|_| ())
+    observe(rx, duration, Instant::now(), false).map(|_| ())
 }
 
-fn observe(rx: &Receiver<Notice>, duration: Duration, began: Instant) -> Result<Interval> {
+fn observe(
+    rx: &Receiver<Notice>,
+    duration: Duration,
+    began: Instant,
+    segmented: bool,
+) -> Result<Interval> {
     let mut span = Interval::default();
     let until = Instant::now() + duration;
     loop {
-        let timeout = until.saturating_duration_since(Instant::now());
+        let remaining = until.saturating_duration_since(Instant::now());
+        // A Windows channel timeout can round up by a scheduler tick.
+        // In the six-part timing comparison keep receiving for all but
+        // the last 32 ms. Never shorten the actual commanded interval.
+        let timeout = if segmented {
+            remaining.saturating_sub(Duration::from_millis(32))
+        } else {
+            remaining
+        };
         match rx.recv_timeout(timeout) {
             Ok(Notice::Progress(p)) => {
                 span.last = Some((began.elapsed(), p.active_time));
@@ -107,10 +120,19 @@ fn observe(rx: &Receiver<Notice>, duration: Duration, began: Instant) -> Result<
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                span.held = began.elapsed();
-                if span.held < duration {
+                if segmented {
+                    let tail = until.saturating_duration_since(Instant::now());
+                    if !tail.is_zero() {
+                        // The Windows standard library first tries a high
+                        // resolution timer. No spin or timer period change.
+                        // Any notices stay queued for receive_progress.
+                        std::thread::sleep(tail);
+                    }
+                }
+                if Instant::now() < until {
                     continue;
                 }
+                span.held = began.elapsed();
                 return Ok(span);
             }
             Ok(Notice::Failed { error, .. }) => return Err(error),
@@ -244,7 +266,7 @@ impl Camera {
                 }
                 began = Instant::now();
             }
-            span = observe(&rx, Duration::from_secs_f64(seconds), began)?;
+            span = observe(&rx, Duration::from_secs_f64(seconds), began, segments == 6)?;
         }
         self.command(index, 3)?;
         let elapsed = began.elapsed();
@@ -440,4 +462,36 @@ pub fn run() -> Result<()> {
     }
     println!("passed release");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segmented_wait_keeps_the_entire_required_duration() {
+        let (_tx, rx) = sync_channel(1);
+        for ms in [8, 32, 65] {
+            let requested = Duration::from_millis(ms);
+            let began = Instant::now();
+            let segment = observe(&rx, requested, began, true).unwrap();
+            assert!(segment.held >= requested && began.elapsed() >= segment.held);
+        }
+    }
+
+    #[test]
+    fn a_lost_or_unexpected_sender_is_not_a_completed_wait() {
+        let (tx, rx) = sync_channel(1);
+        tx.send(Notice::Prepared(Identity {
+            session: 1,
+            operation: 1,
+            request: 1,
+        }))
+        .unwrap();
+        assert!(observe(&rx, Duration::from_millis(8), Instant::now(), true).is_err());
+        drop(tx);
+        for ms in [8, 65] {
+            assert!(observe(&rx, Duration::from_millis(ms), Instant::now(), true).is_err());
+        }
+    }
 }

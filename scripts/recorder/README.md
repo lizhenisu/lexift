@@ -487,3 +487,5 @@ python -I -B scripts/recorder/segments.py $stamp $probe $observer
 控制程序在已收到开始或恢复通知后才开始计时，等待不得短于指定时间。分开记录实际等待、发出暂停或结束前的额外时间、最后收到的运行进度、暂停时的有效时间以及末段最终成片时间。相邻累计有效时间相减得到单段长度。进度计时和接收在不同线程，收到通知后推算的起始偏移及命令开销只能用于定位，最后一段还包括输出取整。
 
 [复算](segments.py)检查 6 段及总帧差、暂停位置、视频帧编号与音轨。短测沿用每段和合计各自最多 12 帧误差的标准，成片暂停分界与控制时钟最多相差 3 帧。对于新驱动产生的长片，先完成 [verify.py](verify.py) 与 [packet_sync.py](packet_sync.py) 的校验，再运行同一复算命令。控制器不修改产品时钟，不剪片，也不用音频补偿改变时间边界。
+
+六段计时的控制程序在每段末尾预留最多 32 ms，余量用 Rust 标准库的[线程定时等待](https://doc.rust-lang.org/std/thread/fn.sleep.html)一次等完。Windows 本机工具链优先使用高精度计时器。保留通知接收、离开等待后再次核对绝对截止时间，以及底层失败、暂停和结束回执检查。末段定时等待期间排队的通知由后续接收处理，不拿延迟接收的时间估算开始偏移。普通短测、矩阵、故障、静置和真实应用不切换等待策略。独立时钟和断连测试使用 `cargo test --locked --offline --release -p lexift-recorder --example record_probe --features native-tests`。
