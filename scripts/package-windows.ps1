@@ -125,7 +125,7 @@ function New-Installer($Build,[string]$Language='auto') {
     if ($Language -eq 'en') { $params+='/DPROOF_LANG=1033' }
     if ($Language -eq 'zh') { $params+='/DPROOF_LANG=2052' }
     $params+=$scriptFile
-    & $compiler @params *> (Join-Path $Build.dir 'nsis.log')
+    & $compiler @params *> (Join-Path $Build.dir "nsis$suffix.log")
     if($LASTEXITCODE){throw "NSIS failed for $v"}
     $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($out)
     if ($info.ProductVersion -cne $v -or $info.ProductName -cne 'Lexift Next' -or $info.FileDescription -cne 'Lexift Next Setup') {
@@ -142,19 +142,19 @@ function New-Installer($Build,[string]$Language='auto') {
     }
     $report | ConvertTo-Json | Set-Content -LiteralPath "$out.json" -Encoding utf8NoBOM
     "$sha  $([IO.Path]::GetFileName($out))" | Set-Content -LiteralPath "$out.sha256" -Encoding ascii
-    if ($PublishLocal -and $Build.type -eq 'current' -and $Language -eq 'auto') {
-        $dist=Join-Path $root 'dist'
-        [void][IO.Directory]::CreateDirectory($dist)
-        foreach ($sourceFile in $out,"$out.json","$out.sha256") {
-            $dest=Join-Path $dist ([IO.Path]::GetFileName($sourceFile))
-            [IO.File]::Copy($sourceFile,$dest,$false)
-        }
+    if ($Build.type -eq 'current' -and $Language -eq 'auto') {
+        $Build.name=[IO.Path]::GetFileName($out)
+        $Build.setup=$sha
+        $Build.metadata=Get-ArtifactHash "$out.json"
+        $Build.checksum=Get-ArtifactHash "$out.sha256"
     }
     Write-Host "$v $sha"
 }
 $original=$env:CARGO_ENCODED_RUSTFLAGS
 Push-Location -LiteralPath $root
 try {
+    python -I -B scripts/distribution/source.py begin $stamp
+    if ($LASTEXITCODE) { throw 'Cannot identify package inputs' }
     $meta=cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
     if ($LASTEXITCODE){throw 'Cargo metadata failed'}
     $version=($meta.packages | Where-Object name -ceq 'lexift-next').version
@@ -169,6 +169,15 @@ try {
     if ($LanguageProof) {
         New-Installer $current -Language zh
         New-Installer $current -Language en
+    }
+    $proof=python -I -B scripts/distribution/source.py seal $stamp
+    if ($LASTEXITCODE -or $proof -cnotmatch '^[0-9A-F]{64}$') { throw 'Build input or setup identity changed' }
+    Write-Host "Source record $proof"
+    if ($PublishLocal) {
+        Add-Type -Path (Join-Path $root 'scripts/installation/Native.cs'), (Join-Path $root 'scripts/distribution/LocalPublish.cs')
+        $expected=[string[]]@($current.metadata,$current.checksum,$proof,$current.setup)
+        [Lexift.Installation.Native]::PublishSetup($current.dir, (Join-Path $root 'dist'), $current.name, $expected)
+        Write-Host "Local setup dist/$($current.name)"
     }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS=$original

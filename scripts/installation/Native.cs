@@ -9,7 +9,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Lexift.Installation
 {
-    public static class Native
+    public static partial class Native
     {
         const uint DirectoryFlag = 0x10, Reparse = 0x400, Missing = 0xffffffff;
         const uint OpenReparse = 0x200000, BackupSemantics = 0x02000000;

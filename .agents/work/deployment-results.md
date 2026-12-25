@@ -63,3 +63,20 @@ cargo test --offline --release --locked -p lexift-deploy -- --ignored --exact pr
 - 工作区 Release 定向 `target/integration/r80a-deploy.log` 为部署 24 项和存储 11 项通过，1 项原始资源用例另跑。`extra367-deploy.log` 复测归属、错文件、未知字段、兼容部分旧字段、布局、六个固定来宾预设与回滚等 10 项。另只运行要求本地已钉住 OCR 双包的 `both_ocr_packages_survive_rollback_and_retire_on_explicit_success`，1 项通过，部署严格 Clippy 通过。实际操作限于临时合成数据。
 - W-18。原包预检查找压缩块中的任一摘要，错误复用同一块也能通过。现在[只读预检](../../scripts/coexist/guest/preflight.py)核对唯一角色、压缩流校验、不同载荷、PE 版本和清单、产品许可与声明。`older361.json` 与 `newer361.json` 首轮均因找不到 PE 资源拒绝。分别在已钉住的发布字节内核对，`preRoles362.log` 显示 M7 两个归档助手资源目录均为 0，R73 助手资源为 736 字节。两个早期样本同时钉住安装包、主程序与助手的准确摘要，并在报告中标记版本和权限清单缺失。新包无此例外。
 - `guest362-units.log` 负控初版漏了合成包的 setup 摘要，补齐后 `guest363-units.log` 为 14 项通过。对已校验的旧正式包分别搭配 M7 试用包和 R73 自动向导，并分别带 M7 前序组合，`older363.json` 与 `newer363.json` 实际只读通过。[来宾文件检查点](../../scripts/coexist/guest/CHECKPOINTS.md)11 个独立合成控制见 `guest371-controls.log`。专用来宾、真实安装行为、共存卸载、签名和正式候选均未在本轮覆盖。
+
+## 2026-12-25 · W-18 源码、载荷与本地交付
+
+本轮按[源码归属与交付决策](../notes/implemented/process/2026-12-25-local-setup-provenance.md)重新构建，未启动任何安装器。版本仍为 `0.1.0-alpha.1`，没有请求交付到 dist，未改动 M7 试用包。
+
+- `target/integration/pkg1141-buildproof.log` 记录源码 4 项测试、[本地分发](../../scripts/distribution/README.md)16 项检查及原安装助手的编译、来源、越界和内存历史检查。分发夹具在独立输出目录验证普通失败时的逆序退回、名称冲突、文件身份和散列，保留已存在的文件。
+- `target/m7/packaging/20261225T123713.0634394Z/current` 由 `eac5383` 及本轮未提交修改生成。`inputs_clean=false`，855 项输入的实际字节和相对路径汇总 SHA256 为 `4025D0E508CBE8B366B4B410E0CC328EADA04C8F4BE56D7CD38D8CF4968A9BA3`。编译前后及再检查一致。普通安装器的源码记录 SHA256 为 `DC2CD8BA280D47859188DD8B227FD62D80BA638C97DE3324202F9230ABC33FCB`。记录只说明两次取样状态，不作为构建可复现性或签名证明。
+- 安装清单合并前程序 SHA256 为 `5A60B6B99646088E02785B32628ABC8B97C14BCC34002F7664C21F5C88E58A46`。本轮发行依赖检查记录在 `target/m7/legal/20261225T124559.948783Z-5a60b6b99646`。主程序 356 个第三方包，307 份声明，197 个不同的 SVG，33 个直接 DLL 导入。安装助手 170 个包，其中 1 个额外依赖。核对正式包未包含验证专用的光标入口与标记。
+- `target/integration/inspect1196-verify.log` 的清单、载荷、发行审计与源码身份测试各 4、5、17、4 项通过。独立读回 `inspect1196-payload.json`。三份安装器各 10 项，只有卸载器的字节不同。合并清单后的应用均为 57,513,984 字节，SHA256 为 `77EF8264E3B7ED8E6BF2E0B8A3CFB21431B1D0C4F0A2E616567185BAB2E143B7`。部署程序均为 3,379,200 字节，SHA256 为 `19521EE8207BC7D4ABE53497EEAF28ADC9284BD8CBDDC7EF532CCEAE90266C91`。
+
+| 向导 | 字节 | 安装包 SHA256 |
+| --- | ---: | --- |
+| 跟随系统 | 23,171,409 | `044EE12B3A65B25BA9FFE6198F62C67D6D076ED56B7C6A682DE4593993411941` |
+| 简体中文 | 23,171,453 | `0FFB49379DB2B72BDD797A84B25E7E88C1376BF6920A40700BDAAC806B7921B6` |
+| 英语 | 23,171,460 | `6DEBB60D80550AE68E608DC08D66CA395D24AF39D2DB688319385A5876197223` |
+
+[只读预检](../../scripts/coexist/guest/README.md)同时核对旧版 rc.18、前序 alpha.0 和本次普通安装包，预期载荷通过，见 `target/integration/inspect1196-guest.json`。Windows 报告普通包未签名。未验证来宾隔离、系统信任、真实并存、安装、运行、升级或卸载。候选须从附带完整证据的干净提交另行构建、核对和实机安装。

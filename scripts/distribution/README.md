@@ -58,3 +58,15 @@ python -I -B -X utf8 scripts/distribution/test_audit.py
 ## 安装包内容复核
 
 `python -I -B scripts/distribution/payload.py <构建时间戳> <已核定的本机7z.exe的SHA256>` 对 `target/m7/packaging/<构建时间戳>/current` 执行只读检查。先用 `python -I -B scripts/distribution/test_payload.py` 运行负例。工具从已固定摘要的 7-Zip 读取目录和各项的有限字节流，不启动安装程序，也不解压到工作目录。核对自动及中英文证明包的文件名、侧车、清单和实际载荷。主程序、部署助手、许可、声明和安装图片逐件对照，各包共用组件必须相同。安装插件和卸载程序检查 PE 结构。此流程不覆盖真实部署、用户注册、升级回滚、运行和卸载。
+
+## 源码身份和本地文件
+
+[打包脚本](../package-windows.ps1)在工作树上调用 [source.py](source.py) 的 `begin` 和 `seal`。核对应用、依赖副本、锁文件、配置、图标、许可和打包工具的本地输入。只记录路径与内容的汇总摘要，不输出完整文件清单或本机路径。在编译前后均确认摘要和版本，记录限定目录的改动状态。已归档的安装器及其旧记录保持原样。
+
+~~~powershell
+python -I -B scripts/distribution/test_source.py
+pwsh -NoProfile -File scripts/distribution/test_publish.ps1
+python -I -B scripts/distribution/source.py check $build
+~~~
+
+前两项在 `target/m7/` 内新建私有测试目录。测试重复写入、文件或版本变化、名称碰撞、内容错误、移动后中断及竞争创建。均不运行安装器。最后一项接收本次的打包目录名，在相同工作树复核已封存的普通包和三个辅助文件，打印源码记录的摘要。核对真实载荷时仍需执行上面的 [payload.py](payload.py)。只有显式的 `-PublishLocal` 才会将普通包放入实际分发目录。
