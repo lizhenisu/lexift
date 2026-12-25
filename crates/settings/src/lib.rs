@@ -53,6 +53,18 @@ pub enum Page {
 }
 
 impl Page {
+    // Keep the accessible name stable. Instructions that point to a visible
+    // navigation item should use the very same caption as the sidebar.
+    fn navigation_label(self, language: Language, narrow: bool) -> &'static str {
+        match (narrow, self) {
+            (true, Self::Ocr) => "OCR",
+            (true, Self::History) => language.text("剪贴板", "Clipboard"),
+            (true, Self::Panel) => language.label(Msg::PagePanelShort),
+            (true, Self::Privacy) => language.label(Msg::PagePrivacyShort),
+            _ => self.label(language),
+        }
+    }
+
     fn label(self, language: Language) -> &'static str {
         match self {
             Self::General => language.label(Msg::PageGeneral),
@@ -382,13 +394,7 @@ impl Settings {
             })
             .children(entries.map(|(page, id, symbol)| {
                 let name = page.label(language);
-                let visible = match (layout.narrow, page) {
-                    (true, Page::Ocr) => "OCR",
-                    (true, Page::History) => language.text("剪贴板", "Clipboard"),
-                    (true, Page::Panel) => language.label(Msg::PagePanelShort),
-                    (true, Page::Privacy) => language.label(Msg::PagePrivacyShort),
-                    _ => name,
-                };
+                let visible = page.navigation_label(language, layout.narrow);
                 SidebarMenuItem::new(visible)
                     .id(id)
                     .accessibility_label(name)
@@ -543,9 +549,7 @@ impl Render for Settings {
         let content = match self.page {
             Page::Panel => self.panel.clone().into_any_element(),
             Page::Privacy => self.privacy(language, cx).into_any_element(),
-            Page::Guide => self
-                .guide(language, layout.available >= layout.rem * 38., cx)
-                .into_any_element(),
+            Page::Guide => self.guide(language, layout, cx).into_any_element(),
             Page::About => self.about(language, cx).into_any_element(),
             Page::Shortcuts => v_flex()
                 .w_full()

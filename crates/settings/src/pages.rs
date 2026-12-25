@@ -1,5 +1,5 @@
 use super::{
-    Page, Settings, SettingsEvent, icon,
+    Page, PageLayout, Settings, SettingsEvent, icon,
     operations::{Confirmation, Operation, Resource, SystemState},
     shortcuts::{FeatureStatus, ShortcutStatus},
 };
@@ -36,8 +36,14 @@ fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
 
 // A bare text child only paints. Name the existing element so UI Automation
 // can read the same message, without an additional layout or keyboard stop.
-fn description(id: &'static str, role: Role, text: &'static str, cx: &App) -> impl IntoElement {
-    caption(text, cx)
+fn description(
+    id: &'static str,
+    role: Role,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> impl IntoElement {
+    let text = text.into();
+    caption(text.clone(), cx)
         .id(id)
         .test_support()
         .accessibility_id(id)
@@ -210,7 +216,7 @@ impl Settings {
     pub(super) fn guide(
         &self,
         lang: Language,
-        wide: bool,
+        layout: PageLayout,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let status = self.shortcuts.read(cx).guide_status(cx);
@@ -319,7 +325,7 @@ impl Settings {
                             })
                     })),
             )
-            .child(usage::topics(self, lang, wide, cx))
+            .child(usage::topics(self, lang, layout, cx))
     }
 
     pub(super) fn about(&self, lang: Language, cx: &mut Context<Self>) -> impl IntoElement {

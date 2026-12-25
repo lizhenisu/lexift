@@ -217,8 +217,9 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::SelectionToolbarSaveFailed => {
             "Couldn’t update the selection toolbar. Your previous setting was kept."
         }
+        Msg::GuideOcrDisabled => "Enable text recognition first",
         Msg::GuideTranslation => {
-            "Choose a service in Translation. Use the shortcut on a selection or press Ctrl+Enter to translate typed text."
+            "Choose a service in Translation. Use the shortcut on selected text. If no text appears, type or paste it and press Ctrl+Enter."
         }
         Msg::TranslationSettings => "Translation settings",
         Msg::TranslationFailed => "Couldn’t open the translator. Try again.",
@@ -287,6 +288,10 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::SourceActions => "Actions",
         Msg::PreviewLabel => "Preview content",
     }
+}
+
+pub(super) fn ocr_instructions(page: &str) -> String {
+    format!("Install the base package in {page}.\nSelect an area to copy or translate its text.")
 }
 
 pub(super) fn recent_count(count: usize) -> String {

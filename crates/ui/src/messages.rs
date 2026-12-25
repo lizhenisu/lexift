@@ -207,6 +207,7 @@ keys! {
     SelectionToolbarFailed,
     SelectionToolbarSaveFailed,
     GuideTranslation,
+    GuideOcrDisabled,
     TranslationSettings,
     TranslationFailed,
     TranslationWindow,
@@ -275,6 +276,14 @@ impl Language {
         match self {
             Self::SimplifiedChinese => zh_cn::label(message),
             Self::English => en::label(message),
+        }
+    }
+
+    /// Use the actual sidebar caption at this window width.
+    pub fn ocr_instructions(self, page: &str) -> String {
+        match self {
+            Self::SimplifiedChinese => zh_cn::ocr_instructions(page),
+            Self::English => en::ocr_instructions(page),
         }
     }
 

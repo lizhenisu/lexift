@@ -13,7 +13,7 @@ function Assert-CompoundGuide {
     [Threading.Thread]::Sleep(230)
     $occupied=Get-CompoundText '快捷键已被占用' 'Shortcut in use'
     $old=Get-CompoundText '改键失败，原快捷键仍有效' 'Change failed. The previous shortcut still works.'
-    $inactive=Get-CompoundText '先在文字识别中启用 OCR' 'Turn on OCR in Text recognition'
+    $inactive=Get-CompoundText '请先启用文字识别' 'Enable text recognition first'
     $expected=@{
         translation=Get-CompoundText '翻译选区' 'Translate selection'
         ocr=Get-CompoundText '框选翻译' 'Translate screen region'

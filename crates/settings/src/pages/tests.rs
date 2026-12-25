@@ -6,7 +6,7 @@ use gpui_kit::{
 use lexift_commands::Hotkey;
 use lexift_ui::Appearance;
 
-fn open(page: Page, cx: &mut TestAppContext) -> AnyWindowHandle {
+fn setup(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::init(cx);
@@ -14,6 +14,10 @@ fn open(page: Page, cx: &mut TestAppContext) -> AnyWindowHandle {
         let key = Hotkey::default();
         cx.set_global(ShortcutStatus::new(key, Some(key), None, None));
     });
+}
+
+fn open(page: Page, cx: &mut TestAppContext) -> AnyWindowHandle {
+    setup(cx);
     cx.open_window(size(px(888.), px(604.)), |window, cx| {
         let view = cx.new(|cx| Settings::new(page, window, cx));
         Root::new(view, window, cx)
@@ -218,6 +222,34 @@ fn guide_instructions_track_entry_availability_and_keep_shortcuts_operable(
         assert!(window.try_find("guide-access").is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn ocr_help_follows_the_sidebar_even_with_a_single_column_of_topics(cx: &mut TestAppContext) {
+    setup(cx);
+    for lang in LANGUAGES {
+        cx.update(|cx| Appearance::default().with_language(lang).install(cx));
+        // The sidebar expands before the content can show two cards per row.
+        for (width, narrow) in [(672., true), (800., false), (928., false)] {
+            let handle = cx.open_window(size(px(width), px(780.)), |w, cx| {
+                let view = cx.new(|cx| Settings::new(Page::Guide, w, cx));
+                Root::new(view, w, cx)
+            });
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let page = if narrow {
+                    "OCR"
+                } else {
+                    lang.text("文字识别", "Text recognition")
+                };
+                let label = w.find("guide-ocr");
+                assert_eq!(label.role(), Some(Role::Group));
+                assert_eq!(label.label(), Some(lang.ocr_instructions(page).as_str()));
+                assert!(label.label().unwrap().contains(page));
+            })
+            .unwrap();
+        }
+    }
 }
 
 #[gpui_kit::test]

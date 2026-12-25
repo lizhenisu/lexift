@@ -191,8 +191,9 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::SelectionToolbarHelp => "在其他应用中选中文字后，显示翻译和复制按钮。",
         Msg::SelectionToolbarFailed => "划词工具条未启动。请关闭后重新开启。",
         Msg::SelectionToolbarSaveFailed => "未能更新划词工具条，原设置已保留。",
+        Msg::GuideOcrDisabled => "请先启用文字识别",
         Msg::GuideTranslation => {
-            "先在“翻译”中选择服务。选中文字后按快捷键翻译，在空白窗口中按 Ctrl+Enter 提交。"
+            "先在“翻译”中选择服务，再选中文字并按快捷键。若未显示原文，输入或粘贴文字后按 Ctrl+Enter。"
         }
         Msg::TranslationSettings => "翻译设置",
         Msg::TranslationFailed => "无法打开翻译窗口，请重试。",
@@ -255,6 +256,10 @@ pub(super) const fn label(message: Msg) -> &'static str {
         Msg::SourceActions => "可用操作",
         Msg::PreviewLabel => "预览内容",
     }
+}
+
+pub(super) fn ocr_instructions(page: &str) -> String {
+    format!("在“{page}”中安装基础包。框选屏幕区域后，可复制或翻译文字。")
 }
 
 pub(super) fn recent_count(count: usize) -> String {

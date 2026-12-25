@@ -23,19 +23,23 @@ function Test-GuideSearch {
 }
 
 function Test-GuidePages {
-    param([string]$Step,[switch]$Failed,[switch]$Recovered,[switch]$Search)
+    param([string]$Step,[switch]$Failed,[switch]$Recovered,[switch]$Search,[switch]$Middle)
     $script:stage="guideaccess/$Step/top"
     $hash=Get-CompoundHash 'config.toml'
     Invoke-Control $settings 'nav-guide'
     [void](Wait-Controls $settings @('guide-access') @('nav-guide'))
-    [Desktop]::Place($app.Id,$settings,$origin,688,504)
+    # At 824 DIP the sidebar already has its full labels, while the
+    # content still stacks the two topics in a single column.
+    $windowWidth=if ($Middle) {824} else {688}
+    [Desktop]::Place($app.Id,$settings,$origin,$windowWidth,504)
     [Threading.Thread]::Sleep(210)
     $width=[Desktop]::Client($app.Id,$settings).Width
     $height=[Desktop]::Client($app.Id,$settings).Height
     $scale=[Desktop]::GetDpiForWindow($settings)
-    if ($scale -ne $origin.Dpi -or $width -gt 688*$scale/96 -or $height -gt 504*$scale/96) {
-        throw 'not the requested narrow guide'
+    if ($scale -ne $origin.Dpi -or $width -gt $windowWidth*$scale/96 -or $height -gt 504*$scale/96) {
+        throw 'not the requested guide size'
     }
+    if (($width -ge 768*$scale/96) -ne $Middle.IsPresent) {throw 'incorrect sidebar width'}
     $ids=@('guide-key','guide-shortcuts','guide-access')
     if ($Recovered) {$ids+='guide-tray'}
     $top=Wait-Controls $settings $ids @('nav-guide')
@@ -49,7 +53,7 @@ function Test-GuidePages {
     $script:stage="guideaccess/$Step/paging"
     $topics=@{}
     $seen=@{}
-    $target=@('guide-translation','guide-key-translation','guide-images')
+    $target=@('guide-translation','guide-key-translation','guide-ocr','guide-images')
     foreach ($id in $target) {
         if (Test-GuideBounds $top[$id] $width $height $scale) {
             $topics[$id]=$top[$id]
@@ -75,8 +79,11 @@ function Test-GuidePages {
         if ($topics.ContainsKey('guide-images')) {break}
         if ($page -lt 8) {Send-Key $settings 34}
     }
-    $help=Get-GuideHelp $locale -Blocked:(!$Recovered) -Tray:$Recovered
+    $help=Get-GuideHelp $locale -Blocked:(!$Recovered) -Tray:$Recovered -Narrow:(!$Middle)
     Assert-GuideHelp $topics $help
+    if ([Math]::Abs($topics['guide-ocr'].x-$topics['guide-translation'].x) -gt 2) {
+        throw 'expected a single column of guide topics'
+    }
     $expected=Get-CompoundText '翻译选区' 'Translate selection'
     $expected+=' '+$(if ($Recovered) {'Alt+X'} else {Get-CompoundText '快捷键已被占用' 'Shortcut in use'})
     if (!$topics.ContainsKey('guide-key-translation') -or $topics['guide-key-translation'].role -cne 'ControlType.StatusBar' -or
@@ -155,6 +162,7 @@ function Test-CompoundGuideAccess {
     Wait-KeyState 88 $false
     Set-CompoundLanguage $initial
     Test-GuidePages 'recovered' -Recovered
+    Test-GuidePages 'middle' -Recovered -Middle
     Test-ActualKey $settings 32
     Close-PreferenceProcess $settings
     foreach ($vk in 32,88,119) {Wait-KeyState $vk $true}

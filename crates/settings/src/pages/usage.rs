@@ -1,6 +1,8 @@
 //! The guide observes published bindings and pending edit failures. It does not create the OCR,
 //! translator, capture or picture pages or ask the platform to register keys.
-use super::{FeatureStatus, Settings, ShortcutStatus, caption, description, icon};
+use super::{
+    FeatureStatus, Page, PageLayout, Settings, ShortcutStatus, caption, description, icon,
+};
 use crate::shortcuts::ShortcutError;
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -14,7 +16,7 @@ use lexift_ui::{Language, Msg};
 
 fn hint(s: ShortcutStatus, lang: Language, disabled: bool) -> Option<&'static str> {
     if disabled {
-        return Some(lang.text("先在文字识别中启用 OCR", "Turn on OCR in Text recognition"));
+        return Some(lang.label(Msg::GuideOcrDisabled));
     }
     if s.active().is_some() {
         return s.hotkey_error().map(|_| {
@@ -107,7 +109,7 @@ fn section(name: &'static str, icon_id: IconName, cx: &App) -> gpui_kit::Div {
 pub(super) fn topics(
     settings: &Settings,
     lang: Language,
-    wide: bool,
+    layout: PageLayout,
     cx: &App,
 ) -> impl IntoElement {
     let binding = |id: &'static str, feature: Feature, disabled| {
@@ -161,10 +163,18 @@ pub(super) fn topics(
         translation_help,
         cx,
     ));
-    let recognition=section(lang.text("屏幕文字识别","Screen text"),IconName::ScanText,cx)
-        .child(binding("guide-key-ocr",Feature::Ocr,disabled))
-        .child(description("guide-ocr",Role::Group,lang.text(
-            "在文字识别中安装基础包。框选屏幕区域后，可复制原文或翻译。","Install the base pack in Text recognition. Select an area to copy or translate the text."),cx));
+    let recognition = section(
+        lang.text("屏幕文字识别", "Screen text"),
+        IconName::ScanText,
+        cx,
+    )
+    .child(binding("guide-key-ocr", Feature::Ocr, disabled))
+    .child(description(
+        "guide-ocr",
+        Role::Group,
+        lang.ocr_instructions(Page::Ocr.navigation_label(lang, layout.narrow)),
+        cx,
+    ));
     let capture=section(lang.text("截图与标注","Capture and annotate"),IconName::SquareDashed,cx)
         .child(binding("guide-key-capture",Feature::Capture,false))
         .child(binding("guide-key-annotation",Feature::Annotate,false))
@@ -176,7 +186,7 @@ pub(super) fn topics(
             "截图框选后按 L 滚动截图，按 G 录屏。停止后可预览和剪辑。","Select an area, then press L for scrolling capture or G to record. Stop recording to preview and trim."),cx))
         .child(description("guide-images",Role::Group,image_help,cx));
     let pair = || {
-        if wide {
+        if layout.available >= layout.rem * 38. {
             h_flex().items_stretch().gap_3()
         } else {
             v_flex().gap_3()
