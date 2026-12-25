@@ -60,12 +60,18 @@ def source():
     assert "Win32_System_WindowsProgramming" not in p.manifest(isolated, cycles=False)
     cap = p.checked(p.ROOT / "crates/recorder/src/windows/capture.rs").read_text("utf-8")
     software = p.warp_reader(cap)
-    assert "D3D_DRIVER_TYPE_HARDWARE" not in software and software.count("D3D_DRIVER_TYPE_WARP") == 3
+    assert "D3D_DRIVER_TYPE_HARDWARE" not in software and software.count("D3D_DRIVER_TYPE_WARP") == 2
+    assert "EnumAdapterByGpuPreference" not in software and "minimum_power().as_deref()" in software
+    assert "prefer_then_default(minimum_power().as_deref(), open)?" in software
     assert "DXGI_ADAPTER_FLAG_SOFTWARE" in software and "DXGI_ADAPTER_FLAG_REMOTE" in software
     assert '#[cfg(any(not(feature = "native-tests"), feature = "adapter-profile", debug_assertions))]' in software
     assert "CreateForWindow(super::guarded::window(info.rcMonitor)?)" in software
     for bad in (cap.replace("super::guarded::window", "never"), cap.replace("D3D_DRIVER_TYPE_HARDWARE", "other"),
-                cap.replace("let dxgi: IDXGIDevice", "let other: IDXGIDevice"), software):
+                cap.replace("let dxgi: IDXGIDevice", "let other: IDXGIDevice"),
+                cap.replace("EnumAdapterByGpuPreference", "changed"),
+                cap.replace("minimum_power().as_deref()", "None"),
+                cap.replace("EnumAdapterByGpuPreference", "CreateForMonitor_EnumAdapterByGpuPreference"),
+                cap + "\n// EnumAdapterByGpuPreference", software):
         try:
             p.warp_reader(bad)
         except ValueError:

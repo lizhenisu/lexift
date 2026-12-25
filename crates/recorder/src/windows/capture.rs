@@ -50,6 +50,13 @@ pub struct Device {
     _apartment: Apartment,
     _dpi: Dpi,
 }
+/// A target is created only after an explicit command. It owns no pool,
+/// frame or session and is confined to this worker and monitor.
+pub(super) struct Target {
+    item: GraphicsCaptureItem,
+    monitor: HMONITOR,
+    bounds: windows::Win32::Foundation::RECT,
+}
 pub struct Capture<'a> {
     prepared: &'a Device,
     closed: bool,
@@ -109,6 +116,45 @@ pub(super) trait AdapterExperiment {
         monitor: HMONITOR,
     ) -> Result<Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>>;
     fn confirm(&mut self, monitor: HMONITOR, dxgi: &IDXGIDevice) -> Result<()>;
+}
+
+// Ask DXGI for the first local hardware device in its low-power order.
+// Enumeration failure or lack of a suitable device preserves the implicit
+// hardware path. The diagnostic override independently verifies its device.
+#[cfg(not(feature = "adapter-profile"))]
+fn minimum_power() -> Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter1> {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory2, DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE,
+        DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1, IDXGIFactory6,
+    };
+    // SAFETY: Enumerate COM objects owned by this thread only. No source
+    // is opened and no machine identifiers are persisted.
+    let factory: IDXGIFactory6 = unsafe { CreateDXGIFactory2(Default::default()) }.ok()?;
+    for index in 0..32 {
+        let adapter: IDXGIAdapter1 =
+            unsafe { factory.EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_MINIMUM_POWER) }
+                .ok()?;
+        let flags = unsafe { adapter.GetDesc1() }.ok()?.Flags;
+        if flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 | DXGI_ADAPTER_FLAG_REMOTE.0) as u32 == 0 {
+            return Some(adapter);
+        }
+    }
+    None
+}
+
+// The first attempt drops all of its interfaces on failure. Retry at most
+// once, without specifying an adapter, before any target has been opened.
+#[cfg(any(not(feature = "adapter-profile"), test))]
+fn prefer_then_default<A, T>(
+    preferred: Option<&A>,
+    mut create: impl FnMut(Option<&A>) -> Result<T>,
+) -> Result<T> {
+    if let Some(adapter) = preferred
+        && let Ok(device) = create(Some(adapter))
+    {
+        return Ok(device);
+    }
+    create(None)
 }
 
 impl Device {
@@ -180,88 +226,93 @@ impl Device {
             }
             profile.stamp(DeviceStep::Monitor);
         }
-        let mut device = None;
-        let mut context = None;
         #[cfg(feature = "adapter-profile")]
         let explicit = match &mut experiment {
             Some(probe) => probe.choose(monitor)?,
             None => None,
         };
-        unsafe {
-            D3D11CreateDevice(
-                #[cfg(not(feature = "adapter-profile"))]
-                None,
+        let open =
+            move |adapter: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>| -> Result<_> {
+                let mut device = None;
+                let mut context = None;
+                // SAFETY: The adapter is borrowed for this creation call. For
+                // an explicit adapter, D3D11 requires DRIVER_TYPE_UNKNOWN.
+                unsafe {
+                    D3D11CreateDevice(
+                        adapter,
+                        if adapter.is_some() {
+                            windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN
+                        } else {
+                            D3D_DRIVER_TYPE_HARDWARE
+                        },
+                        HMODULE::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&mut device),
+                        None,
+                        Some(&mut context),
+                    )?;
+                }
+                let fail = || Error::from_hresult(windows::Win32::Foundation::E_FAIL);
+                let device = device.ok_or_else(fail)?;
+                let context = context.ok_or_else(fail)?;
+                #[cfg(feature = "prepare-profile")]
+                if let Some(profile) = &mut profile {
+                    profile.stamp(DeviceStep::Device);
+                }
+                let dxgi: IDXGIDevice = device.cast()?;
                 #[cfg(feature = "adapter-profile")]
-                explicit.as_deref(),
-                #[cfg(not(feature = "adapter-profile"))]
-                D3D_DRIVER_TYPE_HARDWARE,
-                #[cfg(feature = "adapter-profile")]
-                if explicit.is_some() {
-                    windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN
-                } else {
-                    D3D_DRIVER_TYPE_HARDWARE
-                },
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-        }
-        let device = device.unwrap();
-        let context = context.unwrap();
-        #[cfg(feature = "prepare-profile")]
-        if let Some(profile) = &mut profile {
-            profile.stamp(DeviceStep::Device);
-        }
-        let dxgi: IDXGIDevice = device.cast()?;
+                if let Some(probe) = experiment {
+                    probe.confirm(monitor, &dxgi)?;
+                }
+                #[cfg(feature = "prepare-profile")]
+                if let Some(profile) = &mut profile {
+                    profile.stamp(DeviceStep::Dxgi);
+                }
+                let winrt: IDirect3DDevice =
+                    unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
+                #[cfg(feature = "prepare-profile")]
+                if let Some(profile) = &mut profile {
+                    profile.stamp(DeviceStep::WinRt);
+                }
+                super::runtime::keep_code_loaded()?;
+                #[cfg(feature = "prepare-profile")]
+                if let Some(profile) = &mut profile {
+                    profile.stamp(DeviceStep::WgcLibrary);
+                }
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: (roi.right - roi.left) as u32,
+                    Height: (roi.bottom - roi.top) as u32,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_STAGING,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..Default::default()
+                };
+                let mut staging = None;
+                unsafe {
+                    device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+                }
+                #[cfg(feature = "prepare-profile")]
+                if let Some(profile) = &mut profile {
+                    profile.stamp(DeviceStep::Staging);
+                }
+                Ok((staging.ok_or_else(fail)?, context, device, winrt))
+            };
+        #[cfg(not(feature = "adapter-profile"))]
+        let graphics = prefer_then_default(minimum_power().as_deref(), open)?;
         #[cfg(feature = "adapter-profile")]
-        if let Some(probe) = experiment {
-            probe.confirm(monitor, &dxgi)?;
-        }
-        #[cfg(feature = "prepare-profile")]
-        if let Some(profile) = &mut profile {
-            profile.stamp(DeviceStep::Dxgi);
-        }
-        let winrt: IDirect3DDevice =
-            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
-        #[cfg(feature = "prepare-profile")]
-        if let Some(profile) = &mut profile {
-            profile.stamp(DeviceStep::WinRt);
-        }
-        super::runtime::keep_code_loaded()?;
-        #[cfg(feature = "prepare-profile")]
-        if let Some(profile) = &mut profile {
-            profile.stamp(DeviceStep::WgcLibrary);
-        }
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: (roi.right - roi.left) as u32,
-            Height: (roi.bottom - roi.top) as u32,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_STAGING,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..Default::default()
-        };
-        let mut staging = None;
-        unsafe {
-            device.CreateTexture2D(&desc, None, Some(&mut staging))?;
-        }
-        #[cfg(feature = "prepare-profile")]
-        if let Some(profile) = profile {
-            profile.stamp(DeviceStep::Staging);
-        }
+        let graphics = open(explicit.as_deref())?;
+        let (staging, context, device, winrt) = graphics;
         Ok(Self {
             include_cursor: !clean && !cfg!(feature = "native-tests"),
-            staging: staging
-                .ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_FAIL))?,
+            staging,
             context,
             device,
             winrt,
@@ -272,7 +323,7 @@ impl Device {
             _dpi: dpi,
         })
     }
-    pub fn start(&self, notice: std::sync::Arc<Notice>, grant: i64) -> Result<Capture<'_>> {
+    fn monitor_info(&self) -> Result<MONITORINFO> {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -285,6 +336,11 @@ impl Device {
                 "Recording monitor layout changed",
             ));
         }
+        Ok(info)
+    }
+
+    pub(super) fn bind(&self) -> Result<Target> {
+        let info = self.monitor_info()?;
         let interop: IGraphicsCaptureItemInterop = unsafe {
             windows::Win32::System::WinRT::RoGetActivationFactory(&HSTRING::from(
                 GraphicsCaptureItem::NAME,
@@ -295,6 +351,28 @@ impl Device {
             unsafe { interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)? };
         #[cfg(not(feature = "native-tests"))]
         let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(self.monitor)? };
+        Ok(Target {
+            item,
+            monitor: self.monitor,
+            bounds: info.rcMonitor,
+        })
+    }
+
+    pub(super) fn start(
+        &self,
+        notice: std::sync::Arc<Notice>,
+        grant: i64,
+        target: &Target,
+    ) -> Result<Capture<'_>> {
+        let info = self.monitor_info()?;
+        if target.monitor != self.monitor || target.bounds != info.rcMonitor {
+            return Err(Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
+        #[cfg(feature = "native-tests")]
+        super::guarded::window(info.rcMonitor)?;
+        let item = &target.item;
         let size = item.Size()?;
         if size.Width != info.rcMonitor.right - info.rcMonitor.left
             || size.Height != info.rcMonitor.bottom - info.rcMonitor.top
@@ -309,7 +387,7 @@ impl Device {
             2,
             size,
         )?;
-        let session = pool.CreateCaptureSession(&item)?;
+        let session = pool.CreateCaptureSession(item)?;
         session.SetIsCursorCaptureEnabled(self.include_cursor)?;
         if session.IsCursorCaptureEnabled()? != self.include_cursor {
             return Err(Error::from_hresult(
@@ -320,7 +398,7 @@ impl Device {
         if session.MinUpdateInterval().is_ok() {
             session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: 0 })?;
         }
-        let subscription = Subscription::new(&pool, &item, &notice)?;
+        let subscription = Subscription::new(&pool, item, &notice)?;
         let mut stream = Capture {
             prepared: self,
             closed: false,
@@ -509,5 +587,34 @@ impl Capture<'_> {
 impl Drop for Capture<'_> {
     fn drop(&mut self) {
         let _ = self.close();
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::prefer_then_default;
+    use windows::Win32::Foundation::E_FAIL;
+
+    #[test]
+    fn optional_hardware_can_retry_only_before_binding() {
+        for (candidate, works, implicit, expected, success) in [
+            (None, true, true, vec![None], true),
+            (None, false, false, vec![None], false),
+            (Some(3), true, false, vec![Some(3)], true),
+            (Some(3), false, true, vec![Some(3), None], true),
+            (Some(3), false, false, vec![Some(3), None], false),
+        ] {
+            let mut attempts = Vec::new();
+            let result = prefer_then_default(candidate.as_ref(), |choice| {
+                attempts.push(choice.copied());
+                if choice.map_or(implicit, |_| works) {
+                    Ok(())
+                } else {
+                    Err(windows::core::Error::from_hresult(E_FAIL))
+                }
+            });
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(attempts, expected);
+        }
     }
 }

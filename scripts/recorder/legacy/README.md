@@ -47,4 +47,16 @@ Smoke 依次执行旧、新各 10 段。Matrix 按旧、新、新、旧执行四
 - 某些 2.2 秒区间的时间计数没有增长。额外用 [Job 成员表](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list)逐次核对仅当前宿主和预期的工作进程。仅对已确认成员读取 [QueryProcessCycleTime](https://learn.microsoft.com/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryprocesscycletime)，不保存进程 ID。累计周期必须增长，独立统计周期数，不折算为毫秒或利用率。缺失 CPU 时间的片段和对应的动态分组不报告录制期百分数，报告在 `unmeasured_cpu` 中标明，整次测量失败。保留独立解码，不能用周期数补算缺失的时间。
 - 新版计量构建要求每段 Next 样本附带同一停止时刻起算的五个累计时间。分析分别计算授权、等待并处理新尾帧、提交、封装、等待工作进程回收及其余清理，独立核对封装时长和累计时序。每列 P95 仅用于诊断，不相加。旧版或早期无此字段的构建仍用原有总时间，不补造数据。
 - 每轮使用该 Job 的[峰值内存](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information)。不把它当成片段私有字节、图形设备显存或整机内存。1080p 下逐帧解码后按 4∶1 采样，核对远端三个角、标记及调色块。纯色区域和受控变化条不能代表真实桌面的纹理复杂度。
-- `prepare.py --build --adapter warp` 为隔离的软件设备对照。它在验证程序目录内产生当前录制模块的私有源码副本，仅修改设备创建并核实实际为非远程软件设备。硬件回退、未启用测试保护或编译入其他适配器试验都会失败。原工作树中的录制实现和生产包保持原样。用 `warp.diff`、`source.json` 与 `build.json` 复核实际偏差。默认硬件组单独构建，禁止混用两个构建的片段。软件设备的适用范围见 [Microsoft WARP 文档](https://learn.microsoft.com/windows/win32/direct3darticles/directx-warp)。
+- 常规 Next 在本地优先按 DXGI 低功耗顺序选硬件。显式设备、WinRT 互操作或暂存分配失败时在绑定目标前退回默认硬件一次。`--adapter baseline` 仅保留原始隐式设备。指定适配器的诊断失败时不允许回退。
+- `prepare.py --build --adapter warp` 为隔离的软件设备对照。它在验证程序目录内产生当前录制模块的私有源码副本，仅在私有副本内清空硬件候选、切换创建参数并核实实际为非远程软件设备。硬件回退、未启用测试保护或编译入其他适配器试验都会失败。原工作树中的录制实现和生产包保持原样。用 `warp.diff`、`source.json` 与 `build.json` 复核实际偏差。默认硬件组单独构建，禁止混用两个构建的片段。软件设备的适用范围见 [Microsoft WARP 文档](https://learn.microsoft.com/windows/win32/direct3darticles/directx-warp)。
+
+## 两种尺寸的联合复核
+
+[汇总工具](pair.py)面向同一个默认构建的两份完整报告。先分别用 `HdMatrix` 与 `CostMatrix` 测量，随后用上述 `review.py` 分别独立解码。下面的两个会话编号取自测量输出的最后一项，两个时间取自解码程序输出的 `review` 行。若一次解码中断，保留原文件，重新解码后明确指定完整报告的时间。
+
+```powershell
+python -I -B scripts/recorder/legacy/test_pair.py
+python -I -B scripts/recorder/legacy/pair.py $build $hdSession $hdReviewTime $costSession $costReviewTime
+```
+
+命令只读并将 JSON 写到标准输出。核对构建及采集清单、分析脚本、每条原生记录、对应成片与解码明细的摘要、四批顺序及内容，重算计时和作业成本。需要完整的停止分段、进程周期和非零 CPU 采样。拒绝短测、强制适配器、只提供一个尺寸、缺测、重复时序、旧版绝对门槛失败或新版相对门槛失败。失败时以每次测量与解码的原始记录排查，不能用另一轮片段拼补。汇总没有再做视频解码，不推断当前工作树与受测二进制一致，也不覆盖真实显示器、音频设备或完整宿主。

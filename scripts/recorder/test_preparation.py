@@ -220,7 +220,8 @@ class TraceTest(unittest.TestCase):
         enter=bridge.index("pub fn serve()")
         ordering=["private_parent().is_err()", "let cfg = receive_config(", "capture::Device::new(",
                   "write(&mut stdout, [READY, 0, clock])?", "profile.write(&mut stdout, clock)?",
-                  "if profile.is_some()", "authority.grant(", "device.start("]
+                  "if profile.is_some()", "authority.grant(", "if op == BIND", "device.bind()",
+                  "drop(active.take())", "transition::can_reuse()", "device.start("]
         matches=[bridge.index(x,enter) for x in ordering]
         self.assertEqual(matches,sorted(matches))
         self.assertIn(".stderr(Stdio::null())",bridge)
@@ -230,6 +231,22 @@ class TraceTest(unittest.TestCase):
         self.assertIn("Duration::from_secs(5)",bridge)
         job=source("src/windows/job.rs")
         self.assertLess(job.index("if self.prepare_only"),job.index("Writer::new("))
+        begin = job[job.index("(Phase::Ready, Control::Start)"):job.index("(Phase::Recording, Control::Pause)")]
+        order = [begin.index(phase) for phase in ("exclusions(&self.request)", "capture.bind()",
+                                                  "Writer::new(", "self.authorize(gate, false)")]
+        self.assertEqual(order, sorted(order))
+        target = source("src/windows/capture.rs")
+        binding = target[target.index("fn bind("):target.index("fn start(")]
+        self.assertIn("self.monitor_info()?", binding)
+        self.assertIn("interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)", binding)
+        for forbidden in ("StartCapture(", "create_pool(", ".read(", "CreateCaptureSession("):
+            self.assertNotIn(forbidden, binding)
+        self.assertIn("prefer_then_default(minimum_power().as_deref(), open)?", target)
+        self.assertIn("let graphics = open(explicit.as_deref())?", target)
+        fence = source("src/windows/bridge/transition.rs")
+        self.assertIn("LOAD_LIBRARY_SEARCH_SYSTEM32", fence)
+        self.assertIn("DCompositionWaitForCompositorClock", fence)
+        self.assertNotIn("#[link(", fence)
 
     def test_audit_rejects_feature_and_both_pe_encodings(self):
         sys.path.insert(0,str(HERE.parent/"distribution"))

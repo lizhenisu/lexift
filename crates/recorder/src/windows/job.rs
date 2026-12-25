@@ -342,6 +342,12 @@ impl Job {
                         return Err(failure(input, AudioFault::InitializationFailed));
                     }
                     exclusions(&self.request)?;
+                    // Only after the explicit Start and exclusion check.
+                    // A failed writer must retire this worker without ever
+                    // issuing BEGIN. Retry creates a fresh worker below.
+                    if let Some(capture) = &mut self.capture {
+                        capture.bind().map_err(err)?;
+                    }
                     self.encoder = Some(Writer::new(
                         &self.workspace,
                         b.width(),

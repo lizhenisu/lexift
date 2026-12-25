@@ -377,7 +377,7 @@ python -I -B scripts/recorder/preparation.py <本次时间戳>
 
 ### R-10 硬件适配器对照
 
-下列专用构建各自包含 `native-tests`。刻意分开运行，每轮使用新的时间戳。未指定 `-Adapter` 时仍使用原始准备诊断。三种实验共用 `target/prepare-profile` 下的构建缓存，复用二进制时须指定同一策略，脚本会核对内嵌标记。
+下列专用构建各自包含 `native-tests`。刻意分开运行，每轮使用新的时间戳。未指定 `-Adapter` 时采用正式设备选择策略，优先按系统低功耗顺序选取本地硬件。若无合适设备或显式设备初始化失败，退回隐式硬件一次。三种实验共用 `target/prepare-profile` 下的构建缓存，复用二进制时须指定同一策略，脚本会核对内嵌标记。
 
 ~~~powershell
 pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Prepare -Adapter baseline -Desktop
@@ -386,7 +386,7 @@ pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Prepare -Adapter output -De
 python -I -B scripts/recorder/preparation.py <对应时间戳>
 ~~~
 
-[选择器](../../crates/recorder/src/windows/adapter.rs) 使用与 [设备成本探针](../../crates/platform/examples/graphics_cost.rs) 相同的 DXGI 接口。三组保留原始 BGRA 标记、默认特性级别和独立工作进程，均禁止软件和远程适配器。找不到符合条件的硬件或实际创建的设备不匹配即失败。原始帧观察器始终使用自己的默认路径。
+[选择器](../../crates/recorder/src/windows/adapter.rs) 使用与 [设备成本探针](../../crates/platform/examples/graphics_cost.rs) 相同的 DXGI 接口。三组保留原始 BGRA 标记、默认特性级别和独立工作进程，均禁止软件和远程适配器。找不到符合条件的硬件或实际创建的设备不匹配即失败。原始帧观察器不接受实验选项，常规构建与录制共用设备选择。
 
 | 参数 | 附加特性 | D3D11 创建及复核 |
 |---|---|---|

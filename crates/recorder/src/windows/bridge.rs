@@ -39,6 +39,8 @@ use windows_sys::Win32::{
         Threading::{CREATE_NO_WINDOW, GetCurrentProcess, WaitForSingleObject},
     },
 };
+mod transition;
+
 fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
@@ -114,10 +116,12 @@ const BEGIN: u8 = 2;
 const FINAL: u8 = 3;
 const PAUSED_FINAL: u8 = 4;
 const REFRESH: u8 = 5;
+const BIND: u8 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Authority {
     Prepared(i64),
+    Bound(i64),
     Streaming(i64),
     Final,
 }
@@ -127,6 +131,8 @@ impl Authority {
             return denied();
         }
         match (self, command) {
+            (Self::Prepared(at), BIND) if timestamp >= at => Ok(Self::Bound(timestamp)),
+            (Self::Bound(at), BEGIN) if timestamp > at => Ok(Self::Streaming(timestamp)),
             (Self::Prepared(at), BEGIN) if timestamp >= at => Ok(Self::Streaming(timestamp)),
             (Self::Streaming(last), REFRESH) if timestamp > last => Ok(Self::Streaming(timestamp)),
             (Self::Streaming(last), FINAL) if timestamp > last => Ok(Self::Final),
@@ -287,6 +293,7 @@ pub fn serve() -> io::Result<()> {
         profile.write(&mut stdout, clock)?;
     }
     let mut authority = Authority::Prepared(clock);
+    let mut target = None;
     let mut active: Option<capture::Capture<'_>> = None;
     let ready = events.clone();
     thread::Builder::new()
@@ -297,7 +304,7 @@ pub fn serve() -> io::Result<()> {
                 let mut command = [0];
                 let event = match input.read_exact(&mut command).map(|()| command[0]) {
                     Ok(1) => Wake::Release,
-                    Ok(op @ (BEGIN | FINAL | PAUSED_FINAL | REFRESH)) => {
+                    Ok(op @ (BIND | BEGIN | FINAL | PAUSED_FINAL | REFRESH)) => {
                         let mut bytes = [0; 8];
                         if input.read_exact(&mut bytes).is_err() {
                             let _ = events.send(Wake::Exit);
@@ -333,6 +340,18 @@ pub fn serve() -> io::Result<()> {
                 }
                 let now = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
                 authority = authority.grant(op, time, now)?;
+                // A user Start can bind the approved item while the host
+                // opens its writer. BIND alone does not grant any frame.
+                if op == BIND {
+                    if target.is_some() || active.is_some() {
+                        return denied();
+                    }
+                    let Ok(item) = device.bind() else {
+                        return write(&mut stdout, [ERROR, 0, 0]);
+                    };
+                    target = Some(item);
+                    continue;
+                }
                 // The parent abandons any outstanding slot before granting.
                 // Drop every queued surface on refresh without tearing down
                 // the active session. A failed reset terminates this producer.
@@ -349,11 +368,26 @@ pub fn serve() -> io::Result<()> {
                 }
                 // Finishing still requires an independent final session.
                 drop(active.take());
+                // Never reuse backing surfaces or the subscription. If the
+                // live session cannot be separated by compositor ticks, use
+                // the independent item path on this same monitored region.
+                if op == FINAL && !transition::can_reuse() {
+                    target = None;
+                }
+                let item = match &target {
+                    Some(loaded) => loaded,
+                    None => {
+                        let Ok(fresh) = device.bind() else {
+                            return write(&mut stdout, [ERROR, 0, 0]);
+                        };
+                        target.insert(fresh)
+                    }
+                };
                 let notify = ready.clone();
                 let notice = Notice::new(move || {
                     let _ = notify.try_send(Wake::Arrived);
                 });
-                match device.start(notice, time) {
+                match device.start(notice, time, item) {
                     Ok(stream) => {
                         write(&mut stdout, [GRANTED, time, stream.texture_bytes() as i64])?;
                         active = Some(stream);
@@ -732,6 +766,12 @@ impl Capture {
             .is_none_or(|reader| reader.cancelled.load(std::sync::atomic::Ordering::Acquire))
     }
 
+    pub(super) fn bind(&mut self) -> windows::core::Result<()> {
+        if self.texture != 0 {
+            return Err(windows::core::Error::from_hresult(E_FAIL));
+        }
+        self.send_command(BIND).map(|_| ())
+    }
     pub fn authorize(&mut self, finishing: bool) -> windows::core::Result<i64> {
         let command = if finishing {
             if self.texture == 0 {
@@ -750,7 +790,7 @@ impl Capture {
         }
         self.grant(REFRESH)
     }
-    fn grant(&mut self, command: u8) -> windows::core::Result<i64> {
+    fn send_command(&mut self, command: u8) -> windows::core::Result<i64> {
         if self.interrupted() {
             return Err(windows::core::Error::from_hresult(E_FAIL));
         }
@@ -764,6 +804,11 @@ impl Capture {
             .ok_or_else(reject)?
             .write_all(&grant)
             .map_err(|_| reject())?;
+        Ok(time)
+    }
+    fn grant(&mut self, command: u8) -> windows::core::Result<i64> {
+        let time = self.send_command(command)?;
+        let reject = || windows::core::Error::from_hresult(E_FAIL);
         let end = Instant::now() + Duration::from_secs(4);
         loop {
             let reply = self
@@ -881,6 +926,27 @@ mod tests {
         assert!(last_slot(true, 998, 998));
         assert!(last_slot(true, 999, 998));
     }
+    #[test]
+    fn binding_does_not_permit_frames_or_relax_timestamp_checks() {
+        let prepared = Authority::Prepared(8);
+        for stale in [0, 7, 12] {
+            assert!(prepared.grant(BIND, stale, 11).is_err());
+        }
+        let bound = prepared.grant(BIND, 10, 11).unwrap();
+        assert_eq!(bound, Authority::Bound(10));
+        for invalid in [BIND, FINAL, PAUSED_FINAL, REFRESH] {
+            assert!(bound.grant(invalid, 12, 13).is_err());
+        }
+        for stamp in [9, 10, 14] {
+            assert!(bound.grant(BEGIN, stamp, 13).is_err());
+        }
+        let stream = bound.grant(BEGIN, 12, 13).unwrap();
+        assert_eq!(stream, Authority::Streaming(12));
+        assert!(stream.grant(BIND, 14, 14).is_err());
+        let done = stream.grant(FINAL, 14, 15).unwrap();
+        assert!(done.grant(BIND, 16, 17).is_err());
+    }
+
     #[test]
     fn admissions_require_a_fresh_unreplayed_grant() {
         let start = Authority::Prepared(8);

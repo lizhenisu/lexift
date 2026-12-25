@@ -76,7 +76,8 @@ pub(super) fn run(pid: u32, handle: isize) -> Result<()> {
         let _ = notify.try_send(());
     });
     let grant = qpc_100ns()?;
-    let mut stream = device.start(notice, grant)?;
+    let target = device.bind()?;
+    let mut stream = device.start(notice, grant, &target)?;
     let texture = stream.texture_bytes();
     let mut bgra = vec![0u8; 1920 * 1080 * 4];
     let mut samples = Vec::new();

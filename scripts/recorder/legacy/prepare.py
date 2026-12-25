@@ -236,8 +236,11 @@ ADAPTERS = (*GPU, "warp")
 def warp_reader(reader):
     """Change only the private probe's reader. No switch in the app or shipped recorder."""
     driver = "D3D_DRIVER_TYPE_HARDWARE"
-    point = "        let dxgi: IDXGIDevice = device.cast()?;"
-    require(reader.count(driver) == 3 and reader.count(point) == 1 and
+    point = "            let dxgi: IDXGIDevice = device.cast()?;"
+    policy = "fn minimum_power() -> Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter1> {"
+    require(reader.count(driver) == 2 and reader.count(point) == 1 and
+            reader.count(policy) == 1 and reader.count("minimum_power().as_deref()") == 1 and
+            reader.count("prefer_then_default(minimum_power().as_deref(), open)?") == 1 and
             "interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)" in reader,
             "unrecognized capture reader")
     guarded = """#[cfg(any(not(feature = "native-tests"), feature = "adapter-profile", debug_assertions))]
@@ -253,7 +256,18 @@ compile_error!("WARP is only for this isolated Release card probe");
             return Err(Error::from_hresult(windows::Win32::Foundation::E_FAIL));
         }"""
     require(reader.count("use super::{") >= 1, "module header changed")
-    return (reader.replace("use super::{", guarded+"use super::{", 1)
+    # With no candidate, the production fallback calls the implicit
+    # device path exactly once. Disable only the selector in the private copy.
+    start = reader.index(policy) + len(policy)
+    end = reader.index("\n}", start)
+    selector = reader[start:end]
+    require("EnumAdapterByGpuPreference" in selector and "DXGI_ADAPTER_FLAG_SOFTWARE" in selector
+            and "DXGI_ADAPTER_FLAG_REMOTE" in selector and
+            not any(k in selector for k in ("CreateFor", "StartCapture", "guarded", "CreateDevice")),
+            "unexpected selector contents")
+    private = reader[:start] + "\n    None" + reader[end:]
+    require("EnumAdapterByGpuPreference" not in private, "hardware override")
+    return (private.replace("use super::{", guarded+"use super::{", 1)
             .replace(driver, "D3D_DRIVER_TYPE_WARP").replace(point, point+verify))
 
 
