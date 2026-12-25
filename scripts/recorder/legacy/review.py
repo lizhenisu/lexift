@@ -14,7 +14,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 from prepare import checked, digest, entry, identifier, require
-from measure import extent, layout, load, locked, order
+from measure import INTERVALS, extent, layout, load, locked, order
 from compare import LIMITS_US, MINIMUM, gates, split
 from verify import FINAL, PAUSED, changing, check_colors, p95, probe, stream
 
@@ -26,6 +26,8 @@ STAGES = ("read_p95_ms", "delivery_p95_ms", "conversion_p95_ms", "submit_p95_ms"
 
 def cases(mode):
     order(mode)
+    if mode in INTERVALS:
+        return [(96,30,"High",False), (120,60,"High",False)]
     result = [(dpi, fps, quality, True) for dpi in (96,120) for fps in (30,60)
               for quality in ("Standard","High") for _ in range(10 if mode.endswith("Matrix") else 1)]
     return result + [(96,30,"High",False), (120,60,"High",False)]
@@ -51,6 +53,10 @@ def cost_samples(row, mode, backend, prior, checkpoints, cycles, gaps):
     cost = row["cost"]
     timed = checkpoints and backend == "next"
     fields = {"extent","samples","stop_us"} if timed else {"extent","samples"}
+    long_still = mode in INTERVALS
+    if long_still:
+        fields.add("interior")
+        require(cycles and checkpoints and not row["moving"], "static protocol")
     require(type(cost) is dict and set(cost) == fields and
             cost["extent"] == list(extent(mode)) and all(type(n) is int for n in cost["extent"]),
             "wrong measurement extent")
@@ -61,11 +67,15 @@ def cost_samples(row, mode, backend, prior, checkpoints, cycles, gaps):
     counters = ("at_us","user_ticks","kernel_ticks","processes","active","terminated","job_peak")
     if cycles:
         counters += ("host_cycles", "worker_cycles")
-    for n, item in enumerate(samples):
+    interior = cost["interior"] if long_still else []
+    require(type(interior) is list and len(interior) == (5 if long_still else 0), "intermediate clocks")
+    points = [*samples[:2], *interior, *samples[2:]]
+    for n, item in enumerate(points):
+        recording = 0 < n < len(points)-1
         require(type(item) is dict and set(item) == set(counters) and
                 all(type(v) is int and 0 <= v < 2**63 for v in item.values()), "job counters")
         children = backend == "next"
-        require(item["active"] == 1+int(children and n in (1,2)) and item["terminated"] == 0 and
+        require(item["active"] == 1+int(children and recording) and item["terminated"] == 0 and
                 item["processes"] == (row["clip"]+int(n > 0) if children else 1) and
                 item["job_peak"] > 0, "unverified job membership")
         if prior is not None:
@@ -73,8 +83,13 @@ def cost_samples(row, mode, backend, prior, checkpoints, cycles, gaps):
                     and item["kernel_ticks"] >= prior["kernel_ticks"], "job counters regressed")
         if cycles:
             require(item["host_cycles"] > 0 and
-                    (item["worker_cycles"] > 0) == (children and n in (1,2)), "cycle witness scope")
+                    (item["worker_cycles"] > 0) == (children and recording), "cycle witness scope")
             require(prior is None or item["host_cycles"] >= prior["host_cycles"], "host cycles regressed")
+            if long_still and recording and n > 1:
+                require(2_190_000 <= item["at_us"]-prior["at_us"] <= 2_500_000 and
+                        item["host_cycles"] > prior["host_cycles"] and
+                        (not children or item["worker_cycles"] > prior["worker_cycles"]),
+                        "missing interval")
         prior = item
     if cycles:
         require(samples[2]["host_cycles"] > samples[1]["host_cycles"] and
@@ -126,7 +141,8 @@ def validate(rows, mode, backend=None, *, checkpoints=True, cycles=False, gaps=N
                 and row["moving"] is moving and type(row["audio_samples"]) is int
                 and row["audio_samples"] == 0, "unpaired rows")
         target = (8_000_000 if quality == "Standard" else 12_000_000) * w * h * fps // (1920*1080*30)
-        require(row["target_bps"] == target and fps*2 <= row["frames"] <= fps*4 and
+        low, high = (13, 15) if mode in INTERVALS else (2, 4)
+        require(row["target_bps"] == target and fps*low <= row["frames"] <= fps*high and
                 abs(row["duration_us"]/1e6 - row["frames"]/fps) < 2e-6, "cadence")
         require(row["submitted_us"] <= row["encoded_us"] and
                 row["sealed_us"] <= row["finished_notice_us"] and
@@ -241,8 +257,35 @@ def startup_cost(rows, baseline, full):
                 passed=current*10 <= previous*11 if full and len(rows) >= MINIMUM else None)
 
 
+def interval_summary(mode, rounds):
+    require(mode in INTERVALS and len(rounds) == 4, "static diagnostic scope")
+    clips = []
+    missing = 0
+    for index, (backend, batch) in enumerate(zip(order(mode), rounds, strict=True)):
+        require(len(batch) == 2, "incomplete static round")
+        for item in batch:
+            cost = item["cost"]
+            samples = [cost["samples"][1], *cost["interior"], cost["samples"][2]]
+            windows = []
+            for first, last in zip(samples, samples[1:]):
+                elapsed = last["at_us"] - first["at_us"]
+                cpu = cpu_ticks(first, last)
+                missing += int(cpu == 0)
+                windows.append(dict(elapsed_us=elapsed, cpu_ticks=cpu,
+                                    cpu_pct=cpu*10/elapsed if cpu else None,
+                                    host_cycles=last["host_cycles"]-first["host_cycles"],
+                                    worker_cycles=last["worker_cycles"]-first["worker_cycles"]))
+            require(len(windows) == 6 and sum(w["cpu_ticks"] for w in windows) ==
+                    cpu_ticks(samples[0], samples[-1]), "segment accounting")
+            clips.append(dict(index=index, backend=backend, clip=item["clip"], dpi=item["dpi"],
+                              fps=item["fps"], frames=item["frames"], cpu_pct=item["record_cpu_pct"],
+                              intervals=windows))
+    return dict(scope="static diagnostics only", physical_extent=extent(mode),
+                missing_intervals=missing, clips=clips)
+
+
 def assess(mode, rounds):
-    require(len(rounds) == len(order(mode)), "round count")
+    require(mode not in INTERVALS and len(rounds) == len(order(mode)), "round count")
     by_backend = {"next":[], "rc18":[]}
     seen = set()
     for label, rows in zip(order(mode), rounds, strict=True):
@@ -354,14 +397,19 @@ def review(build, run):
     report["unmeasured_cpu"] = gaps
     if "adapter" in receipt:
         report["next_adapter_experiment"] = receipt["adapter"]
-    if not failures:
+    if failures:
+        report["status"] = "failed"
+    elif mode in INTERVALS:
+        # No dynamic clips, percentiles or pass claim. Zero time deltas
+        # stay missing even when the enclosing interval is measurable.
+        report.update(interval_summary(mode, rounds))
+        report["status"] = "failed" if gaps else "observation"
+    else:
         report.update(assess(mode,rounds))
         report["status"] = ("failed" if gaps or report["prepare_plus_encoded"]["failed"]
-                            else report["gates"]["status"])
-    else:
-        report["status"] = "failed"
+                            or report["rc18_absolute"]["failed"] else report["gates"]["status"])
     entry(home / f"review-{stamp}.json", report)
-    print(json.dumps({k:report.get(k) for k in ("status","failures","unmeasured_cpu","gates","prepare_plus_encoded")}, allow_nan=False))
+    print(json.dumps({k:report.get(k) for k in ("status","failures","unmeasured_cpu","missing_intervals","gates","prepare_plus_encoded")}, allow_nan=False))
     require(report["status"] != "failed", "backend comparison")
 
 

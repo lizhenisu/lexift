@@ -90,14 +90,18 @@ def layout(build, *, before_capture=True):
     return root, receipt
 
 
+INTERVALS = ("CostIntervals", "HdIntervals")
+
+
 def extent(mode):
-    require(mode in ("Matrix", "Smoke", "CostMatrix", "CostSmoke", "HdMatrix", "HdSmoke"), "mode")
+    require(mode in ("Matrix", "Smoke", "CostMatrix", "CostSmoke", "HdMatrix", "HdSmoke", *INTERVALS),
+            "mode")
     return (1920, 1080) if mode.startswith("Hd") else (640, 360)
 
 
 def order(mode):
     extent(mode)
-    return ["rc18", "next", "next", "rc18"] if mode.endswith("Matrix") else ["rc18", "next"]
+    return ["rc18", "next", "next", "rc18"] if mode.endswith("Matrix") or mode in INTERVALS else ["rc18", "next"]
 
 
 def source_ids(line):
@@ -179,7 +183,7 @@ def run(build, mode):
                     elapsed = time.monotonic_ns() - started
                     require(result.returncode == 0 and source.poll() is None, "backend failure")
                     data = checked(log).read_bytes().splitlines()
-                    count = 82 if mode.endswith("Matrix") else 10
+                    count = 2 if mode in INTERVALS else 82 if mode.endswith("Matrix") else 10
                     require(len(data) == count+2 and data[0] == f"ready {label} {mode} {current}".encode()
                             and data[-1] == b"retired", "missing native rows")
                     results.append(dict(backend=label, log=digest(log), elapsed_ns=elapsed))
@@ -199,7 +203,7 @@ def run(build, mode):
 
 if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[1] != "--desktop":
-        raise SystemExit("use --desktop BUILD [Cost|Hd]Smoke|[Cost|Hd]Matrix on an isolated test desktop")
+        raise SystemExit("use --desktop BUILD [Cost|Hd]Smoke|[Cost|Hd]Matrix|CostIntervals|HdIntervals on an isolated test desktop")
     try:
         run(*sys.argv[2:])
     except Exception as error:

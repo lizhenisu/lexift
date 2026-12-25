@@ -191,6 +191,7 @@ struct Case {
     card: card::Card,
     video: Video,
     moving: bool,
+    intervals: bool,
     extent: (u32, u32),
 }
 
@@ -274,6 +275,16 @@ fn sample(
     if let Some(job) = job {
         costs.push(job.sample(number, true, false)?);
     }
+    // Optional diagnostic protocol only. The regular matrices still
+    // execute a single 2.2 s interval and the original four observations.
+    let mut interior = Vec::new();
+    if case.intervals {
+        let job = job.ok_or("unmetered interval")?;
+        for _ in 0..5 {
+            hold(&rx)?;
+            interior.push(job.sample(number, true, false)?);
+        }
+    }
     hold(&rx)?;
     if let Some(job) = job {
         costs.push(job.sample(number, true, false)?);
@@ -324,6 +335,9 @@ fn sample(
     });
     if job.is_some() {
         receipt["cost"] = serde_json::json!({"extent":[w,h],"samples":costs});
+        if case.intervals {
+            receipt["cost"]["interior"] = serde_json::json!(interior);
+        }
         if matches!(host, Service::New(_)) {
             let checkpoints = m.stop_checkpoints_us.ok_or("missing stop observations")?;
             receipt["cost"]["stop_us"] = serde_json::json!(checkpoints);
@@ -337,7 +351,7 @@ fn matrix(
     host: &Service,
     out: &Path,
     cards: [card::Card; 2],
-    full: bool,
+    repetitions: u8,
     extent: (u32, u32),
     job: Option<&accounting::Job>,
 ) -> Test<()> {
@@ -345,7 +359,7 @@ fn matrix(
     for card in cards {
         for frame_rate in [FrameRate::Fps30, FrameRate::Fps60] {
             for quality in [Quality::Standard, Quality::High] {
-                for _ in 0..if full { 10 } else { 1 } {
+                for _ in 0..repetitions {
                     number += 1;
                     sample(
                         host,
@@ -358,6 +372,7 @@ fn matrix(
                                 quality,
                             },
                             moving: true,
+                            intervals: false,
                             extent,
                         },
                         job,
@@ -379,6 +394,7 @@ fn matrix(
                     quality: Quality::High,
                 },
                 moving: false,
+                intervals: repetitions == 0,
                 extent,
             },
             job,
@@ -404,12 +420,20 @@ fn run() -> Test<()> {
     }
     let (extent, metered) = match mode.as_str() {
         "Smoke" | "Matrix" => ((640, 360), false),
-        "CostSmoke" | "CostMatrix" => ((640, 360), true),
-        "HdSmoke" | "HdMatrix" => ((1920, 1080), true),
+        "CostSmoke" | "CostMatrix" | "CostIntervals" => ((640, 360), true),
+        "HdSmoke" | "HdMatrix" | "HdIntervals" => ((1920, 1080), true),
         _ => return Err("mode"),
     };
+    let intervals = mode.ends_with("Intervals");
     let full = mode.ends_with("Matrix");
-    let legacy = match (index.as_str(), full) {
+    let repetitions = if intervals {
+        0
+    } else if full {
+        10
+    } else {
+        1
+    };
+    let legacy = match (index.as_str(), full || intervals) {
         ("0", _) | ("3", true) => true,
         ("1", _) | ("2", true) => false,
         _ => return Err("round"),
@@ -460,7 +484,7 @@ fn run() -> Test<()> {
         mode,
         index
     );
-    let result = matrix(&host, &out, cards, full, extent, job.as_ref());
+    let result = matrix(&host, &out, cards, repetitions, extent, job.as_ref());
     host.shutdown()?;
     result?;
     if !regular_dir(&work)
