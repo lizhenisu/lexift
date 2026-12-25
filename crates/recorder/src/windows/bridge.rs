@@ -322,6 +322,7 @@ pub fn serve() -> io::Result<()> {
                 }
             }
         })?;
+    let mut opening = false;
     let mut owned = true;
     loop {
         let wake = if active.is_none() {
@@ -356,6 +357,7 @@ pub fn serve() -> io::Result<()> {
                 // Drop every queued surface on refresh without tearing down
                 // the active session. A failed reset terminates this producer.
                 owned = true;
+                opening = op == BEGIN;
                 if op == REFRESH {
                     let Some(stream) = active.as_mut() else {
                         return denied();
@@ -407,9 +409,14 @@ pub fn serve() -> io::Result<()> {
         // Never access a frame after transfer until the host releases it.
         let target =
             unsafe { std::slice::from_raw_parts_mut(slot.memory.Value.cast::<u8>(), slot.len) };
-        match source.read(target, 0) {
+        match first_slot(
+            opening,
+            |after| source.read(target, after),
+            capture::qpc_100ns,
+        ) {
             Ok(None) => continue,
             Ok(Some(timing)) => {
+                opening = false;
                 owned = false;
                 write(
                     &mut stdout,
@@ -428,6 +435,33 @@ pub fn serve() -> io::Result<()> {
             }
         }
     }
+}
+
+// TryGetNextFrame is non-blocking. Before the first notification, the
+// initial GPU map can leave an older image ahead of the latest WGC slot.
+// Make at most one additional drain. An empty drain does not write the
+// shared buffer and must not discard a static source's only frame.
+fn first_slot(
+    opening: bool,
+    mut read: impl FnMut(i64) -> windows::core::Result<Option<Timing>>,
+    clock: impl FnOnce() -> windows::core::Result<i64>,
+) -> windows::core::Result<Option<Timing>> {
+    let Some(first) = read(0)? else {
+        return Ok(None);
+    };
+    const ONE_FRAME: i64 = 10_000_000 / 60;
+    if !opening || clock()?.saturating_sub(first.source_100ns) <= ONE_FRAME {
+        return Ok(Some(first));
+    }
+    let first_started = first.received;
+    let minimum = first.source_100ns.saturating_add(1);
+    let mut latest = match read(minimum)? {
+        None => first,
+        Some(item) if item.source_100ns >= minimum => item,
+        Some(_) => return Err(windows::core::Error::from_hresult(E_FAIL)),
+    };
+    latest.read_ms = first_started.elapsed().as_secs_f64() * 1000.;
+    Ok(Some(latest))
 }
 
 // The pump alone owns the sender. Keeping a second strong sender in
@@ -893,6 +927,101 @@ fn last_slot(finishing: bool, timestamp: i64, grant: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn timed(source_100ns: i64) -> Timing {
+        Timing {
+            source_100ns,
+            received: Instant::now(),
+            read_ms: 0.,
+        }
+    }
+
+    #[test]
+    fn empty_final_and_current_samples_never_take_another_slot() {
+        let missing = first_slot(
+            true,
+            |after| {
+                assert_eq!(after, 0);
+                Ok(None)
+            },
+            || unreachable!(),
+        )
+        .unwrap();
+        assert!(missing.is_none());
+        for (opening, age) in [(false, 950_000), (true, 166_666), (true, -10)] {
+            let mut reads = 0;
+            let result = first_slot(
+                opening,
+                |after| {
+                    reads += 1;
+                    assert_eq!(after, 0);
+                    Ok(Some(timed(700_000)))
+                },
+                || {
+                    assert!(opening);
+                    Ok(700_000 + age)
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!((reads, result.source_100ns), (1, 700_000));
+        }
+    }
+
+    #[test]
+    fn only_the_opening_frame_may_catch_up_once_without_losing_a_static_sample() {
+        for next in [None, Some(1001), Some(700_000)] {
+            let mut reads = 0;
+            let mut slot = 0;
+            let result = first_slot(
+                true,
+                |after| {
+                    reads += 1;
+                    match reads {
+                        1 => {
+                            assert_eq!(after, 0);
+                            slot = 1000;
+                            Ok(Some(timed(slot)))
+                        }
+                        2 => {
+                            assert_eq!(after, 1001);
+                            Ok(next.map(|stamp| {
+                                slot = stamp;
+                                timed(slot)
+                            }))
+                        }
+                        _ => unreachable!(),
+                    }
+                },
+                || Ok(701_000),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(reads, 2);
+            assert_eq!(result.source_100ns, next.unwrap_or(1000));
+            assert_eq!(slot, result.source_100ns);
+        }
+    }
+
+    #[test]
+    fn never_publish_a_replaced_slot_when_its_read_fails_or_time_regresses() {
+        for bad in [None, Some(999), Some(1000)] {
+            let result = first_slot(
+                true,
+                |after| {
+                    if after == 0 {
+                        return Ok(Some(timed(1000)));
+                    }
+                    match bad {
+                        None => Err(windows::core::Error::from_hresult(RO_E_CLOSED)),
+                        Some(stamp) => Ok(Some(timed(stamp))),
+                    }
+                },
+                || Ok(700_000),
+            );
+            assert!(result.is_err());
+        }
+    }
 
     #[test]
     fn cancellation_wakes_an_empty_wait_and_invalidates_a_full_reply_queue() {
