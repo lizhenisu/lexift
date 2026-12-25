@@ -169,3 +169,72 @@ pub fn run() -> Result<()> {
     );
     Ok(())
 }
+
+/// Hold no growing list of readings in the process under measurement.
+pub(super) fn endurance() -> Result<()> {
+    use std::io::Write as _;
+    let dir = home();
+    let engine = acquire(&dir.join("endurance"), false)?;
+    // Installation populated its own manifest cache. The first recorded
+    // cycle must start just as cold as every subsequent cycle.
+    engine.release();
+    let input = image::open(dir.join("corpus/one.png"))
+        .unwrap()
+        .into_rgba8();
+    let expected = std::fs::read_to_string(dir.join("corpus/one.txt")).unwrap();
+    assert!(!expected.is_empty());
+    let mut log = std::fs::File::create_new(dir.join("endurance.jsonl")).unwrap();
+    let mut first_handles = None;
+    let mut peak_handles = 0;
+    let clock = Instant::now();
+    for cycle in 1..=1000 {
+        {
+            let state = engine.lock()?;
+            assert!(state.engine.is_none() && state.cache.is_none());
+        }
+        let start = Instant::now();
+        let text = scan(&engine, &input, Strategy::AutomaticKorean);
+        let loaded_us = start.elapsed().as_micros();
+        assert!(text == expected, "unexpected recognition at cycle {cycle}");
+        assert!(
+            engine
+                .lock()?
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.readers() == (true, true))
+        );
+        let loaded = sample();
+        let warm = Instant::now();
+        assert!(scan(&engine, &input, Strategy::AutomaticKorean) == expected);
+        let warm_us = warm.elapsed().as_micros();
+        engine.release_korean();
+        assert!(
+            engine
+                .lock()?
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.readers() == (true, false))
+        );
+        engine.release();
+        {
+            let state = engine.lock()?;
+            assert!(state.engine.is_none() && state.cache.is_none());
+        }
+        let retired = sample();
+        let handles = retired["handles"].as_u64().unwrap();
+        first_handles.get_or_insert(handles);
+        peak_handles = peak_handles.max(handles);
+        let item = json!({
+            "cycle":cycle, "elapsed_us":clock.elapsed().as_micros(), "load_us":loaded_us,
+            "warm_us":warm_us, "exact":true, "characters":text.chars().count(),
+            "loaded":loaded, "retired":retired,
+        });
+        writeln!(log, "{item}").unwrap();
+        if cycle % 100 == 0 {
+            println!("verified {cycle} full dual reader lifetimes");
+        }
+    }
+    log.sync_all().unwrap();
+    assert!(peak_handles <= first_handles.unwrap() + 1);
+    Ok(())
+}

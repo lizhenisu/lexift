@@ -33,6 +33,12 @@ fn performance() -> Result<()> {
     performance::run()
 }
 #[test]
+#[ignore = "one thousand isolated dual reader lifetimes with controlled local models"]
+fn endurance() -> Result<()> {
+    performance::endurance()
+}
+
+#[test]
 #[ignore = "balanced ONNX thread comparison and 50 release cycles"]
 fn stress() -> Result<()> {
     performance::compare()

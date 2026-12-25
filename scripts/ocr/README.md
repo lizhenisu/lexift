@@ -22,6 +22,7 @@ pwsh -NoProfile -File scripts/ocr/reference.ps1 -Run $runId -LegacyOcr $referenc
 | Seams | 在分块界限上下复核六种重复行版式、4,000 万像素稀疏长页、运行中取消、延迟释放和重试。 |
 | Performance | 8 次双模型加载与释放、句柄、CPU、工作集、提交内存、4,000 万像素边界。 |
 | Stress | 均衡交替检查推理线程策略，再做 50 次模型加载和释放。可用 `-Cycles 200` 延长。 |
+| Endurance | 同一进程 1,000 次加载、热读和分步释放。单独运行，逐轮写出计数。 |
 | Public | 从[固定公开地址](https://github.com/lizhenisu/lexift/releases/tag/ocr-v1)下载两套 ZIP，验证逐文件大小和摘要、启用以及独立移除。会访问网络。 |
 | All | 上述各项顺序运行。 |
 
@@ -164,3 +165,15 @@ python -I -B scripts/ocr/test_threads.py
 此前 `Stress` 对照两种设置时，两组创建线程池时均禁止自旋，只有控制会话在推理结束时停止自旋的设置发生变化。两组的时间记录保留。它们不能用于判断推理过程中自旋的收益。
 
 在依赖版本的 [线程池实现](https://github.com/microsoft/onnxruntime/blob/v1.22.0/include/onnxruntime/core/platform/EigenNonBlockingThreadPool.h#L1443-L1460)中，禁止自旋会将循环次数设为零。[会话实现](https://github.com/microsoft/onnxruntime/blob/v1.22.0/onnxruntime/core/session/inference_session.cc#L2371-L2440)则在运算开始和结束时调整线程池状态。现在两种实验都请求运算结束后停止自旋，`-Mode Threads` 禁止算子内线程自旋，`-Mode Spinning` 允许自旋。后一种报告应追加 `--active`。两组按相同顺序和检查规则运行，单独比较相同线程数的数据。每次推理后的 CPU 消耗以实际进程时钟为准，不能从配置推断。
+
+## 长时间模型释放
+
+先对本地已核定的两个资源压缩包运行 `-Mode Endurance`，再执行[独立复算](endurance.py)。`All` 沿用原有组合。保留单独的受控进程，使用生产线程策略和同一张固定单行夹具。每轮从重新校验资源开始，核对两个识别器均已加载，热读一次，只释放韩文识别器，检查基础识别器仍在，最后释放所有会话与校验缓存。两次识别均须逐字符合独立标签。进程级运行库的退出另测。
+
+~~~powershell
+python -I -B scripts/ocr/test_endurance.py
+pwsh -NoProfile -File scripts/ocr/run.ps1 -Mode Endurance -ArchiveDirectory $packages -Python $python
+python -I -B scripts/ocr/endurance.py $run --host $digest
+~~~
+
+[受控测试](../../crates/ocr/src/acceptance/performance.rs)逐行输出，不随轮数保留采样列表。报告分别列出十个百轮区间的中位数、后五百轮的斜率和最后一百轮的范围。比较进程 CPU、句柄、私有内存和工作集。释放后句柄不得超过首轮加一，时间、工作集变化和真实应用空闲证据单独分析。该过程不测试屏幕取图或联网服务。

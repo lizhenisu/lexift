@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [ValidateSet('Unit','Models','Public','Accuracy','Seams','Performance','Stress','Threads','Spinning','Crops','All')][string]$Mode='Unit',
+    [ValidateSet('Unit','Models','Public','Accuracy','Seams','Performance','Stress','Endurance','Threads','Spinning','Crops','All')][string]$Mode='Unit',
     [string]$ArchiveDirectory,
     [switch]$ReviewSet,
     [string]$Python='python',
@@ -125,7 +125,7 @@ try {
             }
         }
     }
-    if ($Mode -in 'Models','Accuracy','Seams','Performance','Stress','Threads','Spinning','Crops','All') {
+    if ($Mode -in 'Models','Accuracy','Seams','Performance','Stress','Endurance','Threads','Spinning','Crops','All') {
         if (-not $ArchiveDirectory) {throw 'pass the verified archive directory explicitly'}
         $packages=Join-Path $dir 'packages'
         New-Item -ItemType Directory -Path $packages | Out-Null
@@ -139,6 +139,7 @@ try {
         }
         & $Python -I -B (Join-Path $PSScriptRoot 'generate.py') (Join-Path $dir 'corpus')
         if ($LASTEXITCODE -ne 0) { throw 'could not generate synthetic OCR fixtures' }
+        if ($Mode -eq 'Endurance'){Invoke-Case 'endurance'}
         if ($Mode -eq 'Threads'){Invoke-Case 'thread_comparison'}
         if ($Mode -eq 'Spinning'){Invoke-Case 'spinning_comparison'}
         if ($Mode -eq 'Crops') {
