@@ -30,6 +30,11 @@ namespace Lexift.SelectionTests
                 uint quality, uint pitch, string face);
             [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
 
+            [DllImport("kernel32.dll", CharSet=CharSet.Ansi, ExactSpelling=true)]
+            static extern IntPtr GetProcAddress(IntPtr module, string name);
+            [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+            delegate int Spans(IntPtr window, int create, int a, int b, int c, int d);
+
             readonly Source host;
             readonly WindowProc route;
             readonly bool rich;
@@ -37,13 +42,16 @@ namespace Lexift.SelectionTests
             readonly int fontPixels;
             readonly int first;
             readonly int end;
+            readonly int primaryEnd;
+            readonly Spans spans;
+            IntPtr controller;
             readonly string[] lines;
             readonly int newline;
             readonly bool negative;
             IntPtr module, font, prior;
             int forbidden;
 
-            public RangeCase(Source host, int dpi, bool rich, string scenario, string id)
+            public RangeCase(Source host, int dpi, bool rich, string scenario, string id, string helper)
             {
                 this.host = host;
                 this.rich = rich;
@@ -53,7 +61,11 @@ namespace Lexift.SelectionTests
                     (dpi != 96 && dpi != 120) || !Guid.TryParseExact(id, "N", out _))
                     throw new InvalidOperationException("test owner");
                 string intro = "Prefix ";
+                bool islands = scenario == "islands";
+                if (islands != !string.IsNullOrEmpty(helper) || (islands && !rich))
+                    throw new InvalidOperationException("controller mode");
                 lines = scenario switch {
+                    "islands" => new[] { "First 测试 84", "Final 97" },
                     "single" => new[] { "First 测试 β🚀 86" },
                     "multi" or "reverse" or "readonly" => new[] { "First 测试 84", "Second β 32", "Final 97" },
                     "password" or "empty" => new[] { "Controlled 21" },
@@ -61,10 +73,12 @@ namespace Lexift.SelectionTests
                 };
                 negative = scenario == "empty" || scenario == "password";
                 string br = rich ? "\r" : "\r\n";
-                newline = br.Length;
-                string value = string.Join(br, lines);
+                string separator = islands ? " stop\rUnselected 15\rstart " : br;
+                newline = separator.Length;
+                string value = string.Join(separator, lines);
                 first = intro.Length;
                 end = first + (scenario == "empty" ? 0 : value.Length);
+                primaryEnd = islands ? first + lines[0].Length : end;
                 fontPixels = 20 * dpi / 96;
                 try {
                     if (rich) {
@@ -93,7 +107,17 @@ namespace Lexift.SelectionTests
                         throw new InvalidOperationException("activate");
                     SetFocus(host.edit);
                     bool reverse = scenario == "reverse";
-                    SendMessageW(host.edit, 0xb1, (IntPtr)(reverse ? end : first), (IntPtr)(reverse ? first : end));
+                    SendMessageW(host.edit, 0xb1, (IntPtr)(reverse ? primaryEnd : first), (IntPtr)(reverse ? first : primaryEnd));
+                    if (islands) {
+                        if (!System.IO.Path.IsPathFullyQualified(helper)) throw new InvalidOperationException("controller path");
+                        controller = LoadLibraryExW(helper, IntPtr.Zero, 0x800);
+                        if (controller == IntPtr.Zero) throw new Win32Exception();
+                        var function = GetProcAddress(controller, "ConfirmRanges");
+                        if (function == IntPtr.Zero) throw new Win32Exception();
+                        spans = Marshal.GetDelegateForFunctionPointer<Spans>(function);
+                        if (spans(host.edit, 1, first, primaryEnd, primaryEnd + newline, end) == 0)
+                            throw new InvalidOperationException("could not select two ranges");
+                    }
                     Verify();
                 } catch {
                     Dispose();
@@ -114,7 +138,9 @@ namespace Lexift.SelectionTests
             {
                 host.Pump();
                 long range = SendMessageW(host.edit, 0xb0, IntPtr.Zero, IntPtr.Zero).ToInt64();
-                if ((range & 0xffff) != first || (range >> 16 & 0xffff) != end)
+                if (spans != null && spans(host.edit, 0, first, primaryEnd, primaryEnd + newline, end) == 0)
+                    throw new InvalidOperationException("non-adjacent selection changed");
+                if ((range & 0xffff) != first || (range >> 16 & 0xffff) != primaryEnd)
                     throw new InvalidOperationException("selection changed");
                 if (GetFocus() != host.edit || GetForegroundWindow() != host.Root || forbidden != 0)
                     throw new InvalidOperationException("focus or input changed");
@@ -160,6 +186,11 @@ namespace Lexift.SelectionTests
                         Add(marks, offset + line.Length - 1);
                         offset += line.Length + newline;
                     }
+                    if (spans != null) {
+                        Add(marks, primaryEnd + 2);
+                        Add(marks, primaryEnd + 9);
+                        Add(marks, primaryEnd + newline - 3);
+                    }
                     Add(marks, 1);
                     Add(marks, end + 2);
                 }
@@ -173,6 +204,8 @@ namespace Lexift.SelectionTests
                     host.edit = IntPtr.Zero;
                 }
                 GC.KeepAlive(route);
+                if (controller != IntPtr.Zero && !FreeLibrary(controller)) throw new InvalidOperationException("controller release");
+                controller = IntPtr.Zero;
                 if (font != IntPtr.Zero && !DeleteObject(font)) throw new InvalidOperationException("font release");
                 font = IntPtr.Zero;
                 if (module != IntPtr.Zero && !FreeLibrary(module)) throw new InvalidOperationException("rich edit release");

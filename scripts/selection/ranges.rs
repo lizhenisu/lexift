@@ -34,7 +34,7 @@ impl Source<'_> {
             cbSize: size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
-        let mut title = [0u16; 96];
+        let mut title = [0u16; 320];
         let mut editor = [0u16; 64];
         // SAFETY: Inspect only the two named windows of the test process.
         // First check the exact foreground, owner, thread and focus. Only
@@ -57,16 +57,100 @@ impl Source<'_> {
                 GetWindowTextW(self.root, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
             let m =
                 GetClassNameW(self.field, editor.as_mut_ptr(), editor.len() as i32).max(0) as usize;
+            let title = String::from_utf16_lossy(&title[..n]);
+            let class = String::from_utf16_lossy(&editor[..m]);
+            let class_ok = if self.class == "WPF" {
+                self.root == self.field && class.starts_with("HwndWrapper[")
+            } else {
+                class.eq_ignore_ascii_case(self.class)
+            };
             require(
-                title[..n]
-                    .iter()
-                    .copied()
-                    .eq(format!("Lexift controlled range {}", self.nonce).encode_utf16())
-                    && String::from_utf16_lossy(&editor[..m]).eq_ignore_ascii_case(self.class),
+                class_ok && title == format!("Lexift controlled range {}", self.nonce),
                 "identity",
             )
         }
     }
+}
+
+// The fixture owns two selections. After the product read,
+// ask the provider for capability and count only. A client that exposes
+// just one range must never be reported as successful multi-selection.
+fn provider_count(source: &Source<'_>) -> io::Result<(i32, i32)> {
+    use windows::{
+        Win32::{
+            Foundation::HWND as Window,
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize,
+            },
+            UI::Accessibility::{
+                CUIAutomation8, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+            },
+        },
+        core::IUnknown,
+    };
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: Constructed only after successful initialization.
+            unsafe { CoUninitialize() };
+        }
+    }
+    source.check()?;
+    // SAFETY: The test window is brought up on a separate process. Verify
+    // its identity and password state before asking for the range count.
+    // No text is read here. All interfaces drop before the apartment.
+    let observe = || unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _guard = Apartment;
+        let client: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_INPROC_SERVER)?;
+        let anchor = client.ElementFromHandle(Window(source.field))?;
+        if anchor.CurrentProcessId()? as u32 != source.owner
+            || anchor.CurrentNativeWindowHandle()?.0 != source.field
+        {
+            return windows::core::Result::Ok(None);
+        }
+        let mut element = if source.class == "WPF" {
+            client.GetFocusedElement()?
+        } else {
+            anchor.clone()
+        };
+        let mut observation = None;
+        let walker = client.RawViewWalker()?;
+        for _ in 0..24 {
+            if element.CurrentProcessId()? as u32 != source.owner
+                || element.CurrentIsPassword()?.as_bool()
+                || !element.CurrentIsEnabled()?.as_bool()
+            {
+                return Ok(None);
+            }
+            if observation.is_none()
+                && let Ok(pattern) =
+                    element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            {
+                observation = Some((
+                    pattern.SupportedTextSelection()?.0,
+                    pattern.GetSelection()?.Length()?,
+                ));
+            }
+            if client.CompareElements(&element, &anchor)?.as_bool() {
+                return Ok(observation);
+            }
+            element = walker.GetParentElement(&element)?;
+        }
+        Ok(None)
+    };
+    let pair = observe()
+        .ok()
+        .flatten()
+        .ok_or_else(|| io::Error::other("observation"))?;
+    source.check()?;
+    require(
+        (0..=2).contains(&pair.0) && (0..=32).contains(&pair.1),
+        "provider",
+    )?;
+    Ok(pair)
 }
 
 fn contains(r: Rect, x: i32, y: i32) -> bool {
@@ -74,9 +158,11 @@ fn contains(r: Rect, x: i32, y: i32) -> bool {
         && (r.y()..r.y().saturating_add(r.height())).contains(&y)
 }
 
-fn geometry(controls: &[i32], rects: &[Rect], rows: usize) -> io::Result<()> {
+fn geometry(controls: &[i32], rects: &[Rect], rows: usize, split: bool) -> io::Result<()> {
     require(
-        controls.len() == 8 + 4 * rows && rects.len() >= rows && rects.len() <= 32,
+        controls.len() == 8 + 4 * rows + if split { 6 } else { 0 }
+            && rects.len() >= rows
+            && rects.len() <= 32,
         "count",
     )?;
     let client = Rect::new(controls[0], controls[1], controls[2], controls[3]);
@@ -102,6 +188,19 @@ fn geometry(controls: &[i32], rects: &[Rect], rows: usize) -> io::Result<()> {
             .filter(|r| contains(*rect, rect.x(), r[1]))
             .count();
         require(bands == 1, "bands")?;
+    }
+    if split {
+        let gap = &controls[4 + 4 * rows..];
+        require(
+            rows == 2
+                && gap[1] == selected[1]
+                && gap[5] == selected[5]
+                && gap[1] < gap[3]
+                && gap[3] < gap[5]
+                && gap[0] > selected[2]
+                && gap[4] < selected[4],
+            "gap",
+        )?;
     }
     let mut previous = None;
     for row in selected.chunks_exact(4) {
@@ -151,7 +250,7 @@ pub(super) fn run() -> io::Result<()> {
     require(
         id.len() == 32
             && id.bytes().all(|b| b.is_ascii_hexdigit())
-            && matches!(*class, "EDIT" | "RICHEDIT50W")
+            && (matches!(*class, "EDIT" | "RICHEDIT50W") || (*class == "WPF" && *case == "card"))
             && matches!(*dpi, "96" | "120"),
         "fixture",
     )?;
@@ -168,14 +267,24 @@ pub(super) fn run() -> io::Result<()> {
         .map(|v| v.parse::<i32>())
         .collect::<Result<_, _>>()
         .map_err(|_| input())?;
+    let split = matches!(*case, "islands" | "card");
     let rows = match *case {
+        "islands" if *class == "RICHEDIT50W" => 2,
+        "card" if *class == "WPF" => 2,
         "single" => 1,
         "multi" | "reverse" | "readonly" => 3,
         "empty" | "password" => 0,
         _ => return Err(io::Error::other("scenario")),
     };
     require(
-        marks.len() == if rows == 0 { 4 } else { 8 + 4 * rows },
+        marks.len()
+            == if rows == 0 {
+                4
+            } else if split {
+                22
+            } else {
+                8 + 4 * rows
+            },
         "markers",
     )?;
     lexift_platform::enable_per_monitor_dpi().map_err(|_| io::Error::other("dpi"))?;
@@ -198,12 +307,39 @@ pub(super) fn run() -> io::Result<()> {
     let elapsed = start.elapsed().as_micros();
     source.check()?;
     require(target.is_foreground() && tick == input_tick(), "changed")?;
+    let count = if split {
+        let (capability, count) = provider_count(&source)?;
+        let shape = match result.as_ref() {
+            Ok(Some(value)) => match value.text.as_str() {
+                "First 测试 84\nFinal 97" => "both",
+                "Final 97\nFirst 测试 84" => "inverted",
+                "First 测试 84" => "first",
+                "Final 97" => "last",
+                _ => "other",
+            },
+            Ok(None) => "empty",
+            Err(_) => "error",
+        };
+        require(target.is_foreground() && tick == input_tick(), "changed")?;
+        println!("observed {capability} {count} {shape}");
+        count
+    } else {
+        0
+    };
     let (kind, n) = match (*case, result) {
         ("empty", Ok(None)) => ("empty", 0),
         ("password", Err(Error::Protected)) => ("protected", 0),
         (_, Ok(Some(snapshot))) if rows > 0 => {
-            let kind = compare(&snapshot.text, rows == 3)?;
-            geometry(&marks, &snapshot.rects, rows)?;
+            let kind = if split {
+                require(
+                    count == 2 && snapshot.text == "First 测试 84\nFinal 97",
+                    "subranges",
+                )?;
+                "separate"
+            } else {
+                compare(&snapshot.text, rows == 3)?
+            };
+            geometry(&marks, &snapshot.rects, rows, split)?;
             (kind, snapshot.rects.len())
         }
         (_, Err(error)) => {
@@ -225,21 +361,34 @@ mod tests {
             0, 0, 180, 80, 30, 10, 110, 10, 25, 30, 90, 30, 5, 10, 129, 30,
         ];
         let rows = [Rect::new(28, 4, 86, 14), Rect::new(23, 24, 70, 14)];
-        assert!(geometry(&plan, &rows, 2).is_ok());
-        assert!(geometry(&plan, &[Rect::new(23, 4, 91, 34); 2], 2).is_err());
+        assert!(geometry(&plan, &rows, 2, false).is_ok());
+        assert!(geometry(&plan, &[Rect::new(23, 4, 91, 34); 2], 2, false).is_err());
+    }
+
+    #[test]
+    fn two_selections_exclude_both_partial_lines_and_the_whole_middle_row() {
+        let plan = [
+            0, 0, 180, 80, 30, 10, 110, 10, 25, 50, 90, 50, 119, 10, 45, 30, 16, 50, 5, 10, 129, 50,
+        ];
+        let first = Rect::new(28, 4, 86, 14);
+        let last = Rect::new(23, 44, 70, 14);
+        assert!(geometry(&plan, &[first, last], 2, true).is_ok());
+        assert!(geometry(&plan, &[first, last, Rect::new(28, 24, 50, 14)], 2, true).is_err());
+        assert!(geometry(&plan, &[Rect::new(28, 4, 95, 14), last], 2, true).is_err());
+        assert!(geometry(&plan, &[first, Rect::new(12, 44, 85, 14)], 2, true).is_err());
     }
 
     #[test]
     fn glyphs_require_both_line_edges_and_both_exclusions() {
         let plan = [-100, 10, 80, 100, -90, 20, -63, 20, -97, 20, -55, 20];
-        assert!(geometry(&plan, &[Rect::new(-95, 11, 35, 16)], 1).is_ok());
+        assert!(geometry(&plan, &[Rect::new(-95, 11, 35, 16)], 1, false).is_ok());
         for r in [
             Rect::new(-95, 11, 32, 16),
             Rect::new(-99, 11, 38, 16),
             Rect::new(-95, 11, 44, 16),
             Rect::new(-95, 9, 35, 19),
         ] {
-            assert!(geometry(&plan, &[r], 1).is_err());
+            assert!(geometry(&plan, &[r], 1, false).is_err());
         }
         assert!(compare("First 测试 84\r\nSecond β 32\nFinal 97", true).is_err());
         assert!(compare("First 测试 β🚀 86 ", false).is_err());

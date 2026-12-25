@@ -16,9 +16,11 @@ $arguments = @('--edition=2024','-C','strip=debuginfo','-C','opt-level=2','-D','
 $directories = $artifacts.filenames | Where-Object { $_ -match '\.(rlib|dll)$' } |
     ForEach-Object { [IO.Path]::GetDirectoryName($_) } | Sort-Object -Unique
 foreach ($path in $directories) { $arguments += @('-L',"dependency=$path") }
-foreach ($name in 'lexift_platform','windows_sys','raw_window_handle') {
+foreach ($name in 'lexift_platform','windows_sys','windows','raw_window_handle') {
     $package = @($artifacts | Where-Object {
-        $_.target.name -eq $name -and ($name -ne 'windows_sys' -or $_.features -contains 'Win32_System_JobObjects')
+        $_.target.name -eq $name -and ($name -ne 'windows' -or
+            ($_.package_id.EndsWith('windows@0.62.2') -and $_.features -contains 'Win32_UI_Accessibility')) -and
+            ($name -ne 'windows_sys' -or $_.features -contains 'Win32_System_JobObjects')
     })
     $libraries = @($package.filenames | Where-Object { $_ -like '*.rlib' })
     if ($libraries.Count -ne 1) { throw "ambiguous library $name" }
