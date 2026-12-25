@@ -56,6 +56,33 @@ class HostTests(unittest.TestCase):
         self.assertEqual(summary["observed_after_drag_ms"], 120200)
         self.assertEqual(summary["idle_cpu_ticks"], 2100000)
 
+    def test_heap_probe_preserves_the_release_and_rejects_changed_counts(self):
+        for arm in ("observe", "offer"):
+            data = deepcopy(self.data)
+            data["setup.json"][0]["heap"] = arm
+            cost = 0 if arm == "observe" else 1124000
+            item = dict(action=arm, duration_ns=cost,
+                        before=[[120, 240, 480], [390, 20, 230]],
+                        after=[[120, 240, 480], [320, 20, 230]])
+            data["heap.json"] = [item]
+            result = replay(data)
+            self.assertEqual(result["heap"], item)
+            self.assertEqual(result["exact"], 3)
+            with self.assertRaises(ValueError):
+                replay(data, True)
+            data["retirement.json"] = [result]
+            self.assertEqual(replay(data, True), result)
+            for name, value in (("action", "different"), ("before", [None, None]),
+                                ("after", [[2, 1, 3], [1, 2, 4]]), ("duration_ns", not cost),
+                                ("duration_ns", int(not cost)), ("before", [[1, 2, 3], [0, 2, 3]])):
+                copy = deepcopy(data)
+                copy["heap.json"][0][name] = value
+                with self.subTest(arm=arm, name=name), self.assertRaises(ValueError):
+                    replay(copy)
+            data["heap.json"].append(item)
+            with self.assertRaises(ValueError):
+                replay(data)
+
     def test_corrupt(self):
         for name, index, changes in [
             ("release.json", 0, dict(same_process=1)),

@@ -325,7 +325,18 @@ impl Desktop {
                 {
                     self.ocr.deadline = None;
                     let engine = self.profile.ocr.clone();
-                    cx.background_spawn(async move { engine.release() }).await;
+                    #[cfg(all(windows, feature = "native-tests"))]
+                    let profile = audit::profile(&self.profile);
+                    cx.background_spawn(async move {
+                        engine.release();
+                        #[cfg(all(windows, feature = "native-tests"))]
+                        if let Some(root) = profile {
+                            // The diagnostic driver separately requires a complete
+                            // receipt. A probe failure cannot block retirement.
+                            let _ = audit::after_release(&root);
+                        }
+                    })
+                    .await;
                     #[cfg(feature = "native-tests")]
                     self.profile.mark("ocr-released", cx).await;
                 } else {

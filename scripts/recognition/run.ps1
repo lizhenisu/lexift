@@ -12,6 +12,7 @@ param(
     [ValidateSet(96,120)][int]$AuditDpi=120,
     [switch]$Idle,
     [switch]$Retirement,
+    [ValidateSet('None','Observe','Offer')][string]$HeapTrial='None',
     [ValidatePattern('\A[A-F0-9]{64}\z')][string]$AppSha256,
     [ValidatePattern('\A[A-F0-9]{64}\z')][string]$SourceSha256,
     [switch]$FirstUse,
@@ -25,7 +26,7 @@ if ($Retirement) {
     }
     $Language=$Language.ToLowerInvariant()
     $Cycles=0
-} elseif ($AppSha256 -or $SourceSha256) {throw 'retirement parameters only'}
+} elseif ($AppSha256 -or $SourceSha256 -or $HeapTrial -ne 'None') {throw 'retirement parameters only'}
 if ($RegionAudit -ne 'None') {
     if ($Idle -or $FirstUse -or $SetupOnly -or $Check -or $PSBoundParameters.ContainsKey('Cycles') -or
         ($RegionAudit -ne 'Late' -and $PSBoundParameters.ContainsKey('AuditDpi'))) {
@@ -147,7 +148,19 @@ recent_limit = 5
     } else { Start-OcrSource -Dpi 120 }
     $setup=@{hash=(Get-FileHash -LiteralPath $executable).Hash; owner='controlled'; physical_source='fixture HWND'; language=$Language; cycles=$Cycles}
     if ($RegionAudit -ne 'None') { New-RegionAudit $setup }
-    if ($Retirement) { $setup.retirement=$true; $setup.source_sha256=$SourceSha256 }
+    if ($Retirement) {
+        $setup.retirement=$true
+        $setup.source_sha256=$SourceSha256
+        if ($HeapTrial -ne 'None') {
+            Assert-OcrProfile
+            $setup.heap=$HeapTrial.ToLowerInvariant()
+            $probe=Join-Path $directory 'ocr-heap-probe'
+            New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null
+            $probeKey=[Lexift.Installation.Native]::Inspect($probe,$true)
+            if (!$probeKey) {throw 'heap scope'}
+            [IO.File]::Open((Join-Path $probe $setup.heap),'CreateNew','Write','None').Dispose()
+        }
+    }
     Write-Record 'setup.json' $setup
     $stage='launch'
     $app=New-Launch @("--$Language",'--background','--test-ocr-source',$desktopSource.Argument,'--test-translation-port',[string]$port)

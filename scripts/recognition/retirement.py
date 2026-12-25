@@ -10,7 +10,7 @@ from audit import REQUEST, digest, read, require, rows, same
 
 LIMITS = {"setup.json": 2048, "usage.jsonl": 12288, "passes.jsonl": 2048,
           "release.json": 512, "requests.jsonl": 2048, "checks.jsonl": 4096,
-          "timing.jsonl": 2048, "retirement.json": 2048, "result.json": 1024}
+          "timing.jsonl": 2048, "retirement.json": 2048, "result.json": 1024, "heap.json": 512}
 ORDER = ["initial", "loaded", "extended", *(f"idle-{i}" for i in range(8)),
          "released", "settled", "reloaded"]
 SERIES = ("at_ms", "cpu_ticks", "private", "working", "threads", "handles", "gpu_count")
@@ -44,11 +44,29 @@ def memory(samples):
     return {s["label"]: s for s in samples}
 
 
+def heap_trial(blob, action):
+    require(action in ("observe", "offer"), "unrecognized heap arm")
+    row, = rows(blob)
+    require(set(row) == {"action", "duration_ns", "before", "after"}
+            and row["action"] == action and integer(row["duration_ns"])
+            and (row["duration_ns"] > 0) == (action == "offer"), "heap arm or duration")
+    for key in ("before", "after"):
+        values = row[key]
+        require(type(values) is list and len(values) == 2
+                and all(type(part) is list and len(part) == 3 and all(integer(x) for x in part)
+                        for part in values), "missing heap or page summary")
+        (used, commit, reserve), (private, _, images) = values
+        require(0 < used <= commit <= reserve and private > 0 and images > 0, "incomplete heap counts")
+    return row
+
 def review(fetch, app, source, final):
     require(digest(app) and digest(source) and app != source, "binary identity")
     setup, = rows(fetch("setup.json"))
     language = setup["language"]
     require(language in ("zh", "en"), "locale")
+    arm = {}
+    if "heap" in setup:
+        arm["heap"] = heap_trial(fetch("heap.json"), setup.pop("heap"))
     same(setup, dict(language=language, cycles=0, owner="controlled", physical_source="fixture HWND",
                      hash=app, source_sha256=source, retirement=True), "test scope")
     same(rows(fetch("requests.jsonl")), [REQUEST]*3, "translation identity")
@@ -87,7 +105,7 @@ def review(fetch, app, source, final):
     for i in range(8):
         expected = b["closed_ms"]+5000+i*15000
         require(expected <= at(f"idle-{i}") <= expected+2500, "idle sample time")
-    summary = dict(language=language, app=app, source=source, exact=3, latency_ms=latency,
+    summary = dict(**arm, language=language, app=app, source=source, exact=3, latency_ms=latency,
                    absent_after_drag_ms=lo-b["drag_ms"], observed_after_drag_ms=hi-b["drag_ms"],
                    idle_ms=at("idle-7")-at("idle-0"),
                    idle_cpu_ticks=data["idle-7"]["cpu_ticks"]-data["idle-0"]["cpu_ticks"],

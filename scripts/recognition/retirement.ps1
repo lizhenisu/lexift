@@ -130,6 +130,24 @@ function Wait-RecognitionRelease([long]$Until,[switch]$Final) {
     }
 }
 
+function Save-HeapReceipt {
+    if ($HeapTrial -eq 'None') {return}
+    Assert-QuietCards
+    Assert-OcrProfile
+    if ([Native]::Inspect($probe,$true) -cne $probeKey -or
+        ![Native]::Inspect((Join-Path $probe 'started'),$false)) { throw 'heap marker changed' }
+    $path=Join-Path $probe 'counts.json'
+    $key=[Native]::Inspect($path,$false)
+    if (!$key) { throw 'missing heap observation' }
+    $stream=[IO.File]::Open($path,'Open','Read','Read')
+    try {
+        if ($stream.Length -lt 32 -or $stream.Length -gt 512 -or
+            [Native]::FileIdentity($stream.SafeFileHandle) -cne $key) {throw 'heap observation identity'}
+        $output=[IO.File]::Open((Join-Path $evidence 'heap.json'),'CreateNew','Write','None')
+        try {$stream.CopyTo($output)} finally {$output.Dispose()}
+    } finally {$stream.Dispose()}
+}
+
 function Test-RecognitionRetirement {
     $script:stage='retirement-initial'
     $counters=[Lexift.Lifecycle.GpuCounters]::new()
@@ -159,6 +177,7 @@ function Test-RecognitionRetirement {
         [Threading.Thread]::Sleep(3000)
         Assert-QuietCards
         Save-RetirementPoint 'settled'
+        Save-HeapReceipt
         Assert-OcrPackages -Base
         Set-CardVisibility $true
         $third=Invoke-RecognitionPass 'reload' 120 3

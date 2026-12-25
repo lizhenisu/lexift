@@ -1,4 +1,4 @@
-//! Two opt-in native-test observations on the existing controlled source.
+//! Opt-in native-test observations on the existing controlled source.
 //! The UI thread only clones a path. No capture, request or fake answer here.
 use super::{AtomicBool, Duration, Error, Frozen, Instant, Ordering, Profile, Region};
 use lexift_capture::Image;
@@ -89,6 +89,51 @@ fn owner(root: &Path, args: &[String]) -> Option<u32> {
     .then_some(pid)
 }
 
+fn active_owner(root: &Path) -> Result<u32, Error> {
+    let args = std::env::args_os()
+        .skip(1)
+        .take(9)
+        .map(|arg| arg.into_string())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| Error::Cancelled)?;
+    owner(root, &args).ok_or(Error::Cancelled)
+}
+
+/// Only the desktop retirement harness can request this extra observation.
+/// The caller is the worker that has already finished releasing OCR sessions.
+/// Do not wait here, trim the working set, or read another process's memory.
+pub(super) fn after_release(root: &Path) -> Result<(), Error> {
+    let folder = root.join("ocr-heap-probe");
+    if matches!(folder.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let gate = Gate {
+        folder,
+        pid: active_owner(root)?,
+    };
+    gate.check()?;
+    let observe = empty(&gate.folder.join("observe"))?;
+    let offer = empty(&gate.folder.join("offer"))?;
+    require(observe != offer)?;
+    // Claim just one observation per process. Even an interrupted attempt
+    // must not permit a second hint on a subsequent idle deadline.
+    gate.write("started", &[])?;
+    let before = lexift_platform::diagnostic_memory();
+    let elapsed = if offer {
+        let start = Instant::now();
+        lexift_platform::optimize_diagnostic_heap().map_err(|_| Error::Runtime)?;
+        start.elapsed().as_nanos()
+    } else {
+        0
+    };
+    let after = lexift_platform::diagnostic_memory();
+    let measurement = serde_json::json!({
+        "action":if offer {"offer"}else{"observe"},
+        "duration_ns":elapsed, "before":before, "after":after
+    });
+    gate.write("counts.json", measurement.to_string().as_bytes())
+}
+
 pub(super) struct Gate {
     folder: PathBuf,
     pid: u32,
@@ -171,13 +216,7 @@ pub(super) fn before(
     if matches!(dir.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound) {
         return Ok(None);
     }
-    let args = std::env::args_os()
-        .skip(1)
-        .take(9)
-        .map(|arg| arg.into_string())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| Error::Cancelled)?;
-    let pid = owner(root, &args).ok_or(Error::Cancelled)?;
+    let pid = active_owner(root)?;
     require(
         lexift_desktop_capture::is_fixture(pid) && safe_directory(&dir) && (1..=3).contains(&id),
     )?;
