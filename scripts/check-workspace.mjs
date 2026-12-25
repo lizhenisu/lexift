@@ -47,14 +47,24 @@ if (JSON.stringify(recorder?.features?.['prepare-profile']) !== '["native-tests"
   errors.push('Recording preparation profiling must require native-tests')
 }
 // Only a deliberately selected test binary can arm the private cursor source.
-const proof = new Map([
-  ['lexift-next', ['native-tests', 'lexift-desktop-capture/pointer-proof']],
-  ['lexift-desktop-capture', ['native-tests']],
+const cursorTests = new Map([
+  ['pointer-proof', new Map([
+    ['lexift-next', ['native-tests', 'lexift-desktop-capture/pointer-proof']],
+    ['lexift-desktop-capture', ['native-tests']],
+  ])],
+  ['window-pointer-proof', new Map([
+    ['lexift-next', ['pointer-proof', 'lexift-desktop-capture/window-pointer-proof']],
+    ['lexift-desktop-capture', [
+      'pointer-proof', 'windows-sys/Win32_System_LibraryLoader', 'windows-sys/Win32_System_SystemInformation',
+    ]],
+  ])],
 ])
-for (const [name, allowed] of proof) {
-  const enabled = workspace.packages.find(pkg => pkg.name === name)?.features?.['pointer-proof']
-  if (enabled?.length !== allowed.length || !allowed.every(feature => enabled.includes(feature))) {
-    errors.push(name + ' has an invalid pointer-proof feature boundary')
+for (const [key, owners] of cursorTests) {
+  for (const [name, allowed] of owners) {
+    const enabled = workspace.packages.find(pkg => pkg.name === name)?.features?.[key]
+    if (enabled?.length !== allowed.length || !allowed.every(feature => enabled.includes(feature))) {
+      errors.push(name + ' has an invalid ' + key + ' feature boundary')
+    }
   }
 }
 if (/^name = "(?:i-)?slint(?:-|")/m.test(read('Cargo.lock'))) errors.push('Slint in the dependency graph')
@@ -69,15 +79,18 @@ for (const pkg of workspace.packages) {
         enables.some(feature => feature === 'prepare-profile' || feature.endsWith('/prepare-profile'))) {
       errors.push(pkg.name + ' implicitly enables recording preparation profiling')
     }
-    if (name === 'pointer-proof' ? !proof.has(pkg.name) :
-        enables.some(feature => feature === 'pointer-proof' || feature.endsWith('/pointer-proof'))) {
-      errors.push(pkg.name + ' may enable the private cursor outside pointer-proof')
+    // The two exact feature lists above are the only allowed opt-ins.
+    if (cursorTests.has(name) ? !cursorTests.get(name).has(pkg.name) :
+        enables.some(feature => cursorTests.has(feature.split('/').at(-1)))) {
+      errors.push(pkg.name + ' may enable cursor testing through an unrelated feature')
     }
   }
   for (const dep of pkg.dependencies) {
     if (dep.features.some(feature => adapters.has(feature))) errors.push(pkg.name + ' enables an adapter experiment')
     if (dep.features.includes('prepare-profile')) errors.push(pkg.name + ' unconditionally enables prepare-profile')
-    if (dep.features.includes('pointer-proof')) errors.push(pkg.name + ' unconditionally enables pointer-proof')
+    if (dep.features.some(feature => cursorTests.has(feature))) {
+      errors.push(pkg.name + ' unconditionally enables cursor testing')
+    }
     // Use the resolved package name, including renamed, development and
     // platform-specific dependencies. GPUI Kit owns every lower-level import.
     if (/^gpui(?:[-_]|$)/.test(dep.name) && dep.name !== 'gpui-kit') {

@@ -412,9 +412,28 @@ $approved = (Get-FileHash -Algorithm SHA256 -LiteralPath 'target/pointer-build/r
 pwsh -NoProfile -File scripts/recorder/pointer.ps1 -Desktop -Binary $test -Sha256 $approved
 ```
 
-测试程序只接受专用命令和通过父进程认证的内部录制工作进程。脚本要求 `target` 下的单链接测试副本，核对摘要及测试标记，逐屏新建 `target/m3/profiles/<随机编号>`。先用错误授权码和另一屏的 HWND 分别验证退出码 71，目录必须保持原样。通过授权后，WGC 仅采集本次创建的非激活色卡窗口，以其左上角 640 × 360 物理像素为输入。私有 HCURSOR 仅用于内存解码，不读取或安装系统光标，不启用音频、键鼠、剪贴板或窗口激活。
+测试程序只接受专用命令和通过父进程认证的内部录制工作进程。脚本要求 `target` 下的单链接测试副本，核对摘要及测试标记，逐屏新建 `target/m3/profiles/<随机编号>`。先用另一启动模式、错误授权码和另一屏的 HWND 分别验证退出码 71，目录必须保持原样。通过授权后，WGC 仅采集本次创建的非激活色卡窗口，以其左上角 640 × 360 物理像素为输入。私有 HCURSOR 仅用于内存解码，不读取或安装系统光标，不启用音频、键鼠、剪贴板或窗口激活。
 
 成片使用真实录制笔迹合成器与编码器。独立解码按帧序检查初始底图、移动、反色、四边裁剪、隐藏还原及仅在末帧出现的新位置，核对原色、透明与半透明叠加、双行时间码、帧率、时长和无音轨。每屏结果和失败记录保存在 `target/m14/pointer/<UTC 时间戳>`，合成成片和空工作目录保留于对应测试目录。只有两屏均成功才写入 `complete.json`。这项检查不覆盖真实系统指针、显示器采集或前台交互。
+
+## R-04 专用窗口上的 Windows 指针
+
+此项会短暂移动真实指针。仅在解锁、独占、无人操作的双屏测试桌面单独运行。指定 `-WindowCursor`、专用程序及对应摘要，使用独立启动参数、授权文件和第 2 版收据。默认私有测试不具有此能力。错误模式、错误随机编号、另一屏的授权分别拒绝。正式程序和常规 `native-tests` 不得包含本特性。
+
+```powershell
+cargo build --offline --locked -j 1 --release -p lexift-next --bin lexift-next --features window-pointer-proof --target-dir target/pointer-build
+if ($LASTEXITCODE) { throw 'build failed' }
+$stage = New-Item -ItemType Directory -Path ('target/window-pointer-stage-' + [guid]::NewGuid().ToString('N'))
+$test = Join-Path $stage.FullName 'lexift-next.exe'
+$source = (Resolve-Path 'target/pointer-build/release/lexift-next.exe').Path
+[IO.File]::Copy($source, $test, $false)
+$approved = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
+pwsh -NoProfile -File scripts/recorder/pointer.ps1 -Desktop -WindowCursor -Binary $test -Sha256 $approved
+```
+
+首个允许绘制的帧到达后创建无激活测试窗口。起点在外面时短暂放置一个像素的独立测试窗口，用于指针移交。[设置指针形状](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setcursor)和[移动指针](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setcursorpos)仅从测试窗口的客户区发起。窗口类没有默认指针。不开输入钩子，不发送点击，不限制移动，不修改系统指针方案。检查空闲、前台、鼠标按键、位置和窗口归属。正常结束时复核位置和输入仍符合预期才还原起点。若用户接管，放弃测试，不追赶新位置。[最近一次输入时刻](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getlastinputinfo)只作附加检查，不单独用于判断输入来源。
+
+采集仍仅限原色卡 HWND。指针来自 [GetCursorInfo](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getcursorinfo)，采样前后都要求当前句柄和物理坐标与测试窗口一致，只允许测试图形交给解码器。左边和上边的图标改用偏移 32 像素的热点，热点保持在客户区，图标仍跨出编码范围。隐藏状态使用空句柄。与私有测试使用相同的逐帧像素、裁剪、末帧和动态变化判据。此项不验证桌面显示器捕获、第三方应用的指针样式或系统辅助光标。
 
 ## 录制预览的真实超时通知
 

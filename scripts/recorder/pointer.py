@@ -20,11 +20,12 @@ from verify import check_colors, probe, require, stream
 PROFILES = HERE.parents[1] / "target" / "m3" / "profiles"
 EXE = "lexift-next-pointer-proof.exe"
 ARM = "pointer-proof-arm-"
+PRIVATE = "--recording-pointer-proof"
+WINDOW = "--recording-window-pointer-proof"
 READY = "pointer-proof-ready"
 DONE = "pointer-proof-complete.json"
 MP4 = "pointer-proof-clip.mp4"
-NEEDED = ("--recording-pointer-proof", "LEXIFT_POINTER_PROOF_ID", EXE, READY, DONE)
-ACK = b"Lexift Next v1 --recording-pointer-proof\n"
+NEEDED = ("LEXIFT_POINTER_PROOF_ID", EXE, READY, DONE)
 RANGE = dict(color_range="tv", color_space="bt709", color_primaries="bt709", color_transfer="bt709")
 BASE, INK = (51, 85, 170), (27, 187, 77)
 PINK, YELLOW = (247, 22, 196), (246, 233, 28)
@@ -115,8 +116,8 @@ def cadence(ids):
     return rate
 
 
-def report(data, dpi):
-    fixed = dict(schema=1, dpi=dpi, width=640, height=360, fps=30, audio_samples=0)
+def report(data, dpi, window=False):
+    fixed = dict(schema=2 if window else 1, dpi=dpi, width=640, height=360, fps=30, audio_samples=0)
     fields = set(fixed) | {"source_frames", "frames", "updates", "stop_us"}
     require(set(data) == fields and all(type(data[k]) is int for k in fields - {"stop_us"}), "receipt")
     require(all(data[k] == v for k, v in fixed.items()), "session profile")
@@ -181,16 +182,18 @@ def pinned(path, limit):
 
 
 def arguments(args):
-    require(len(args) == 3 and args[0] in ("--binary", "--verify")
+    require(len(args) == 3 and args[0] in ("--binary", "--verify", "--window-binary", "--window-verify")
             and re.fullmatch("[0-9a-f]{32}", args[1]) and args[2] in ("96", "120"), "invocation")
-    return PROFILES / args[1], int(args[2]), args[0] == "--verify"
+    return PROFILES / args[1], int(args[2]), args[0].endswith("-verify"), args[0].startswith("--window-")
 
 
 def approved(args):
-    root, dpi, finished = arguments(args)
+    root, dpi, finished, window = arguments(args)
+    command = WINDOW if window else PRIVATE
+    ack = f"Lexift Next v1 {command}\n".encode("ascii")
     for parent in (PROFILES.parents[1], PROFILES.parent, PROFILES, root):
         safe(parent, True)
-    arm = ARM + str(dpi)
+    arm = ARM + ("window-" if window else "") + str(dpi)
     entries = {EXE, arm}
     if finished:
         entries |= {READY, DONE, MP4, "Recording"}
@@ -198,15 +201,15 @@ def approved(args):
     with pinned(root / EXE, 512 << 20) as file:
         with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as image:
             require(image[:2] == b"MZ" and all(image.find(marker.encode()) >= 0 or
-                    image.find(marker.encode("utf-16le")) >= 0 for marker in NEEDED), "wrong test binary")
-            result = dict(sha256=hashlib.sha256(image).hexdigest().upper(), dpi=dpi)
+                    image.find(marker.encode("utf-16le")) >= 0 for marker in (*NEEDED, command)), "wrong test binary")
+            result = dict(sha256=hashlib.sha256(image).hexdigest().upper(), dpi=dpi, window_cursor=window)
     if finished:
-        with pinned(root / READY, len(ACK)) as acknowledgement:
-            require(acknowledgement.read() == ACK, "wrong launch mode")
+        with pinned(root / READY, len(ack)) as acknowledgement:
+            require(acknowledgement.read() == ack, "wrong launch mode")
         require(safe(root / "Recording", True) and
                 not any((root / "Recording").iterdir()), "unfinished session")
         with pinned(root / DONE, 2048) as receipt:
-            count = report(json.load(receipt), dpi)
+            count = report(json.load(receipt), dpi, window)
         with pinned(root / MP4, 32 << 20) as clip:
             digest = hashlib.file_digest(clip, "sha256").hexdigest()
             result.update(decode(clip, count))
@@ -248,7 +251,10 @@ def check():
     require(cadence([262140, 1, 11]) == 30, "marker wrap")
     data = dict(schema=1, dpi=96, width=640, height=360, fps=30, frames=90, audio_samples=0,
                 source_frames=95, updates=90, stop_us=[1, 2, 3, 4, 5])
-    require(report(data, 96) == 90, "receipt check")
+    require(report(data, 96) == 90 and report(dict(data, schema=2), 96, True) == 90, "receipt check")
+    for mode, final, live in [("--binary", False, False), ("--verify", True, False),
+                              ("--window-binary", False, True), ("--window-verify", True, True)]:
+        require(arguments([mode, "a"*32, "120"])[1:] == (120, final, live), "test mode")
     alpha = synthetic(locations[1])
     alpha[280:312, 120:152, 0] = 77
     stale = synthetic(locations[2])
@@ -266,6 +272,8 @@ def check():
         lambda: inspect(synthetic((120, 249)), "near"), lambda: inspect(mismatch, "before"),
         lambda: cadence([10, 9]), lambda: cadence([1, 1, 1]), lambda: pose(89, 89),
         lambda: report(dict(data, audio_samples=1), 96), lambda: report(data, 120),
+        lambda: report(dict(data, schema=2), 96), lambda: report(data, 96, True),
+        lambda: arguments(["--verify-window", "0"*32, "120"]),
         lambda: report(dict(data, stop_us=[1, 2, 4, 3, 5]), 96),
         lambda: arguments(["--verify", "../", "96"]), lambda: arguments(["--verify", "0"*32, "144"]),
         lambda: arguments(["--binary", "1"*32, "96", "--extra"]),

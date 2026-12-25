@@ -7,6 +7,8 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 mod cursor;
+#[cfg(all(windows, feature = "window-pointer-proof"))]
+pub use cursor::proof::window::WindowPointerFixture;
 #[cfg(all(windows, feature = "pointer-proof"))]
 pub use cursor::proof::{PointerFixture, PointerPose};
 #[cfg(windows)]

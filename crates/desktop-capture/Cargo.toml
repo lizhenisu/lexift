@@ -12,6 +12,11 @@ workspace = true
 [features]
 native-tests = ["lexift-platform/native-tests"]
 pointer-proof = ["native-tests"]
+window-pointer-proof = [
+    "pointer-proof",
+    "windows-sys/Win32_System_LibraryLoader",
+    "windows-sys/Win32_System_SystemInformation",
+]
 
 [dependencies]
 lexift-platform.workspace = true

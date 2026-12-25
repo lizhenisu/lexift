@@ -3,7 +3,11 @@
 use super::{Paint, Plan, Worker};
 use lexift_annotation::{Bounds, Extra, Kind, Object, Session, Style};
 use lexift_capture::Rect;
-use lexift_desktop_capture::{PointerFixture, PointerPose};
+#[cfg(not(feature = "window-pointer-proof"))]
+use lexift_desktop_capture::PointerFixture;
+use lexift_desktop_capture::PointerPose;
+#[cfg(feature = "window-pointer-proof")]
+use lexift_desktop_capture::WindowPointerFixture as PointerFixture;
 use lexift_media::{Destination, Export, Format};
 use lexift_platform::Monitor;
 use lexift_recorder::{
@@ -25,7 +29,17 @@ use std::{
 };
 
 const HOLD: usize = 10;
-const PROOF_COMMAND: &str = "--recording-pointer-proof";
+const WINDOW: bool = cfg!(feature = "window-pointer-proof");
+const PROOF_COMMAND: &str = if WINDOW {
+    "--recording-window-pointer-proof"
+} else {
+    "--recording-pointer-proof"
+};
+const ARM: &str = if WINDOW {
+    "pointer-proof-arm-window-"
+} else {
+    "pointer-proof-arm-"
+};
 const ROUTE: [PointerPose; 9] = [
     PointerPose::Hidden,
     PointerPose::Near,
@@ -115,7 +129,7 @@ fn authorize() -> Option<Grant> {
     {
         return None;
     }
-    let arm = root.join(format!("pointer-proof-arm-{}", request.dpi));
+    let arm = root.join(format!("{ARM}{}", request.dpi));
     if !arm
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.len() == 0 && m.file_attributes() & 0x400 == 0)
@@ -260,6 +274,8 @@ fn layer(
 ) -> Result<(ProofLayer, async_channel::Receiver<Paint>)> {
     let area = grant.area;
     let probe = PointerFixture::new(grant.process, area)?;
+    #[cfg(feature = "window-pointer-proof")]
+    let mut probe = probe;
     let slot = Arc::new(Mutex::new(Slot::Empty));
     let requested = slot.clone();
     let (paints, receive) = async_channel::bounded(1);
@@ -399,7 +415,7 @@ fn capture(host: &Recorder, grant: &Grant) -> Result<serde_json::Value> {
         return Err(Error::Stale);
     }
     Ok(serde_json::json!({
-        "schema":1,"dpi":grant.dpi,"width":info.width,"height":info.height,
+        "schema":if WINDOW { 2 } else { 1 },"dpi":grant.dpi,"width":info.width,"height":info.height,
         "fps":video.frame_rate.get(),"frames":info.frames,"audio_samples":metrics.audio_samples,
         "source_frames":metrics.source_frames,"updates":metrics.content_updates,
         "stop_us":checkpoints,
@@ -447,8 +463,7 @@ mod tests {
     #[test]
     fn unarmed_or_ambiguous_commands_are_rejected_before_os_access() {
         let nonce = "1234567890abcdef1234567890abcdef";
-        let mut good =
-            ["--recording-pointer-proof", nonce, "96", "12345", "123456"].map(String::from);
+        let mut good = [PROOF_COMMAND, nonce, "96", "12345", "123456"].map(String::from);
         if std::process::id() == 12345 {
             good[3] = "12346".into();
         }
@@ -460,6 +475,14 @@ mod tests {
         assert!(parse(&extra, nonce).is_none());
         for (i, invalid) in [
             (0, "--other"),
+            (
+                0,
+                if WINDOW {
+                    "--recording-pointer-proof"
+                } else {
+                    "--recording-window-pointer-proof"
+                },
+            ),
             (1, "../"),
             (2, "97"),
             (3, "0"),

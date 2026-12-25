@@ -1,5 +1,8 @@
 //! Fixed, private Win32 cursors for the explicitly armed recording probe.
-//! Never inspect or install any cursor. Icon and bitmaps die in this call.
+//! The default fixture never inspects or installs a cursor. A separately
+//! armed test can show the same shapes only over its own window.
+#[cfg(feature = "window-pointer-proof")]
+pub(crate) mod window;
 use super::{Bitmap, Cursor, Point, Rect, decode, format, recording};
 use std::{io, ptr::null_mut};
 use windows_sys::Win32::{
@@ -41,12 +44,12 @@ impl PointerPose {
 struct Icon(HCURSOR);
 impl Drop for Icon {
     fn drop(&mut self) {
-        // SAFETY: A private non-shared cursor, never installed on a window.
+        // SAFETY: A private non-shared cursor, detached before destruction.
         unsafe { DestroyCursor(self.0) };
     }
 }
 
-fn private_icon(mono: bool) -> Option<Icon> {
+fn private_icon(mono: bool, hot: (i32, i32)) -> Option<Icon> {
     // Four quadrants for transparent, reverse, white and black. The two
     // monochrome planes use eight bytes per scan line, high bit first.
     let mut bits = [0u8; 1024];
@@ -93,13 +96,13 @@ fn private_icon(mono: bool) -> Option<Icon> {
         }
         image
     };
-    // SAFETY: The OS copies the two caller-owned bitmaps. Never install
-    // this handle. Only a successful return transfers cursor ownership.
+    // SAFETY: The OS copies both bitmaps. Only a successful return
+    // transfers cursor ownership.
     let h = unsafe {
         CreateIconIndirect(&ICONINFO {
             fIcon: 0,
-            xHotspot: HOT.0 as u32,
-            yHotspot: HOT.1 as u32,
+            xHotspot: hot.0 as u32,
+            yHotspot: hot.1 as u32,
             hbmMask: mask.0,
             hbmColor: color.0,
         })
@@ -138,7 +141,8 @@ impl PointerFixture {
                 .checked_add(y + HOT.1)
                 .ok_or(io::ErrorKind::InvalidData)?,
         };
-        let icon = private_icon(pose == PointerPose::Invert).ok_or(io::ErrorKind::InvalidData)?;
+        let icon =
+            private_icon(pose == PointerPose::Invert, HOT).ok_or(io::ErrorKind::InvalidData)?;
         let cursor = recording::sample(
             area,
             || crate::is_fixture(self.owner).then_some((icon.0, point)),

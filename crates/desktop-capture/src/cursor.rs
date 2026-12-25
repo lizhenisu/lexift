@@ -214,11 +214,21 @@ pub fn read() -> Option<Cursor> {
 
 #[cfg(not(any(test, feature = "native-tests")))]
 pub(super) fn read_recording(region: Rect) -> Option<Cursor> {
+    recording_cursor(region, |_| true)
+}
+
+// The explicit window test can narrow this to its own current HCURSOR.
+// Reject any other handle before reading the mask or color bitmap.
+#[cfg(any(
+    feature = "window-pointer-proof",
+    not(any(test, feature = "native-tests"))
+))]
+fn recording_cursor(region: Rect, allowed: impl Fn(&CURSORINFO) -> bool) -> Option<Cursor> {
     recording::sample(
         region,
         || {
             let info = visible()?;
-            Some((info.hCursor, position(&info)))
+            allowed(&info).then_some((info.hCursor, position(&info)))
         },
         |handle, point, area| decode(handle, point, Some(area)),
     )

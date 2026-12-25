@@ -1,10 +1,14 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([switch]$Check, [switch]$Desktop, [string]$Binary, [string]$Sha256)
+param([switch]$Check, [switch]$Desktop, [string]$Binary, [string]$Sha256, [switch]$WindowCursor)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $oracle=Join-Path $PSScriptRoot 'pointer.py'
+$primary='--recording-pointer-proof'
+$live='--recording-window-pointer-proof'
+$command=if($WindowCursor){$live}else{$primary}
+$other=if($WindowCursor){$primary}else{$live}
 
 function Read-CardIds([string]$Line) {
     if ($Line -cnotmatch '\Aready ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18})\z' -or $Matches[1] -ceq $Matches[2]) {
@@ -13,7 +17,7 @@ function Read-CardIds([string]$Line) {
     return @{96=[long]$Matches[1];120=[long]$Matches[2]}
 }
 
-if ($Check -and !$Desktop -and !$PSBoundParameters.ContainsKey('Binary') -and !$PSBoundParameters.ContainsKey('Sha256')) {
+if ($Check -and !$Desktop -and !$WindowCursor -and !$PSBoundParameters.ContainsKey('Binary') -and !$PSBoundParameters.ContainsKey('Sha256')) {
     $ids=Read-CardIds 'ready 1201 1202'
     if ($ids[96] -ne 1201 -or $ids[120] -ne 1202) {throw 'card selection'}
     foreach ($line in 'ready 1 1','ready 0 2','ready -3 1','ready 01 2','ready 3 4 5','ready 4') {
@@ -29,8 +33,9 @@ if ($Check -or !$Desktop -or !$Binary -or !$IsWindows -or $Sha256 -cnotmatch '\A
     throw 'choose -Check or -Desktop -Binary -Sha256 on Windows'
 }
 
-# No UI automation, global input, audio device, desktop capture or cursor APIs.
-# All child processes are our own. The only source commands are behind and quit.
+# WGC only sees the approved card. The separate window test additionally
+# requires its dedicated binary, command, arm and receipt type. The default
+# proof must not touch the desktop pointer.
 function New-ProofProcess([string]$Path,[string[]]$Arguments,[string]$Challenge='') {
     $child=[Diagnostics.Process]::new()
     $start=$child.StartInfo
@@ -80,7 +85,8 @@ function Write-ProofEntry([string]$Name,$Record) {
 }
 
 function Invoke-Oracle([ValidateSet('--binary','--verify')][string]$Mode) {
-    $review=New-ProofProcess $python @('-I','-B',$oracle,$Mode,$token,$dpi)
+    $op=if($WindowCursor){'--window-'+$Mode.Substring(2)}else{$Mode}
+    $review=New-ProofProcess $python @('-I','-B',$oracle,$op,$token,$dpi)
     try {
         $review.StandardInput.Close()
         if (!$review.WaitForExit(90000)) {throw 'review timeout'}
@@ -91,7 +97,10 @@ function Invoke-Oracle([ValidateSet('--binary','--verify')][string]$Mode) {
             if ($answer.error -cmatch '\A[A-Za-z0-9 ]{1,80}\z') {$script:phase="reject $($answer.error)"}
             throw 'review rejected'
         }
-        if ($answer.sha256 -cne $hash -or $answer.dpi -ne $dpi) {throw 'mismatched verification'}
+        if ($answer.sha256 -cne $hash -or $answer.dpi -ne $dpi -or
+            $answer.window_cursor -isnot [bool] -or $answer.window_cursor -ne [bool]$WindowCursor) {
+            throw 'mismatched verification'
+        }
         return $answer
     } finally {Close-ProofProcess $review}
 }
@@ -105,15 +114,19 @@ function Assert-ProofScope {
     }
 }
 
-function Invoke-ProofHost([long]$Window,[string]$Challenge,[int]$Expected) {
+function Invoke-ProofHost([long]$Window,[string]$Challenge,[int]$Expected,[string]$Action=$command) {
     Assert-ProofScope
     if ($source.HasExited -or [IO.Directory]::GetFileSystemEntries($location).Count -ne 2) {throw 'stale host'}
-    $test=New-ProofProcess $exe @('--recording-pointer-proof',$token,$dpi,$source.Id,$Window) $Challenge
+    $test=New-ProofProcess $exe @($Action,$token,$dpi,$source.Id,$Window) $Challenge
     try {
         $test.StandardInput.Close()
         if (!$test.WaitForExit(60000)) {throw 'host timeout'}
         if ($test.ExitCode -ne $Expected) {
             $script:phase+=" exit $($test.ExitCode)"
+            $diagnostic=$test.StandardError.ReadLine()
+            if($WindowCursor -and $diagnostic -cmatch '\Awindow-proof-check ([1-9][0-9]{0,4})\z'){
+                $script:phase+=" check $($Matches[1])"
+            }
             throw 'host result'
         }
     } finally {Close-ProofProcess $test}
@@ -123,7 +136,7 @@ function Invoke-ProofHost([long]$Window,[string]$Challenge,[int]$Expected) {
         if ([IO.Directory]::GetFileSystemEntries($location).Count -ne 2) {throw 'unarmed write'}
     } else {
         $ready=Join-Path $location 'pointer-proof-ready'
-        $ack="Lexift Next v1 --recording-pointer-proof`n"
+        $ack="Lexift Next v1 $command`n"
         if (![Lexift.Installation.Native]::Inspect($ready,$false) -or ([IO.FileInfo]$ready).Length -ne $ack.Length -or
             [IO.File]::ReadAllText($ready,[Text.Encoding]::ASCII) -cne $ack) {
             throw 'test mode was not acknowledged'
@@ -163,7 +176,7 @@ try {
     if (!$folderId) {throw 'evidence folder'}
     [void](New-Item -ItemType Directory -Path $temp -ErrorAction Stop)
     if (![Lexift.Installation.Native]::Inspect($temp,$true)) {throw 'temp folder'}
-    Write-ProofEntry 'session.json' ([ordered]@{schema=1;host=$hash;source=$sourceHash;card=$cardHash;oracle=$oracleHash})
+    Write-ProofEntry 'session.json' ([ordered]@{schema=1;window_cursor=[bool]$WindowCursor;host=$hash;source=$sourceHash;card=$cardHash;oracle=$oracleHash})
     Write-Host "pointer-$stamp"
     foreach ($dpi in 96,120) {
         $phase='private copy'
@@ -176,7 +189,8 @@ try {
         $exe=Join-Path $location 'lexift-next-pointer-proof.exe'
         [IO.File]::Copy($binaryPath,$exe,$false)
         $exeId=[Lexift.Installation.Native]::Inspect($exe,$false)
-        $arm=Join-Path $location "pointer-proof-arm-$dpi"
+        $armFile=if($WindowCursor){"pointer-proof-arm-window-$dpi"}else{"pointer-proof-arm-$dpi"}
+        $arm=Join-Path $location $armFile
         [IO.File]::Open($arm,[IO.FileMode]::CreateNew).Dispose()
         $armId=[Lexift.Installation.Native]::Inspect($arm,$false)
         if (!$armId -or !$exeId) {throw 'missing launch files'}
@@ -195,6 +209,8 @@ try {
                 $cards=Read-CardIds (Receive-ProofLine $source)
                 $source.StandardInput.WriteLine("behind $dpi")
                 if ((Receive-ProofLine $source) -cne 'ok') {throw 'passive source'}
+                $phase='wrong pointer mode'
+                Invoke-ProofHost $cards[$dpi] $token 71 $other
                 $phase='nonce rejection'
                 Invoke-ProofHost $cards[$dpi] ([Guid]::NewGuid().ToString('N')) 71
                 $phase='other monitor rejection'
@@ -233,7 +249,7 @@ try {
         [Lexift.Installation.Native]::Hash($card) -cne $cardHash -or
         [Lexift.Installation.Native]::Hash($sourceScript) -cne $sourceHash -or
         [Lexift.Installation.Native]::Hash($binaryPath) -cne $hash) {throw 'input changed'}
-    Write-ProofEntry 'complete.json' @{displays=2;rejected=4;silent=$true}
+    Write-ProofEntry 'complete.json' @{displays=2;rejected=6;silent=$true;window_cursor=[bool]$WindowCursor}
 } catch {
     if ($folderId) {
         try {Write-ProofEntry 'failure.json' @{dpi=$dpi;stage=$phase}} catch {}
