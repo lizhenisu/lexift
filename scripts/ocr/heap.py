@@ -18,7 +18,7 @@ from quality import ROOT, require
 sys.path.insert(0, str(HERE.parent / "distribution"))
 import source
 
-MODES = ("verify", "reuse", "reload", "base", "extend")
+MODES = ("verify", "reuse", "reload", "base", "extend", "hint")
 ROUNDS = (100, 1000)
 IDLE = (0, 2, 15, 45, 75, 105, 135)
 IMAGE = "466b8d1256f7444edb48032d4fa8e18d00e0eb1a1bbe6ad1616c975759dfd3df"
@@ -54,14 +54,27 @@ def audit(data, case, mode, count):
     tag = f"{case} {mode} {count}"
     require(data.endswith(b"\n") and len(data) <= 512*1024, "truncated measurements")
     lines = data.decode("ascii").splitlines()
-    require(len(lines) == count+4+len(IDLE) and lines[0] == "ready "+tag
+    require(len(lines) == count+4+len(IDLE)+(4 if mode == "hint" else 0) and lines[0] == "ready "+tag
             and lines[-1] == "complete "+tag, "probe completion")
     start = fields(lines[1], 0, "start")
     held = fields(lines[count+1], count, "held")
     rows = [fields(lines[i+1+(i == count)], i, mode) for i in range(1, count+1)]
     idle = [fields(lines[count+3+n], t, "idle") for n, t in enumerate(IDLE)]
+    after = []
+    hint = {}
+    if mode == "hint":
+        elapsed = re.fullmatch(r"hint ([1-9][0-9]{0,18})", lines[-5])
+        require(elapsed, "missing heap hint")
+        duration = int(elapsed[1])
+        after = [fields(lines[-4+i], t, "after") for i, t in enumerate((0, 2, 15))]
+        require((after[0]["elapsed_us"] - idle[-1]["elapsed_us"] + 1)*1000 >= duration
+                and after[1]["elapsed_us"] - idle[-1]["elapsed_us"] >= 2_000_000
+                and after[2]["elapsed_us"] - idle[-1]["elapsed_us"] >= 15_000_000
+                and all(x["elapsed_us"] < y["elapsed_us"] for x, y in zip([idle[-1], *after], after)),
+                "hint timing")
+        hint = dict(duration_ns=duration, after=after)
     active = [start, *rows[:-1], held, rows[-1]]
-    samples = active + idle
+    samples = active + idle + after
     require(all(x["elapsed_us"] < y["elapsed_us"] for x, y in zip(active, active[1:])),
             "non-monotone active clock")
     require(all(row["elapsed_us"] >= 1_000_000*t for row, t in zip(idle, IDLE))
@@ -76,7 +89,8 @@ def audit(data, case, mode, count):
             for x in samples:
                 x.update(dict.fromkeys(group))
     report = {k: trend([x[k] for x in rows]) for k in KEYS[1:-1] if rows[0][k] is not None}
-    return dict(series=report, start=start, held=held, active_us=rows[-1]["elapsed_us"], idle=idle,
+    return dict(**({"hint": hint} if hint else {}), series=report, start=start, held=held,
+                active_us=rows[-1]["elapsed_us"], idle=idle,
                 missing_samples=missing, cycles=len(rows), exact_reads=0 if mode == "verify" else 2*count)
 
 

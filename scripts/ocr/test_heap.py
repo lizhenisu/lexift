@@ -25,6 +25,10 @@ def data(mode="reload", count=100):
         sample(i, mode, i*100)
     for t in IDLE:
         sample(t, "idle", 1_000_000*t)
+    if mode == "hint":
+        lines.append("hint 8450")
+        for t in (0, 2, 15):
+            sample(t, "after", 135_000_010+1_000_000*t)
     return ("\n".join([*lines, "complete "+tag])+"\n").encode()
 
 
@@ -38,6 +42,25 @@ class Tests(unittest.TestCase):
                 self.assertEqual(row["held"]["cpu_100ns"], 80*(n+1))
                 self.assertEqual(row["exact_reads"], 0 if mode == "verify" else 2*n)
                 self.assertEqual(row["missing_samples"], {})
+
+    def test_hint_evidence_cannot_replace_the_untouched_idle_series(self):
+        logged = data("hint")
+        plain = data("reload")
+        for item, mode in ((logged, "reload"), (plain, "hint")):
+            with self.assertRaises(ValueError):
+                audit(item, CASE, mode, 100)
+        wrong = [logged.replace(b"hint 8450", b"hint 0"),
+                 logged.replace(b"hint 8450", b"hint 9000000000"),
+                 logged.replace(b"135 idle", b"135 after"),
+                 logged.replace(b"15 after", b"2 after"),
+                 logged.replace(b"150000010", b"149999999")]
+        for buf in wrong:
+            with self.assertRaises(ValueError):
+                audit(buf, CASE, "hint", 100)
+        result = audit(logged, CASE, "hint", 100)
+        self.assertEqual(result["hint"]["duration_ns"], 8450)
+        self.assertEqual(result["hint"]["after"][-1]["elapsed_us"], 150_000_010)
+        self.assertNotIn("hint", audit(plain, CASE, "reload", 100))
 
     def test_reject_wrong_trace(self):
         good = data()

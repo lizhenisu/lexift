@@ -89,7 +89,7 @@ fn main() {
     assert!(matches!(count, 100 | 1000));
     assert!(matches!(
         MODE,
-        "verify" | "reuse" | "reload" | "base" | "extend"
+        "verify" | "reuse" | "reload" | "base" | "extend" | "hint"
     ));
     let root = directory.join("resources");
     fs::create_dir(&root).unwrap();
@@ -132,6 +132,21 @@ fn main() {
         thread::sleep(target.saturating_sub(idle.elapsed()));
         assert!(idle.elapsed() >= target);
         sample(second as usize, "idle", idle);
+    }
+    if MODE == "hint" {
+        // Compare with this same process after a full natural idle period.
+        // Never trim its working set. No other heap or process is touched.
+        let began = Instant::now();
+        lexift_platform::optimize_diagnostic_heap().unwrap();
+        let ns = began.elapsed().as_nanos();
+        println!("hint {ns}");
+        sample(0, "after", idle);
+        for second in [2, 15] {
+            let target = Duration::from_secs(second);
+            thread::sleep(target.saturating_sub(began.elapsed()));
+            assert!(began.elapsed() >= target);
+            sample(second as usize, "after", idle);
+        }
     }
     println!("complete {CASE} {MODE} {count}");
 }
