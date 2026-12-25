@@ -70,3 +70,15 @@ python -I -B scripts/distribution/source.py check $build
 ~~~
 
 前两项在 `target/m7/` 内新建私有测试目录。测试重复写入、文件或版本变化、名称碰撞、内容错误、移动后中断及竞争创建。均不运行安装器。最后一项接收本次的打包目录名，在相同工作树复核已封存的普通包和三个辅助文件，打印源码记录的摘要。核对真实载荷时仍需执行上面的 [payload.py](payload.py)。只有显式的 `-PublishLocal` 才会将普通包放入实际分发目录。
+
+## 确认工作区的 Release 测试范围
+
+~~~powershell
+python -I -B scripts/distribution/test_workspace_tests.py
+python -I -B scripts/distribution/workspace_tests.py run --jobs 2
+python -I -B scripts/distribution/workspace_tests.py check $stamp
+~~~
+
+[核对程序](workspace_tests.py)连续运行锁定、离线、普通配置和全特性的两组完整 Release 测试。执行前后比对构建输入和 Cargo 工作区目标，按单元、集成与文档测试分别核对目标名、包归属、声明数量、逐项结果、忽略名单和命令退出状态。过滤测试、缺项、重复、错误构建目录、意外的失败或不完整日志均拒绝。只对本仓库的常规 Cargo 测试布局作保证，新增同名目标、需指定特性的测试或第三方自定义测试框架时应重新审查映射。
+
+每次在 `target/release-checks/<UTC>` 创建独立目录。生成的报告不含绝对位置、原始测试行或忽略原因，原始日志不进入版本管理。只对相同工作树与提交重放，操作本身不签名。忽略项仍需按作用域进行单独授权、准备隔离夹具和实机核对，不能一次启用全部忽略测试。格式、严格 Clippy、正式程序构建及原生验收另行记录。
