@@ -33,12 +33,19 @@ fn next(id: &mut Identity) -> Identity {
     *id
 }
 fn receive(rx: &Receiver<Notice>, name: &'static str) -> Result<Notice> {
+    receive_progress(rx, name, &mut None)
+}
+fn receive_progress(
+    rx: &Receiver<Notice>,
+    name: &'static str,
+    progress: &mut Option<Duration>,
+) -> Result<Notice> {
     loop {
         match rx
             .recv_timeout(Duration::from_secs(8))
             .map_err(|_| Error::new(name))?
         {
-            Notice::Progress(_) => continue,
+            Notice::Progress(p) => *progress = Some(p.active_time),
             Notice::Failed { error, .. } | Notice::StartRejected { error, .. } => {
                 return Err(error);
             }
@@ -46,17 +53,66 @@ fn receive(rx: &Receiver<Notice>, name: &'static str) -> Result<Notice> {
         }
     }
 }
+
+// Keep the observer on the controller side. No new notices, extra frame
+// reads or clock adjustments in the recorder. A Progress timestamp is
+// sampled slightly before receipt, so its derived offsets are estimates.
+#[derive(Default)]
+struct Interval {
+    held: Duration,
+    last: Option<(Duration, Duration)>,
+}
+
+impl Interval {
+    fn report(
+        &self,
+        part: usize,
+        elapsed: Duration,
+        active: Duration,
+        prior: Duration,
+    ) -> Result<()> {
+        let Some((after, estimate)) = self.last else {
+            return Err(Error::new("missing progress observation"));
+        };
+        if estimate < prior || active < estimate || elapsed < self.held || self.held < after {
+            return Err(Error::new("non-monotonic observation"));
+        }
+        println!(
+            "interval {} {} {} {} {} {}",
+            part,
+            self.held.as_micros(),
+            elapsed.as_micros(),
+            after.as_micros(),
+            estimate.as_micros(),
+            active.as_micros()
+        );
+        Ok(())
+    }
+}
+
 fn wait_for(rx: &Receiver<Notice>, duration: Duration) -> Result<()> {
+    observe(rx, duration, Instant::now()).map(|_| ())
+}
+
+fn observe(rx: &Receiver<Notice>, duration: Duration, began: Instant) -> Result<Interval> {
+    let mut span = Interval::default();
     let until = Instant::now() + duration;
     loop {
         let timeout = until.saturating_duration_since(Instant::now());
         match rx.recv_timeout(timeout) {
             Ok(Notice::Progress(p)) => {
+                span.last = Some((began.elapsed(), p.active_time));
                 if p.sequence.is_multiple_of(100) {
                     println!("progress {}", p.submitted_frames)
                 }
             }
-            Err(RecvTimeoutError::Timeout) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => {
+                span.held = began.elapsed();
+                if span.held < duration {
+                    continue;
+                }
+                return Ok(span);
+            }
             Ok(Notice::Failed { error, .. }) => return Err(error),
             Ok(Notice::Interrupted { reason, .. }) => {
                 println!("interrupted {reason:?}");
@@ -162,11 +218,22 @@ impl Camera {
         if !matches!(receive(&rx,"start")?,Notice::Started(i) if i==id) {
             return Err(Error::new("start"));
         }
+        let mut previous = Duration::ZERO;
+        let mut began = Instant::now();
+        let mut span = Interval::default();
         for part in 0..segments {
             if part != 0 {
+                let elapsed = began.elapsed();
                 self.host.control(next(&mut id), Control::Pause)?;
-                if !matches!(receive(&rx,"pause")?,Notice::Paused(i) if i==id) {
+                let mut progress = None;
+                if !matches!(receive_progress(&rx,"pause", &mut progress)?,Notice::Paused(i) if i==id)
+                {
                     return Err(Error::Stale);
+                }
+                if segments == 6 {
+                    let active = progress.ok_or(Error::Stale)?;
+                    span.report(part, elapsed, active, previous)?;
+                    previous = active;
                 }
                 self.command(index, 2)?;
                 wait_for(&rx, Duration::from_millis(360))?;
@@ -175,10 +242,12 @@ impl Camera {
                 if !matches!(receive(&rx,"resume")?,Notice::Resumed(i) if i==id) {
                     return Err(Error::Stale);
                 }
+                began = Instant::now();
             }
-            wait_for(&rx, Duration::from_secs_f64(seconds))?;
+            span = observe(&rx, Duration::from_secs_f64(seconds), began)?;
         }
         self.command(index, 3)?;
+        let elapsed = began.elapsed();
         self.host.control(next(&mut id), Control::Finish)?;
         let Notice::Finished {
             identity,
@@ -192,6 +261,10 @@ impl Camera {
         if identity != id || info.interrupted.is_some() || info.video != video || info.audio != mode
         {
             return Err(Error::new("finish identity"));
+        }
+        if segments == 6 {
+            // The last end is the actual output duration (frame-rounded).
+            span.report(segments, elapsed, info.duration, previous)?;
         }
         let name = format!("clip-{:03}", self.seq);
         let destination =
@@ -261,6 +334,7 @@ impl Camera {
                 self.capture(0, Video::default(), AudioMode::Silent, 1, 1.6, false)?;
                 self.capture(1, full, AudioMode::Mixed, 2, 1.25, true)
             }
+            "Segments" => self.capture(1, full, AudioMode::Mixed, 6, 4., true),
             "Long" => self.capture(1, full, AudioMode::Mixed, 6, 100., true),
             "Matrix" => {
                 for index in 0..2 {

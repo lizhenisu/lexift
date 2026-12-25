@@ -473,3 +473,17 @@ python -B scripts/recorder/host-output.py <本次时间戳>
 `host.ps1 -Desktop -Binary $exe -Cycles 1 -Hotkeys -DecisionKeys` 使用受控画面、静音和一次完整的取消流程。分别传 `-Language zh` 或 `-Language en`、`-Dpi 96` 或 `-Dpi 120`、`-Theme light` 或 `-Theme dark` 检查真实布局。脚本先用鼠标保留一次，再依次检查未切换焦点直接按 Enter、Escape、聚焦继续按钮回车、Tab 与 Shift+Tab 往返后聚焦丢弃回车。
 
 [键盘脚本](host-confirmation.ps1)每次核对前台所有权、两个按钮的无障碍名称、可用性、焦点和几何。非破坏性操作返回同一预览，裁切点、播放位置和暂停状态必须一致。最后一次确认后，原有窗口和资源退役检查继续执行，用新会话完成另存和独立解码。记录只含操作、焦点、按键和比较结果。两种聚焦态的客户区截图留在对应测试目录，不进入 Git。
+
+### 六段活动时间
+
+与正式十分钟 `Long` 相同的 1080p60 高画质、双合成声源和两张色卡。新增的 `Segments` 只用于找出持续录制时长偏差，六段各 4 秒，暂停 360 ms。必须配合 `-Dense -Flip` 与两个受控程序的 SHA256。不能把短片当作长片验收。
+
+~~~powershell
+python -I -B scripts/recorder/test_segments.py
+pwsh -NoProfile -File scripts/recorder/run.ps1 -Mode Segments -Desktop -SkipBuild -Dense -Flip -ProbeSha256 $probe -ObserverSha256 $observer
+python -I -B scripts/recorder/segments.py $stamp $probe $observer
+~~~
+
+控制程序在已收到开始或恢复通知后才开始计时，等待不得短于指定时间。分开记录实际等待、发出暂停或结束前的额外时间、最后收到的运行进度、暂停时的有效时间以及末段最终成片时间。相邻累计有效时间相减得到单段长度。进度计时和接收在不同线程，收到通知后推算的起始偏移及命令开销只能用于定位，最后一段还包括输出取整。
+
+[复算](segments.py)检查 6 段及总帧差、暂停位置、视频帧编号与音轨。短测沿用每段和合计各自最多 12 帧误差的标准，成片暂停分界与控制时钟最多相差 3 帧。对于新驱动产生的长片，先完成 [verify.py](verify.py) 与 [packet_sync.py](packet_sync.py) 的校验，再运行同一复算命令。控制器不修改产品时钟，不剪片，也不用音频补偿改变时间边界。

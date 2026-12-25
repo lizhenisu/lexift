@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [ValidateSet('Smoke','Matrix','Long','Faults','Lifecycle','Soak','SoakTrim','Raw','Prepare')][string]$Mode='Smoke',
+    [ValidateSet('Smoke','Matrix','Long','Segments','Faults','Lifecycle','Soak','SoakTrim','Raw','Prepare')][string]$Mode='Smoke',
     [switch]$Desktop,
     [switch]$Dense,
     [switch]$Flip,
@@ -19,7 +19,8 @@ if ($extended) {
     $Mode=if ($Mode -eq 'SoakTrim') {'SoakTrim'} else {'Soak'}
 }
 if ($Adapter -and $Mode -ne 'Prepare') {throw 'GPU selection is restricted to preparation'}
-if($Dense -and $Mode -notin 'Smoke','Long','Raw'){throw 'use the moving field on the dedicated 1080p routes'}
+if ($Mode -eq 'Segments' -and !($Dense -and $Flip)) {throw 'segments requires the approved flip source'}
+if($Dense -and $Mode -notin 'Smoke','Long','Segments','Raw'){throw 'use the moving field on the dedicated 1080p routes'}
 if($Flip -or $Mode -eq 'Raw'){
     if(!$Dense -or !$SkipBuild -or !$ObserverSha256){throw 'use the dedicated observer and the moving field'}
     if(($Mode -eq 'Raw') -eq [bool]$ProbeSha256){throw 'raw uses the observer alone, encoded runs need the verified recording probe'}

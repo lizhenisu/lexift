@@ -92,9 +92,10 @@ def changing(ids, expected, fps):
     return rate
 
 
-def pause_boundaries(ids, long):
+def pause_boundaries(ids, long, *, diagnostic=False):
     """Recover pauses from QPC markers in the video, without host progress."""
-    segments, frames = (6, 6000) if long else (2, 75)
+    require(not (long and diagnostic), "incompatible segment modes")
+    segments, frames = (6, 6000) if long else ((6, 240) if diagnostic else (2, 75))
     # The 18-bit marker advances in 5 ms ticks.  A 360 ms suspension
     # separates the last old frame from the first newly captured frame.
     # Allow 60 ms of timing jitter and a marker counter wrap.
@@ -251,7 +252,7 @@ def synchronization(video, audio, fps, active):
             "drift_upper_ms": drift + uncertainty*2}
 
 
-def inspect(task):
+def inspect(task, *, diagnostic=False):
     path, parts, long = task
     start = time.monotonic()
     (_, number, dpi, fps, quality, audio, width, height, count, duration,
@@ -294,7 +295,7 @@ def inspect(task):
     if long or (w, h) == (1920, 1080):
         require((dpi, fps, quality, audio, w, h) == ("120", 60, "High", "Mixed", 1920, 1080),
                 "wrong full-size test profile")
-        metrics["active"] = pause_boundaries(ids, long)
+        metrics["active"] = pause_boundaries(ids, long, diagnostic=diagnostic)
     if audio != "Silent":
         a = next(item for item in streams if item["codec_type"] == "audio")
         require(a["codec_name"] == "aac" and a["profile"] == "LC" and
