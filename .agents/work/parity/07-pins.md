@@ -16,7 +16,7 @@
 | N-08 | 标注、结束编辑、隐藏标注，保存和复制可在编辑中进行 | 复用共享文档，保留原窗口与工具状态 | 切入暂停桌面标注，同一时刻只编辑一张，其他可用。编辑期间查看／绘制切换，Space 切回上次工具，完成或 Esc 后恢复桌面鼠标模式。隐藏标注按已确认裁剪范围输出底图，恢复后对象与历史完整，复制保存不结束编辑 | `annotation/pin_editor.rs` `releases/pinned-image-annotation-2026-10-14.md` | [实际失败](../scrolling-picture-results.md)、[原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
 | N-09 | 编辑视口局部放大、平移、可撤销裁剪 | 保留编辑视图与普通显示返回位置分离 | 长图超工作区进入，浏览时按空格切换、拖动 Esc 复原，失焦保留。放大至坐标精度边界拒绝无效比例。裁剪暂看完整底图，取消还原原视口，确认固定原左上角，可再扩回。退出编辑保留普通倍率，缓冲不按放大倍数无界增长 | `annotation/pin_crop.rs` `pinned_screenshot/zoom/raster.rs` `releases/pin-image-crop.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
 | N-10 | 普通及编辑贴图右键旋转、翻转、灰度、反色、亮度、对比度 | 保留非破坏操作与完整历史 | 四方向操作固定内容中心，奇偶尺寸反复旋转无漂移。亮度和对比度各九档，0 只取消对应项。失败保留旧图，换图后过期合成无效。与独立编辑器对照输出和 OCR 方向、遮罩、透明度和颜色运算顺序 | `pinned_screenshot/transform.rs` `releases/pin-image-transform.md` `releases/pin-image-color.md` `releases/pin-brightness.md` `releases/pin-contrast.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
-| N-11 | 识别与查看文字、复制图像、保存图片、关闭 | 保留完整分辨率和单个输出任务 | 局部放大至边缘，检查输出仍覆盖整张已确认区域，不含菜单、光晕及控制点。OCR 只读确认底图。含标注图片导出需与确认状态一致。保存取消、写失败保留贴图，关闭时取消未完成输出并销毁回调 | `domain/pinned_image.rs` `releases/pin-image-ocr.md` `features/image-save-formats.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
+| N-11 | 识别与查看文字、复制图像、保存图片、关闭 | 保留完整分辨率和单个输出任务 | 局部放大至边缘，检查输出仍覆盖整张已确认区域，不含菜单、光晕及控制点。OCR 只读确认底图。含标注图片导出需与确认状态一致。保存取消、写失败保留贴图，关闭时取消未完成输出并销毁回调 | `domain/pinned_image.rs` `releases/pin-image-ocr.md` `features/image-save-formats.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、[原生通过](../m9-results.md)、待验 |
 
 ## 文字与实时窗口
 
