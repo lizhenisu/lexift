@@ -54,6 +54,59 @@ function Assert-ReadyLayout {
         $body.Height -lt 56 -or $body.Width -lt 220) { throw 'unusable result layout' }
 }
 
+function Set-MinimumResultSize {
+    $script:stage="$tag/minimum"
+    if ([Desktop]::GetForegroundWindow() -ne $resultWindow) {throw 'resize requires focused result'}
+    $box=[Desktop]::Client($app.Id,$resultWindow)
+    $w=$origin.Scale(362)
+    $h=$origin.Scale(208)
+    if ($box.Width -lt $w+32 -or $box.Height -lt $h+4) {throw 'missing initial margin'}
+    [Desktop]::Drag($app.Id,$resultWindow,($box.Right-4),($box.Bottom-4),
+        ($w-$box.Width-24),($h-$box.Height-24))
+    [Threading.Thread]::Sleep(210)
+    $now=[Desktop]::Client($app.Id,$resultWindow)
+    if ([Math]::Abs($now.Width-$w) -gt 1 -or [Math]::Abs($now.Height-$h) -gt 1 -or
+        !$origin.Work.Contains($now) -or [Desktop]::GetForegroundWindow() -ne $resultWindow) {
+        throw 'native minimum dimensions'
+    }
+}
+
+function Test-CompactSelection {
+    Set-MinimumResultSize
+    Assert-ReadyLayout
+    $ids=@('ocr-text','ocr-copy-all','ocr-copy-selection','ocr-translate')
+    $tree=Wait-ResultControls $ids @('ocr-feedback')
+    $copy=$tree['ocr-copy-all']
+    $clip=$tree['ocr-copy-selection']
+    $translate=$tree['ocr-translate']
+    $selectionName=if($locale -eq 'zh'){'复制选区'}else{'Copy selection'}
+    $scope=if($locale -eq 'zh'){'翻译选区'}else{'Translate selection'}
+    if ($clip.name -cne $selectionName -or $translate.name -cne $scope -or
+        !$clip.enabled -or $clip.bounds.Width -gt $origin.Scale(36) -or
+        $copy.bounds.Right -gt $clip.bounds.Left -or $clip.bounds.Right -gt $translate.bounds.Left) {
+        throw 'compact selection toolbar'
+    }
+    $box=[Desktop]::Client($app.Id,$resultWindow)
+    foreach ($id in $ids) {
+        $rect=$tree[$id].bounds
+        if ($rect.Left -lt $box.Left -or $rect.Top -lt $box.Top -or
+            $rect.Right -gt $box.Right+1 -or $rect.Bottom -gt $box.Bottom+1) {
+            throw 'compact result control outside client'
+        }
+    }
+    Save-Result 'tight'
+    Test-ResultCopy "Morning light" 'ocr-copy-selection'
+    $during=Wait-ResultControls ($ids+@('ocr-feedback'))
+    Save-Result 'tight-status'
+    $after=Wait-ResultControls $ids @('ocr-feedback')
+    foreach ($id in $ids) {
+        if (!$tree[$id].bounds.Equals($during[$id].bounds) -or
+            !$tree[$id].bounds.Equals($after[$id].bounds)) {throw 'receipt moved the result layout'}
+    }
+    Write-Record 'checks.jsonl' @{case=$tag;test='minimum';body_stable=$true;actions_stable=$true;
+        labels=$true;selection_preserved=$true}
+}
+
 function Test-ReadyResult {
     Assert-ReadyLayout
     Save-Result 'passive'
@@ -89,6 +142,7 @@ function Test-ReadyResult {
     $after=[Desktop]::Client($app.Id,$resultWindow)
     if ($after.Width -lt $before.Width+32 -or $after.Height -lt $before.Height+22) { throw 'resize grip' }
     Assert-ReadyLayout
+    Test-CompactSelection
     if ([Desktop]::Find($app.Id,$translationTitle) -ne [IntPtr]::Zero) { throw 'translation before user request' }
     Invoke-ResultControl 'ocr-translate'
     $script:stage="$tag/translate"
@@ -131,9 +185,14 @@ function Test-FailedResult {
         throw 'unknown failure text'
     }
     Save-Result 'failure'
+    Invoke-ResultControl 'ocr-error'
+    Set-MinimumResultSize
+    Save-Result 'tight-error'
     Invoke-ResultControl 'ocr-retry'
     Wait-ResultControls @('ocr-text','ocr-copy-all') @('ocr-retry','ocr-error') | Out-Null
     Test-ResultCopy $sample 'ocr-copy-all'
+    Assert-ReadyLayout
+    Save-Result 'tight-retry'
     Invoke-ResultControl 'ocr-close'
 }
 

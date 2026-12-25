@@ -39,7 +39,12 @@ class Events:
         label = self.tag+"-"+name
         source = next(self.checks, {})
         width, height = source["width"], source["height"]
-        logical = (244, 58) if name == "working" else (572, 720 if name in ("long", "last") else 268)
+        if name.startswith("tight"):
+            logical = (362, 208)
+        elif name == "working":
+            logical = (244, 58)
+        else:
+            logical = (572, 720 if name in ("long", "last") else 216)
         require(type(width) is int and type(height) is int and label not in self.frames, "frame identity")
         require(all(abs(value * 96 - expected * self.dpi) <= 96
                     for value, expected in zip((width, height), logical)), "physical size")
@@ -66,6 +71,11 @@ class Events:
             self.copy("enter")
             self.copy("ocr-copy-selection")
             self.frame("selection")
+            self.frame("tight")
+            self.copy("ocr-copy-selection")
+            self.frame("tight-status")
+            self.expect(case=self.tag, test="minimum", body_stable=True, actions_stable=True,
+                        labels=True, selection_preserved=True)
             self.expect(test="explicit-translate", case=self.tag, missing_key_visible=True)
         elif scene == "long":
             self.frame("long")
@@ -74,7 +84,9 @@ class Events:
             self.copy()
         elif scene == "failed":
             self.frame("failure")
+            self.frame("tight-error")
             self.copy("ocr-copy-all")
+            self.frame("tight-retry")
         else:
             self.frame("working")
 
@@ -109,6 +121,25 @@ class Events:
         return dict(profiles=self.profiles, copies=self.copied, frames=len(self.frames))
 
 
+def highlight(label, image):
+    # Measure the first synthetic line separately from the unselected blank
+    # column. Text ink alone must never count as a painted selection.
+    if not label.endswith(("-ready-selection", "-ready-tight", "-ready-tight-status")):
+        return
+    scale = int(label.split("-")[1])/96
+    lookup = image.load()
+    x0, x1, neutral = [round(x*scale) for x in (28, 110, 129)]
+    y0, y1 = [round(y*scale) for y in (59, 76)]
+    tinted = 0
+    for y in range(y0, y1):
+        background = lookup[neutral, y]
+        for x in range(x0, x1):
+            color = lookup[x, y]
+            if (color[2] - color[1] >= background[2] - background[1] + 12 and
+                    max(abs(color[c]-background[c]) for c in range(3)) >= 20):
+                tinted += 1
+    require(2*tinted > (x1-x0)*(y1-y0), "selected first line lost its highlight")
+
 def verify(stamp, binary, pins):
     from PIL import Image
     require(digest(binary) and re.fullmatch(STAMP, stamp), "identity")
@@ -132,6 +163,7 @@ def verify(stamp, binary, pins):
             require(image.size == (width, height) and image.mode == "RGBA", "capture dimensions")
             image.load()
             require(image.getextrema()[3] == (255, 255), "transparent screen sample")
+            highlight(label, image)
             gray = image.convert("L")
             values = gray.histogram()
             n = width*height

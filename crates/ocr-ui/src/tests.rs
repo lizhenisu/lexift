@@ -297,6 +297,121 @@ fn busy_error_resource_and_retry_states_do_not_send_recognized_text(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn selected_range_stays_painted_for_owned_actions_without_taking_focus_back(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let f = Fixture::open(cx, View::Ready("Morning light\n本地识别".into()));
+    f.key("secondary-a", cx);
+    f.key("tab", cx);
+    f.frame(cx, |window, cx| {
+        let input = f.view.read(cx).input.read(cx);
+        assert_eq!(window.find("ocr-copy-all").focused(), Some(true));
+        assert!(!input.focus_handle(cx).is_focused(window));
+        assert!(input.has_selection_focus(window, cx));
+    });
+    let root = f.view.read_with(cx, |view, _| view.focus.clone());
+    f.frame(cx, |window, cx| root.focus(window, cx));
+    f.frame(cx, |window, cx| {
+        let doc = f.view.read(cx);
+        assert!(root.is_focused(window));
+        assert!(doc.input.read(cx).has_selection_focus(window, cx));
+        assert_eq!(
+            doc.translation_text(cx).as_deref(),
+            Some("Morning light\n本地识别")
+        );
+    });
+    f.key("ctrl-c", cx);
+    f.view.read_with(cx, |doc, _| {
+        assert_eq!(
+            doc.copy_text(f.ticket()).as_deref(),
+            Some("Morning light\n本地识别")
+        );
+    });
+    f.close(cx);
+}
+
+#[gpui_kit::test]
+fn short_selection_and_copy_feedback_do_not_move_the_document_or_actions(cx: &mut TestAppContext) {
+    init(cx);
+    for language in Language::ALL {
+        cx.update(|cx| Appearance::default().with_language(language).install(cx));
+        let body = "Morning light\n本地识别\n아침 햇살";
+        let f = Fixture::open(cx, View::Ready(body.into()));
+        f.key("secondary-a", cx);
+        let measure = |window: &mut Window, cx: &mut App| {
+            let input = f.view.read(cx).input.read(cx);
+            let top = input.range_to_bounds(&(0..1)).expect("first line");
+            let bottom = input
+                .range_to_bounds(&(body.len() - 3..body.len()))
+                .expect("last character");
+            let copy = window.find("ocr-copy-all").bounds();
+            let translate = window.find("ocr-translate").bounds();
+            assert!(top.bottom() < bottom.top());
+            assert!(bottom.bottom() <= copy.top());
+            assert!(copy.right() <= translate.left());
+            assert!(translate.right() <= window.viewport_size().width);
+            assert!(translate.bottom() <= window.viewport_size().height);
+            (top, bottom, copy, translate)
+        };
+        let mut initial = None;
+        f.frame(cx, |window, cx| initial = Some(measure(window, cx)));
+        let initial = initial.unwrap();
+        for feedback in [
+            CopyFeedback::ClipboardChanged,
+            CopyFeedback::Failed,
+            CopyFeedback::Copied,
+        ] {
+            f.key("ctrl-c", cx);
+            f.finish(f.ticket(), feedback, cx);
+            f.frame(cx, |window, cx| {
+                let bounds = measure(window, cx);
+                let status = window.find("ocr-feedback").bounds();
+                assert_eq!(bounds, initial);
+                assert!(bounds.1.bottom() <= status.top() && status.bottom() <= bounds.2.top());
+                assert!(status.right() <= window.viewport_size().width);
+            });
+        }
+        cx.executor().advance_clock(Duration::from_millis(1600));
+        cx.run_until_parked();
+        f.frame(cx, |window, cx| {
+            assert!(window.try_find("ocr-feedback").is_none());
+            assert_eq!(measure(window, cx), initial);
+        });
+        f.close(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn retry_and_resource_actions_fit_wrapped_errors_at_the_minimum_size(cx: &mut TestAppContext) {
+    init(cx);
+    for language in Language::ALL {
+        cx.update(|cx| Appearance::default().with_language(language).install(cx));
+        for problem in [
+            Error::MissingRuntime,
+            Error::UnsafePath,
+            Error::Required(Pack::Korean),
+            Error::NoText,
+        ] {
+            let f = Fixture::open(cx, View::Failed(problem));
+            f.frame(cx, |window, _| {
+                let alert = window.find("ocr-error").bounds();
+                let retry = window.find("ocr-retry").bounds();
+                assert!(alert.bottom() <= retry.top());
+                assert!(alert.left() >= px(0.) && retry.left() >= px(0.));
+                assert!(alert.right() <= window.viewport_size().width);
+                assert!(retry.right() <= window.viewport_size().width);
+                assert!(retry.bottom() <= window.viewport_size().height);
+                if let Some(settings) = window.try_find("ocr-configure") {
+                    assert!(settings.bounds().right() <= retry.left());
+                }
+            });
+            f.close(cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn growth_is_bounded_and_dropping_the_surface_releases_text_and_controller(
     cx: &mut TestAppContext,
 ) {

@@ -12,6 +12,13 @@ use gpui_kit::{
     },
 };
 
+// Header, toolbar and borders stay in place while copy feedback appears.
+// Reserve one line for the receipt so a long document keeps the same scroll
+// extent and the last selected character does not move as the receipt fades.
+const CHROME: f32 = 108.;
+const RECEIPT: f32 = 24.;
+const TEXT_PADDING: f32 = 20.;
+
 fn glyph(icon: IconName) -> Icon {
     Icon::default().path(icon.path()).size_4()
 }
@@ -252,7 +259,7 @@ impl OcrResult {
             .role(Role::Status)
             .accessibility_id("ocr-feedback")
             .aria_label(label)
-            .h_6()
+            .h(px(RECEIPT))
             .flex_shrink_0()
             .gap_2()
             .px_4()
@@ -348,8 +355,8 @@ impl OcrResult {
                     }
                     let input = this.input.read(cx);
                     let lines = input.display_map().display_row_count().min(80);
-                    let height = input.line_height().map_or(22., |h| h.as_f32()).max(18.);
-                    let requested = (128. + height * lines as f32)
+                    let height = input.line_height().map_or(20., |h| h.as_f32()).max(18.);
+                    let requested = (CHROME + RECEIPT + TEXT_PADDING + height * lines as f32)
                         .ceil()
                         .clamp(HEIGHT as f32, 720.) as i32;
                     if this.last_height != requested {
@@ -359,10 +366,9 @@ impl OcrResult {
                 });
             });
         }
-        let height =
-            (size.height.as_f32() - 108. - if self.feedback.is_some() { 24. } else { 0. }).max(64.);
+        let height = (size.height.as_f32() - CHROME - RECEIPT).max(64.);
         let field = self.input.downgrade();
-        let mut area = v_flex()
+        let area = v_flex()
             .w_full()
             .flex_1()
             .min_h_0()
@@ -390,10 +396,12 @@ impl OcrResult {
                         }),
                 ),
             );
-        if let Some(feedback) = self.feedback {
-            area = area.child(self.feedback(feedback, cx));
-        }
-        area.child(self.toolbar(size.width.as_f32() < 528., cx))
+        let receipt = self.feedback.map_or_else(
+            || div().flex_shrink_0().h(px(RECEIPT)).into_any_element(),
+            |feedback| self.feedback(feedback, cx),
+        );
+        area.child(receipt)
+            .child(self.toolbar(size.width.as_f32() < 528., cx))
     }
 }
 

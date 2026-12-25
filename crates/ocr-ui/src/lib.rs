@@ -13,9 +13,9 @@ pub use view::OcrProgress;
 use words::Label;
 
 pub const WIDTH: i32 = 572;
-pub const HEIGHT: i32 = 268;
+pub const HEIGHT: i32 = 216;
 pub const MIN_WIDTH: u32 = 362;
-pub const MIN_HEIGHT: u32 = 238;
+pub const MIN_HEIGHT: u32 = 208;
 pub const PROGRESS_WIDTH: i32 = 244;
 pub const PROGRESS_HEIGHT: i32 = 58;
 

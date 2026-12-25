@@ -62,7 +62,7 @@ pub struct OcrResult {
     receipt: Option<Task<()>>,
     receipt_until: Option<Instant>,
     controller: Option<AnyEntity>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<Event> for OcrResult {}
@@ -80,11 +80,23 @@ impl Focusable for OcrResult {
 impl OcrResult {
     pub fn new(view: View, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (phase, body) = view.unpack();
+        let focus = cx.focus_handle();
         let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            let mut field = TextareaState::new(window, cx)
                 .rows(3)
                 .soft_wrap(true)
-                .default_value(body.clone())
+                .default_value(body.clone());
+            field.set_selection_focus(Some(focus.clone()), cx);
+            field
+        });
+        // The toolbar acts on the same range after Tab, a title drag or
+        // native resize. Keep the range visible without moving keyboard focus
+        // back to the text. Kit menus temporarily own this weak association.
+        let selection_focus = cx.on_focus_in(&focus, window, |this, _, cx| {
+            let focus = this.focus.clone();
+            this.input.update(cx, |field, cx| {
+                field.set_selection_focus(Some(focus), cx);
+            });
         });
         let selection = cx.observe(&input, |this, input, cx| {
             let selected = Selection::read(input.read(cx));
@@ -122,7 +134,7 @@ impl OcrResult {
             input,
             phase,
             body,
-            focus: cx.focus_handle(),
+            focus,
             selected: Selection::Empty,
             revision: 0,
             serial: 0,
@@ -134,7 +146,7 @@ impl OcrResult {
             retryable: true,
             last_width: 0.,
             last_height: HEIGHT,
-            _subscriptions: [selection, appearance, keyboard],
+            _subscriptions: [selection, selection_focus, appearance, keyboard],
         }
     }
     pub fn attach(&mut self, controller: AnyEntity) {
