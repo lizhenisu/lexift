@@ -12,6 +12,9 @@ use std::{
     time::Instant,
 };
 
+#[path = "../tests/support/timing.rs"]
+mod timing;
+
 const FULL: Rect = Rect::new(-160, -90, 160, 90);
 const LEFT: [u8; 4] = [24, 88, 156, 255];
 const RIGHT: [u8; 4] = [218, 235, 74, 255];
@@ -64,14 +67,9 @@ fn duration(label: &str, count: usize, mut work: impl FnMut()) {
     for _ in 0..count {
         let start = Instant::now();
         work();
-        elapsed.push(start.elapsed().as_micros());
+        elapsed.push(start.elapsed());
     }
-    elapsed.sort_unstable();
-    println!(
-        "{label} runs={count} median_us={} p95_us={}",
-        elapsed[count / 2],
-        elapsed[count * 95 / 100]
-    );
+    timing::report(label, 1, &elapsed);
 }
 fn main() {
     let id = std::env::args().nth(1).expect("fixture id");

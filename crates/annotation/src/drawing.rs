@@ -652,6 +652,10 @@ pub(super) fn polyline_preview(polyline: &Object, point: (f32, f32), scale: f32)
 }
 
 #[cfg(test)]
+#[path = "../tests/support/timing.rs"]
+mod timing;
+
+#[cfg(test)]
 mod tests {
     fn defaults(index: i32) -> crate::Settings {
         use crate::Tool::*;
@@ -817,10 +821,6 @@ mod tests {
     #[ignore = "run explicitly in Release without concurrent builds for CPU profiling"]
     fn long_drawing_preview_costs() {
         use std::hint::black_box;
-        fn p95(mut samples: Vec<Duration>) -> f64 {
-            samples.sort_unstable();
-            samples[samples.len() * 95 / 100].as_secs_f64() * 1000.
-        }
         for count in [1_000, 20_000, 100_000] {
             assert!(count < crate::MAX_POINTS);
             let points: Vec<_> = (0..count)
@@ -914,14 +914,15 @@ mod tests {
                 black_box(&draft);
                 scan.push(began.elapsed());
             }
-            eprintln!(
-                "drawing_preview_scope=cpu_only points={count} samples=240 polyline_p95_ms={:.6} mosaic_append_p95_ms={:.6} bounds_scan_p95_ms={:.6} old_polyline_p95_ms={:.6} old_mosaic_append_p95_ms={:.6}",
-                p95(polyline),
-                p95(brush),
-                p95(scan),
-                p95(old_polyline),
-                p95(old_brush)
-            );
+            for (label, samples) in [
+                ("polyline", polyline),
+                ("mosaic_append", brush),
+                ("bounds_scan", scan),
+                ("old_polyline", old_polyline),
+                ("old_mosaic_append", old_brush),
+            ] {
+                super::timing::report(&format!("{label}_{count}"), 0, &samples);
+            }
         }
     }
 

@@ -11,7 +11,8 @@ cargo fmt --check -p lexift-capture -p lexift-annotation
 cargo clippy --locked -j 4 -p lexift-capture -p lexift-annotation --all-targets -- -D warnings
 cargo test --locked -j 4 -p lexift-capture -p lexift-annotation
 cargo test --release --locked -j 4 -p lexift-capture -p lexift-annotation
-cargo test --release --locked -j 4 -p lexift-annotation -- --ignored --test-threads=1 --nocapture
+cargo test --release --offline --locked -j 2 -p lexift-annotation --lib -- --exact drawing::tests::long_drawing_preview_costs --ignored --test-threads=1 --nocapture
+cargo test --release --offline --locked -j 2 -p lexift-annotation --lib -- --exact annotation_render::mosaic::tests::gaussian_release_cpu_timing --ignored --test-threads=1 --nocapture
 pwsh -NoProfile -File scripts/capture-core/check.ps1
 ~~~
 
@@ -25,6 +26,16 @@ pwsh -NoProfile -File scripts/capture-core/check.ps1
 | decorated.png | 328 × 188 | 外扩 4 px、圆角、描边、指针，外接框中的标注跨过挖空处，孔洞内未标注部分透明 |
 | triangle.png | 259 × 154 | 三边形舍入后含部分覆盖像素，角部全透明 |
 | scroll.png | 96 × 304 | 从四帧高度 160 px、偏移 0、48、96、144 的合成内容拼接，逐行逐像素核对 |
+
+合成导出与长笔画测试输出每项的纳秒序列、预热次数、首个计入样本、中位数的两倍、P95 和最大值。[统计函数](../../crates/annotation/tests/support/timing.rs)对偶数长度取中间两个值的均值，对 P95 取从 1 起算的第 `ceil(0.95 × N)` 项。长笔画保留全部 240 次测量，批次中交错执行原算法和新算法。导出每组另预热一次。高斯对照另计连续三帧总耗时。CPU 计时均不包含真实屏幕刷新。
+
+使用[复算程序](timing.py)从原始日志核对每组样本数量、预热、顺序、首个样本、最大值和中位数。排序后独立按扣除最高的整 5% 求 P95。保留计时精度以下的零样本。绘制日志放在 target/integration，参数是小写文件名，不含 .log。导出使用 check.ps1 输出的编号，另查六个独立解码结果。
+
+~~~powershell
+python -I -B scripts/capture-core/test_timing.py
+python -I -B scripts/capture-core/timing.py $drawingLog
+python -I -B scripts/capture-core/timing.py --export $id
+~~~
 
 ## 调用契约
 
