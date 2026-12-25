@@ -11,6 +11,11 @@ using namespace Lexift.Background
     the native-tests profile, without reading or changing the real clipboard.
     Evidence in target/context contains only metadata and checked app clients.
 
+    Code and Terminal use a new, dedicated VS Code profile and a synthetic file.
+    Both require a verified publisher, no running Code instance, and the two
+    executable digests. The terminal uses a fixed text source without input.
+    See editor.md for the selection check, privacy boundaries and usage.
+
     The optional BrowserCase matrix exercises P-12 and passive P-15.
     Run each case in a fresh PowerShell process on an exclusive desktop.
     Each language/DPI combination launches a private Chrome or Edge app,
@@ -60,7 +65,10 @@ param(
     [ValidateSet('en','zh')][string[]]$Languages = @('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi = @(96,120),
     [ValidateRange(0,500)][int]$Samples = 0,
-    [ValidateSet('None','Edit','Browser')][string]$NativeSelection = 'None',
+    [ValidateSet('None','Edit','Browser','Code','Terminal')][string]$NativeSelection = 'None',
+    [ValidatePattern('^[0-9A-F]{64}$')][string]$CodeSha256,
+    [switch]$InspectEditor,
+    [switch]$EditorScreenReader,
     [ValidateSet('Plain','Article','Code','Input','Textarea','Empty','Password','Focus','Frames','Pdf')][string]$BrowserCase='Plain',
     [ValidateSet('Chrome','Edge')][string]$BrowserProduct='Chrome',
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$Sha256,
@@ -72,6 +80,11 @@ $ErrorActionPreference = 'Stop'
 if ($Samples -and $NativeSelection -ne 'None') { throw 'run the two probes separately' }
 if ($Suite -ne 'All' -and ($Samples -or $NativeSelection -ne 'None')) { throw 'suite applies to synthetic tests only' }
 if (($ForceAccessibility -or $BrowserDiagnostic) -and $NativeSelection -ne 'Browser') { throw 'browser diagnostic only' }
+$editorCase=$NativeSelection -in 'Code','Terminal'
+if ($editorCase -ne [bool]$CodeSha256 -or ($editorCase -and (!$Sha256 -or $BrowserCase -ne 'Plain')) -or
+    (($InspectEditor -or $EditorScreenReader) -and !$editorCase)) {
+    throw 'isolated Code and Terminal tests require both application digests'
+}
 $expandedBrowser=$BrowserCase -ne 'Plain'
 if ($BrowserProduct -eq 'Edge' -and !$expandedBrowser) {throw 'Edge requires a controlled browser case'}
 if ($expandedBrowser -and ($NativeSelection -ne 'Browser' -or $ForceAccessibility -or $BrowserDiagnostic -or !$Sha256)) {
@@ -88,6 +101,7 @@ if ($Samples) {
 . (Join-Path $PSScriptRoot 'tools.ps1')
 if ($NativeSelection -ne 'None') { . (Join-Path $PSScriptRoot 'selection.ps1') }
 elseif (-not $Samples) { . (Join-Path $PSScriptRoot 'preview.ps1') }
+if ($editorCase) { . (Join-Path $PSScriptRoot 'editor.ps1') }
 if ($BrowserDiagnostic -or $expandedBrowser) { . (Join-Path $PSScriptRoot 'browser-focus.ps1') }
 if ($expandedBrowser) {
     . (Join-Path $PSScriptRoot 'browser-cases.ps1')
@@ -126,6 +140,7 @@ try {
         synthetic=($NativeSelection -eq 'None'); selection=$NativeSelection; samples=$Samples; suite=$Suite
         system_clipboard=$false; real_ime=$false
         browser_case=$BrowserCase; forced_accessibility=[bool]$ForceAccessibility
+        editor_diagnostic=[bool]$InspectEditor; editor_screen_reader=[bool]$EditorScreenReader
     }
     foreach ($requestedDpi in $Dpi) {
         if ($displays.Dpi -notcontains $requestedDpi) { throw 'requested display unavailable' }
@@ -148,7 +163,8 @@ try {
             $settings = Start-PreferenceProcess -Language $locale
             $theme = if (($requestedDpi -eq 96) -eq ($locale -eq 'en')) { 'light' } else { 'dark' }
             Set-PreferenceLayout $settings $requestedDpi $theme
-            if ($NativeSelection -ne 'None') { Test-ContextSelection }
+            if ($editorCase) { Test-EditorSelection }
+            elseif ($NativeSelection -ne 'None') { Test-ContextSelection }
             elseif ($Suite -ne 'Tools') {
                 $split = -not $display.Work.Contains([Desktop]::Client($PID,$source.Window))
                 Write-Record 'checks.jsonl' @{test='monitors'; locale=$locale; dpi=$requestedDpi; source_on_other_display=$split}

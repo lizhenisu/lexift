@@ -46,6 +46,82 @@ function Assert-Rejected {
     throw 'an invalid fixture passed'
 }
 
+. (Join-Path $PSScriptRoot 'editor.ps1')
+$id='00000000000000000000000000000001'
+$preferences=New-EditorPreferences "LexiftSource-$id" $id 'test'
+$proof=$preferences['terminal.integrated.profiles.windows'].LexiftProof
+if ($preferences.Contains('editor.accessibilitySupport') -or
+    $preferences['workbench.startupEditor'] -cne 'none' -or
+    $preferences['terminal.integrated.copyOnSelection'] -ne $false -or
+    $preferences['terminal.integrated.enablePersistentSessions'] -ne $false -or
+    $preferences['terminal.integrated.shellIntegration.enabled'] -ne $false -or
+    $preferences['terminal.integrated.defaultProfile.windows'] -cne 'LexiftProof' -or
+    $preferences['window.restoreWindows'] -cne 'none' -or $preferences['telemetry.telemetryLevel'] -cne 'off' -or
+    $preferences['extensions.autoUpdate'] -cne 'off' -or
+    $proof.path -cne (Join-Path $PSHOME 'pwsh.exe') -or $proof.args.Count -ne 7 -or
+    $proof.args[0] -cne '-NoProfile' -or $proof.args[2] -cne '-NonInteractive' -or
+    $proof.args[4] -cne (Join-Path $PSScriptRoot 'terminal-source.ps1') -or
+    $proof.args[6] -cne $id) { throw 'terminal profile is not isolated' }
+foreach($terminal in $false,$true) {
+    $bind=@(Get-EditorKeys $terminal)
+    if ($bind.Count -ne 3 -or $bind[2].key -cne 'f8' -or
+        $bind[2].command -cne 'workbench.action.files.newUntitledFile' -or
+        $bind[0].command -cne 'workbench.action.terminal.newWithProfile' -or
+        $bind[0].args.profileName -cne 'LexiftProof' -or
+        $bind[2].when.Contains('terminalTextSelectedInFocused') -ne $terminal -or
+        $bind[2].when.Contains('editorHasSelection') -eq $terminal -or
+        $bind[1].command -cne 'workbench.action.terminal.selectAll') {
+        throw 'invalid selection witness'
+    }
+}
+Assert-Rejected { New-EditorPreferences 'uncontrolled' $id 'test' }
+Assert-Rejected { New-EditorPreferences 'LexiftSource-../' '../' 'test' }
+
+# Run only the synthetic, non-interactive terminal source with both event
+# handles and redirected pipes. Never start the editor in offline tests.
+function Test-TerminalSource {
+    $nonce=[guid]::NewGuid().ToString('N')
+    $config=New-EditorPreferences "LexiftSource-$nonce" $nonce $PSScriptRoot $true
+    if ($config['workbench.startupEditor'] -cne 'newUntitledFile' -or
+        $config['terminal.integrated.cwd'] -cne $PSScriptRoot -or
+        @($config.Keys|Where-Object { $_ -like '*trust*' }).Count) { throw 'unexpected terminal startup' }
+    $profileInfo=$config['terminal.integrated.profiles.windows'].LexiftProof
+    $ready=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,"Local\LexiftTerminalReady-$nonce")
+    $stop=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,"Local\LexiftTerminalStop-$nonce")
+    $process=[Diagnostics.Process]::new()
+    $started=$false
+    try {
+        $start=$process.StartInfo
+        $start.FileName=$profileInfo.path
+        foreach($arg in $profileInfo.args) { $start.ArgumentList.Add($arg) }
+        $start.UseShellExecute=$false
+        $start.CreateNoWindow=$true
+        $start.RedirectStandardOutput=$true
+        $start.RedirectStandardError=$true
+        $start.RedirectStandardInput=$true
+        $started=$process.Start()
+        if (!$started) { throw 'terminal source did not start' }
+        $process.StandardInput.Close()
+        $output=$process.StandardOutput.ReadToEndAsync()
+        $errors=$process.StandardError.ReadToEndAsync()
+        if (!$ready.WaitOne(8000) -or $process.HasExited) { throw 'no terminal readiness' }
+        [void]$stop.Set()
+        if (!$process.WaitForExit(5000) -or $process.ExitCode -or $ready.WaitOne(0) -or
+            $output.GetAwaiter().GetResult() -cne 'LexiftTerminal314' -or
+            $errors.GetAwaiter().GetResult()) { throw 'terminal source output or exit' }
+    } finally {
+        [void]$stop.Set()
+        try {
+            if ($started -and !$process.WaitForExit(1500)) { $process.Kill($true) }
+        } finally {
+            $process.Dispose()
+            $ready.Dispose()
+            $stop.Dispose()
+        }
+    }
+}
+Test-TerminalSource
+
 foreach ($token in $selectionToken,$clipboardToken) {
     Assert-PrivateField 'panel-preview' 'name' $token
     Assert-Rejected { Assert-PrivateField 'panel-preview' 'help' $token }
