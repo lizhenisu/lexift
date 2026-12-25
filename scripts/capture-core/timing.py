@@ -50,7 +50,7 @@ def review(log, export):
         decoded = [m[1] for s in lines if (m := re.fullmatch(
             r"PASS ([a-z]+\.(?:png|jpg)) [0-9]+x[0-9]+ partial=[0-9]+ SHA256=[0-9A-F]{64}", s))]
         require(decoded == ["plain.png", "occluded.png", "occluded.jpg", "decorated.png", "triangle.png",
-                            "scroll.png"], "decode coverage")
+                            "scroll.png", "composite.png"], "decode coverage")
     else:
         require(sum(s.startswith("test "+CASE+" ... ") for s in lines) == 1 and
                 sum(s.startswith("test result:") for s in lines) == 1 and

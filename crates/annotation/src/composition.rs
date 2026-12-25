@@ -236,40 +236,92 @@ fn compose(
         session: Arc::new(visible),
         provisional_index: None,
         monitors: source.monitors(),
-        capture: capture.clone(),
+        capture,
     };
     let effects = mosaic_worker::process_once(&job, &|| cancelled.load(Ordering::Acquire))
         .ok_or(Error::new("Incomplete or cancelled annotation effects"))?;
+    flatten(job, &effects, bounds, cursor, cancelled)
+}
+
+fn flatten(
+    mut job: mosaic_worker::Job,
+    effects: &mosaic_worker::Frame,
+    bounds: Rect,
+    cursor: Option<&Cursor>,
+    cancelled: &AtomicBool,
+) -> Result<Raster> {
+    check(cancelled)?;
     let partitions = snapshot::render_partitions(bounds, &job.monitors, 1.);
+    let bytes = bounds.pixel_bytes()?;
+    // A single, exactly covered output already owns its source crop. Lenses
+    // and privacy effects must finish sampling the original before the cursor,
+    // mask or annotation pixels can modify it. A shared capture stays immutable.
+    if let [(area, scale)] = partitions.as_slice()
+        && *area == bounds
+        && let [only] = job.capture.regions.as_slice()
+        && only.bounds == bounds
+        && only.pixels.len() == bytes
+        && let Some(capture) = Arc::get_mut(&mut job.capture)
+    {
+        let overlay =
+            annotation_render::render_export(&job.session, bounds, *scale, effects.into(), capture)
+                .ok_or(Error::new("Incomplete annotation image"))?;
+        check(cancelled)?;
+        let mut region = capture
+            .regions
+            .pop()
+            .ok_or(Error::new("Missing annotation crop"))?;
+        prepare_base(&job.session, &mut region, cursor, cancelled)?;
+        paint(&mut region, &overlay, cancelled)?;
+        check(cancelled)?;
+        return Ok(region);
+    }
+
     let mut result = Raster {
         bounds,
-        pixels: vec![if session.image_mask.is_some() { 0 } else { 255 }; bounds.pixel_bytes()?],
+        pixels: vec![
+            if job.session.image_mask.is_some() {
+                0
+            } else {
+                255
+            };
+            bytes
+        ],
     };
     for (area, scale) in partitions {
         check(cancelled)?;
-        let mut region = snapshot::crop_frames(&capture.regions, area)?;
+        let mut region = snapshot::crop_frames(&job.capture.regions, area)?;
         prepare_base(&job.session, &mut region, cursor, cancelled)?;
         let overlay = annotation_render::render_export(
             &job.session,
             area,
             scale,
-            (&effects).into(),
-            &capture,
+            effects.into(),
+            &job.capture,
         )
         .ok_or(Error::new("Incomplete annotation image"))?;
-        check(cancelled)?;
-        let mut pixels =
-            tiny_skia::PixmapMut::from_bytes(&mut region.pixels, area.width(), area.height())
-                .ok_or(Error::new("Invalid annotation pixels"))?;
-        pixels.draw_pixmap(
-            0,
-            0,
-            overlay.as_ref(),
-            &tiny_skia::PixmapPaint::default(),
-            tiny_skia::Transform::identity(),
-            None,
-        );
+        paint(&mut region, &overlay, cancelled)?;
         copy_rows(&mut result.pixels, bounds, &region, cancelled)?;
     }
     Ok(result)
 }
+
+fn paint(region: &mut Raster, overlay: &tiny_skia::Pixmap, cancelled: &AtomicBool) -> Result<()> {
+    check(cancelled)?;
+    let area = region.bounds;
+    let mut pixels =
+        tiny_skia::PixmapMut::from_bytes(&mut region.pixels, area.width(), area.height())
+            .ok_or(Error::new("Invalid annotation pixels"))?;
+    pixels.draw_pixmap(
+        0,
+        0,
+        overlay.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

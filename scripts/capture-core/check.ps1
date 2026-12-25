@@ -51,7 +51,7 @@ public static class CaptureCompare {
             }
         }
     }
-    foreach ($name in 'plain.png', 'occluded.png', 'occluded.jpg', 'decorated.png', 'triangle.png', 'scroll.png') {
+    foreach ($name in 'plain.png', 'occluded.png', 'occluded.jpg', 'decorated.png', 'triangle.png', 'scroll.png', 'composite.png') {
         $path = Join-Path $directory $name
         $bitmap = [Drawing.Bitmap]::new($path)
         try {
@@ -70,6 +70,18 @@ public static class CaptureCompare {
                 } finally { $bitmap.UnlockBits($bits) }
             }
             switch ($name) {
+                'composite.png' {
+                    Assert-Pixel 0 0 @(24,88,156,255)
+                    Assert-Pixel 1919 1079 @(24,88,156,255)
+                    # Top edge of the rectangle, ellipse apex and mid-arrow.
+                    Assert-Pixel 500 214 @(217,71,43,255) 1
+                    Assert-Pixel 1332 228 @(217,71,43,255) 1
+                    Assert-Pixel 930 490 @(217,71,43,255) 1
+                    Assert-Pixel 1332 465 @(24,88,156,255)
+                    if ($partial -ne 0 -or $bitmap.GetPixel(721,822).ToArgb() -eq $bitmap.GetPixel(0,0).ToArgb()) {
+                        throw 'missing composite or invalid alpha'
+                    }
+                }
                 'plain.png' {
                     Assert-Pixel 159 89 @(24,88,156,255)
                     Assert-Pixel 160 89 @(218,235,74,255)
@@ -99,6 +111,7 @@ public static class CaptureCompare {
                 }
             }
             $size = switch ($name) {
+                'composite.png' { '1920x1080' }
                 'decorated.png' { '328x188' }
                 'scroll.png' { '96x304' }
                 'triangle.png' { '259x154' }

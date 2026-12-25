@@ -154,15 +154,24 @@ fn main() {
     let desktop = Frozen::new(vec![solid(hd, 96, LEFT)]).unwrap();
     let mut scene = Editor::new();
     scene.set_monitors(&desktop.monitors());
-    for tool in [
-        Tool::Rectangle,
-        Tool::Ellipse,
-        Tool::Arrow,
-        Tool::HighlightRectangle,
+    // Rectangle and ellipse share an editing scope: pressing an existing
+    // corner edits its geometry instead of starting a second object.
+    for (tool, start, end) in [
+        (Tool::Rectangle, (-700., -326.), (-98., 120.)),
+        (Tool::Ellipse, (70., -312.), (674., 162.)),
+        (Tool::Arrow, (-530., -146.), (470., 46.)),
+        (Tool::HighlightRectangle, (-480., 205.), (490., 419.)),
     ] {
-        scene.set_tool(tool);
-        assert!(scene.begin((-320., -213.), 1.));
-        assert!(scene.finish((443., 185.), false));
+        let old = scene.session().objects.len();
+        assert!(scene.set_tool(tool));
+        assert!(scene.begin(start, 1.));
+        assert!(scene.finish(end, false));
+        assert_eq!(
+            scene.session().objects.len(),
+            old + 1,
+            "{tool:?} must create a new object"
+        );
+        assert_eq!(scene.session().objects[old].kind, tool.kind().unwrap());
     }
     duration("crop_1920x1080", 40, || {
         std::hint::black_box(desktop.crop(hd).unwrap());
@@ -173,6 +182,26 @@ fn main() {
     duration("render_320x180", 40, || {
         std::hint::black_box(render(editor.session(), &source, FULL, &cancel).unwrap());
     });
+    // Keep all validation exports outside the timed interval. Overlapping
+    // identical monitors force the regular partition path without a debug API.
+    let marked = render(scene.session(), &desktop, hd, &cancel).unwrap();
+    let two = Frozen::new(vec![
+        desktop.frames()[0].clone(),
+        desktop.frames()[0].clone(),
+    ])
+    .unwrap();
+    assert_eq!(marked, render(scene.session(), &two, hd, &cancel).unwrap());
+    assert!(
+        marked
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| **pixel != LEFT)
+            .count()
+            > 200_000
+    );
+    save(&root, "composite", &marked);
     println!(
         "triangle={}x{} strips_retained_bytes={}",
         triangle.width(),
