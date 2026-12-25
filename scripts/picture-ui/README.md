@@ -119,7 +119,7 @@ Copy-Item -LiteralPath target/release/lexift-next.exe -Destination $appCopy
 ```powershell
 & ./scripts/picture-ui/run.ps1 -Check -Cases ocrEditor,ocrPin -Archives $archives
 & ./scripts/picture-ui/run.ps1 -Binary $appCopy -Languages en,zh -Dpi 96,120 -Cases ocrEditor,ocrPin,ocrInput -Archives $archives
-& ./scripts/picture-ui/run.ps1 -Binary $appCopy -Languages en,zh -Dpi 96,120 -Cases ocrPair,ocrView,ocrExit -Archives $archives
+& ./scripts/picture-ui/run.ps1 -Binary $appCopy -Languages en,zh -Dpi 96,120 -Cases ocrPair,ocrView,ocrLines,ocrExit -Archives $archives
 & ./scripts/picture-ui/run.ps1 -Binary $appCopy -Languages en,zh -Dpi 96,120 -Cases ocrBlank,ocrMissing,ocrFault -Archives $archives
 ```
 
@@ -127,6 +127,7 @@ Copy-Item -LiteralPath target/release/lexift-next.exe -Destination $appCopy
 - `ocrPin` 用非对称色块标记方向。点击翻转和旋转、改变透明度及缩放后检查原尺寸输入。锁定后检查调色可用，并与独立灰度公式逐像素比对。进入编辑后核对裁剪范围和笔迹排除。文字复制成功和图片复制成功的提示分别验证。
 - `ocrInput` 在文字输入或笔宽输入尚未按确定时触发识别，随后检查图片导出保留实际文字和指定的笔宽。文字识别只用确认的底图。
 - `ocrPair` 切换两块屏幕上的两个 HWND，验证忙碌菜单、迟到结果、另一来源替换和显式取消。`ocrView` 检查单独查看时无自动写入，关闭贴图后仍可在结果窗口显式复制。
+- `ocrLines` 先用真实模型识别英文和简体中文各一行的受控贴图。关闭贴图后，逐次核对全选、正反向键盘跨行和从第二行向上拖选的四次复制。复制只进入受控摘要文件，保留换行与多字节字符的精确边界。
 - `ocrExit` 保留用户隐藏的一张、鼠标穿透的一张和识别中的一张图片贴图。识别仍在等待时使用命令面板退出，验证三个本体和阴影均已销毁，隔离复制接收器未写入。
 - `ocrBlank` 使用空白图，`ocrMissing` 使用无模型的新配置，`ocrFault` 仅占用隔离复制接收器的临时文件。三者均校验各自提示、焦点和未写入。
 

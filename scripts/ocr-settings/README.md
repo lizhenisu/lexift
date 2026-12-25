@@ -26,7 +26,7 @@ pwsh -NoProfile -File scripts/ocr-settings/result.ps1 -Binary target/release/lex
 
 ## OCR 结果窗
 
-调用 `--test-ocr-result ready|long|failed|busy` 启动合成窗口。默认对简中、英文和 96 / 120 DPI 的组合各跑一轮。检查初次展示不抢焦点、首次单击激活、键盘与鼠标选区、Tab 到复制全文、标题拖动和调整大小、长文末尾、空结果重试、忙碌取消、翻译仅在明确操作后进入以及关窗后仍可从后台退出。复制结果仅比较内存生成的预期 SHA256 与测试配置的摘要文件，测试进程不访问真实剪贴板。翻译使用隔离的无凭证实例，不发送文字到远程服务。
+调用 `--test-ocr-result ready|long|failed|busy` 启动合成窗口。默认对简中、英文和 96 / 120 DPI 的组合各跑一轮。检查初次展示不抢焦点、首次单击激活、键盘与鼠标选区、Tab 到复制全文、标题拖动和调整大小、长文末尾、空结果重试、忙碌取消、翻译仅在明确操作后进入以及关窗后仍可从后台退出。复制结果仅比较内存生成的预期 SHA256 与测试配置的摘要文件，测试进程不访问真实剪贴板。每次复制必须产生新文件标识，读句柄必须对应它，字节数和内容均与期望匹配，当前界面语言的反馈可见。另用[真实模型的贴图用例](../picture-ui/README.md)检查中英文跨行选择和关闭贴图后的结果窗口。翻译使用隔离的无凭证实例，不发送文字到远程服务。
 
 证据在 `target/m9/ocr-result/<UTC>/`。结果窗夹具直接传入受控文字。识别正确率、截图与贴图输入的一致性须另用实际图像验收。
 
@@ -34,6 +34,19 @@ pwsh -NoProfile -File scripts/ocr-settings/result.ps1 -Binary target/release/lex
 
 - `target/m9/settings-tests4.log` 中 9 项偏好页、安装与退役测试通过，另有独立文件完整性负控。检查器能够拒绝修改过一个字节的隔离字典。
 - `target/m9/ui-tests1.log` 复现最窄英文布局中的操作越界和长文本高度回调遗漏。紧凑布局缩短操作区，尺寸测量改在排版后读取。测试平台需显式模拟失去激活后才释放其保留的输入句柄，已补充 16 种对象退役组合。最新 `target/m9/ocr-suite2.log` 中偏好 9 项和结果窗 10 项均通过，含复制时效、空白选区、控制器释放和剪贴板绕行保护。`target/m9/ocr-lint2.log` 记录严格 Clippy 通过。
+
+## 全套结果窗口复核
+
+先执行上面的 result.ps1 默认四种情形，再使用相同的受控程序和资源，只运行贴图单行和双行两种情形，语言顺序为英语、简体中文，DPI 顺序为 96、120。两批按顺序运行。需要带 Pillow 的独立 Python。两个时间戳分别来自对应命令的输出。
+
+~~~powershell
+& ./scripts/picture-ui/run.ps1 -Binary $appCopy -Languages en,zh -Dpi 96,120 -Cases ocrView,ocrLines -Archives $archives
+python -I -B scripts/ocr-settings/test_result_review.py
+& $python -I -B scripts/ocr-settings/result_review.py $resultStamp $appHash
+& $python -I -B scripts/ocr-settings/result_review.py $pinStamp $appHash --pins
+~~~
+
+[独立复核](result_review.py)按场景顺序验证交互与复制记录、退出、尺寸和图片。面向两块工作区足以放下 572 × 720 DIP 的参考显示器，允许像素取整。逐张解码，核对可见明暗、实际主题、尺寸和重复帧。仍需人工查看图像，不能据此判断所有文字和布局。仅贴图使用真实模型。两组都不读取真实系统剪贴板、个人资料或用户模型。旧证据没有每次文件更新和当前语言的独立确认位，不能通过这个检查。
 
 ## Windows Release 实测
 

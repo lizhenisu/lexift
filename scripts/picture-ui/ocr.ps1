@@ -67,7 +67,13 @@ function New-PictureRecognitionFixture {
         try {
             $g.Clear([Color]::White)
             $g.TextRenderingHint=[System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-            if($suite -ne 'ocrBlank') {
+            if ($suite -eq 'ocrLines') {
+                $g.DrawString('Morning light',$font,[Brushes]::Black,[PointF]::new(84,36))
+                $cn=[Font]::new('Microsoft YaHei',42,[FontStyle]::Regular,[GraphicsUnit]::Pixel)
+                try {
+                    $g.DrawString('本地识别',$cn,[Brushes]::Black,[PointF]::new(126,136))
+                } finally {$cn.Dispose()}
+            } elseif ($suite -ne 'ocrBlank') {
                 $g.DrawString('Morning light',$font,[Brushes]::Black,[PointF]::new(84,97))
             }
         } finally {$font.Dispose(); $g.Dispose()}
@@ -516,6 +522,48 @@ function Test-PictureRecognitionOwnership {
     Wait-Window $pinTitle -Closed
 }
 
+function Test-PictureRecognitionLines {
+    $script:stage="$tag/whole"
+    $expectedText="Morning light`n本地识别"
+    Send-Key $resultWindow 65 17
+    Test-ResultCopy $expectedText
+    $script:stage="$tag/keyboard-forward"
+    Send-Key $resultWindow 36 17
+    for ($i=0;$i -lt 16;++$i) {Send-Key $resultWindow 39 16}
+    Test-ResultCopy "Morning light`n本地"
+    $script:stage="$tag/keyboard-reverse"
+    Send-Key $resultWindow 35 17
+    for ($i=0;$i -lt 7;++$i) {Send-Key $resultWindow 37 16}
+    Test-ResultCopy "ht`n本地识别"
+    Save-PictureFrame $resultWindow 'reverse'
+
+    $script:stage="$tag/mouse-up"
+    $control=(Wait-ResultControls @('ocr-text'))['ocr-text']
+    $body=$control.bounds
+    $viewport=[Desktop]::Client($app.Id,$resultWindow)
+    $actual=[Desktop]::GetDpiForWindow($resultWindow)
+    $factor=$actual/96.0
+    if (!$control.enabled -or $actual -ne $dpiValue -or $body.Left -lt $viewport.Left -or
+        $body.Top -lt $viewport.Top -or $body.Bottom -gt $viewport.Bottom+1 -or
+        $body.Right -gt $viewport.Right+1 -or $body.Height -lt 54*$factor -or $body.Width -lt 220*$factor) {
+        throw 'unexpected result placement'
+    }
+    $left=[int]$body.Left+1
+    $top=[int]($body.Top+13*$factor)
+    $dx=[int](175*$factor)
+    $dy=[int](25*$factor)
+    [Desktop]::Drag($app.Id,$resultWindow,($left+$dx),($top+$dy),(-$dx),(-$dy))
+    [void](Wait-ResultControls @('ocr-copy-selection'))
+    Test-ResultCopy $expectedText 'ocr-copy-selection'
+    Save-PictureFrame $resultWindow 'mouse'
+    Confirm-PictureFixture
+    if ([Native]::Inspect((Join-Path $directory 'capture-text.sha256'),$false) -or
+        [Desktop]::Find($app.Id,$pinTitle) -ne [IntPtr]::Zero -or
+        [Desktop]::GetForegroundWindow() -ne $resultWindow) {throw 'result owner changed'}
+    Write-Record 'checks.jsonl' @{test='mixed-lines';case=$tag;dpi=$actual;source_closed=$true;
+        whole=$true;forward=$true;reverse=$true;mouse_up=$true;actual_clipboard=$false}
+}
+
 function Test-PictureRecognitionView {
     $script:stage="$tag/view"
     $pin=Wait-ImagePin 448 256
@@ -536,8 +584,12 @@ function Test-PictureRecognitionView {
     [void](Wait-ResultControls @('ocr-text','ocr-copy-all','ocr-close'))
     Save-PictureFrame $resultWindow 'independent'
     Invoke-ResultControl 'ocr-text'
-    Send-Key $resultWindow 65 17
-    Test-ResultCopy 'Morning light'
+    if ($suite -eq 'ocrLines') {
+        Test-PictureRecognitionLines
+    } else {
+        Send-Key $resultWindow 65 17
+        Test-ResultCopy 'Morning light'
+    }
     Send-Key $resultWindow 27
     Wait-Window $resultTitle -Closed
 }

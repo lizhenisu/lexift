@@ -75,22 +75,35 @@ function Test-ResultCopy {
     $script:stage="$tag/copy-$Id"
     $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Expected))).ToLowerInvariant()
     $file=Join-Path $directory 'ocr-copy.sha256'
-    $previous=[IO.File]::GetLastWriteTimeUtc($file)
+    # The host publishes via a new temporary file and a rename. Consecutive
+    # identical selections must each result in a new digest file.
+    $previous=[Lexift.Installation.Native]::Inspect($file,$false)
     if ($Id -eq 'keyboard') { Send-Key $resultWindow 67 17 }
     elseif ($Id -eq 'enter') { Send-Key $resultWindow 13 }
     else { Invoke-ResultControl $Id }
     $timer=[Diagnostics.Stopwatch]::StartNew()
     do {
-        if ([IO.File]::Exists($file) -and [IO.File]::GetLastWriteTimeUtc($file) -gt $previous) {
+        $identity=[Lexift.Installation.Native]::Inspect($file,$false)
+        if ($identity -and $identity -cne $previous) {
             Assert-OcrPath $file $directory
-            try { $actual=[IO.File]::ReadAllText($file) } catch [IO.IOException] { $actual='' }
-            if ($actual -cmatch '^[0-9a-f]{64}$') {
+            $stream=[IO.File]::Open($file,'Open','Read','Read')
+            try {
+                if ($stream.Length -ne 64 -or
+                    [Lexift.Installation.Native]::FileIdentity($stream.SafeFileHandle) -cne $identity) {
+                    throw 'unverified result copy'
+                }
+                $bytes=[byte[]]::new(64)
+                $stream.ReadExactly($bytes,0,64)
+                $actual=[Text.Encoding]::ASCII.GetString($bytes)
                 if ($actual -cne $digest) { throw 'unexpected copy digest' }
-                $tree=Wait-ResultControls @('ocr-feedback')
-                if ($tree['ocr-feedback'].name -cnotin 'Copied','已复制') { throw 'copy status' }
-                Write-Record 'checks.jsonl' @{test='copy'; case=$tag; action=$Id; sha256_match=$true; actual_clipboard=$false}
-                return
-            }
+            } finally { $stream.Dispose() }
+            $tree=Wait-ResultControls @('ocr-feedback')
+            $feedback=switch ($locale) { zh {'已复制'} en {'Copied'} default {throw 'unknown locale'} }
+            if ($tree['ocr-feedback'].name -cne $feedback) { throw 'copy status' }
+            if ([Lexift.Installation.Native]::Inspect($file,$false) -cne $identity) {throw 'copy replaced'}
+            Write-Record 'checks.jsonl' @{test='copy'; case=$tag; action=$Id; sha256_match=$true;
+                fresh=$true;localized=$true;actual_clipboard=$false}
+            return
         }
         [Threading.Thread]::Sleep(25)
     } while ($timer.ElapsedMilliseconds -lt 3100)
