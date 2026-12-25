@@ -192,3 +192,22 @@ python -I -B scripts/ocr/cold.py $run --host $digest
 [受控测量](../../crates/ocr/src/acceptance/cold.rs)对照单行、十行、28 行、长短混排，双包还须按启用韩文的策略复核单行。单次运行共 162 轮，每轮两次识别都核对已固定的期望文本。计时中资源校验与加载后首识别分开记录，另列两段合计和热读。进程 CPU 和内存另测，不作线程百分比推算。[复核脚本](cold.py)独立验证试验顺序、连续计数、程序身份、资源峰值和退出状态。只有六个样本时 P95 等于样本最大值，不能当作长时间运行的分位数。该对照不提供联网或实际屏幕截图的证据。
 
 每种资源状态还需核对一次未指定试验配置时的实际工作线程数，连续查询相同文件应不再派发。仅对引入默认策略前的历史对照可用 `--trials-only`，结果中的 `defaults` 为空，不能用作默认行为的证据。比较中按相同版式与同一轮次成对计算，保留较慢的样本。单包最多需要两个线程，三线程额度下仍只使用两个。CPU 的原始计数单位为 100 ns，仅在全组均有测量时汇总。
+
+## 区分存活分配、原生堆和进程驻留
+
+需要 Windows x64、Release 工具链、已核准的两个模型包以及带 Pillow 的隔离 Python。以此前运行 `-Mode Endurance` 的 32 位案例号作为 $fixture。只从这个目录取已校验语料中的一张固定图和两个原始包。它们在新建私有目录中重新校验与安装。没有网络请求和用户文件选择。每次运行只测一类操作，使用 1,000 轮，调试可显式指定 `--rounds 100`。
+
+~~~powershell
+python -I -B scripts/ocr/test_heap.py
+rustfmt --edition 2024 --check scripts/ocr/heap_probe.rs
+& $python -I -B scripts/ocr/heap.py run $fixture verify
+& $python -I -B scripts/ocr/heap.py run $fixture reuse
+& $python -I -B scripts/ocr/heap.py run $fixture reload
+python -I -B scripts/ocr/heap.py check $case --binary $sha
+~~~
+
+每次启动[测量程序](heap.py)后保存新案例号及程序摘要，用于最后一条命令。程序核对受控源码、编译参数、输入和运行结果。重放只读取固定结构的本机证据，核对程序和有效负载，不能证明旧二进制仍对应现有源码。结论须和具体程序摘要一起使用。原始目录保留在 target/m9/ocr 下，不提交到 Git。
+
+[独立进程](heap_probe.rs)使用正常 OCR 库，仅平台诊断启用 native-tests。校验模式每轮检查两份资源并释放缓存。复用模式连续持有会话，每轮两次识别。重载模式每轮两次识别后先清掉扩展，再清掉剩余会话与缓存。另可用 `base` 只执行普通自动识别，或 `extend` 每轮只释放韩文识别器。每次有文字的结果都必须逐字等于合成标签。全部进行最后一次释放，销毁引擎后在 0、2、15、45、75、105 和 135 秒读取本进程。没有主动压缩或强制清理操作。
+
+存活字节只统计 [Rust 全局分配器](../../crates/platform/src/allocation.rs)可见的请求，原生默认堆的使用、提交、保留与进程的三种已提交区域由[系统接口](../../crates/platform/src/windows/memory_report.rs)分别测量。不同指标存在重合，不能相加。另报私有字节、工作集、句柄及用户和内核时间。任一堆或内存布局摘要缺失时整个对应系列不出汇总，报告缺测数，保留原始轨迹。每组十段中位数和后半段线性斜率只描述该次轨迹。该测量的分配计数有额外开销，不作为产品响应时间或 UI 资源的证据。
