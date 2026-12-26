@@ -6,7 +6,7 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| F-01 | 旧版正常启动和 --background 均静默，重复启动不拉起主页 | 保留单实例，新增一次性提示和可恢复入口 | 在有旧配置的隔离账户首次启动，只有新版默认值和空历史。提示约 5 秒，焦点不移，第二次启动无重复提示。同版并发启动只留一套监听和托盘 | `lexift-app/src/bootstrap.rs` `windows/instance.rs` `features/main-usage-guide.md` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md) |
+| F-01 | 旧版正常启动和 --background 均静默，重复启动不拉起主页 | 保留单实例，新增一次性提示和可恢复入口 | 在有旧配置的隔离账户首次启动，只有新版默认值和空历史。提示约 5 秒，焦点不移，第二次启动无重复提示。同版并发启动只留一套监听和托盘 | `lexift-app/src/bootstrap.rs` `windows/instance.rs` `features/main-usage-guide.md` 计划 | [原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md)、[实际失败](../deployment-results.md)、[自动化通过](../deployment-results.md)、[原生通过](../deployment-results.md) |
 | F-02 | 旧版关闭最后一个普通窗口仍驻留，托盘异常时有可见入口 | 重做失效恢复，保留无窗口后台 | 分别让托盘及面板热键成功、失败，共四种组合。仅热键失败须能从托盘改键，双失败首次与重启均只开一个设置窗口，可重试、修改或退出，任一恢复后可继续使用 | `lexift-app/src/bootstrap.rs` 计划 | [自动化通过](../m4-results.md)、[原生通过](../m4-results.md) |
 | F-03 | 旧版只允许设置进入任务栏及 Alt+Tab | 按新角色重做，增加独立图片编辑器、录屏预览与视频编辑器 | 首帧前确定身份。检查实际两种 Shell 列表及首次闪现，逐窗在两屏移动、最小化、还原、关闭重开。编辑状态保留到关闭，旧窗口条目消失，辅助窗均不出现 | `windows/window_shell_policy.rs` 计划 `releases/screen-interaction-validation.md` | [原生通过](../system-results.md)、待验 |
 | F-04 | 窗口关闭释放组件、绘制表面、挂钩、回调和未交付工作 | 保留按需重建，按实例核对完成事件 | 每类窗口 100 次开关，记录 HWND、GDI、USER、句柄、线程、内存及 GPU，关闭后等候事件沉降。故意延迟异步响应并复用相同目标，旧代不得更新或重开窗口。后台服务单独计量 | `windows/memory.rs` `windows/window_shell_policy.rs` `releases/pin-exit-stability.md` `releases/slint-software-buffer-stability.md` | [原生通过](../m7-results.md) |

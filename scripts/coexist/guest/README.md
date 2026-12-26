@@ -116,4 +116,8 @@ pwsh -NoProfile -File scripts/coexist/guest/check.ps1
 python -I -B scripts/coexist/guest/recheck.py --case B --run $runId --proof $absoluteProof --proof-sha256 $proofHash --disc-sha256 $isoHash --snapshot $snapshotId --cycle $absoluteCycle
 ~~~
 
+A 的新增首启检查在旧版及其合成配置已就位时启动 Next。核验首次提示不激活、不拦截操作、显示 4.3 至 7 秒，边距与工作区缩放匹配。只读检查默认主题、强调色、语言、面板和标注快捷键、提示标志及空历史。数据库尚未创建和已经创建但无命令分别用两个互斥布尔值记录。旧版卸载后，Next 用无参数入口重开，观察至少 6 秒并在第一实例仍运行时再发起两次正常启动与一次后台启动。核对未重现提示、重复进程正常退出及前台未变。
+
+新一轮 A 复核传 `--case A --first-run`，要求完整的首启与重开证据。历史 A 允许只复核原有断言，缺少这两项的旧回执不能作为首启通过的依据。
+
 L、M、N 合并传 `--case L`，三次启动必须属于同一轮。H 用 `--case H`。J 用 `--case J`，另传独立核对的 `--vault-sha256` 和 `--platform-sha256`。仅注入短暂占用的 F 另传 `--brief-reader`。G 另传 `--proof-zh` 和 `--proof-en` 对应的证明包摘要。D 另传 `--default-receipt`，来自同包 F 的独立复核。E 是[扩展迁移](../../installation/extended.ps1)的独立流程，仅适用于已验证的两个样本，不走双装入口。验收脚本核对控制器报告的结果和顺序，不能从日志本身独立证明真实平台的隔离。
