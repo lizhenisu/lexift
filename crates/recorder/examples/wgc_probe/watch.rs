@@ -65,6 +65,7 @@ pub(super) fn run(pid: u32, handle: isize) -> Result<()> {
         region,
         screen,
         true,
+        || Ok(()),
         #[cfg(feature = "prepare-profile")]
         None,
         #[cfg(feature = "adapter-profile")]

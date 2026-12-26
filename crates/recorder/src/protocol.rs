@@ -75,6 +75,9 @@ pub struct Metrics {
 }
 #[derive(Clone, Debug)]
 pub enum Notice {
+    /// The media format and display have been checked. A Start request
+    /// can bind its target. Frame access still requires a successful
+    /// graphics device handshake and a separate, fresh authorization.
     Prepared(Identity),
     VideoConfigured {
         identity: Identity,

@@ -54,7 +54,8 @@ pub struct Device {
 /// frame or session and is confined to this worker and monitor.
 pub(super) struct Target {
     item: GraphicsCaptureItem,
-    monitor: HMONITOR,
+    // Identity only. Never recreate a handle from this value.
+    monitor_identity: usize,
     bounds: windows::Win32::Foundation::RECT,
 }
 pub struct Capture<'a> {
@@ -157,11 +158,88 @@ fn prefer_then_default<A, T>(
     create(None)
 }
 
+fn checked_display(roi: Rect, monitor_bounds: Rect) -> Result<(HMONITOR, MONITORINFO)> {
+    let rect = windows::Win32::Foundation::RECT {
+        left: roi.left,
+        top: roi.top,
+        right: roi.right,
+        bottom: roi.bottom,
+    };
+    let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if monitor.is_invalid()
+        || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool()
+        || monitor_bounds
+            != Rect::new(
+                info.rcMonitor.left,
+                info.rcMonitor.top,
+                info.rcMonitor.right,
+                info.rcMonitor.bottom,
+            )
+        || roi.left < info.rcMonitor.left
+        || roi.top < info.rcMonitor.top
+        || roi.right > info.rcMonitor.right
+        || roi.bottom > info.rcMonitor.bottom
+    {
+        return Err(Error::from_hresult(
+            windows::Win32::Foundation::E_INVALIDARG,
+        ));
+    }
+
+    Ok((monitor, info))
+}
+
+impl Target {
+    /// The command reader can bind an item after an explicit user Start
+    /// while D3D is still initializing. The item is agile. No device context,
+    /// frame pool or COM apartment guard is transferred between threads.
+    pub(super) fn bind_requested(
+        roi: Rect,
+        bounds: Rect,
+        expected: Option<HMONITOR>,
+    ) -> Result<Self> {
+        let _dpi = Dpi(unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        });
+        let _apartment = Apartment::new()?;
+        let (monitor, info) = checked_display(roi, bounds)?;
+        if expected.is_some_and(|handle| handle != monitor) {
+            return Err(Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
+        super::runtime::keep_code_loaded()?;
+        Self::open(monitor, info)
+    }
+
+    fn open(monitor: HMONITOR, info: MONITORINFO) -> Result<Self> {
+        let interop: IGraphicsCaptureItemInterop = unsafe {
+            windows::Win32::System::WinRT::RoGetActivationFactory(&HSTRING::from(
+                GraphicsCaptureItem::NAME,
+            ))?
+        };
+        #[cfg(feature = "native-tests")]
+        let item: GraphicsCaptureItem =
+            unsafe { interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)? };
+        #[cfg(not(feature = "native-tests"))]
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor)? };
+        Ok(Target {
+            item,
+            monitor_identity: monitor.0 as usize,
+            bounds: info.rcMonitor,
+        })
+    }
+}
+
 impl Device {
     pub fn new(
         roi: Rect,
         monitor_bounds: Rect,
         clean: bool,
+        on_selected: impl FnOnce() -> Result<()>,
         #[cfg(feature = "prepare-profile")] mut profile: Option<&mut dyn DeviceObserver>,
         #[cfg(feature = "adapter-profile")] mut experiment: Option<&mut dyn AdapterExperiment>,
     ) -> Result<Self> {
@@ -186,35 +264,7 @@ impl Device {
         if let Some(profile) = &mut profile {
             profile.stamp(DeviceStep::Apartment);
         }
-        let rect = windows::Win32::Foundation::RECT {
-            left: roi.left,
-            top: roi.top,
-            right: roi.right,
-            bottom: roi.bottom,
-        };
-        let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if monitor.is_invalid()
-            || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool()
-            || monitor_bounds
-                != Rect::new(
-                    info.rcMonitor.left,
-                    info.rcMonitor.top,
-                    info.rcMonitor.right,
-                    info.rcMonitor.bottom,
-                )
-            || roi.left < info.rcMonitor.left
-            || roi.top < info.rcMonitor.top
-            || roi.right > info.rcMonitor.right
-            || roi.bottom > info.rcMonitor.bottom
-        {
-            return Err(Error::from_hresult(
-                windows::Win32::Foundation::E_INVALIDARG,
-            ));
-        }
+        let (monitor, info) = checked_display(roi, monitor_bounds)?;
         #[cfg(feature = "prepare-profile")]
         if let Some(profile) = &mut profile {
             // This worker never reaches the ordinary WGC authorization.
@@ -231,6 +281,9 @@ impl Device {
             Some(probe) => probe.choose(monitor)?,
             None => None,
         };
+        #[cfg(not(feature = "adapter-profile"))]
+        let preferred = minimum_power();
+        on_selected()?;
         let open =
             move |adapter: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>| -> Result<_> {
                 let mut device = None;
@@ -306,7 +359,7 @@ impl Device {
                 Ok((staging.ok_or_else(fail)?, context, device, winrt))
             };
         #[cfg(not(feature = "adapter-profile"))]
-        let graphics = prefer_then_default(minimum_power().as_deref(), open)?;
+        let graphics = prefer_then_default(preferred.as_deref(), open)?;
         #[cfg(feature = "adapter-profile")]
         let graphics = open(explicit.as_deref())?;
         let (staging, context, device, winrt) = graphics;
@@ -340,22 +393,12 @@ impl Device {
     }
 
     pub(super) fn bind(&self) -> Result<Target> {
-        let info = self.monitor_info()?;
-        let interop: IGraphicsCaptureItemInterop = unsafe {
-            windows::Win32::System::WinRT::RoGetActivationFactory(&HSTRING::from(
-                GraphicsCaptureItem::NAME,
-            ))?
-        };
-        #[cfg(feature = "native-tests")]
-        let item: GraphicsCaptureItem =
-            unsafe { interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)? };
-        #[cfg(not(feature = "native-tests"))]
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(self.monitor)? };
-        Ok(Target {
-            item,
-            monitor: self.monitor,
-            bounds: info.rcMonitor,
-        })
+        let b = self.monitor_rect;
+        Target::bind_requested(
+            self.roi,
+            Rect::new(b.left, b.top, b.right, b.bottom),
+            Some(self.monitor),
+        )
     }
 
     pub(super) fn start(
@@ -365,7 +408,7 @@ impl Device {
         target: &Target,
     ) -> Result<Capture<'_>> {
         let info = self.monitor_info()?;
-        if target.monitor != self.monitor || target.bounds != info.rcMonitor {
+        if target.monitor_identity != self.monitor.0 as usize || target.bounds != info.rcMonitor {
             return Err(Error::from_hresult(
                 windows::Win32::Foundation::E_ACCESSDENIED,
             ));

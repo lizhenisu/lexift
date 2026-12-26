@@ -143,6 +143,11 @@ impl Job {
             let pending = self.begin_capture(gate)?;
             self.accept_capture(pending)?;
         }
+        self.capture
+            .as_mut()
+            .ok_or(Error::SourceLost)?
+            .check_device(true)
+            .map_err(err)?;
         exclusions(&self.request)?;
         self.fresh = self
             .capture
@@ -205,9 +210,15 @@ impl Job {
         if let Some(profile) = &mut self.probe {
             profile.stamp(preparation::Phase::Buffers);
         }
-        // No graphics capture session, writable media file or input stream
-        // exists at this point. The child blocks until a fresh Start grant.
+        // The monitor and adapter have been checked. The user may request
+        // Start, but the worker can only prepare its device until then.
+        // Surface driver failure even if the user never presses Start.
         self.accept_capture(pending)?;
+        self.capture
+            .as_mut()
+            .ok_or(Error::SourceLost)?
+            .check_device(false)
+            .map_err(err)?;
         self.phase = Phase::Ready;
         #[cfg(feature = "prepare-profile")]
         if let Some(profile) = self.probe.take() {
@@ -517,6 +528,11 @@ impl Job {
         Ok(())
     }
     fn tick(&mut self, gate: &Mutex<Gate>) -> Result<()> {
+        if self.phase == Phase::Ready
+            && let Some(source) = &mut self.capture
+        {
+            source.check_device(false).map_err(err)?;
+        }
         if let Some((mode, identity, since)) = self.audio_configuration {
             let result = self
                 .audio
@@ -1094,6 +1110,9 @@ impl Job {
             )
         {
             return Some(Duration::from_millis(5));
+        }
+        if self.phase == Phase::Ready {
+            return self.capture.as_ref().and_then(Capture::device_deadline);
         }
         if self.phase != Phase::Recording {
             return None;

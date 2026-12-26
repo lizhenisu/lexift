@@ -220,15 +220,33 @@ class TraceTest(unittest.TestCase):
         enter=bridge.index("pub fn serve()")
         ordering=["private_parent().is_err()", "let cfg = receive_config(", "capture::Device::new(",
                   "write(&mut stdout, [READY, 0, clock])?", "profile.write(&mut stdout, clock)?",
-                  "if profile.is_some()", "authority.grant(", "if op == BIND", "device.bind()",
-                  "drop(active.take())", "transition::can_reuse()", "device.start("]
+                  "if measure_only", "opening::commands(events, None", "Ok(Wake::Bound(",
+                  "if measure_only || target.is_some()", "authority.grant(BIND,", "target = Some(item)",
+                  "Ok(Wake::Authorize(", "if measure_only || op == BIND || time < clock",
+                  "authority.grant(op,", "drop(active.take())", "transition::can_reuse()",
+                  "device.bind()", "device.start("]
         matches=[bridge.index(x,enter) for x in ordering]
         self.assertEqual(matches,sorted(matches))
         self.assertIn(".stderr(Stdio::null())",bridge)
         self.assertNotIn("PeekNamedPipe",bridge)
         self.assertIn("let mut data = [0; 56]",bridge)
         self.assertIn("let mut bytes = [0; 24]",bridge)
-        self.assertIn("Duration::from_secs(5)",bridge)
+        self.assertIn("let measure_only = profile.is_some();", bridge)
+        worker = bridge[enter:bridge.index("let mut opening = false;", enter)]
+        arming = worker[worker.index("if !measure_only"):worker.index("admitted = Some(at)")]
+        self.assertIn("opening::commands(events.clone(), Some(at)", arming)
+        self.assertIn("[CAN_BIND, 0, at]", arming)
+        self.assertIn("opening::PREPARE_TIMEOUT", bridge)
+        opening = source("src/windows/bridge/opening.rs")
+        self.assertIn("PREPARE_TIMEOUT: Duration = Duration::from_secs(5)", opening)
+        self.assertIn("Authority::Prepared(start).grant(BIND, time, now)?", opening)
+        self.assertIn("if !measured", opening)
+        self.assertIn("at >= self.armed_at && at <= now()", opening)
+        steps = ["first.take()", "if op == BIND", "early_binding(permit, time, now)",
+                 "capture::Target::bind_requested(", "Wake::Bound(time, item)"]
+        marks = [opening.index(phase) for phase in steps]
+        self.assertEqual(marks, sorted(marks))
+        self.assertIn("command != BIND && self.device_wait.is_some()", bridge)
         job=source("src/windows/job.rs")
         self.assertLess(job.index("if self.prepare_only"),job.index("Writer::new("))
         begin = job[job.index("(Phase::Ready, Control::Start)"):job.index("(Phase::Recording, Control::Pause)")]
@@ -236,12 +254,27 @@ class TraceTest(unittest.TestCase):
                                                   "Writer::new(", "self.authorize(gate, false)")]
         self.assertEqual(order, sorted(order))
         target = source("src/windows/capture.rs")
-        binding = target[target.index("fn bind("):target.index("fn start(")]
-        self.assertIn("self.monitor_info()?", binding)
-        self.assertIn("interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)", binding)
-        for forbidden in ("StartCapture(", "create_pool(", ".read(", "CreateCaptureSession("):
-            self.assertNotIn(forbidden, binding)
-        self.assertIn("prefer_then_default(minimum_power().as_deref(), open)?", target)
+        authorize = job[job.index("fn authorize("):job.index("fn allocate_frames(")]
+        gates = [authorize.index(k) for k in ("check_device(true)", "exclusions(&self.request)?", ".authorize(finishing)")]
+        self.assertEqual(gates, sorted(gates))
+        binding = target[target.index("impl Target {"):target.index("impl Device {")]
+        direct = target[target.index("fn bind("):target.index("fn start(")]
+        self.assertIn("Target::bind_requested(", direct)
+        self.assertIn("Some(self.monitor)", direct)
+        marks = [binding.index(k) for k in ("checked_display(roi, bounds)?", "expected.is_some_and(",
+                                              "runtime::keep_code_loaded()?", "Self::open(",
+                                              "interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)")]
+        self.assertEqual(marks, sorted(marks))
+        self.assertIn("target.monitor_identity != self.monitor.0 as usize", target)
+        self.assertIn("self.monitor_info()?", target[target.index("fn start("):])
+        for forbidden in ("StartCapture(", "create_pool(", "CreateCaptureSession("):
+            for block in (binding, direct, opening):
+                self.assertNotIn(forbidden, block)
+        for block in (binding, direct):
+            self.assertNotIn(".read(", block)
+        gates = [target.index(k) for k in ("let preferred = minimum_power();", "on_selected()?;",
+                                            "prefer_then_default(preferred.as_deref(), open)?")]
+        self.assertEqual(gates, sorted(gates))
         self.assertIn("let graphics = open(explicit.as_deref())?", target)
         fence = source("src/windows/bridge/transition.rs")
         self.assertIn("LOAD_LIBRARY_SEARCH_SYSTEM32", fence)

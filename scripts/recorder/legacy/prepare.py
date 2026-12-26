@@ -239,8 +239,11 @@ def warp_reader(reader):
     point = "            let dxgi: IDXGIDevice = device.cast()?;"
     policy = "fn minimum_power() -> Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter1> {"
     require(reader.count(driver) == 2 and reader.count(point) == 1 and
-            reader.count(policy) == 1 and reader.count("minimum_power().as_deref()") == 1 and
-            reader.count("prefer_then_default(minimum_power().as_deref(), open)?") == 1 and
+            reader.count(policy) == 1 and reader.count("let preferred = minimum_power();") == 1 and
+            reader.count("prefer_then_default(preferred.as_deref(), open)?") == 1 and
+            reader.count("on_selected()?;") == 1 and
+            reader.index("let preferred = minimum_power();") < reader.index("on_selected()?;")
+            < reader.index("prefer_then_default(preferred.as_deref(), open)?") and
             "interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)" in reader,
             "unrecognized capture reader")
     guarded = """#[cfg(any(not(feature = "native-tests"), feature = "adapter-profile", debug_assertions))]

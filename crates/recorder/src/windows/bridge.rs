@@ -106,6 +106,10 @@ fn bytes(roi: Rect, monitor: Rect) -> io::Result<usize> {
         .map_err(|_| ErrorKind::InvalidInput.into())
 }
 
+mod opening;
+use opening::{DeviceWait, Wake};
+
+const CAN_BIND: i64 = 7;
 const READY: i64 = 0;
 const FRAME: i64 = 1;
 const ERROR: i64 = 2;
@@ -257,13 +261,13 @@ pub fn serve() -> io::Result<()> {
         profile.stamp(Worker::ConfigChecked);
     }
     let slot = Slot::open(&cfg.section, bytes(cfg.roi, cfg.monitor)?, FILE_MAP_WRITE)?;
-    enum Wake {
-        Arrived,
-        Authorize(u8, i64),
-        Release,
-        Exit,
-    }
     let (events, wait) = mpsc::sync_channel(2);
+    let ready = events.clone();
+    let mut admitted = None;
+    #[cfg(feature = "prepare-profile")]
+    let measure_only = profile.is_some();
+    #[cfg(not(feature = "prepare-profile"))]
+    let measure_only = false;
     let mut stdout = io::stdout().lock();
     #[cfg(feature = "prepare-profile")]
     if let Some(profile) = &mut profile {
@@ -275,6 +279,18 @@ pub fn serve() -> io::Result<()> {
         cfg.roi,
         cfg.monitor,
         cfg.clean,
+        || {
+            // Diagnostics request a full device handshake and never bind.
+            if !measure_only {
+                let failed = |_| windows::core::Error::from_hresult(E_FAIL);
+                let at = capture::qpc_100ns()?;
+                opening::commands(events.clone(), Some(at), cfg.roi, cfg.monitor)
+                    .map_err(failed)?;
+                write(&mut stdout, [CAN_BIND, 0, at]).map_err(failed)?;
+                admitted = Some(at);
+            }
+            Ok(())
+        },
         #[cfg(feature = "prepare-profile")]
         profile
             .as_mut()
@@ -292,36 +308,14 @@ pub fn serve() -> io::Result<()> {
         profile.adapter(experiment.header()?);
         profile.write(&mut stdout, clock)?;
     }
-    let mut authority = Authority::Prepared(clock);
+    // On a preparation-only run the reader may process shutdown, but it
+    // receives no authority to open an item. The worker checks again below.
+    if measure_only {
+        opening::commands(events, None, cfg.roi, cfg.monitor)?;
+    }
+    let mut authority = Authority::Prepared(admitted.unwrap_or(clock));
     let mut target = None;
     let mut active: Option<capture::Capture<'_>> = None;
-    let ready = events.clone();
-    thread::Builder::new()
-        .name("lexift-source-ack".into())
-        .spawn(move || {
-            let mut input = io::stdin().lock();
-            loop {
-                let mut command = [0];
-                let event = match input.read_exact(&mut command).map(|()| command[0]) {
-                    Ok(1) => Wake::Release,
-                    Ok(op @ (BIND | BEGIN | FINAL | PAUSED_FINAL | REFRESH)) => {
-                        let mut bytes = [0; 8];
-                        if input.read_exact(&mut bytes).is_err() {
-                            let _ = events.send(Wake::Exit);
-                            break;
-                        }
-                        Wake::Authorize(op, i64::from_le_bytes(bytes))
-                    }
-                    _ => {
-                        let _ = events.send(Wake::Exit);
-                        break;
-                    }
-                };
-                if events.send(event).is_err() {
-                    break;
-                }
-            }
-        })?;
     let mut opening = false;
     let mut owned = true;
     loop {
@@ -333,26 +327,21 @@ pub fn serve() -> io::Result<()> {
         };
         match wake {
             Ok(Wake::Exit) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Wake::Bound(time, item)) => {
+                if measure_only || target.is_some() || active.is_some() {
+                    return denied();
+                }
+                let now = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
+                authority = authority.grant(BIND, time, now)?;
+                target = Some(item);
+                continue;
+            }
             Ok(Wake::Authorize(op, time)) => {
-                #[cfg(feature = "prepare-profile")]
-                if profile.is_some() {
-                    // Even an unexpected controller grant cannot open WGC.
+                if measure_only || op == BIND || time < clock {
                     return denied();
                 }
                 let now = capture::qpc_100ns().map_err(|_| ErrorKind::Other)?;
                 authority = authority.grant(op, time, now)?;
-                // A user Start can bind the approved item while the host
-                // opens its writer. BIND alone does not grant any frame.
-                if op == BIND {
-                    if target.is_some() || active.is_some() {
-                        return denied();
-                    }
-                    let Ok(item) = device.bind() else {
-                        return write(&mut stdout, [ERROR, 0, 0]);
-                    };
-                    target = Some(item);
-                    continue;
-                }
                 // The parent abandons any outstanding slot before granting.
                 // Drop every queued surface on refresh without tearing down
                 // the active session. A failed reset terminates this producer.
@@ -498,6 +487,7 @@ pub(super) struct Capture {
     slot: Slot,
     notice: Arc<Notice>,
     texture: u64,
+    device_wait: Option<DeviceWait>,
 }
 impl Drop for Capture {
     fn drop(&mut self) {
@@ -632,6 +622,7 @@ impl Capture {
             slot,
             notice: notice.clone(),
             texture: 0,
+            device_wait: None,
         };
         let h = source.child.as_raw_handle();
         lexift_worker::verify_child(&source.child)?;
@@ -694,7 +685,7 @@ impl Capture {
                         if replies.tx.try_send(response).is_err() {
                             break;
                         }
-                        if response[0] != READY {
+                        if response[0] != CAN_BIND {
                             notice.signal()
                         }
                     }
@@ -759,14 +750,14 @@ impl PendingCapture {
         #[cfg(feature = "prepare-profile")] profile: Option<&mut preparation::Host>,
     ) -> io::Result<Capture> {
         let PendingCapture {
-            source,
+            mut source,
             sent,
             #[cfg(feature = "prepare-profile")]
             extension,
         } = self;
         // Time spent setting up the encoder on the calling thread counts
         // towards this same deadline, even if the producer has not replied.
-        let remaining = Duration::from_secs(5)
+        let remaining = opening::PREPARE_TIMEOUT
             .checked_sub(sent.elapsed())
             .ok_or(ErrorKind::TimedOut)?;
         #[cfg(feature = "prepare-profile")]
@@ -778,9 +769,19 @@ impl PendingCapture {
             .updates
             .recv_timeout(remaining)
             .map_err(|_| ErrorKind::TimedOut)?;
-        if source.interrupted() || reply[0] != READY || reply[1] != 0 || reply[2] <= 0 {
+        if source.interrupted() {
             return denied();
         }
+        #[cfg(feature = "prepare-profile")]
+        let measured = profile.is_some();
+        #[cfg(not(feature = "prepare-profile"))]
+        let measured = false;
+        source.device_wait = opening::admission(
+            reply,
+            sent,
+            measured,
+            capture::qpc_100ns().map_err(|_| ErrorKind::Other)?,
+        )?;
         #[cfg(feature = "prepare-profile")]
         if let Some(profile) = profile {
             profile.accept(
@@ -798,6 +799,32 @@ impl Capture {
         self.replies
             .upgrade()
             .is_none_or(|reader| reader.cancelled.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    pub(super) fn device_deadline(&self) -> Option<Duration> {
+        self.device_wait.map(|wait| wait.remaining())
+    }
+
+    /// A readiness notification never grants a frame. Consume the second
+    /// acknowledgement before the host checks exclusions and sends BEGIN.
+    pub(super) fn check_device(&mut self, block: bool) -> windows::core::Result<()> {
+        let fail = || windows::core::Error::from_hresult(E_FAIL);
+        if self.interrupted() {
+            return Err(fail());
+        }
+        if let Some(pending) = self.device_wait {
+            self.notice.consume();
+            let completed = pending
+                .complete(&self.updates, block, || capture::qpc_100ns().unwrap_or(0))
+                .map_err(|_| fail())?;
+            if self.interrupted() || block && !completed {
+                return Err(fail());
+            }
+            if completed {
+                self.device_wait = None;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn bind(&mut self) -> windows::core::Result<()> {
@@ -825,7 +852,7 @@ impl Capture {
         self.grant(REFRESH)
     }
     fn send_command(&mut self, command: u8) -> windows::core::Result<i64> {
-        if self.interrupted() {
+        if self.interrupted() || (command != BIND && self.device_wait.is_some()) {
             return Err(windows::core::Error::from_hresult(E_FAIL));
         }
         let time = capture::qpc_100ns()?;
