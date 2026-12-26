@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lettering as check
+import text_blend as blend
 
 
 def bits(rect):
@@ -40,6 +41,22 @@ class Tests(unittest.TestCase):
                       [a, dict(b, images={"96-1": "edited"})]):
             with self.assertRaises(ValueError):
                 check.compare(wrong)
+
+    def test_blend_accepts_only_sparse_single_channel_steps(self):
+        original = bytes((49, 37, 105, 255)) * (check.W*check.H)
+        changed = bytes((48, 38, 105, 255)) + original[4:]
+        self.assertEqual(blend.changes(original, changed), 1)
+        for bad in (original, changed[:-4], bytes((47, 37, 105, 255))+original[4:],
+                    bytes((49, 37, 105, 254))+original[4:], changed[:4]*(check.W*check.H)):
+            self.assertRaises(ValueError, blend.changes, original, bad)
+
+    def test_blend_keeps_strict_proof_within_each_build(self):
+        rows = [dict(id=i, binary=key, geometry="same", images={"tile":key}) for i, key in enumerate("abba")]
+        self.assertEqual([len(side) for side in blend.groups(rows)], [2, 2])
+        for patch in (dict(id=0), dict(binary="a"), dict(geometry="moved"), dict(images={"tile":"a"})):
+            self.assertRaises(ValueError, blend.groups, rows[:2]+[dict(rows[2], **patch)]+rows[3:])
+        for invalid in ([], rows[:3], rows+rows):
+            self.assertRaises(ValueError, blend.groups, invalid)
 
     def test_scope_is_local_and_identifiers_are_exact(self):
         with self.assertRaises(ValueError):
