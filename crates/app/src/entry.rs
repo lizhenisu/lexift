@@ -11,6 +11,9 @@ use lexift_storage::Store;
 use lexift_ui::{Language, Msg};
 use std::{io, path::PathBuf};
 
+#[cfg(feature = "native-tests")]
+mod fixture;
+
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lexift-next.ico"));
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -299,15 +302,8 @@ impl Launch {
                 return Ok(None);
             }
             if let Some(id) = &self.test_profile {
-                // The per-test mutex validated this plain name before any path operation.
-                return Ok(Some(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .ancestors()
-                        .nth(2)
-                        .ok_or(io::ErrorKind::InvalidInput)?
-                        .join("target/m3/profiles")
-                        .join(id),
-                ));
+                // Instance::for_test has already validated the single component.
+                return self.fixture_directory(id).map(Some);
             }
         }
         data_directory().map(Some)
