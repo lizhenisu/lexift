@@ -20,7 +20,7 @@ fn main() -> std::process::ExitCode {
     #[cfg(all(windows, feature = "native-tests"))]
     {
         std::panic::set_hook(Box::new(|_| eprintln!("failed panic")));
-        match observe::run() {
+        match observe::run(|_| {}, || false) {
             Ok(()) => return std::process::ExitCode::SUCCESS,
             Err(error) => eprintln!("failed {:08X}", error.code().0),
         }

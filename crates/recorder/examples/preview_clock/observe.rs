@@ -210,7 +210,11 @@ fn stamp() -> Result<i64> {
     Ok((i128::from(tick) * 10_000_000 / i128::from(frequency)) as i64)
 }
 
-pub fn run() -> Result<()> {
+pub fn run(
+    first_frame: impl FnOnce(std::sync::Arc<Notice>),
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    let mut first_frame = Some(first_frame);
     // SAFETY: Single-purpose helper with a private MTA and dedicated device.
     let _apt = unsafe {
         RoInitialize(RO_INIT_MULTITHREADED)?;
@@ -285,7 +289,7 @@ pub fn run() -> Result<()> {
     let mut samples = 0;
     while Instant::now() < until {
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(()) if notice.consume() => {}
+            Ok(()) if notice.consume() && !cancelled() => {}
             Err(RecvTimeoutError::Timeout) => break,
             _ => return Err(failed()),
         }
@@ -323,6 +327,9 @@ pub fn run() -> Result<()> {
                 return Err(failed());
             }
             let tag = if last.is_none() {
+                if let Some(ready) = first_frame.take() {
+                    ready(notice.clone());
+                }
                 until = Instant::now() + target.duration;
                 "ready"
             } else {
