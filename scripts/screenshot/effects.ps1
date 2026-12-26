@@ -42,7 +42,7 @@ function Complete-Ink($Pair,[switch]$Original) {
         Assert-ExternalBindings $bindings
         $path=Join-Path $directory 'capture-copy.png'
         $before=[Lexift.Installation.Native]::Inspect($path,$false)
-        if ($stage -cnotmatch '^(96|120)-(caption-move|typed-dismiss|cursor-output|cadence-output)$') {
+        if ($stage -cnotmatch '^(96|120)-(caption-move|typed-dismiss|cursor-output|cadence-output|ime-output|unicode-output|repair-output|direct-output)$') {
             throw 'unexpected drawing export'
         }
     }

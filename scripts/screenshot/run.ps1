@@ -8,7 +8,7 @@ param(
     [Parameter(Mandatory)][string]$Binary,
     [Parameter(Mandatory)][string]$Archives,
     [ValidateSet('zh','en')][string]$Language='zh',
-    [ValidateSet('All','Basic','Ink','Seam','Shapes','Text','Frames','Masks','Cursor','Pin','Quick','Keys','Adjust','Custom','Library','Hold','Batch','Offer','Delay','AllDelays','Folder','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot','Loop')][string]$Suite='All',
+    [ValidateSet('All','Basic','Ink','Seam','Shapes','Text','Frames','Masks','Cursor','Pin','Quick','Keys','Adjust','Custom','Library','Hold','Batch','Offer','Delay','AllDelays','Folder','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkIme','InkLimit','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot','Loop')][string]$Suite='All',
     [ValidateSet('All','enter','copy','save','quick','pin','finish')][string]$During='All',
     [ValidateRange(1,500)][int]$Cycles=20,
     [switch]$Burst,
@@ -23,6 +23,7 @@ param(
     [switch]$BusyAnnotation,
     [switch]$Check
 )
+if ($Suite -in 'InkIme','InkLimit' -and ($Burst -or $SceneProof -or $MeasureIdle)) {throw 'use a dedicated IME trial'}
 $inspectMasks=$MaskAudit -or $MaskRetire
 if ((($inspectMasks -or $MaskPair) -and ($Suite -ne 'OcrMask' -or $MeasureIdle -or $SceneProof -or $Burst -or $Check)) -or
     ($MaskPair -and $inspectMasks) -or ($MaskAudit -and $MaskRetire) -or
@@ -33,7 +34,7 @@ if ($inspectMasks -or $MaskPair) {
 }
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
 if ($BusyBindings -and $Suite -notin 'Text','OcrMask') {throw 'alternate fixture shortcut is restricted to OCR'}
-if ($BusyAnnotation -and $Suite -notin 'InkWatermark','InkFamilies','InkCaption','InkOrder','InkPointer','InkCadence') {
+if ($BusyAnnotation -and $Suite -notin 'InkWatermark','InkFamilies','InkCaption','InkOrder','InkIme','InkLimit','InkPointer','InkCadence') {
     throw 'alternate annotation key requires a dedicated drawing fixture'
 }
 $bindings=New-TestBindings -BusyBindings:$BusyBindings -BusyAnnotation:$BusyAnnotation
@@ -53,6 +54,17 @@ $bindings=New-TestBindings -BusyBindings:$BusyBindings -BusyAnnotation:$BusyAnno
 . (Join-Path $PSScriptRoot 'keys.ps1')
 . (Join-Path $PSScriptRoot 'tools.ps1')
 . (Join-Path $PSScriptRoot 'glyphs.ps1')
+. (Join-Path $PSScriptRoot 'ink-limit.ps1')
+if ($Suite -eq 'InkIme' -or $Check) {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -Path (Join-Path $PSScriptRoot '../native/ShellProbe.cs')
+    . (Join-Path $PSScriptRoot '../appearance/edit.ps1')
+    . (Join-Path $PSScriptRoot '../translator/input.ps1')
+    . (Join-Path $PSScriptRoot '../translator/checks.ps1')
+    . (Join-Path $PSScriptRoot '../preferences/ime-placement.ps1')
+    . (Join-Path $PSScriptRoot '../preferences/compound-ime.ps1')
+    . (Join-Path $PSScriptRoot 'ink-ime.ps1')
+}
 if ($Suite -eq 'InkWatermark' -or $Check) {. (Join-Path $PSScriptRoot 'watermarks.ps1')}
 if($Suite -in 'InkPointer','InkCadence' -or $Check){
     Add-Type -Path (Join-Path $PSScriptRoot 'StrokeTiming.cs')
@@ -151,7 +163,7 @@ prefix = 'Frame'
     foreach($key in $bindings.required){Wait-KeyState $key $false}
     Assert-ExternalBindings $bindings
     Write-Record 'setup.json' @{sha=$sha; locale=$Language; clipboard='isolated'; source='generated HWND'; suite=$Suite; ambient_conflict=$BusyBindings.IsPresent}
-    if ($Suite -in 'InkCaption','InkOrder','InkPointer','InkCadence') {
+    if ($Suite -in 'InkCaption','InkOrder','InkIme','InkLimit','InkPointer','InkCadence') {
         Write-Record 'ink-setup.json' @{external=$bindings.external;required=$bindings.required;
             order_reversed=[bool]$ReverseDisplays;burst=[bool]$Burst}
     }
@@ -162,8 +174,8 @@ prefix = 'Frame'
     if ($MaskRetire) {$order=@($order[0])}
     if ($inspectMasks) {New-MaskHistorySeed $order[0]}
     foreach($dpi in $order){
-        foreach ($case in 'Basic','Seam','Ink','Shapes','Text','Frames','Masks','Cursor','Pin','Quick','Keys','Adjust','Custom','Library','Hold','Batch','Offer','Delay','AllDelays','Folder','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot','Loop'){
-            if ($case -in 'Loop','Folder','Batch','Offer','AllDelays','Delay','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot' -and $Suite -ne $case){ continue }
+        foreach ($case in 'Basic','Seam','Ink','Shapes','Text','Frames','Masks','Cursor','Pin','Quick','Keys','Adjust','Custom','Library','Hold','Batch','Offer','Delay','AllDelays','Folder','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkIme','InkLimit','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot','Loop'){
+            if ($case -in 'Loop','Folder','Batch','Offer','AllDelays','Delay','InkDesktop','InkDelay','InkSave','InkText','InkSeam','Targets','WindowMode','InkGrip','InkKeys','InkBindings','InkFields','InkFocus','InkHistory','InkHeld','InkPointer','InkCadence','InkCaption','InkOrder','InkIme','InkLimit','InkNumbers','InkWatermark','InkFamilies','InkTexture','InkMosaic','InkLens','InkPolyline','InkArrow','InkTips','OcrMask','InkErase','InkPaint','InkSpot' -and $Suite -ne $case){ continue }
             if ($Suite -ne 'All' -and $Suite -ne $case){ continue }
             switch ($case){
                 Basic {Test-Rectangle $dpi}
@@ -208,6 +220,8 @@ prefix = 'Frame'
                 InkCadence {Test-InkCadence $dpi}
                 InkCaption {Test-InkCaption $dpi}
                 InkOrder {Test-InkOrder $dpi}
+                InkIme {Test-InkIme $dpi}
+                InkLimit {Test-InkLimit $dpi}
                 InkNumbers {Test-InkNumbers $dpi}
                 InkWatermark {Test-InkWatermark $dpi}
                 InkFamilies {Test-InkFamilies $dpi}

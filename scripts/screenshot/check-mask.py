@@ -47,6 +47,13 @@ def read_ink(stamp, name):
     return _screen_evidence(stamp, name)
 
 
+def read_editing(stamp, name):
+    require(name in {"setup.json", "result.json", "ink-setup.json", "ink-images.jsonl",
+                     "composition.jsonl", "candidate.jsonl", "native-edit.jsonl", "boundary.jsonl"} or
+            re.fullmatch(r"(96|120)-(ime|unicode|repair|direct)-output(-raw)?[.]png", name), "scope")
+    return _screen_evidence(stamp, name)
+
+
 def read_watermark(stamp, name):
     require(name in {"setup.json", "result.json", "mark-setup.json", "mark-clock.jsonl",
                      "mark-images.jsonl", "mark-options.jsonl", "watermark.jsonl"} or
