@@ -87,6 +87,22 @@ python -I -B scripts/screenshot/pair_image.py --verify '<PairUTC>' (Get-FileHash
 - 两个场景均在各自进程内运行双屏。先用 `-Language zh`，再用 `-Language en -ReverseDisplays`。提前记录受控宿主的 SHA256。每轮目录内同时保留应用直接输出的 `*-output-raw.png` 和 GDI+ 读回的 `*-output.png`。原始输出和受控场景全部留在 `target/`。
 - 用 `python -I -B scripts/screenshot/test_ink.py -v` 校验分析器和 FFmpeg 依赖。再以 `python -I -B scripts/screenshot/verify_ink.py --sha256 <预先核对的摘要> <目录时间戳> ...` 复算时钟、采样序列、光标和像素。校验器只接受 `target/m10/screen/` 下的受控成功记录。FFmpeg 从标准输入独立读两份 PNG 并逐像素比对。缺少原件、顺序错位、读数回退、透明孔洞、断线或取消残留都视为失败。
 
+### 说明文字和输入次序的原始图片复核
+
+使用本机 Python 的 NumPy 和 FFmpeg。实机部分必须串行操作本轮专用程序及合成窗口。每个场景先用简中再用英语，分别调换主副屏次序。示例中的 `$exe` 是核过 SHA256 的 native-tests 宿主，`$archives` 是本工作树内的受控资源，最后两个标识来自各轮证据目录。
+
+~~~powershell
+python -I -B scripts/screenshot/test_caption.py
+$sha = (Get-FileHash -LiteralPath $exe).Hash
+pwsh -NoProfile -File scripts/screenshot/run.ps1 -Binary $exe -Archives $archives -Language zh -Suite InkCaption -Burst
+pwsh -NoProfile -File scripts/screenshot/run.ps1 -Binary $exe -Archives $archives -Language en -Suite InkOrder -ReverseDisplays
+python -I -B scripts/screenshot/verify_caption.py $sha $captionStamp $orderStamp
+~~~
+
+`InkCaption`、`InkOrder`、`InkPointer` 和 `InkCadence` 都保存原始 PNG 及 GDI+ 读回图。校验配置、真实原件哈希和新文件身份，检查图像结构、像素、操作顺序与显示器。序号说明另查编辑器换行位置、两行填色、白描边、移动后的蓝色序号、下引导线和旧位置的残留。取消文字时逐像素检查整张底图。光标和连续笔迹调用原有检查器复核动作、输入和呈现时间。只有输入次序样本，不能替代真实中文输入法测试。
+
+这四种场景都从 Alt+S 进入。仅当 Alt+A 确实由外部程序持有时，可用 `-BusyAnnotation` 在独立临时配置里将标注改绑至空闲的 Alt+F7。测试前、运行中、输出前及退出后均检查外部占用，没有向该按键发送输入。该组不计入默认快捷键验收。
+
 ### 字体检索、组合标注和水印
 
 - 先运行 `python -I -B scripts/screenshot/test_font_docs.py`。真实验证使用 `pwsh -NoProfile -File scripts/screenshot/font-docs.ps1 -Binary <隔离验证宿主> -Sha256 <事前核实的摘要> -Dpi 96 -Language en`。依次跑 96 和 120 DPI、`en` 和 `zh`。只在 Alt+A 已被其他程序占用时加 `-BusyAnnotation`，Alt+1 与 Alt+A 都已占用时用 `-BusyBindings`。两种模式都只在本次受控配置里将标注映射为 Alt+F7。不发送外部已占用的按键。
@@ -95,7 +111,7 @@ python -I -B scripts/screenshot/pair_image.py --verify '<PairUTC>' (Get-FileHash
 
 ### 水印的实际位置与时间
 
-用 `run.ps1 -Suite InkWatermark` 各跑一次双语双屏，用 `-ReverseDisplays` 调换首屏。Alt+A 被外部占用时仅本组和 `InkFamilies` 可用 `-BusyAnnotation` 切换本次临时配置。先核对宿主 SHA256，使用测试归档和受控的整屏窗口。每屏保留无标注参照、平铺、七种固定位置、一次真实模板、一次字面量参照，共 11 个原始 PNG，均在 `target/m10/screen/` 下。每次复制前后核对来源和输出身份，使用独立的测试出口。
+用 `run.ps1 -Suite InkWatermark` 各跑一次双语双屏，用 `-ReverseDisplays` 调换首屏。Alt+A 被外部占用时，本组和 `InkFamilies` 同样可用 `-BusyAnnotation` 切换本次临时配置。先核对宿主 SHA256，使用测试归档和受控的整屏窗口。每屏保留无标注参照、平铺、七种固定位置、一次真实模板、一次字面量参照，共 11 个原始 PNG，均在 `target/m10/screen/` 下。每次复制前后核对来源和输出身份，使用独立的测试出口。
 
 - `python -I -B scripts/screenshot/test_watermarks.py` 验证错误边距、缺字、错误时间、未跨秒、越界和无效测量。
 - `python -I -B scripts/screenshot/watermarks.py <时间编号> <事前核实的摘要>` 独立校验。检查 CRC、完整压缩流和 FFmpeg 解码。七种固定位置与未标注底图逐行比较，定位所有变化的像素，检查边距、中心和各处字形的一致性。平铺从九个分区分别取样。

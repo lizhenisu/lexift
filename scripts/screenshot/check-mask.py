@@ -39,6 +39,14 @@ def read(stamp, name):
     return _screen_evidence(stamp, name)
 
 
+def read_ink(stamp, name):
+    require(name in {"setup.json", "result.json", "ink-setup.json", "ink-images.jsonl",
+                     "badges.jsonl", "undo.jsonl", "lines.jsonl"} or
+            re.fullmatch(r"(96|120)-(caption-move|typed-dismiss|cursor-output|cadence-output)(-raw)?[.]png", name),
+            "scope")
+    return _screen_evidence(stamp, name)
+
+
 def read_watermark(stamp, name):
     require(name in {"setup.json", "result.json", "mark-setup.json", "mark-clock.jsonl",
                      "mark-images.jsonl", "mark-options.jsonl", "watermark.jsonl"} or

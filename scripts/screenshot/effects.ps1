@@ -36,9 +36,30 @@ function Set-InkChoice([IntPtr]$Window,[string]$Property,[int]$Index) {
     Wait-Absent $Window @($choice)
 }
 
-function Complete-Ink($Pair) {
+function Complete-Ink($Pair,[switch]$Original) {
+    if ($Original) {
+        Assert-OcrProfile
+        Assert-ExternalBindings $bindings
+        $path=Join-Path $directory 'capture-copy.png'
+        $before=[Lexift.Installation.Native]::Inspect($path,$false)
+        if ($stage -cnotmatch '^(96|120)-(caption-move|typed-dismiss|cursor-output|cadence-output)$') {
+            throw 'unexpected drawing export'
+        }
+    }
     Invoke-Control $Pair.main 'anno-copy'
     Wait-RegionClosed $Pair
+    if ($Original) {
+        Assert-OcrProfile
+        Assert-OcrPath $evidence (Join-Path $root 'target/m10/screen') -Directory
+        $key=[Lexift.Installation.Native]::Inspect($path,$false)
+        if (!$key -or $key -ceq $before -or [IO.FileInfo]::new($path).Length -gt 2MB) {throw 'old drawing export'}
+        $digest=[Lexift.Installation.Native]::Hash($path)
+        $copy=Join-Path $evidence "$stage-raw.png"
+        [IO.File]::Copy($path,$copy,$false)
+        if ([Lexift.Installation.Native]::Hash($copy) -cne $digest -or
+            [Lexift.Installation.Native]::Inspect($path,$false) -cne $key) {throw 'drawing changed'}
+        Write-Record 'ink-images.jsonl' @{stage=$stage;sha=$digest;fresh=$true}
+    }
     return Read-Frame 'capture-copy.png' 605 335
 }
 

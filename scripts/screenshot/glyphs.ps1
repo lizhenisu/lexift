@@ -294,7 +294,7 @@ function Test-InkOrder([int]$Scale) {
         Wait-Absent $w @('anno-text-input')
     }
     $script:stage="$Scale-typed-dismiss"
-    $image=Complete-Ink $p
+    $image=Complete-Ink $p -Original
     try{Assert-Frame $image $desktopSource.Current.Color}finally{$image.Dispose()}
 }
 
@@ -361,7 +361,7 @@ function Test-InkCaption([int]$Scale){
     Invoke-InkHistoryStep $w undo
     Invoke-InkHistoryStep $w redo
     Save-Client $w "$stage-view"|Out-Null
-    $image=Complete-Ink $p
+    $image=Complete-Ink $p -Original
     try {
         $pixels=Get-InkPixels $image
         $old=$pixels.CountRegion('256FE3',5,68,130,66,70)

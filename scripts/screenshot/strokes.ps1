@@ -22,13 +22,6 @@ function Confirm-InkPointer([IntPtr]$Window,[int]$X,[int]$Y,[string]$Expected,[s
     if($stable -ne 3){throw 'actual system cursor did not match operation'}
 }
 
-function Save-InkOriginal {
-    Assert-OcrProfile
-    $path=Join-Path $directory 'capture-copy.png'
-    Assert-OcrPath $path $directory
-    [IO.File]::Copy($path,(Join-Path $evidence "$stage-raw.png"),$false)
-}
-
 function Test-InkPointer([int]$Scale){
     $script:stage="$Scale-cursor-create"
     $pair=New-InkSheet $Scale
@@ -62,9 +55,8 @@ function Test-InkPointer([int]$Scale){
         Confirm-InkPointer $w 140 70 'down'
     }
     $script:stage="$Scale-cursor-output"
-    $image=Complete-Ink $pair
+    $image=Complete-Ink $pair -Original
     try{
-        Save-InkOriginal
         $data=Get-InkPixels $image
         if($data.CountRegion('256FE3',2,145,75,290,180) -ne 52200 -or
            $data.CountRegion('256FE3',2,460,30,90,255) -ne 0){throw 'late release modified cancelled geometry'}
@@ -99,10 +91,9 @@ function Test-InkCadence([int]$Scale){
         if($trace.Missing -or $trace.Backwards -or $trace.Frames -lt 2){throw 'stale, missing or static stroke'}
     }
     $script:stage="$Scale-cadence-output"
-    $image=Complete-Ink $pair
+    $image=Complete-Ink $pair -Original
     try{
         $data=Get-InkPixels $image
-        Save-InkOriginal
         foreach($row in $rows){
             $blue=$data.CountRegion('256FE3',2,50,($row-1),496,2)
             $outside=$data.CountRegion('256FE3',2,0,($row+12),605,14)

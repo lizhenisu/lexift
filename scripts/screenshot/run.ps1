@@ -33,7 +33,9 @@ if ($inspectMasks -or $MaskPair) {
 }
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1')
 if ($BusyBindings -and $Suite -notin 'Text','OcrMask') {throw 'alternate fixture shortcut is restricted to OCR'}
-if ($BusyAnnotation -and $Suite -notin 'InkWatermark','InkFamilies') {throw 'use a dedicated font or watermark fixture'}
+if ($BusyAnnotation -and $Suite -notin 'InkWatermark','InkFamilies','InkCaption','InkOrder','InkPointer','InkCadence') {
+    throw 'alternate annotation key requires a dedicated drawing fixture'
+}
 $bindings=New-TestBindings -BusyBindings:$BusyBindings -BusyAnnotation:$BusyAnnotation
 . (Join-Path $PSScriptRoot '../ocr/source.ps1')
 . (Join-Path $PSScriptRoot '../ocr-settings/integrity.ps1')
@@ -149,6 +151,10 @@ prefix = 'Frame'
     foreach($key in $bindings.required){Wait-KeyState $key $false}
     Assert-ExternalBindings $bindings
     Write-Record 'setup.json' @{sha=$sha; locale=$Language; clipboard='isolated'; source='generated HWND'; suite=$Suite; ambient_conflict=$BusyBindings.IsPresent}
+    if ($Suite -in 'InkCaption','InkOrder','InkPointer','InkCadence') {
+        Write-Record 'ink-setup.json' @{external=$bindings.external;required=$bindings.required;
+            order_reversed=[bool]$ReverseDisplays;burst=[bool]$Burst}
+    }
     if ($Suite -eq 'InkWatermark') {
         Write-Record 'mark-setup.json' @{external=$bindings.external;required=$bindings.required;order_reversed=[bool]$ReverseDisplays}
     }
