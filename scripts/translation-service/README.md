@@ -115,3 +115,13 @@ pwsh -NoProfile -NonInteractive -File scripts/translation-service/prepare-keys.p
 2. `-TestExecutable` 和 `-TestSha256` 绑定该单元测试程序，`-EntrySha256` 绑定已交给用户的离线入口。只在本地指定 `-Session` 对应的 32 位目录名。不要把真实密钥或配置值作为参数、脚本内容或环境变量。`-Authorized` 只用于已经获得的授权。
 3. `-Service` 允许 DeepLAuto、DeepLFree、DeepLPro 或 DeepSeekFlash。翻译上限 `-Translations` 为 1 或 2，表示依次取固定英译中、中译英样本。DeepL 的 `-SourceCharacters` 需能覆盖选中的输入，最高 200。DeepLAuto 在内存中按[官方标识](https://developers.deepl.com/docs/getting-started/auth)选择对应地址，显式版本不符则拒绝。DeepSeek 的 `-ModelLists` 必须等于翻译次数，`-OutputTokens` 为每次输出上限 1 到 256，限制到 [Flash 流式非思考模式](https://api-docs.deepseek.com/api/create-chat-completion)。
 4. 线上测试不接受外部文本或自定义服务地址，不读取产品配置。每轮每服务只开放一次，调用开始前原子新建空标记，拒绝重复执行。失败保留标记和汇总，不自动重试。回执只保留调用计数、合成输入字数、耗时、进度次数和固定判定，测试结果不可推算计费金额或完整翻译质量。
+
+## LM Studio 的离线来宾验证
+
+仅用于已同意第三方许可、已核实来源的测试副本。不得用个人主目录、个人 LM Studio、已有 API 服务或在线模型。运行时和权重不入库，不随应用打包。测试使用 [llmster](https://lmstudio.ai/docs/developer/core/headless)，程序和权重的固定身份见[验证记录](../../.agents/work/m8-results.md)。
+
+- [专用来宾](../coexist/guest/README.md)只在干净关机检查点启动。U 单独制作只读介质，与安装器测试及真实密钥完全分开。固定版本无网络、无映射盘、来宾服务和增强会话禁用、普通本地测试账户。运行脚本前后核对 ISO 和文件身份，每次都关机并恢复检查点。
+- 介质只包含两份已核对的工具压缩包、`target/llmster.zip`、`target/qwen2.5-1.5b-instruct-q4_k_m.gguf`、`target/local-model.exe`、[来宾控制](guest-lm.ps1)、[结果检查](lm_results.py)及受控启动与清单文件。测试程序从 `cargo test --no-run --release --locked --offline --target x86_64-pc-windows-msvc -p lexift-translation --test studio_guest` 的唯一产物复制。与[打包标志](../../packaging/windows/build-flags.ps1)一致，使用静态 CRT 和构建路径映射。普通程序、其他单测和线上验收程序不能代用。
+- 仅在隔离来宾内，启动已核对的守护程序，通过 [lms import --copy](https://lmstudio.ai/docs/cli/local-models/import) 导入原有权重。[载入](https://lmstudio.ai/docs/cli/local-models/load)限制为 CPU 和 2048 上下文。只允许 [127.0.0.1 上的监听](https://lmstudio.ai/docs/cli/serve/server-start)，核对进程会话及程序摘要。准确的原生模型键和已载入实例约束兼容接口，不能按展示名称猜测。
+- [来宾测试](../../crates/translation/tests/studio_guest.rs)使用与 Ollama 相同的[语料](../../crates/translation/tests/local_model/corpus.rs)前八项。原生、Chat Completions 与 Responses 分别按流式、非流式各运行 8 项，再各取消一项、恢复一项。检查 3 份选择与身份确认、48 份生成、3 次取消、3 次恢复、3 个完成标志。结果只保存质量指标、交付、时间及类别，分开报告接口完整性和模型输出命中数。未运行时不得按离线检查推断这些动作成功。
+- 在宿主使用 `python -I -B scripts/translation-service/test_lm_results.py`、`python -I -B scripts/translation-service/test_quality.py` 检查证据格式、内容错误与共享样本。不得在宿主启动 U、加载本轮运行时或对个人服务发送请求。

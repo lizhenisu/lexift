@@ -20,6 +20,7 @@ def fixtures():
     # Independent metadata from the checked-in synthetic literals. A change
     # to templates or cases requires a deliberate review of the frozen pins.
     driver = (RUST / "tests/local_model.rs").read_text(encoding="utf8")
+    corpus = (RUST / "tests/local_model/corpus.rs").read_text(encoding="utf8")
     holdout = (RUST / "tests/local_model/holdout.rs").read_text(encoding="utf8")
     profiles = driver + (RUST / "tests/local_model/experiment.rs").read_text(encoding="utf8")
     profiles += (RUST / "src/model.rs").read_text(encoding="utf8")
@@ -28,7 +29,7 @@ def fixtures():
         expression = re.search(r"const " + name + r": &str = (.*?);", profiles, re.S)[1]
         template = "".join(json.loads(s) for s in re.findall(r'"(?:[^"\\]|\\.)*"', expression))
         Q.require(digest(template) == checksum, "template pin")
-    cases = re.findall(r'id: "([^"]+)",\s+english: (true|false),\s+input: ("[^"]+"),', driver + holdout)
+    cases = re.findall(r'id: "([^"]+)",\s+english: (true|false),\s+input: ("[^"]+"),', corpus + holdout)
     Q.require([name for name, _, _ in cases] == Q.CASES + Q.HOLDOUT, "fixture order")
     for label, english, raw in cases:
         sample = json.loads(raw)

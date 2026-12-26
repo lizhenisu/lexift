@@ -2,7 +2,7 @@
 # One ordinary, interactive console on an already proven disposable guest.
 # No remote commands are accepted. Stop at the first mismatched precondition.
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('A','B','C','D','F','H','I','J','K','L','M','N','Q')][string]$Scenario,[Parameter(Mandatory)][ValidatePattern('^[D-Z]:$')][string]$MediaRoot,[switch]$BriefReader)
+param([Parameter(Mandatory)][ValidateSet('A','B','C','D','F','H','I','J','K','L','M','N','Q','U')][string]$Scenario,[Parameter(Mandatory)][ValidatePattern('^[D-Z]:$')][string]$MediaRoot,[switch]$BriefReader)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $run='@RUN@'
@@ -13,7 +13,7 @@ $defaultInstaller='@DEFAULTINSTALLER@'
 $media=$MediaRoot+'\'
 $runtime=Join-Path ($env:SystemDrive+'\') "LXQ-$run"
 if($PSScriptRoot -ine $runtime -or (Get-ExecutionPolicy) -ne 'RemoteSigned' -or
-   $Scenario -cnotin 'A','B','C','D','F','H','I','J','K','L','M','N','Q' -or
+   $Scenario -cnotin 'A','B','C','D','F','H','I','J','K','L','M','N','Q','U' -or
    $proofSha -cnotmatch '^[A-F0-9]{64}$' -or $manifestSha -cnotmatch '^[A-F0-9]{64}$'){exit 67}
 if($Scenario -ceq 'D'){
     if($defaultReceipt -cnotmatch '^[a-f0-9]{64}$' -or $defaultInstaller -cnotmatch '^[a-f0-9]{64}$'){exit 67}
@@ -122,7 +122,7 @@ try{
     $inventory=Get-Content -LiteralPath $map -Raw|ConvertFrom-Json -AsHashtable
     if($inventory.run -cne $run -or $inventory.scenarios -cnotcontains $Scenario -or
         $inventory.files.Count -gt 96 -or
-        ($Scenario -cin 'D','F','H','I','J','K','Q' -and @($inventory.scenarios).Count -ne 1)){throw 'catalog'}
+        ($Scenario -cin 'D','F','H','I','J','K','Q','U' -and @($inventory.scenarios).Count -ne 1)){throw 'catalog'}
     if($signIn -ne (($inventory.scenarios -join '') -ceq 'LMN')){throw 'wrong sign in media'}
     foreach($item in $inventory.files){
         $entry=[string]$item.name
@@ -135,6 +135,19 @@ try{
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
         [IO.File]::Copy($source,$dst,$false)
         Assert-File $dst $item.sha256
+    }
+    if ($Scenario -ceq 'U') {
+        $stage='offline-model'
+        $required=@('scripts/translation-service/guest-lm.ps1','scripts/translation-service/lm_results.py',
+                    'target/local-model.exe','target/llmster.zip','target/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+                    'tools/py.zip','tools/sh.zip')
+        if ($inventory.files.Count -ne $required.Count -or
+            @(Compare-Object -CaseSensitive ($required | Sort-Object) ($inventory.files.name | Sort-Object)).Count){
+            throw 'Incorrect local-model medium'
+        }
+        . (Join-Path $qadir 'scripts/translation-service/guest-lm.ps1')
+        Invoke-LocalTranslationTrial -Token $run -Root $qadir -Digest $proofSha -Python (Join-Path $runtime 'py\python.exe')
+        exit 0
     }
     $stage='preflight'
     $proof=Join-Path $media 'target/proof.json'
