@@ -131,6 +131,7 @@ class DistributionTests(unittest.TestCase):
             "--recording-pointer-proof", "LEXIFT_POINTER_PROOF_ID", "lexift-next-pointer-proof.exe",
             "--recording-window-pointer-proof", "pointer-proof-arm-window-", "LexiftNextWindowCursorProof",
             "--recording-prepare-only", "LXPREP01", "prepared 24 released 24", "soak-bytes", "soak-optimize",
+            "record-timing", "record-device-timeout",
             "r10-gpu-baseline", "r10-gpu-low-power", "r10-gpu-output",
             "pointer-proof-arm-", "pointer-proof-ready", "pointer-proof-clip.mp4", "pointer-proof-complete.json",
             "save-focus-delay", "save-focus-ready", "save-focus-cancelled", "save-focus-release",
