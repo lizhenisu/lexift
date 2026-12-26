@@ -296,6 +296,8 @@ try {
         'OCR owner changed','OCR menu did not release','OCR placeholder changed','OCR retry did not settle',
         'zoom did not change','browsing state not preserved','undo order changed','late result after close',
         'orientation changed crop axis','wrong confirmed crop','failure stole focus','failure changed document',
+        'ambiguous fixture edge','missing physical corner',
+        'ink strip covers image','ink strip active color','ink strip selection',
         'Chinese keyboard layout unavailable','unexpected composition','unexpected suffix','layout changed')
     if($reason -cin $known){$safe=$reason}
     $status=if($safe -cin 'Chinese keyboard layout unavailable','decode handoff unobserved','import counters unavailable','second save display unavailable'){'environment-uncovered'}else{'failed'}

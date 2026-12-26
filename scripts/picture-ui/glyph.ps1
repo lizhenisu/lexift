@@ -193,6 +193,61 @@ function Set-PictureGlyphFont([IntPtr]$Window) {
     return $selected
 }
 
+function Measure-GlyphOrigin([Pixels]$Frame,$StageBox,[int]$Width,[int]$Height) {
+    # Coordinates in a UIA rectangle are rounded independently. The image
+    # snaps its origin in local physical pixels, before window translation.
+    # Locate the bottom-right corner of the opaque green block in the
+    # visible fixture. Both the original and rotated source end in green.
+    $x=$StageBox.x+[int][Math]::Ceiling(($StageBox.width+$Width)/2)
+    $y=$StageBox.y+[int][Math]::Ceiling(($StageBox.height+$Height)/2)
+    $edgeX=@()
+    $edgeY=@()
+    foreach($n in -3..3) {
+        $edgeX+=($Frame.CountRegion('1FA688',5,($x+$n),($y-8),1,4) -eq 4)
+        $edgeY+=($Frame.CountRegion('1FA688',5,($x-20),($y+$n),16,1) -eq 16)
+    }
+    $dx=@($edgeX -eq $true).Count
+    $dy=@($edgeY -eq $true).Count
+    foreach($i in 0..6){
+        if($edgeX[$i] -ne ($i -lt $dx) -or $edgeY[$i] -ne ($i -lt $dy)){throw 'ambiguous fixture edge'}
+    }
+    if($dx -lt 2 -or $dx -gt 4 -or $dy -lt 2 -or $dy -gt 4){throw 'missing physical corner'}
+    return @{left=$x+$dx-3-$Width;top=$y+$dy-3-$Height}
+}
+
+function Assert-InkStripClear([IntPtr]$Window,[Pixels]$Sample,[int]$ImageHeight) {
+    Confirm-PictureFixture
+    $tree=Wait-Controls $Window @('picture-stage','annotation-toolbar','picture-annotate','anno-text')
+    $stageBox=$tree['picture-stage']
+    $bar=$tree['annotation-toolbar']
+    $pencil=$tree['picture-annotate']
+    $tool=$tree['anno-text']
+    $primary=if($theme -ceq 'dark'){'BCA6FF'}else{'7154BF'}
+    $selected=if($theme -ceq 'dark'){'37334A'}else{'EEEBF8'}
+    $pad=[int][Math]::Round(5*$dpiValue/96)
+    $counts=@(@($pencil,$tool)|ForEach-Object {
+        $Sample.StrokePixels($selected,$primary,($_.x+$pad),($_.y+$pad),($_.width-2*$pad),($_.height-2*$pad))
+    })
+    # The three text fixtures start centered at 1:1. Measure the actual
+    # client and accessibility rectangles, including the rotated case.
+    $bottom=$stageBox.y+[int][Math]::Ceiling(($stageBox.height+$ImageHeight)/2)
+    $gap=$bar.y-$bottom
+    $foot=$stageBox.y+$stageBox.height-$bar.y-$bar.height
+    # A solid green band reaches the bottom of both original fixtures
+    # and the rotated image. Verify real pixels, not just layout metadata.
+    $column=$stageBox.x+[int]($stageBox.width/2)+16
+    $green=$Sample.CountRegion('1FA688',5,$column,($bottom-3),32,2)
+    $past=$Sample.CountRegion('1FA688',5,$column,($bottom+2),32,2)
+    Write-Record 'checks.jsonl' @{test="$tag/ink-strip";gap=$gap;footer_gap=$foot;
+        mark_pixels=$counts[0];tool_pixels=$counts[1];height=$ImageHeight;dpi=$dpiValue
+        pencil_on=$pencil.selected;text_on=$tool.selected;band=$green;past=$past}
+    if($bar.x -lt $stageBox.x -or $bar.x+$bar.width -gt $stageBox.x+$stageBox.width+1 -or
+        $gap -lt 0 -or $foot -lt 0 -or $green -ne 64 -or $past -ne 0){throw 'ink strip covers image'}
+    if($pencil.selected -ne $true -or $tool.selected -ne $true){throw 'ink strip selection'}
+    $minimum=20*($dpiValue/96)*($dpiValue/96)
+    if($counts[0] -lt $minimum -or $counts[1] -lt $minimum){throw 'ink strip active color'}
+}
+
 function Test-PictureGlyph {
     $script:stage="$tag/open"
     $pinned=$suite -in 'glyphPin','glyphPinIme','glyphPinLimit','glyphPinDefault'
@@ -237,9 +292,18 @@ function Test-PictureGlyph {
     $tree=Wait-Controls $editor @('anno-text','picture-stage')
     $canvas=$tree['picture-stage']
     $box=[Desktop]::Client($app.Id,$editor)
-    $left=[int]($box.Left+$canvas.x+($canvas.width-$wide)/2)
-    $top=[int]($box.Top+$canvas.y+($canvas.height-$high)/2)
     [Threading.Thread]::Sleep(550)
+    Confirm-PictureFixture
+    $frame=Save-Client $editor "$tag-source"
+    $origin=Measure-GlyphOrigin $frame $canvas $wide $high
+    $left=$box.Left+$origin.left
+    $top=$box.Top+$origin.top
+    $dx=$left-[int]($box.Left+$canvas.x+($canvas.width-$wide)/2)
+    $dy=$top-[int]($box.Top+$canvas.y+($canvas.height-$high)/2)
+    Write-Record 'checks.jsonl' @{test="$tag/origin";dx=$dx;dy=$dy;width=$wide;height=$high;
+        x=$origin.left;y=$origin.top;dpi=$dpiValue
+        client_sha256=[Native]::Hash((Join-Path $evidence "$tag-source.png"))}
+    if([Math]::Abs($dx) -gt 1 -or [Math]::Abs($dy) -gt 1){throw 'missing physical corner'}
     [Desktop]::Click($app.Id,$editor,($left+26),($top+32))
     $form=Wait-Controls $editor @('picture-text-input','picture-text-apply')
     $field=$form['picture-text-input']
@@ -273,7 +337,7 @@ function Test-PictureGlyph {
     if ($repair){Invoke-Control $editor 'picture-text-apply'}else{Send-Key $editor 13 17}
     Wait-Absent $editor @('picture-text-input')
     [void](Wait-PictureReady $editor $dims)
-    Save-PictureFrame $editor 'glyph'
+    Save-PictureFrame $editor 'glyph' -GlyphHeight $high
     $script:stage="$tag/measure"
     $image=Save-SyntheticOutput $editor 'ink' -PinWindow:$pinned
     try {$center=Read-GlyphBounds $image}finally{$image.Dispose()}

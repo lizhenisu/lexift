@@ -130,11 +130,12 @@ function Wait-PictureReady {
 }
 
 function Save-PictureFrame {
-    param([IntPtr]$Window,[string]$Name,[switch]$Colors,[switch]$Turned)
+    param([IntPtr]$Window,[string]$Name,[switch]$Colors,[switch]$Turned,[int]$GlyphHeight=0)
     Confirm-PictureFixture
     [Threading.Thread]::Sleep(175)
     $stem="$tag-$Name"
     $sample=Save-Client $Window $stem
+    if($GlyphHeight -gt 0){Assert-InkStripClear $Window $sample $GlyphHeight}
     $blue=$sample.Count('3B6BD8',5)
     $green=$sample.Count('1FA688',5)
     if ($Colors) {

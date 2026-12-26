@@ -24,6 +24,33 @@ class GlyphProofTests(unittest.TestCase):
             bad[i] ^= 127
             self.assertRaises(ValueError, proof.measure, bad, src, w, False)
 
+    def test_physical_origin_is_local_to_the_client(self):
+        for dpi, w, h, iw, ih in ((96, 764, 592, 164, 274), (120, 957, 741, 400, 240)):
+            x = (w-iw+1)//2
+            y = int((h-ih+6*dpi/96+1)//2)
+            pixels = bytearray(4*w*h)
+            for row in range(y, y+ih):
+                first = 4*(w*row+x)
+                pixels[first:first+4*iw] = bytes((31,166,136,255))*iw
+            proof.check_origin(pixels, (w,h), (x,y), iw, ih, dpi)
+            for left, top in ((x-1,y), (x,y-1), (x+1,y), (x,y+1)):
+                self.assertRaises(ValueError, proof.check_origin, pixels, (w,h), (left,top), iw, ih, dpi)
+            pixels[4*((y+ih-1)*w+x+iw-8)] = 120
+            self.assertRaises(ValueError, proof.check_origin, pixels, (w,h), (x,y), iw, ih, dpi)
+
+    def test_toolbar_receipt_cannot_mask_wrong_pixels_or_selection(self):
+        tag = "zh-96-glyph"
+        origin = dict(test=tag+"/origin", x=182, y=179, width=400, height=240, dpi=96, dx=0, dy=0)
+        strip = dict(test=tag+"/ink-strip", gap=23, footer_gap=14, mark_pixels=49, tool_pixels=34,
+                     band=64, past=0, height=240, dpi=96, pencil_on=True, text_on=True)
+        for key, value in (("gap", -1), ("footer_gap", -2), ("band", 63), ("past", 1), ("dpi", 120),
+                           ("height", 274), ("tool_pixels", 1), ("mark_pixels", True),
+                           ("pencil_on", False), ("text_on", 1)):
+            self.assertRaises(ValueError, proof.layout, None, [origin, dict(strip, **{key: value})],
+                              tag, 96, 400, 240)
+        for bad in ([strip], [origin], [origin, strip, strip], [dict(origin, dx=2), strip]):
+            self.assertRaises(ValueError, proof.layout, None, bad, tag, 96, 400, 240)
+
     def test_exact_limit_and_invalid_correction(self):
         tag = "zh-120-glyphPinLimit"
         valid = dict(test=tag+"/boundary-cancel", limit=65536, apply=True, focus=True, pin=True, ack_ms=2)

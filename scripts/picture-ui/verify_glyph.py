@@ -104,7 +104,46 @@ def boundary(checks, tag, pin, repair):
     return [v["ack_ms"] for v in values]
 
 
-def validate(row, case, language, dpi, checks):
+def check_origin(raw, canvas, placement, width, height, dpi):
+    # The fixed source ends with an opaque green patch on both axes.
+    # Find both edges in the independently decoded client image.
+    w, h = canvas
+    x, y = placement
+    require(len(raw) == w*h*4 and 0 < x < w-width and 0 < y < h-height, "visible source")
+    require(abs(2*x-(w-width)) <= 2 and abs(2*y-(h-height+6*dpi/96)) <= 2, "centered source")
+
+    def green(x, y):
+        start = (w*y+x)*4
+        return all(abs(a-b) <= 5 for a, b in zip(raw[start:start+4], (31,166,136,255), strict=True))
+
+    right, bottom = x+width, y+height
+    for k in range(-8, -4):
+        require(green(right-1, bottom+k) and not green(right, bottom+k), "right edge")
+    for k in range(-20, -4):
+        require(green(right+k, bottom-1) and not green(right+k, bottom), "bottom edge")
+
+
+def layout(folder, events, tag, dpi, width, height):
+    origin, = [v for v in events if v.get("test") == tag+"/origin"]
+    strip, = [v for v in events if v.get("test") == tag+"/ink-strip"]
+    for item, keys in ((origin, ("x", "y", "dx", "dy", "dpi", "width", "height")),
+                       (strip, ("dpi", "height", "mark_pixels", "tool_pixels", "gap", "footer_gap",
+                                "band", "past"))):
+        require(all(type(item.get(key)) is int for key in keys)
+                and item["dpi"] == dpi and item["height"] == height, "invalid layout")
+    require(origin["width"] == width and max(abs(origin["dx"]), abs(origin["dy"])) <= 1, "origin")
+    require(strip.get("pencil_on") is True and strip.get("text_on") is True
+            and min(strip["mark_pixels"], strip["tool_pixels"]) >= 20*(dpi/96)**2, "selected tools")
+    require(min(strip["gap"], strip["footer_gap"]) >= 0
+            and (strip["band"], strip["past"]) == (64, 0), "tool obstruction")
+    png = load(folder / (tag+"-source.png"), 2_000_000)
+    require(sha256(png).hexdigest().upper() == origin["client_sha256"], "changed client")
+    w, h = struct.unpack(">II", png[16:24])
+    require(320 <= w <= 3840 and 240 <= h <= 2160 and w*h <= 4_000_000, "client dimensions")
+    check_origin(decode(png, w, h), (w, h), (origin["x"], origin["y"]), width, height, dpi)
+
+
+def validate(row, case, language, dpi, checks, folder):
     tag = f"{language}-{dpi}-{case}"
     turned, ime = case.endswith("Turn"), "Ime" in case
     pin, repair = "Pin" in case, "Limit" in case
@@ -132,6 +171,7 @@ def validate(row, case, language, dpi, checks):
     path = regular(ROOT / "target/m3/profiles" / row["profile"], folder=True)
     hashes = row["sha256"]
     w, h, source = reference(turned)
+    layout(folder, events, tag, dpi, w, h)
     require(fetch(path, "fixture", hashes["fixture"], 400, 240) == reference(False)[2], "fixture")
     require(fetch(path, "copied", hashes["copied"], w, h) == source, "baseline")
     final = fetch(path, "ink", hashes["ink"], w, h)
@@ -167,7 +207,7 @@ def run(stamp, sha, profiles):
     results = []
     for row, (language, dpi, case) in zip(records, items, strict=True):
         require(row["profile"] not in profiles, "reused profile")
-        results.append(validate(row, case, language, dpi, checks))
+        results.append(validate(row, case, language, dpi, checks, folder))
         profiles.add(row["profile"])
     return results
 
