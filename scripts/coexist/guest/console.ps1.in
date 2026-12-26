@@ -2,7 +2,7 @@
 # One ordinary, interactive console on an already proven disposable guest.
 # No remote commands are accepted. Stop at the first mismatched precondition.
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('A','B','C','D','F','H','L','M','N')][string]$Scenario,[Parameter(Mandatory)][ValidatePattern('^[D-Z]:$')][string]$MediaRoot,[switch]$BriefReader)
+param([Parameter(Mandatory)][ValidateSet('A','B','C','D','F','H','J','L','M','N')][string]$Scenario,[Parameter(Mandatory)][ValidatePattern('^[D-Z]:$')][string]$MediaRoot,[switch]$BriefReader)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $run='@RUN@'
@@ -13,7 +13,7 @@ $defaultInstaller='@DEFAULTINSTALLER@'
 $media=$MediaRoot+'\'
 $runtime=Join-Path ($env:SystemDrive+'\') "LXQ-$run"
 if($PSScriptRoot -ine $runtime -or (Get-ExecutionPolicy) -ne 'RemoteSigned' -or
-   $Scenario -cnotin 'A','B','C','D','F','H','L','M','N' -or
+   $Scenario -cnotin 'A','B','C','D','F','H','J','L','M','N' -or
    $proofSha -cnotmatch '^[A-F0-9]{64}$' -or $manifestSha -cnotmatch '^[A-F0-9]{64}$'){exit 67}
 if($Scenario -ceq 'D'){
     if($defaultReceipt -cnotmatch '^[a-f0-9]{64}$' -or $defaultInstaller -cnotmatch '^[a-f0-9]{64}$'){exit 67}
@@ -122,7 +122,7 @@ try{
     $inventory=Get-Content -LiteralPath $map -Raw|ConvertFrom-Json -AsHashtable
     if($inventory.run -cne $run -or $inventory.scenarios -cnotcontains $Scenario -or
         $inventory.files.Count -gt 96 -or
-        ($Scenario -cin 'D','F','H' -and @($inventory.scenarios).Count -ne 1)){throw 'catalog'}
+        ($Scenario -cin 'D','F','H','J' -and @($inventory.scenarios).Count -ne 1)){throw 'catalog'}
     if($signIn -ne (($inventory.scenarios -join '') -ceq 'LMN')){throw 'wrong sign in media'}
     foreach($item in $inventory.files){
         $entry=[string]$item.name
@@ -158,6 +158,11 @@ try{
     if($LASTEXITCODE){throw 'harness'}
     if(!$resuming){Assert-BlankProducts}
     Write-LabSignal 'controls' @{passed=$true}
+    if($Scenario -ceq 'J'){
+        . (Join-Path $qadir 'scripts/coexist/guest/system.ps1')
+        Invoke-SystemProbes
+        exit 0
+    }
     $stage='installed-pair'
     $runner=Join-Path $qadir 'scripts/coexist/guest/paired.ps1'
     $report=Join-Path $qadir 'paired.log'

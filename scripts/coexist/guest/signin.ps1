@@ -1,4 +1,4 @@
-# Three consecutive cold boots with a dedicated ordinary account only.
+# Three verified sign-ins with one dedicated ordinary account.
 using namespace Lexift.Appearance
 using namespace Lexift.Background
 using namespace Lexift.Coexist
@@ -79,6 +79,37 @@ function Start-SignInCheck([string]$Destination) {
     Write-Step 'login-ready' @{identity=(Measure-InstalledState);sample=$true;upgraded=$true;startup=$true;retired=$true}
 }
 
+function Test-StartupDenial {
+    # This test is confined to a disposable local account on the bound guest.
+    if($Scenario -cne 'M' -or $RunId -cnotmatch '^[a-f0-9]{10}$' -or
+       $env:COMPUTERNAME -ine "LX$RunId" -or $env:USERNAME -cne "LxGuest-$RunId" -or
+       ($binding.scenarios -join '') -cne 'LMN' -or $PSHOME -ine "$runtime\sh" -or
+       $root.TrimEnd('\') -ine "$local\QA-$RunId-M" -or $optical.VolumeLabel -cne 'LEXIFTQA' -or
+       $optical.DriveType -ne 'CDRom' -or $identity.Groups.Value -contains 'S-1-5-32-544' -or
+       $app.HasExited -or $app.MainModule.FileName -ine $installedExe -or $app.SessionId -ne $sessionId){
+        throw 'dedicated account only'
+    }
+    $script:stage='deny-startup-change'
+    Assert-StartupValue $true
+    Assert-Window
+    $lease=[GuestStartupDenial]::Begin($RunId)
+    try{
+        Assert-StartupValue $true
+        $script:stage='verify-denied-startup'
+        Invoke-Control $settings 'startup'
+        $feedback=Wait-Controls $settings @('app-feedback')
+        if($feedback['app-feedback'].name -cne "Couldn’t change startup. Check permissions and try again."){
+            throw 'unexpected failure feedback'
+        }
+        Wait-StartupControl $true
+        Assert-StartupValue $true
+        Write-Step 'denied-feedback' @{blocked=$true;retained=$true;feedback=$true}
+    }finally{
+        $lease.Dispose()
+    }
+    Write-Step 'startup-denied' @{blocked=$true;retained=$true;feedback=$true;restored=$true}
+}
+
 function Test-BackgroundSignIn {
     $script:stage='verify-background'
     $started=@(Get-Process -Name lexift-next -ErrorAction SilentlyContinue)
@@ -103,6 +134,8 @@ function Test-BackgroundSignIn {
     [void](Wait-Controls $settings @('theme-dark','accent-teal') @('theme-dark','accent-teal'))
     Invoke-Control $settings 'nav-general'
     Wait-StartupControl $true
+    Test-StartupDenial
+    $script:stage='retry-disable-login'
     Invoke-Control $settings 'startup'
     Wait-StartupControl $false
     Assert-StartupValue $false

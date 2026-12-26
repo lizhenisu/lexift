@@ -41,7 +41,7 @@ def match(actual, **expected):
             "incorrect evidence value")
 
 
-def login_cycles(guest):
+def login_cycles(guest, *, logoff=False):
     # Verify the entire sequence. An explicit product launch from the runner
     # or a second cold boot without the enabled-start observation cannot pass.
     fixed = [(name, data) for name, data in guest if name not in {"sized-frame", "guest-frame", "console"}]
@@ -50,9 +50,17 @@ def login_cycles(guest):
     data = project(fixed, sequence)
     for phase, base in zip("LMN", (4, 10, 16), strict=True):
         if phase != "L":
-            match(data[base-2], shutdown=True, next=phase)
+            match(data[base-2], shutdown=not logoff, next=phase)
+            if logoff:
+                match(data[base-2], logoff=True, verified_ordinary=True, retired=True)
+            else:
+                require("logoff" not in data[base-2], "conflicting session transition")
             match(data[base-1], network=False, ordinary=True, logged_in=True, build=data[2]["build"])
         match(data[base], phase=phase, known_user=True, processes=int(phase == "M"))
+        if logoff:
+            match(data[base], interactive=True, same_boot=phase != "L", new_logon=phase != "L")
+        else:
+            require(not {"same_boot", "new_logon"}.intersection(data[base]), "unexpected interactive witness")
         match(data[base+1], case=phase)
         match(data[base+2], code=0, codes=[])
         match(data[base+3], apps=0, workers=0)
@@ -78,7 +86,7 @@ def login_cycles(guest):
     return verified
 
 
-def login_actions(events, packages, proof):
+def login_actions(events, packages, proof, *, denied=False):
     fingerprint = None
     expected = {
         "L": ("login-before", "login-ready"),
@@ -86,6 +94,8 @@ def login_actions(events, packages, proof):
               "login-disabled"),
         "N": ("login-installed", "login-retired"),
     }
+    if denied:
+        expected["M"] = (*expected["M"][:4], "denied-feedback", "startup-denied", *expected["M"][4:])
     exits = {"L": ["previous-installation", "reject-login-path", "upgrade-login-path"], "M": [], "N": ["revalidate-disabled"]}
     for phase in "LMN":
         body, result = session(events[phase], phase, packages, proof)
@@ -111,12 +121,16 @@ def login_actions(events, packages, proof):
             match(checks["next-panel"], key="Alt+Space", focus=True, panel=True)
             for step in ("tray-app.settings", "tray-app.quit"):
                 match(checks[step], notification=True, owned_menu=True)
+            if denied:
+                match(checks["denied-feedback"], blocked=True, retained=True, feedback=True)
+                match(checks["startup-denied"], blocked=True, retained=True, feedback=True, restored=True)
             match(checks["login-disabled"], restored=True, panel=True, tray=True, disabled=True, sample=True)
         if phase == "N":
             match(checks["login-retired"], disabled=True, no_app=True, uninstalled=True, retained=True, sample=True)
 
 
-def cycle(bundles, snapshot, disc, scenario):
+def cycle(bundles, snapshot, disc, scenario, *, logoff=False):
+    require(not logoff or scenario == "L", "logoff only applies to the login suite")
     main, start, guest, end, audit = bundles
     results = project(main, "substep substep substep substep cycle done")
     for event, name in zip(results[:4], ("Initial", "Run", "Rollback", "Inspect"), strict=True):
@@ -129,7 +143,7 @@ def cycle(bundles, snapshot, disc, scenario):
     final, _ = project(audit, "restored done")
     fixed = [(k, v) for k, v in guest if k not in {"sized-frame", "guest-frame", "console"}]
     if scenario == "L":
-        sessions = login_cycles(guest)
+        sessions = login_cycles(guest, logoff=logoff)
         before, medium, system, runtime = project(fixed[:4], "restored offline ready runtime")
     else:
         before, medium, system, runtime, launch, outcome, stopped, _ = project(
@@ -161,7 +175,7 @@ def cycle(bundles, snapshot, disc, scenario):
     return console
 
 
-def session(events, scenario, packages, proof):
+def session(events, scenario, packages, proof, *, vault=None):
     resume = scenario in {"M", "N"}
     status = "resume" if resume else "empty"
     bound, options, empty, payloads, controls = project(events[:5], f"bound sharing-prefs {status} payloads controls")
@@ -177,8 +191,20 @@ def session(events, scenario, packages, proof):
           current=packages["next"]["setup_sha256"], previous=packages["upgrade_fixture"]["setup_sha256"])
     match(controls, passed=True)
     done, = project(events[-1:], "passed")
-    match(done, case=scenario, source=packages["next"]["setup_sha256"])
+    if scenario == "J":
+        require(digest(vault), "missing vault input")
+        match(done, case=scenario, source=vault.upper())
+    else:
+        match(done, case=scenario, source=packages["next"]["setup_sha256"])
     return events[5:-1], done
+
+
+def system_tests(body, result, vault, platform):
+    require(digest(vault) and digest(platform) and vault != platform, "unbound system probes")
+    match(result, case="J", temporary=True, source=vault.upper(), platform=platform.upper(), checks=6)
+    names = ("headers", "removal", "roundtrip", "registration", "rebind", "tray")
+    for event, name in zip(project(body, " ".join(["paired"] * len(names))), names, strict=True):
+        match(event, action=name, ran=1, passed=1, exact=True, temporary=True, empty=True)
 
 
 def inspector(body, result, packages, proof_zh, proof_en):
@@ -331,7 +357,7 @@ def desktop(body, result, case, packages, ledger):
 
 def main():
     parser = Options(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--case", required=True, choices=("A", "B", "C", "D", "E", "F", "G", "H", "I", "L"))
+    parser.add_argument("--case", required=True, choices=("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "L"))
     parser.add_argument("--run", required=True)
     parser.add_argument("--proof", type=Path, required=True)
     parser.add_argument("--proof-sha256", required=True)
@@ -341,8 +367,15 @@ def main():
     parser.add_argument("--default-receipt")
     parser.add_argument("--proof-zh", type=str.lower)
     parser.add_argument("--proof-en", type=str.lower)
+    parser.add_argument("--vault-sha256", type=str.lower)
+    parser.add_argument("--platform-sha256", type=str.lower)
     parser.add_argument("--brief-reader", action="store_true")
+    parser.add_argument("--logoff", action="store_true")
+    parser.add_argument("--startup-denial", action="store_true")
     args = parser.parse_args()
+    require(not args.startup_denial or args.case == "L", "unexpected startup check")
+    require(all((value is not None) == (args.case == "J") for value in (args.vault_sha256, args.platform_sha256)),
+            "unexpected probe inputs")
     require(not args.brief_reader or args.case == "F", "unexpected contention test")
     require(all((value is not None) == (args.case == "G") for value in (args.proof_zh, args.proof_en)),
             "unexpected wizard inputs")
@@ -353,13 +386,16 @@ def main():
     packages = package_record(read(args.proof, 65536), args.proof_sha256, args.case)
     raw = [read(args.cycle.with_name(args.cycle.stem + part + ".jsonl"), 1_048_576)
            for part in ("", "a", "b", "c", "d")]
-    events = cycle([records(data) for data in raw], args.snapshot, args.disc_sha256, args.case)
+    events = cycle([records(data) for data in raw], args.snapshot, args.disc_sha256, args.case, logoff=args.logoff)
     if args.case == "L":
         body, result = [], {}
     else:
-        body, result = session(events, args.case, packages, args.proof_sha256)
+        body, result = session(events, args.case, packages, args.proof_sha256, vault=args.vault_sha256)
     if args.case == "L":
-        login_actions(events, packages, args.proof_sha256)
+        login_actions(events, packages, args.proof_sha256, denied=args.startup_denial)
+        count = 0
+    elif args.case == "J":
+        system_tests(body, result, args.vault_sha256, args.platform_sha256)
         count = 0
     elif args.case == "I":
         require(not body, "unexpected installation records")

@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from recheck import cycle, inspector, login_actions, login_cycles, records, session, wizard
+from recheck import cycle, inspector, login_actions, login_cycles, records, session, system_tests, wizard
 
 
 def rows(states, *items):
@@ -155,7 +155,8 @@ class ReplayControls(unittest.TestCase):
         with self.assertRaises(ValueError):
             inspector(body, result, packages, "b"*64, "b"*64)
 
-    def test_three_separate_boot_observations(self):
+    @staticmethod
+    def login_trace():
         _, _, guest, _, _ = receipts()
         trace = guest[:4]
         for i, phase in enumerate("LMN"):
@@ -166,6 +167,35 @@ class ReplayControls(unittest.TestCase):
             trace.extend([("boot-checked", witness), ("launch", dict(case=phase))])
             trace.extend(deepcopy(guest[5:-1]))
         trace.append(("done", {}))
+        return trace
+
+    def test_logoff_requires_new_user_logons_with_no_reboot(self):
+        trace = self.login_trace()
+        with self.assertRaises(ValueError):
+            login_cycles(trace, logoff=True)
+        with self.assertRaises(ValueError):
+            cycle(receipts(), "snapshot", "fixed", "E", logoff=True)
+        for kind, event in trace:
+            if kind == "signed-out":
+                event.update(shutdown=False, logoff=True, verified_ordinary=True, retired=True)
+            if kind == "boot-checked":
+                resumed = event["phase"] != "L"
+                event.update(interactive=True, new_logon=resumed, same_boot=resumed)
+        self.assertEqual(list(login_cycles(trace, logoff=True)), list("LMN"))
+        with self.assertRaises(ValueError):
+            login_cycles(trace)
+        for pos, (kind, event) in enumerate(trace):
+            if kind not in {"signed-out", "boot-checked"}:
+                continue
+            for key, value in event.items():
+                if type(value) is bool:
+                    with self.subTest(index=pos, key=key), self.assertRaises(ValueError):
+                        changed = deepcopy(trace)
+                        changed[pos][1][key] = not value
+                        login_cycles(changed, logoff=True)
+
+    def test_three_separate_boot_observations(self):
+        trace = self.login_trace()
         self.assertEqual(list(login_cycles(trace)), list("LMN"))
         for pos, (name, event) in enumerate(trace):
             if name not in {"signed-out", "boot-checked", "app-closed", "console"}:
@@ -219,6 +249,20 @@ class ReplayControls(unittest.TestCase):
         action("N", "login-installed", identity=identity, sample=True)
         action("N", "login-retired", disabled=True, no_app=True, uninstalled=True, retained=True, sample=True)
         login_actions(events, packages, "proof")
+        with self.assertRaises(ValueError):
+            login_actions(events, packages, "proof", denied=True)
+        denial = deepcopy(events)
+        flags = dict(blocked=True, retained=True, feedback=True, restored=True)
+        denial["M"].insert(9, ("paired", dict(action="denied-feedback", checks=dict(blocked=True, retained=True, feedback=True))))
+        denial["M"].insert(10, ("paired", dict(action="startup-denied", checks=flags)))
+        login_actions(denial, packages, "proof", denied=True)
+        with self.assertRaises(ValueError):
+            login_actions(denial, packages, "proof")
+        for flag in flags:
+            with self.subTest(field=flag), self.assertRaises(ValueError):
+                flags[flag] = False
+                login_actions(denial, packages, "proof", denied=True)
+            flags[flag] = True
         for phase, pos, key, bad in (
             ("L", 6, "exit", 0), ("L", 8, "enabled", False), ("L", 9, "startup", False),
             ("M", 5, "identity", "A" * 64), ("M", 6, "silent", False), ("M", 6, "single", 1),
@@ -233,6 +277,22 @@ class ReplayControls(unittest.TestCase):
                 self.assertIn(key, fields)
                 fields[key] = bad
                 login_actions(invalid, packages, "proof")
+
+    def test_only_six_exact_system_probes_with_empty_scratch(self):
+        names = ("headers", "removal", "roundtrip", "registration", "rebind", "tray")
+        events = [("paired", dict(action=k, ran=1, passed=1, exact=True, temporary=True, empty=True)) for k in names]
+        done = dict(case="J", temporary=True, checks=6, source="A"*64, platform="B"*64)
+        system_tests(events, done, "a"*64, "b"*64)
+        for key, value in (("action", "other"), ("ran", True), ("passed", 2), ("exact", False),
+                           ("temporary", False), ("empty", False)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                invalid = deepcopy(events)
+                invalid[1][1][key] = value
+                system_tests(invalid, done, "a"*64, "b"*64)
+        with self.assertRaises(ValueError):
+            system_tests(events[:-1], done, "a"*64, "b"*64)
+        with self.assertRaises(ValueError):
+            system_tests(events, done, "b"*64, "a"*64)
 
     def test_strict_lines(self):
         valid = b'{"state":"done","seconds":2,"detail":{}}\n'

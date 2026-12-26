@@ -98,11 +98,14 @@ pwsh -NoProfile -File scripts/coexist/guest/check.ps1
 
 ### 专项流程
 
+- J 只能在单场景介质和专机空白快照运行。[系统专项](system.ps1)核对工作区 Release 测试日志中翻译和平台的测试程序，分别使用 `target/controlled/vault.exe` 和 `target/controlled/platform.exe`。介质清单和控制器分别固定两份程序的摘要。只运行列出的六个完整名称，每次必须恰好一项通过且退出后临时目录为空。合成凭证只使用测试中新建的随机引用，禁止枚举其他条目。先核实临时测试和清除授权，禁止在已有账户执行。托盘恢复的通知只发给测试窗口，Explorer 实际重启另验 H。
 - H 依照 A 在专机上同时运行两版。从已验证的交互会话通过 [Restart Manager 夹具](GuestShell.cs)重启 Explorer。核实原进程退出、新进程的签名、位置、会话、PID 和创建时间。验证两个托盘图标、键盘菜单、快捷键实际归属及后续卸载。只有系统 Explorer 的身份按微软签名和系统路径核对。产品文件仍必须单链接。
 - F 可另跑一次 `-BriefReader`。由[读者夹具](Removal.cs)核对本轮许可文件，以阻止删除共享的方式打开，检测到第一个已安装文件移走后再短暂保持。只接受实际观测到占用时长、默认保留成功以及回滚成功的记录。常规 F 与该轮分别留档。D 只使用普通 F 的同包保留证据，另需取得专机内本轮合成数据清除授权。
 - [登录验证](signin.ps1)要求专用普通测试账户能在连续三次开机时登录同一用户，来宾期间保持断网。控制器先核对当前会话和安装进程。L 使用前序包，从真实设置开启登录启动，保存合成偏好和历史，并在系统凭证管理器内[创建本轮独有的合成条目](GuestCredential.cs)。确认非空目录升级被拒绝，再迁移到含中文和空格的空目录。退出全部测试进程并正常关机。
 - M 由 Windows 登录时启动产品。控制器先独立核验新系统会话、普通账户、唯一进程、路径、完整参数和启动时间，连续至少三次观测通过后再启动脚本。脚本验证没有可见产品窗口、托盘可用、快捷键和设置可用，关闭登录启动，再用托盘退出。控制器核对无残留，正常关机。
 - N 再次由控制器确认新会话。等到 Explorer 已运行至少 50 秒，至少检查八次确认无产品进程，再启动脚本核验启动值为空、快捷键可用及默认保留卸载。M、N 都需比对 L 迁移后所有程序文件和快捷方式的身份摘要。按阶段核实合成凭证仍可读取，不导出凭证内容。三段全部结束才回滚空白快照，失败也必须回滚。禁止跳过 L 单独运行 M、N。
+- 现行 M 阶段在关闭登录启动前先验证一次实际拒绝权限的失败。仅在已审查的空白、可回滚、断网测试机和当轮普通账户中执行。仅针对该账户的 Run 键做短时拒绝设置值，预先保存访问规则，先确认可写，变更后独立确认拒绝写入。检查程序错误反馈、开关状态和旧启动命令。无论结果如何都在 finally 中恢复并比对原权限，再确认可写。失败必须回滚专机，不在其他用户或主机使用。复核当前脚本产生的 L、M、N 时另传 `--startup-denial`，历史上未运行此项的记录不得追加该参数。
+- 单独的注销验证使用相同 L、M、N 操作。首次仍从空白快照开机，后两次登录改为仅注销本轮普通账户。控制器在调用 [WTSLogoffSession](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtslogoffsession) 前，核对专机及交互会话、Explorer 的归属和[关联登录会话](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-sessionprocess)。注销后须确认原外壳已退出，系统启动时间相同，交互登录标识不同，自动启动的应用与新外壳属于同一个登录会话。用 `--case L --logoff` 独立复核，不能与正常关机的记录混合。
 - 常规安装与升级 I、单独授权的双样本迁移 E、三种向导语言选择 G 走[安装专项入口](../../installation/README.md)，不向双装模板传这三个参数。G 检查系统默认、强制简中和强制英语，使用独立语言证明包和正常安装包，核对三页布局及取消后未落盘。目录页保存图像前必须遮挡路径。
 
 ### 复核
@@ -113,4 +116,4 @@ pwsh -NoProfile -File scripts/coexist/guest/check.ps1
 python -I -B scripts/coexist/guest/recheck.py --case B --run $runId --proof $absoluteProof --proof-sha256 $proofHash --disc-sha256 $isoHash --snapshot $snapshotId --cycle $absoluteCycle
 ~~~
 
-L、M、N 合并传 `--case L`，三次启动必须属于同一轮。H 用 `--case H`。仅注入短暂占用的 F 另传 `--brief-reader`。G 另传 `--proof-zh` 和 `--proof-en` 对应的证明包摘要。D 另传 `--default-receipt`，来自同包 F 的独立复核。E 是[扩展迁移](../../installation/extended.ps1)的独立流程，仅适用于已验证的两个样本，不走双装入口。验收脚本核对控制器报告的结果和顺序，不能从日志本身独立证明真实平台的隔离。
+L、M、N 合并传 `--case L`，三次启动必须属于同一轮。H 用 `--case H`。J 用 `--case J`，另传独立核对的 `--vault-sha256` 和 `--platform-sha256`。仅注入短暂占用的 F 另传 `--brief-reader`。G 另传 `--proof-zh` 和 `--proof-en` 对应的证明包摘要。D 另传 `--default-receipt`，来自同包 F 的独立复核。E 是[扩展迁移](../../installation/extended.ps1)的独立流程，仅适用于已验证的两个样本，不走双装入口。验收脚本核对控制器报告的结果和顺序，不能从日志本身独立证明真实平台的隔离。

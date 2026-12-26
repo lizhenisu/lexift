@@ -17,7 +17,8 @@ $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing.Common
 $parts=@('appearance/Desktop.cs','appearance/Pixels.cs','background/Entry.cs','tray/TrayProbe.cs',
     'installation/Native.cs','coexist/LegacyTray.cs','installation/Wizard.cs','installation/WizardFrame.cs',
-    'coexist/guest/Removal.cs','coexist/guest/GuestShell.cs','coexist/guest/GuestCredential.cs')|ForEach-Object {Join-Path $root $_}
+    'coexist/guest/Removal.cs','coexist/guest/GuestShell.cs','coexist/guest/GuestCredential.cs',
+    'coexist/guest/GuestStartupDenial.cs')|ForEach-Object {Join-Path $root $_}
 Add-Type -Path $parts
 . (Join-Path $PSScriptRoot 'removal.ps1')
 

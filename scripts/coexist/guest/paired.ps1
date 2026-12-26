@@ -100,6 +100,7 @@ try {
     }
     if($signIn){
         $parts+=Join-Path $root 'scripts/coexist/guest/GuestCredential.cs'
+        $parts+=Join-Path $root 'scripts/coexist/guest/GuestStartupDenial.cs'
     }
     Add-Type -Path $parts
     foreach($unit in 'appearance/automation','background/fixture','tray/notification','coexist/legacy',

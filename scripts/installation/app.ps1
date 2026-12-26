@@ -38,17 +38,33 @@ function Assert-Window {
 function Wait-StartupControl {
     param([bool]$Expected)
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $confirmed = $null
     do {
         Assert-Window
         $tree = Wait-Controls $settings @('startup')
-        if ($tree.startup.name -cne 'Start Lexift Next at sign-in') { throw 'unexpected startup control' }
-        if ($tree.startup.enabled -and $tree.startup.selected -is [bool] -and $tree.startup.selected -eq $Expected) {
-            $value = Get-StartupValue
-            if (($Expected -and $value -ceq $startupCommand) -or
-                (-not $Expected -and $null -eq $value)) { return }
+        $switch = $tree.startup
+        if ($switch.name -cne 'Start Lexift Next at sign-in') { throw 'unexpected startup control' }
+        $value = Get-StartupValue
+        $commandMatches = if ($Expected) { $value -ceq $startupCommand } else { $null -eq $value }
+        $switchMatches = $switch.enabled -and $switch.selected -is [bool] -and $switch.selected -eq $Expected
+        if ($commandMatches -and $switchMatches) {
+            # The first UIA snapshot can precede the first settled desktop
+            # frame. Require the switch bounds and the actual Run value to
+            # agree twice. Never click a second time on a failed transition.
+            $bounds = @($switch.x, $switch.y, $switch.width, $switch.height) -join ','
+            if ($confirmed -ceq $bounds) { return }
+            $confirmed = $bounds
+            if ([Desktop]::DwmFlush() -ne 0) { throw 'startup presentation failed' }
+            [Threading.Thread]::Sleep(200)
+            continue
         }
+        if ($null -ne $confirmed) { throw 'startup control reverted after observation' }
         [Threading.Thread]::Sleep(40)
     } while ($timer.ElapsedMilliseconds -lt 4500)
+    if ($tree.ContainsKey('app-feedback')) { throw 'unexpected startup feedback' }
+    if (-not $switch.enabled) { throw 'startup control remained disabled' }
+    if ($switchMatches -and !$commandMatches) { throw 'startup registry mismatch' }
+    if ($commandMatches -and !$switchMatches) { throw 'startup selection mismatch' }
     throw 'startup setting did not settle'
 }
 
