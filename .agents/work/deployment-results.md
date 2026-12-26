@@ -305,3 +305,9 @@ cargo test --offline --release --locked -p lexift-deploy -- --ignored --exact pr
 ### 2026-12-26 · 主机进程对象计数复查
 
 `memoryprobe1581` 使用 [Windows 对象计数](https://learn.microsoft.com/en-us/previous-versions/aa394269(v=vs.85))，起点进程对象 73,943，活动进程和独立进程枚举均为 268。仅启动四个隐藏的、已核对发布方的短时测试进程，等待指定退出码，显式释放调用方句柄。约 2、12、37 秒后以初始 PID、创建时间和各自的退出码确认四个已退出对象仍可查询。第二次在原启动器也已退出后约 106 秒，两份新样本仍能匹配。[进程退出](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-process)和系统对象回收是两个观察点。没有据此归因于特定应用或驱动，也没有从对象数量推算释放字节数。此现象单独记录，不影响独立测得的应用进程资源数据。
+
+### 2026-12-26 · 播放测试程序与实际可分发程序的区别
+
+`pulsecheck1595a` 核对 `prepack14` 原始普通程序及[真实播放示例](../../crates/recorder/examples/playback_meter.rs)的摘要。普通程序通过，示例含三个专用标记。只在内存副本注入标记后，[旧检查](../../scripts/distribution/pe.py)未检出。加入两个隔离环境名和进程回环线程名，`pulsecheck1595b` 复查原始程序通过，UTF-8 和 UTF-16LE 注入副本均检出三个标记并拒绝，原有全部[桌面标记负控](../../scripts/distribution/test_audit.py)通过。保留原始安装包和所有文件。
+
+`memoryread1593` 复查两个指定已退出夹具，创建时间和退出码仍然可核对。系统活动进程及枚举各 276，进程对象 82,614。查询当前观测工具所在的[作业累计与活动进程数](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information)分别为 6 和 2。该数据不支持将系统全部对象归为当前作业。可用物理内存 3,273 MiB，播放后复查为 3,415 MiB，离线专机未启动。

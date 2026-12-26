@@ -525,3 +525,15 @@ python -I -B scripts/recorder/segments.py $stamp $probe $observer
 [复算](segments.py)检查 6 段及总帧差、暂停位置、视频帧编号与音轨。短测沿用每段和合计各自最多 12 帧误差的标准，成片暂停分界与控制时钟最多相差 3 帧。对于新驱动产生的长片，先完成 [verify.py](verify.py) 与 [packet_sync.py](packet_sync.py) 的校验，再运行同一复算命令。控制器不修改产品时钟，不剪片，也不用音频补偿改变时间边界。
 
 六段计时的控制程序在每段末尾预留最多 32 ms，余量用 Rust 标准库的[线程定时等待](https://doc.rust-lang.org/std/thread/fn.sleep.html)一次等完。Windows 本机工具链优先使用高精度计时器。保留通知接收、离开等待后再次核对绝对截止时间，以及底层失败、暂停和结束回执检查。末段定时等待期间排队的通知由后续接收处理，不拿延迟接收的时间估算开始偏移。普通短测、矩阵、故障、静置和真实应用不切换等待策略。独立时钟和断连测试使用 `cargo test --locked --offline --release -p lexift-recorder --example record_probe --features native-tests`。
+
+## 在独立进程核对实际试听与窗口时标
+
+[播放核验程序](../../crates/recorder/examples/playback_meter.rs)只处理自己生成的色卡。默认特性使用正式 Preview 解码与播放逻辑，独立非激活窗口按呈现确认逐帧绘制。读回端复用 [WGC 计时器](../../crates/recorder/examples/preview_clock/observe.rs)，只接受本进程创建的窗口。GPUI 界面另用实际预览组验收。启用 `native-tests` 时本程序直接拒绝启动。普通发行程序不包含这个入口。
+
+1. 先运行 `cargo test --release --locked -p lexift-recorder --example playback_meter` 和 `python -I -B -m unittest discover -s scripts/recorder -p test_playback_meter.py`。均为离线合成结构检查，不打开窗口或设备。用 `cargo build --release --locked -p lexift-recorder --example playback_meter` 单独构建，核对程序来源和 SHA256。在 `target/m14/bin/` 下创建名称为 `meter-<大写摘要前十二位>.exe` 的输入副本，复核完整摘要。启动前只读锁定程序文件。已有文件须复核，不覆盖。
+2. [启动脚本](playback-meter.ps1)接收 `-Sha256` 完整大写摘要、`-Dpi` 96 或 120、`-Fps` 30 或 60、`-Case` 方案。不带 `-Desktop` 只核对参数与文件。使用 64 位 PowerShell 7.4 及以上。实际运行必须独占前台，至少 90 秒无输入，任意输入或焦点变化中止。每轮使用新目录，跟踪启动、关闭与暂存清空。保留失败目录。
+3. 默认 `silent` 只生成无声文件。使用 [Windows 进程回环](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)限定自身进程树，不提供外部 PID、外部媒体、整机声音或麦克风入口。PCM 仅在处理当前包时访问，输出计数、能量、过零次数及 [QPC 采样时刻](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudiocaptureclient-getbuffer)。没有有效包时拒绝将结果计为静音通过。
+4. 其余模式须先取得允许播放的授权，显式附加 `-PlayPulses`。测试音每两秒一次，持续 80 ms，两声道为 440 Hz 与 660 Hz，合成峰值约 −48 dBFS，不调整系统音量。包括原声 `original`、半音量 `half`、仅试听静音 `mute`、移除音轨时的试听 `remove`。文件保留原轨作为输入对照，成品导出的增益、音轨存在与否须由独立导出组验证。
+5. `clock` 与 `long` 分别测 4 秒与 600 秒，长测只用 60 帧。两者在播放器前后各插入 4 秒独立 WASAPI 参考音。根据 [IAudioClock 的位置和 QPC](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclock-getposition) 与 [对应频率](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclock-getfrequency)，取参考脉冲两侧位置读数的完整时间区间。拒绝不可靠读数、缓冲断流、参考区间不完整以及信号不配对。两次参考均保留检测分块的 1 ms 边界余量，不向产品加入延迟或修正。
+6. `python -B scripts/recorder/playback_meter.py <会话号>` 独立核对输入 H.264、逐帧编号与时间、颜色、AAC 脉冲和实际进程回环。再次附加 `--audit` 重算并核对结果。单次成功表示观测和解码完整，是否达标另看数值。分列原始绝对差、整个参考区间下的最大偏差上界和首尾各十个事件的中位差漂移。物理声学和屏幕光子延迟需要独立仪器。
+7. 每种 DPI 和帧率取两轮 `silent`、三轮 `clock` 和四种试听各一次，加一轮 `long`，共 37 个连续、互不重叠的会话。运行 `python -B scripts/recorder/playback_review.py <37 个会话号>`，重新解码全部成品，核对程序身份、帧率与增益。各声道半音量比率偏离 0.5 须小于 0.055。同步最大偏差上界 50 ms、漂移上界 20 ms。原始或参考校正的任一限值失败均返回非零并保留各自的数值。
