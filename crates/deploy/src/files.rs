@@ -100,13 +100,66 @@ pub(super) fn copy(source: &Path, staged: &Staging<'_>) -> Result<()> {
     Ok(())
 }
 
-fn relocate(from: &Path, to: &Path) -> Result<()> {
+/// Shared across every file in a single commit. Shell readers may briefly
+/// deny delete sharing. Never retry a registry operation, a destination
+/// collision or any data/identity check that has already failed.
+#[derive(Default)]
+struct SharingBudget {
+    waits: usize,
+}
+
+impl SharingBudget {
+    const DELAYS_MS: [u64; 6] = [10, 20, 40, 80, 120, 160];
+
+    fn disabled() -> Self {
+        Self {
+            waits: Self::DELAYS_MS.len(),
+        }
+    }
+
+    fn pause(&mut self, error: &io::Error) -> bool {
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+        if error.raw_os_error() != Some(ERROR_SHARING_VIOLATION as i32) {
+            return false;
+        }
+        let Some(&millis) = Self::DELAYS_MS.get(self.waits) else {
+            return false;
+        };
+        self.waits += 1;
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+        true
+    }
+
+    fn claim(&mut self, options: &OpenOptions, path: &Path) -> io::Result<File> {
+        loop {
+            match options.open(path) {
+                Err(error) if self.pause(&error) => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn move_checked(&mut self, owner: &Owned, from: &Path, to: &Path) -> Result<()> {
+        loop {
+            // Request DELETE before hashing so a reader denying the move
+            // cannot make us hash a large image on every sharing retry.
+            drop(owner.lock_with(from, true, self)?);
+            match relocate(from, to) {
+                Err(error) if self.pause(&error) => {}
+                result => return result.map_err(Failure::from),
+            }
+        }
+    }
+}
+
+fn relocate(from: &Path, to: &Path) -> io::Result<()> {
     let from = super::shell::wide(from.as_os_str());
     let to = super::shell::wide(to.as_os_str());
     // SAFETY: Both paths are terminated and owned until the call returns.
     // Deliberately omit MOVEFILE_REPLACE_EXISTING and COPY_ALLOWED.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error().into());
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
@@ -186,18 +239,17 @@ impl Changes {
     ) -> Result<()> {
         let mut retired = Vec::new();
         let mut published = Vec::new();
+        let mut sharing = SharingBudget::default();
         for entry in &mut self.entries {
             if let Some(original) = &entry.original {
-                original.verify(&entry.live)?;
-                relocate(&entry.live, &entry.saved)?;
+                sharing.move_checked(original, &entry.live, &entry.saved)?;
                 entry.retired = true;
-                retired.push(original.lock(&entry.saved, true)?);
+                retired.push(original.lock_with(&entry.saved, true, &mut sharing)?);
             }
             if let Some(incoming) = &entry.incoming {
-                incoming.verify(&entry.staged)?;
-                relocate(&entry.staged, &entry.live)?;
+                sharing.move_checked(incoming, &entry.staged, &entry.live)?;
                 entry.published = true;
-                published.push(incoming.lock(&entry.live, false)?);
+                published.push(incoming.lock_with(&entry.live, false, &mut sharing)?);
             }
         }
         registry()?;

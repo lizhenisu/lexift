@@ -1,5 +1,6 @@
 use super::*;
 
+mod contention;
 mod recovery;
 
 fn put(path: &Path, bytes: &[u8]) -> Result<()> {

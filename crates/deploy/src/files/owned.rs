@@ -1,6 +1,6 @@
 //! Retain the file ID while a writer or a same-volume move needs a pathname.
 //! Never authorize cleanup based on a path or a digest alone.
-use super::{Failure, Result, fingerprint, profile};
+use super::{Failure, Result, SharingBudget, fingerprint, profile};
 use std::{
     fs::{File, OpenOptions},
     os::windows::fs::OpenOptionsExt,
@@ -29,11 +29,16 @@ pub(crate) struct Staging<'a> {
 
 impl Staging<'_> {
     fn claim(&self, access: u32) -> Result<File> {
-        let file = OpenOptions::new()
+        self.claim_with(access, &mut SharingBudget::disabled())
+    }
+
+    fn claim_with(&self, access: u32, sharing: &mut SharingBudget) -> Result<File> {
+        let mut options = OpenOptions::new();
+        options
             .access_mode(access)
             .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(self.path)?;
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let file = sharing.claim(&options, self.path)?;
         let observed = profile::info(&file)?;
         if !profile::same(&profile::info(self.witness)?, &observed)
             || observed.nNumberOfLinks != 1
@@ -99,11 +104,21 @@ impl Owned {
     /// Hold the checked handle across the external commit.
     /// Any sharing, ownership or read-only error must still allow rollback.
     pub(super) fn lock(&self, path: &Path, retiring: bool) -> Result<File> {
+        self.lock_with(path, retiring, &mut SharingBudget::disabled())
+    }
+
+    pub(super) fn lock_with(
+        &self,
+        path: &Path,
+        retiring: bool,
+        sharing: &mut SharingBudget,
+    ) -> Result<File> {
         let staged = Staging {
             path,
             witness: &self.witness,
         };
-        let mut file = staged.claim(FILE_GENERIC_READ | if retiring { DELETE } else { 0 })?;
+        let access = FILE_GENERIC_READ | if retiring { DELETE } else { 0 };
+        let mut file = staged.claim_with(access, sharing)?;
         if fingerprint(&mut file)? != self.digest {
             return Err(Failure::Foreign);
         }
