@@ -80,6 +80,13 @@ foreach ($entry in $binding.files) {
     if ($item.PSIsContainer -or $item.LinkType -or ($item.Attributes -band 1024) -or
         (Get-FileHash -LiteralPath $item.FullName).Hash -cne $entry.sha256){throw 'changed input'}
 }
+$noteFiles=@('scripts/coexist/guest/GuestNotepad.cs','scripts/coexist/guest/notepad.ps1')
+$notePlan=@($binding.files | Where-Object {$_.name -cin $noteFiles})
+$noteProbe=$notePlan.Count -gt 0
+if ($noteProbe -and (($binding.scenarios -join '') -cne 'A' -or $Scenario -cne 'A' -or
+    $notePlan.Count -ne 2 -or @($notePlan.name|Sort-Object -Unique).Count -ne 2)) {
+    throw 'unexpected editor test'
+}
 $evidence=Join-Path $root 'target/pair'
 if(Test-Path -LiteralPath $evidence){throw 'existing test'}
 [void](New-Item -ItemType Directory -Path $evidence)
@@ -102,7 +109,9 @@ try {
         $parts+=Join-Path $root 'scripts/coexist/guest/GuestCredential.cs'
         $parts+=Join-Path $root 'scripts/coexist/guest/GuestStartupDenial.cs'
     }
+    if($noteProbe){$parts+=Join-Path $PSScriptRoot 'GuestNotepad.cs'}
     Add-Type -Path $parts
+    if($noteProbe){. (Join-Path $PSScriptRoot 'notepad.ps1')}
     foreach($unit in 'appearance/automation','background/fixture','tray/notification','coexist/legacy',
             'installation/guards','installation/packages','installation/app','coexist/guest/paired-files',
             'coexist/guest/paired-desktop','coexist/guest/paired-sequence'){

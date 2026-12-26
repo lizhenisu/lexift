@@ -348,6 +348,36 @@ function Set-PairAppearance{
     Write-Step $stage @{dark=$true;teal=$true;startup=$true}
 }
 
+function Test-InstalledAbout {
+    $script:stage='installed-about'
+    if ($Scenario -cne 'A' -or $app.MainModule.FileName -ine $installedExe) {throw 'wrong running product'}
+    Assert-Window
+    Assert-Installed $current $true
+    Invoke-Control $settings 'nav-about'
+    $labels=@{'about-project'='Project website';'about-feedback'='Report an issue';'about-license'='License'}
+    $page=Wait-Controls $settings @('product-version','about-project','about-feedback','about-license') @('nav-about')
+    $shown=$page['product-version'].name
+    $entry=Get-Registration
+    $exeInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($installedExe)
+    foreach ($value in $version,$current.spec.version,$trusted.next.app.version,$trusted.next.setup.version,
+             $entry.DisplayVersion,$exeInfo.FileVersion,$exeInfo.ProductVersion) {
+        if (!$value -or $value -cne $shown) {throw 'inconsistent product versions'}
+    }
+    $bounds=[Desktop]::Client($app.Id,$settings)
+    foreach ($key in $labels.Keys) {
+        $link=$page[$key]
+        if ($link.name -cne $labels[$key] -or !$link.enabled -or !$link.focusable -or
+            $link.role -cne 'ControlType.Button' -or $link.x -lt 0 -or $link.y -lt 0 -or
+            $link.x+$link.width -gt $bounds.Width -or $link.y+$link.height -gt $bounds.Height) {
+            throw 'unexpected About link'
+        }
+    }
+    Assert-Window
+    $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($shown)))
+    Write-Step 'installed-about' @{version_digest=$hash;binary=$current.spec.binary_sha256;
+        workspace=$true;registered=$true;file_version=$true;links=3}
+}
+
 function Show-AnnotationRow {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $last=$null

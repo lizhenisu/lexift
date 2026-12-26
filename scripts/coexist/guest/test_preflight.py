@@ -75,6 +75,29 @@ class PackageControls(unittest.TestCase):
         self.assertEqual(result["receipt_sha256"], check.sha(receipt))
         return result
 
+    def test_original_trial_is_only_valid_as_an_explicit_separate_upgrade(self):
+        key, = [k for k in check.M7 if k[0] == "current"]
+        trial = dict(role=key[0], app=dict(version=key[1]), setup_sha256=key[2].lower(),
+                     binary_sha256=key[3].lower(), deploy_sha256=check.M7[key].lower(),
+                     archived_m7=True, deployment_files_match=True, record_digest_checked=True,
+                     record_sha256=check.TRIAL_RECORD, receipt_sha256=check.TRIAL_RECEIPT)
+        current = dict(role="current", app=dict(version="0.1.0-rc.1"), setup_sha256="1"*64,
+                       binary_sha256="2"*64, archived_m7=False, manifest_digest_checked=True,
+                       deployment_files_match=True, record_digest_checked=True, record_sha256="3"*64)
+        check.check_trial_upgrade(trial, current)
+        for field, value in [("role", "previous"), ("app", dict(version="0.1.0-alpha.0")),
+                             ("setup_sha256", "0"*64), ("binary_sha256", "1"*64),
+                             ("deploy_sha256", "9"*64), ("archived_m7", False),
+                             ("receipt_sha256", "3"*64), ("record_sha256", "5"*64),
+                             ("deployment_files_match", False), ("record_digest_checked", 1)]:
+            with self.subTest(source=field):
+                self.assertRaises(ValueError, check.check_trial_upgrade, {**trial, field: value}, current)
+        for field, value in [("role", "previous"), ("app", trial["app"]), ("archived_m7", True),
+                             ("app", dict(version="0.1.0-alpha.0")), ("manifest_digest_checked", False),
+                             ("record_digest_checked", False), ("binary_sha256", key[3])]:
+            with self.subTest(destination=field):
+                self.assertRaises(ValueError, check.check_trial_upgrade, trial, {**current, field: value})
+
     def test_trusted_setup_and_separate_record_receipt(self):
         result = self.verify()
         self.assertFalse(result["record_digest_checked"])

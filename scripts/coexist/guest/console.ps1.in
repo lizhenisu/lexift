@@ -2,7 +2,7 @@
 # One ordinary, interactive console on an already proven disposable guest.
 # No remote commands are accepted. Stop at the first mismatched precondition.
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('A','B','C','D','F','H','J','L','M','N')][string]$Scenario,[Parameter(Mandatory)][ValidatePattern('^[D-Z]:$')][string]$MediaRoot,[switch]$BriefReader)
+param([Parameter(Mandatory)][ValidateSet('A','B','C','D','F','H','I','J','K','L','M','N','Q')][string]$Scenario,[Parameter(Mandatory)][ValidatePattern('^[D-Z]:$')][string]$MediaRoot,[switch]$BriefReader)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $run='@RUN@'
@@ -13,7 +13,7 @@ $defaultInstaller='@DEFAULTINSTALLER@'
 $media=$MediaRoot+'\'
 $runtime=Join-Path ($env:SystemDrive+'\') "LXQ-$run"
 if($PSScriptRoot -ine $runtime -or (Get-ExecutionPolicy) -ne 'RemoteSigned' -or
-   $Scenario -cnotin 'A','B','C','D','F','H','J','L','M','N' -or
+   $Scenario -cnotin 'A','B','C','D','F','H','I','J','K','L','M','N','Q' -or
    $proofSha -cnotmatch '^[A-F0-9]{64}$' -or $manifestSha -cnotmatch '^[A-F0-9]{64}$'){exit 67}
 if($Scenario -ceq 'D'){
     if($defaultReceipt -cnotmatch '^[a-f0-9]{64}$' -or $defaultInstaller -cnotmatch '^[a-f0-9]{64}$'){exit 67}
@@ -122,7 +122,7 @@ try{
     $inventory=Get-Content -LiteralPath $map -Raw|ConvertFrom-Json -AsHashtable
     if($inventory.run -cne $run -or $inventory.scenarios -cnotcontains $Scenario -or
         $inventory.files.Count -gt 96 -or
-        ($Scenario -cin 'D','F','H','J' -and @($inventory.scenarios).Count -ne 1)){throw 'catalog'}
+        ($Scenario -cin 'D','F','H','I','J','K','Q' -and @($inventory.scenarios).Count -ne 1)){throw 'catalog'}
     if($signIn -ne (($inventory.scenarios -join '') -ceq 'LMN')){throw 'wrong sign in media'}
     foreach($item in $inventory.files){
         $entry=[string]$item.name
@@ -146,7 +146,10 @@ try{
     $checker=Join-Path $media 'scripts/coexist/guest/preflight.py'
     $py=Join-Path $runtime 'py/python.exe'
     $localProof=Join-Path $qadir 'local-proof.json'
-    & $py -I -B $checker --old $old --next $now --next-sha256 $spec.next.setup_sha256 --next-record-sha256 $spec.next.record_sha256 --previous $older --previous-sha256 $spec.upgrade_fixture.setup_sha256 --previous-record-sha256 $spec.upgrade_fixture.record_sha256 > $localProof
+    $trial=$Scenario -ceq 'I' -and $spec.upgrade_fixture.role -ceq 'current'
+    $trialArgs=@()
+    if ($trial) {$trialArgs+='--from-m7'}
+    & $py -I -B $checker --old $old --next $now --next-sha256 $spec.next.setup_sha256 --next-record-sha256 $spec.next.record_sha256 --previous $older --previous-sha256 $spec.upgrade_fixture.setup_sha256 --previous-record-sha256 $spec.upgrade_fixture.record_sha256 @trialArgs > $localProof
     if($LASTEXITCODE){throw 'package preflight'}
     Assert-File $localProof $proofSha
     Write-LabSignal 'payloads' @{proof=$proofSha;current=$spec.next.setup_sha256;previous=$spec.upgrade_fixture.setup_sha256;legacy=$spec.legacy.setup_sha256}
@@ -158,6 +161,16 @@ try{
     if($LASTEXITCODE){throw 'harness'}
     if(!$resuming){Assert-BlankProducts}
     Write-LabSignal 'controls' @{passed=$true}
+    if($Scenario -ceq 'I'){
+        . (Join-Path $qadir 'scripts/coexist/guest/upgrade.ps1')
+        Invoke-GuestUpgrade
+        exit 0
+    }
+    if($Scenario -cin 'K','Q'){
+        . (Join-Path $qadir 'scripts/coexist/guest/program.ps1')
+        Invoke-GuestProgram
+        exit 0
+    }
     if($Scenario -ceq 'J'){
         . (Join-Path $qadir 'scripts/coexist/guest/system.ps1')
         Invoke-SystemProbes
@@ -253,7 +266,15 @@ try{
     [Console]::Out.WriteLine(('stop {0} {1} {2}' -f $stage,$_.Exception.GetBaseException().GetType().Name,$_.InvocationInfo.ScriptLineNumber))
     if(!$output){exit (10000+$_.InvocationInfo.ScriptLineNumber)}
     if($output){
-        Write-LabSignal 'failed' @{stage=$stage;error=$_.Exception.GetBaseException().GetType().Name;line=$_.InvocationInfo.ScriptLineNumber}
+        $diagnostic=$_
+        $kind=$diagnostic.Exception.GetBaseException().GetType().Name
+        if ($kind -cnotmatch '^[A-Za-z0-9]{1,64}$') {$kind='Error'}
+        $last=$stage -replace '/','-'
+        if ($last -cnotmatch '^[a-z0-9-]{1,64}$') {$last='unknown'}
+        $frames=@($diagnostic.ScriptStackTrace -split [char]10|ForEach-Object {
+            if ($_ -match '(\d{1,5})\s*$') {[int]$Matches[1]}
+        }|Select-Object -First 6)
+        Write-LabSignal 'failed' @{stage=$last;error=$kind;line=$diagnostic.InvocationInfo.ScriptLineNumber;frames=$frames}
     }
 }finally{
     if($output){$output.Dispose()}

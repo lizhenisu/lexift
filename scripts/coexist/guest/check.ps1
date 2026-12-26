@@ -18,8 +18,34 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.D
 $parts=@('appearance/Desktop.cs','appearance/Pixels.cs','background/Entry.cs','tray/TrayProbe.cs',
     'installation/Native.cs','coexist/LegacyTray.cs','installation/Wizard.cs','installation/WizardFrame.cs',
     'coexist/guest/Removal.cs','coexist/guest/GuestShell.cs','coexist/guest/GuestCredential.cs',
-    'coexist/guest/GuestStartupDenial.cs')|ForEach-Object {Join-Path $root $_}
+    'coexist/guest/GuestStartupDenial.cs','coexist/guest/GuestNotepad.cs',
+    'coexist/guest/GuestHistory.cs','coexist/guest/GuestSamples.cs','coexist/guest/GuestScene.cs',
+    'coexist/guest/SceneImage.cs','coexist/guest/SceneClipboard.cs')|ForEach-Object {Join-Path $root $_}
 Add-Type -Path $parts
+. (Join-Path $PSScriptRoot 'scene-check.ps1')
+Test-ScenePixels
+. (Join-Path $PSScriptRoot 'upgrade.ps1')
+
+function Test-InstalledPair {
+    $proof=@{next=@{setup_sha256='a'*64;binary_sha256='b'*64};
+             upgrade_fixture=@{setup_sha256='c'*64;binary_sha256='d'*64}}
+    $observed=@{previous_empty=$true;preflight_only=$false;system_clipboard=$false;installer_ui=$false;
+        reads_legacy_contents=$false;setup='A'*64;app='B'*64;previous='C'*64;old_app='D'*64}
+    Confirm-UpgradeSession $observed $proof
+    foreach ($key in $observed.Keys) {
+        $change=$observed.Clone()
+        $change[$key]=if ($change[$key] -is [bool]) {!$change[$key]}else{'F'*64}
+        $missing=$observed.Clone()
+        $missing.Remove($key)
+        foreach ($sample in $change,$missing) {
+            $bad=$false
+            try {Confirm-UpgradeSession $sample $proof}
+            catch {if ($_.Exception.Message -notin 'wrong upgrade payload','unexpected upgrade options'){throw};$bad=$true}
+            if (!$bad) {throw 'changed upgrade receipt accepted'}
+        }
+    }
+}
+Test-InstalledPair
 . (Join-Path $PSScriptRoot 'removal.ps1')
 
 function Test-Guard([string]$Name,[bool]$Allow,[scriptblock]$Change){
@@ -63,4 +89,4 @@ foreach($test in 'test_preflight.py','test_checkpoint.py','test_recheck.py'){
     python -I -B (Join-Path $PSScriptRoot $test)
     if($LASTEXITCODE){throw "failed $test"}
 }
-Write-Host 'Checked scripts, compiled native helpers and verified 12 synthetic authorization decisions.'
+Write-Host 'Checked scripts, compiled native helpers verified image comparisons, 19 upgrade receipts and 12 authorization decisions.'

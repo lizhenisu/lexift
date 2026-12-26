@@ -98,6 +98,7 @@ function Test-PairedDesktop {
         }else{
             Set-PairAppearance
         }
+        if ($Scenario -ceq 'A') {Test-InstalledAbout}
         Set-PairAnnotation -Conflict
         [Desktop]::Close($app.Id,$settings)
         Wait-Window $settingsTitle -Closed
@@ -154,6 +155,7 @@ function Invoke-PairedCase {
         Stop-PairNext
         Start-PairNext -ReturnStart:($Scenario -ceq 'A')
         Test-PairPanel
+        if($noteProbe){Test-GuestNotepad}
         Stop-PairNext
         Uninstall-NextPackage
     }else{

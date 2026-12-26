@@ -259,6 +259,28 @@ def next_info(path: Path, trusted_sha: str, role: str, trusted_record: str | Non
             **{key: spec[key].lower() for key in PAYLOAD_FIELDS}, "deployment_files_match": True}
 
 
+# This package was originally published as "current". It is never
+# interchangeable with the synthetic "previous" upgrade fixture.
+TRIAL_RECORD = "859e5d758a0b7214d15b4fd870758c3acac8c0f8a846e62364c7dd50105ea79e"
+TRIAL_RECEIPT = "97255b4ecc4567c0321ef99ec4d86d6364192d8d099795e0119c9a19238172f2"
+
+
+def check_trial_upgrade(previous: dict, current: dict) -> None:
+    key = (previous["role"], previous["app"]["version"],
+           previous["setup_sha256"].upper(), previous["binary_sha256"].upper())
+    require(key[:2] == ("current", "0.1.0-alpha.1") and key in M7
+            and previous["deploy_sha256"].upper() == M7[key]
+            and previous["archived_m7"] is True and previous["record_digest_checked"] is True
+            and previous["record_sha256"] == TRIAL_RECORD and previous["receipt_sha256"] == TRIAL_RECEIPT
+            and previous["deployment_files_match"] is True, "unverified M7 trial")
+    require(current["role"] == "current" and current["record_digest_checked"] is True and
+            current["archived_m7"] is False and current["manifest_digest_checked"] is True and
+            current["deployment_files_match"] is True and
+            version_key(previous["app"]["version"]) < version_key(current["app"]["version"]) and
+            all(previous[k].lower() != current[k].lower() for k in
+                ("binary_sha256", "setup_sha256", "record_sha256")), "expected later Next build")
+
+
 class Options(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         # argparse would normally echo unrecognized arguments, including paths.
@@ -272,10 +294,13 @@ def main() -> None:
     parser.add_argument("--next-sha256", required=True)
     parser.add_argument("--next-record-sha256")
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--from-m7", action="store_true")
     parser.add_argument("--previous-sha256")
     parser.add_argument("--previous-record-sha256")
     args = parser.parse_args()
     require(bool(args.previous) == bool(args.previous_sha256), "incomplete upgrade pair")
+    require(not args.from_m7 or (args.previous and args.previous_record_sha256 and args.next_record_sha256),
+            "missing trusted trial input")
     require(args.previous is not None or args.previous_record_sha256 is None, "unexpected previous record")
     if args.previous:
         require((args.previous_record_sha256 is None) == (args.next_record_sha256 is None),
@@ -284,7 +309,10 @@ def main() -> None:
     current = next_info(args.next, args.next_sha256, "current", args.next_record_sha256)
     previous = None
     if args.previous:
-        previous = next_info(args.previous, args.previous_sha256, "previous", args.previous_record_sha256)
+        role = "current" if args.from_m7 else "previous"
+        previous = next_info(args.previous, args.previous_sha256, role, args.previous_record_sha256)
+        if args.from_m7:
+            check_trial_upgrade(previous, current)
         require(version_key(previous["app"]["version"]) < version_key(current["app"]["version"]),
                 "invalid upgrade order")
     print(json.dumps({"scope": "read-only artifacts", "expected_payloads": True,

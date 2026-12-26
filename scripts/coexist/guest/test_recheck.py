@@ -5,7 +5,9 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from recheck import cycle, inspector, login_actions, login_cycles, records, session, startup_observations, system_tests, wizard
+from preflight import M7, TRIAL_RECEIPT, TRIAL_RECORD, sha
+from recheck import (about_observation, cycle, history_case, inspector, installation_case, login_actions, login_cycles,
+                     notepad_observations, records, scene_case, session, startup_observations, system_tests, wizard)
 from retained import initial_defaults
 
 
@@ -34,6 +36,137 @@ def receipts():
 
 
 class ReplayControls(unittest.TestCase):
+    def test_about_matches_installed_binary_registry_and_release(self):
+        version = "0.1.0-rc.1"
+        installed = dict(app=dict(version=version), setup=dict(version=version), binary_sha256="f"*64)
+        checks = dict(version_digest=sha(version.encode()).upper(), binary="F"*64, workspace=True,
+                      registered=True, file_version=True, links=3)
+        pair = [dict(action="next-appearance"), dict(action="installed-about", checks=checks)]
+        about_observation(pair, "A", installed, True)
+        about_observation(pair[:1], "A", installed, False)
+        for broken in (pair[:1], pair[::-1], pair*2):
+            self.assertRaises(ValueError, about_observation, broken, "A", installed, True)
+        for delta in [dict(version_digest="0"*64), dict(binary="1"*64), dict(registered=False),
+                      dict(file_version=1), dict(workspace=False), dict(links=2)]:
+            changed = deepcopy(pair)
+            changed[1]["checks"].update(delta)
+            self.assertRaises(ValueError, about_observation, changed, "A", installed, False)
+        installed["setup"]["version"] = "0.1.0-alpha.1"
+        self.assertRaises(ValueError, about_observation, pair, "A", installed, True)
+
+    def test_installation_must_bind_the_first_installer_and_executable(self):
+        key, = [k for k in M7 if k[0] == "current"]
+        trial = dict(role="current", app=dict(version=key[1]), setup_sha256=key[2].lower(),
+                     binary_sha256=key[3].lower(), deploy_sha256=M7[key].lower(), archived_m7=True,
+                     record_digest_checked=True, deployment_files_match=True,
+                     record_sha256=TRIAL_RECORD, receipt_sha256=TRIAL_RECEIPT)
+        current = dict(role="current", app=dict(version="0.1.0-rc.1"), setup_sha256="1"*64,
+                       binary_sha256="2"*64, archived_m7=False, manifest_digest_checked=True,
+                       deployment_files_match=True, record_digest_checked=True, record_sha256="3"*64)
+        normal = dict(clean=True, upgraded=True, verified_retention=True)
+        packages = dict(upgrade_fixture=trial, next=current)
+        receipt = dict(**normal, from_m7=True, previous=key[2].lower(), previous_app=key[3].lower())
+        installation_case([], receipt, packages, True)
+        self.assertRaises(ValueError, installation_case, [], receipt, packages, False)
+        self.assertRaises(ValueError, installation_case, [], normal, packages, False)
+        for delta in [dict(previous="1"*64), dict(previous_app="0"*64), dict(from_m7=1), dict(upgraded=False)]:
+            self.assertRaises(ValueError, installation_case, [], {**receipt, **delta}, packages, True)
+        packages["upgrade_fixture"] = dict(**trial)
+        packages["upgrade_fixture"].update(role="previous", app=dict(version="0.1.0-alpha.0"),
+                                            setup_sha256="d"*64, binary_sha256="b"*64)
+        installation_case([], normal, packages, False)
+        self.assertRaises(ValueError, installation_case, [], receipt, packages, True)
+        self.assertRaises(ValueError, installation_case, [], receipt, packages, False)
+
+    def test_scene_requires_a_changed_source_and_exact_images(self):
+        packages = {"next": dict(binary_sha256="f"*64, setup_sha256="a"*64,
+                                 archived_m7=False, manifest_digest_checked=True)}
+        receipt = dict(case="Q", source="a"*64, binary="F"*64, launches=1, formats=2,
+                       pixels=86016, portable=True)
+        events = [
+            ("paired", dict(action="composite", dpi=96, windows=4, covered=1, alpha=128, pixels=86016, empty=True)),
+            ("paired", dict(action="freeze", width=384, height=224, hidden_after=3, empty=True)),
+            ("paired", dict(action="formats", png=True, dibv5=True, equal=86016, opaque=True,
+                            changed_desktop=True, returned=True, released=True)),
+            ("paired", dict(action="image-preview", lazy=True, dimensions=True, focus=True, unchanged=True)),
+            ("paired", dict(action="retired", keys=2, unchanged=True, exited=True))
+        ]
+        scene_case(events, receipt, packages)
+        for n in range(len(events)):
+            self.assertRaises(ValueError, scene_case, events[:n]+events[n+1:], receipt, packages)
+        for n, key, bad in [(0, "empty", 1), (1, "hidden_after", 2), (2, "equal", 86015),
+                            (2, "dibv5", False), (2, "changed_desktop", False), (2, "raw", "unexpected"),
+                            (3, "lazy", False), (4, "unchanged", False)]:
+            changed = events.copy()
+            changed[n] = ("paired", {**events[n][1], key: bad})
+            self.assertRaises(ValueError, scene_case, changed, receipt, packages)
+        for delta in [dict(binary="0"*64), dict(source="0"*64), dict(formats=1), dict(raw=False)]:
+            self.assertRaises(ValueError, scene_case, events, {**receipt, **delta}, packages)
+
+    def test_history_requires_consent_exclusions_retirement_and_real_input(self):
+        packages = {"next": dict(binary_sha256="f"*64, setup_sha256="a"*64, archived_m7=False,
+                                 manifest_digest_checked=True)}
+        receipt = dict(case="K", source="a"*64, binary="F"*64, launches=2, exclusions=3,
+                       protected=True, portable=True)
+        events = []
+
+        def emit(name, **values):
+            events.append(("paired", dict(action=name, **values)))
+
+        emit("before-consent", passive=True, listeners=0, rows=0, published=2, persisted=False)
+        emit("enabled", listeners=1, rows=1, protected=True, exact=True, single_row=True)
+        for index in [2, 3, 4]:
+            emit("excluded", rows=1, flag=index, unchanged=True)
+        emit("changed", rows=2, ordered=True, exact=True)
+        emit("paused", listeners=0, rows=2, unchanged=True, exited=True)
+        emit("reopened", listeners=0, rows=2, unchanged=True, protected=True)
+        for target in (0, 1):
+            emit("refusal", role=target, feedback=True, sequence=True, keys=0, empty=True)
+        emit("pasted", multiline=True, exact=True, focus=True, keys=1, closed=True)
+        emit("retired", exited=True, unchanged=True, rows=2)
+        history_case(events, receipt, packages)
+        self.assertRaises(ValueError, history_case, events, {**receipt, "binary": "a"*64}, packages)
+        self.assertRaises(ValueError, history_case, events[::-1], receipt, packages)
+        for n in range(len(events)):
+            self.assertRaises(ValueError, history_case, events[:n]+events[n+1:], receipt, packages)
+        for i, field, invalid in ((0, "listeners", 1), (1, "protected", False), (2, "flag", 3),
+                                  (4, "rows", 2), (5, "exact", 1), (6, "listeners", 1), (7, "rows", 1),
+                                  (8, "keys", 1), (9, "role", 0), (9, "sequence", False), (10, "multiline", False),
+                                  (10, "keys", 2), (11, "body", "extra")):
+            changed = deepcopy(events)
+            changed[i][1][field] = invalid
+            self.assertRaises(ValueError, history_case, changed, receipt, packages)
+
+    def test_notepad_source_must_be_identified_and_cleared_in_the_same_session(self):
+        def sample(active):
+            return dict(focused=True, sequence=True, formats=True, returned=True, geometry=active,
+                        exact=active, preview=active, elapsed_ms=710 if active else 1450)
+
+        def audit(items, case="A", required=True, panels=(0, 4, 8), exits=(6, 13)):
+            notepad_observations([dict(action="other")] * 9 + items, case, panels, exits, required)
+
+        values = [
+            dict(action="notepad-target", checks=dict(known_file=True, editor=True, packaged=True, classic=False)),
+            dict(action="notepad-preview", checks=sample(True)), dict(action="notepad-empty", checks=sample(False)),
+            dict(action="notepad-retired", checks=dict(window_closed=True, file_unchanged=True, next_alive=True)),
+        ]
+        audit(values)
+        audit([], required=False)
+        for wrong in [[], values[1:], values[:-1], values + values[:1], list(reversed(values))]:
+            with self.assertRaises(ValueError):
+                audit(wrong)
+        for kwargs in (dict(case="B"), dict(exits=(6, 12)), dict(panels=(0, 4, 9))):
+            with self.assertRaises(ValueError):
+                audit(values, **kwargs)
+        for row, field, wrong in [(0, "classic", True), (0, "packaged", 1), (1, "sequence", False),
+                                  (1, "geometry", False), (1, "exact", False), (1, "returned", False),
+                                  (2, "formats", 1), (2, "preview", True), (2, "elapsed_ms", 1199),
+                                  (3, "file_unchanged", False), (3, "body", "extra")]:
+            changed = deepcopy(values)
+            changed[row]["checks"][field] = wrong
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                audit(changed, required=False)
+
     def check(self, bundle):
         events = cycle(bundle, "snapshot", "fixed", "E")
         packages = dict(legacy=dict(setup_sha256="one"), next=dict(setup_sha256="two"),

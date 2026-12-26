@@ -13,7 +13,7 @@ from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from checkpoint import digest, package_record, templates, verify
-from preflight import Options, read, require, sha, unique_fields
+from preflight import Options, check_trial_upgrade, read, require, sha, unique_fields
 
 
 def records(raw: bytes):
@@ -199,6 +199,64 @@ def session(events, scenario, packages, proof, *, vault=None):
     return events[5:-1], done
 
 
+def installation_case(body, result, packages, from_m7):
+    require(not body, "unexpected installation records")
+    match(result, clean=True, upgraded=True, verified_retention=True)
+    prior = packages["upgrade_fixture"]
+    if from_m7:
+        check_trial_upgrade(prior, packages["next"])
+        match(result, previous=prior["setup_sha256"], previous_app=prior["binary_sha256"], from_m7=True)
+    else:
+        require(prior["role"] == "previous" and "from_m7" not in result, "wrong upgrade source")
+
+
+def history_case(body, result, packages):
+    binary = packages["next"]["binary_sha256"]
+    require(digest(binary) and not packages["next"]["archived_m7"] and
+            packages["next"]["manifest_digest_checked"] is True, "unverified history image")
+    match(result, case="K", source=packages["next"]["setup_sha256"], binary=binary.upper(),
+          launches=2, exclusions=3, protected=True, portable=True)
+    expected = [
+        dict(action="before-consent", listeners=0, rows=0, published=2, persisted=False, passive=True),
+        dict(action="enabled", listeners=1, rows=1, protected=True, exact=True, single_row=True),
+        *(dict(action="excluded", flag=index, rows=1, unchanged=True) for index in (2, 3, 4)),
+        dict(action="changed", rows=2, ordered=True, exact=True),
+        dict(action="paused", listeners=0, rows=2, unchanged=True, exited=True),
+        dict(action="reopened", listeners=0, rows=2, unchanged=True, protected=True),
+        *(dict(action="refusal", role=target, empty=True, sequence=True, keys=0, feedback=True)
+          for target in (0, 1)),
+        dict(action="pasted", multiline=True, exact=True, focus=True, keys=1, closed=True),
+        dict(action="retired", rows=2, unchanged=True, exited=True)
+    ]
+    events = project(body, " ".join(["paired"] * len(expected)))
+    for data, proof in zip(events, expected, strict=True):
+        require(set(data) == set(proof), "unexpected history disclosure")
+        match(data, **proof)
+
+
+def scene_case(body, result, packages):
+    current = packages["next"]
+    binary = current["binary_sha256"]
+    require(digest(binary) and current["archived_m7"] is False and
+            current["manifest_digest_checked"] is True, "unverified scene image")
+    final = dict(case="Q", source=current["setup_sha256"], binary=binary.upper(),
+                 launches=1, formats=2, pixels=384*224, portable=True)
+    require(set(result) == set(final), "unexpected scene result")
+    match(result, **final)
+    expected = [
+        dict(action="composite", dpi=96, windows=4, covered=1, alpha=128, pixels=384*224, empty=True),
+        dict(action="freeze", width=384, height=224, hidden_after=3, empty=True),
+        dict(action="formats", png=True, dibv5=True, equal=384*224, opaque=True, changed_desktop=True,
+             returned=True, released=True),
+        dict(action="image-preview", lazy=True, dimensions=True, focus=True, unchanged=True),
+        dict(action="retired", keys=2, unchanged=True, exited=True)
+    ]
+    events = project(body, " ".join(["paired"] * len(expected)))
+    for data, proof in zip(events, expected, strict=True):
+        require(set(data) == set(proof), "unexpected scene disclosure")
+        match(data, **proof)
+
+
 def system_tests(body, result, vault, platform):
     require(digest(vault) and digest(platform) and vault != platform, "unbound system probes")
     match(result, case="J", temporary=True, source=vault.upper(), platform=platform.upper(), checks=6)
@@ -299,7 +357,44 @@ def startup_observations(actions, case, starts, exits, required):
             and type(quiet.get("samples")) is int and quiet["samples"] >= 60, "short relaunch test")
 
 
-def desktop(body, result, case, packages, ledger, *, first_run=False):
+def about_observation(actions, case, installed, required):
+    positions = [i for i, item in enumerate(actions) if item["action"] == "installed-about"]
+    if not required and not positions:
+        return
+    require(case == "A" and len(positions) == 1 and positions[0] > 0 and
+            actions[positions[0]-1]["action"] == "next-appearance", "missing installed version check")
+    version = installed["app"]["version"]
+    require(version and installed["setup"]["version"] == version and digest(installed["binary_sha256"]),
+            "different installation versions")
+    match(actions[positions[0]]["checks"], version_digest=sha(version.encode("utf8")).upper(),
+          binary=installed["binary_sha256"].upper(), workspace=True, registered=True, file_version=True, links=3)
+
+
+def notepad_observations(actions, case, panels, exits, required):
+    selected = [(i, row) for i, row in enumerate(actions) if row["action"].startswith("notepad-")]
+    if not (required or selected):
+        return
+    names = ["notepad-target", "notepad-preview", "notepad-empty", "notepad-retired"]
+    require(case == "A" and len(panels) == 3 and len(exits) == 2 and
+            [row["action"] for _, row in selected] == names and
+            panels[-1] < selected[0][0] < selected[-1][0] < exits[-1], "missing or displaced editor test")
+    target, preview, empty, closed = (row["checks"] for _, row in selected)
+    require(set(target) == {"packaged", "classic", "known_file", "editor"} and
+            type(target["packaged"]) is bool and type(target["classic"]) is bool and
+            target["packaged"] != target["classic"], "unknown editor identity")
+    match(target, known_file=True, editor=True)
+    for item, active in ((preview, True), (empty, False)):
+        require(set(item) == {"focused", "sequence", "formats", "returned",
+                              "exact", "geometry", "preview", "elapsed_ms"} and
+                type(item["elapsed_ms"]) is int and 0 < item["elapsed_ms"] < 20000 and
+                (active or item["elapsed_ms"] >= 1200), "editor checks or duration")
+        match(item, focused=True, sequence=True, formats=True, returned=True,
+              exact=active, geometry=active, preview=active)
+    require(set(closed) == {"window_closed", "file_unchanged", "next_alive"}, "unexpected editor data")
+    match(closed, window_closed=True, file_unchanged=True, next_alive=True)
+
+
+def desktop(body, result, case, packages, ledger, *, first_run=False, notepad=False, about=False):
     match(result, verified_retention=True)
     start = ["install-legacy", "install-next"]
     stop = ["remove-next", "remove-legacy"]
@@ -364,6 +459,8 @@ def desktop(body, result, case, packages, ledger, *, first_run=False):
     old_exit = checks("old-quit", len(old_starts), tray=True, exit=True)
     new_exit = checks("next-quit", len(new_starts), tray=True, exit=True)
     startup_observations(actions, case, new_starts, new_exit, first_run)
+    about_observation(actions, case, packages["next"], about)
+    notepad_observations(actions, case, new_keys, new_exit, notepad)
     old_removed, = checks("legacy-retained", absent=True, data=True)
     new_removed, = checks("next-retained", absent=True, data=True)
     kept, = checks("retained-history", integrity=True, preferences=True, success=True)
@@ -378,7 +475,7 @@ def desktop(body, result, case, packages, ledger, *, first_run=False):
 
 def main():
     parser = Options(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--case", required=True, choices=("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "L"))
+    parser.add_argument("--case", required=True, choices=("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "Q"))
     parser.add_argument("--run", required=True)
     parser.add_argument("--proof", type=Path, required=True)
     parser.add_argument("--proof-sha256", required=True)
@@ -393,10 +490,15 @@ def main():
     parser.add_argument("--brief-reader", action="store_true")
     parser.add_argument("--logoff", action="store_true")
     parser.add_argument("--startup-denial", action="store_true")
+    parser.add_argument("--from-m7", action="store_true")
     parser.add_argument("--first-run", action="store_true")
+    parser.add_argument("--notepad", action="store_true")
+    parser.add_argument("--about", action="store_true")
     args = parser.parse_args()
     require(not args.first_run or args.case == "A", "unexpected first launch")
+    require(not (args.about or args.notepad) or args.first_run, "missing first launch checks")
     require(not args.startup_denial or args.case == "L", "unexpected startup check")
+    require(not args.from_m7 or args.case == "I", "unexpected trial scenario")
     require(all((value is not None) == (args.case == "J") for value in (args.vault_sha256, args.platform_sha256)),
             "unexpected probe inputs")
     require(not args.brief_reader or args.case == "F", "unexpected contention test")
@@ -407,6 +509,8 @@ def main():
             and digest(args.disc_sha256.lower()) and str(UUID(args.snapshot)) == args.snapshot
             and re.fullmatch("[a-z][a-z0-9-]{1,42}[0-9][.]jsonl", args.cycle.name), "invalid identity")
     packages = package_record(read(args.proof, 65536), args.proof_sha256, args.case)
+    require(packages["upgrade_fixture"]["role"] == ("current" if args.from_m7 else "previous"),
+            "unexpected package role")
     raw = [read(args.cycle.with_name(args.cycle.stem + part + ".jsonl"), 1_048_576)
            for part in ("", "a", "b", "c", "d")]
     events = cycle([records(data) for data in raw], args.snapshot, args.disc_sha256, args.case, logoff=args.logoff)
@@ -417,12 +521,17 @@ def main():
     if args.case == "L":
         login_actions(events, packages, args.proof_sha256, denied=args.startup_denial)
         count = 0
+    elif args.case == "Q":
+        scene_case(body, result, packages)
+        count = 0
+    elif args.case == "K":
+        history_case(body, result, packages)
+        count = 0
     elif args.case == "J":
         system_tests(body, result, args.vault_sha256, args.platform_sha256)
         count = 0
     elif args.case == "I":
-        require(not body, "unexpected installation records")
-        match(result, clean=True, upgraded=True, verified_retention=True)
+        installation_case(body, result, packages, args.from_m7)
         count = 0
     elif args.case == "G":
         inspector(body, result, packages, args.proof_zh, args.proof_en)
@@ -441,7 +550,8 @@ def main():
         if args.case in {"F", "D"}:
             wizard(body, result, args.case, args.default_receipt, args.brief_reader)
         else:
-            desktop(body, result, args.case, packages, ledger, first_run=args.first_run)
+            desktop(body, result, args.case, packages, ledger, first_run=args.first_run,
+                    notepad=args.notepad, about=args.about)
     fingerprint = sha("".join(sha(data) for data in raw).encode())
     print(json.dumps(dict(case=args.case, checks=count, receipt_set=fingerprint, replay=True,
                           current=packages["next"]["setup_sha256"]), sort_keys=True))
