@@ -117,20 +117,37 @@ function Measure-ResidentCycles {
     }
 }
 
+# A changed tick can also come from injected input. It proves neither a
+# physical gesture nor which process was in front. Retain no raw identities.
+function Get-ResidentInterruption {
+    param([IntPtr]$Fixture,[IntPtr]$Foreground,[int]$Visible,[uint32]$Initial,[uint32]$Last)
+    if ($Fixture -eq [IntPtr]::Zero -or $Visible -lt 0) {throw 'invalid resident sample'}
+    if ($Visible -eq 0 -and $Fixture -eq $Foreground -and $Initial -eq $Last) {return}
+    return [ordered]@{
+        foreground = if ($Foreground -eq [IntPtr]::Zero) {'none'} elseif ($Fixture -eq $Foreground) {'fixture'} else {'changed'}
+        visible_windows = $Visible
+        last_input_changed = $Initial -ne $Last
+    }
+}
+
 function Get-QuietSample {
-    param([string]$Phase)
+    param([string]$Phase, [uint32]$Initial)
     $sample = Get-ProcessSnapshot 0 $Phase $null
-    if ($sample.visible_windows -ne 0 -or [Desktop]::GetForegroundWindow() -ne $source.Window) {
-        throw 'foreground changed or a window appeared during idle measurement'
+    $front = [Desktop]::GetForegroundWindow()
+    $tick = [Lexift.Resident.Gesture]::LastInputTick()
+    $cause = Get-ResidentInterruption $source.Window $front $sample.visible_windows $Initial $tick
+    if ($null -ne $cause) {
+        $script:quietFailure = $cause
+        throw 'interrupted resident interval'
     }
     return $sample
 }
 
 function Measure-QuietInterval {
-    param([string]$Phase, [int]$Seconds)
-    $start = Get-QuietSample "$Phase-start"
+    param([string]$Phase, [int]$Seconds, [uint32]$Initial)
+    $start = Get-QuietSample "$Phase-start" $Initial
     [Threading.Thread]::Sleep($Seconds * 1000)
-    $end = Get-QuietSample "$Phase-end"
+    $end = Get-QuietSample "$Phase-end" $Initial
     $usage = Get-IdleUsage $start $end ([Environment]::ProcessorCount)
     $usage.gpu_memory_instances = $end.gpu_memory_instances
     $usage.gpu_engine_instances = $end.gpu_engine_instances
@@ -168,9 +185,11 @@ function Measure-ResidentIdle {
         $lastPages = Get-ResidentStamp 'pages'
         if ($lastHeadless -eq 0 -or $lastPages -eq 0) { throw 'previous interval lost a marker' }
     }
+    # One input boundary covers the full wait, including the gaps between samples.
+    $initial = [Lexift.Resident.Gesture]::LastInputTick()
     # Let pending writes and UIA disconnects finish before observing idle CPU.
     [Threading.Thread]::Sleep(1000)
-    $result.warm = Measure-QuietInterval 'warm' $(if ($Quick) { 1 } elseif ($LongIdle) { 30 } else { 15 })
+    $result.warm = Measure-QuietInterval 'warm' $(if ($Quick) { 1 } elseif ($LongIdle) { 30 } else { 15 }) $initial
     if ($Quick) { return $result }
     $script:step = 'wait for automatic headless transition'
     # Any earlier transition than 60 s, allowing 1 s for the last dismissal,
@@ -184,7 +203,7 @@ function Measure-ResidentIdle {
     if ($result.headless_after_ms -lt 59000) { throw 'suspended before the configured timeout' }
     Write-Host 'Headless transition observed, measuring idle CPU and recovery'
     [Threading.Thread]::Sleep(1600)
-    $before = Get-QuietSample 'untrimmed'
+    $before = Get-QuietSample 'untrimmed' $initial
     if ($before.gpu_dedicated_bytes -gt 0 -or $before.gpu_shared_bytes -gt 0) { throw 'GPU pages remain before working set release' }
     $result.untrimmed = [ordered]@{
         working_set_mib = [Math]::Round($before.working_set_bytes / 1MB,3)
@@ -202,14 +221,14 @@ function Measure-ResidentIdle {
     $result.idle_pages_offered = Test-ResidentMarker 'pages' $lastPages
     $result.headless_stamp = Get-ResidentStamp 'headless'
     $result.pages_stamp = Get-ResidentStamp 'pages'
-    $result.headless = Measure-QuietInterval 'headless' 15
+    $result.headless = Measure-QuietInterval 'headless' 15 $initial
     if ($LongIdle) {
         $script:step = 'measure settled idle after two minutes'
         $remaining = [Math]::Max(0, 121000 - $lastClose.Elapsed.TotalMilliseconds)
         [Threading.Thread]::Sleep([int]$remaining)
         $result.settled_after_ms = $lastClose.Elapsed.TotalMilliseconds
-        $result.settled = Measure-QuietInterval 'settled' 15
-        $end = Get-QuietSample 'post-settle'
+        $result.settled = Measure-QuietInterval 'settled' 15 $initial
+        $end = Get-QuietSample 'post-settle' $initial
         $result.settled_objects = @{
             handles=$end.handles; threads=$end.threads; gdi=$end.gdi; user=$end.user
             top_level_windows=$end.top_level_windows; visible_windows=$end.visible_windows

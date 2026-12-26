@@ -74,6 +74,7 @@ $retired = [Collections.Generic.List[object]]::new()
 $query = $source = $child = $app = $lastPointer = $poll = $null
 $iteration = 0
 $startupFocusChanges = 0
+$quietFailure = $null
 $fieldReads = $treeReads = 0
 $step = 'initialize'
 $previous = [Desktop]::UsePhysicalCoordinates()
@@ -216,6 +217,7 @@ try {
         line = $_.InvocationInfo.ScriptLineNumber
         app_exited = if ($null -ne $app) { $app.HasExited } else { $null }
     }
+    if ($null -ne $quietFailure) { $failure.quiet = $quietFailure }
     Write-Evidence 'failure.json' $failure
     throw
 } finally {
@@ -228,7 +230,7 @@ try {
         if ($null -ne $poll) { $poll.Dispose() }
         if ($null -ne $source) {
             $pointer = [Desktop]::Cursor()
-            if ($null -ne $lastPointer -and $pointer.X -eq $lastPointer.X -and $pointer.Y -eq $lastPointer.Y) {
+            if ($null -eq $quietFailure -and $null -ne $lastPointer -and $pointer.X -eq $lastPointer.X -and $pointer.Y -eq $lastPointer.Y) {
                 [Desktop]::Move($cursor.X, $cursor.Y)
             }
             $source.Dispose()

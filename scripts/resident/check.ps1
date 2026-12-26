@@ -127,4 +127,22 @@ foreach ($failure in 'count','round','kind','display') {
     try { [void](Measure-RecoverySeries $bad 20) } catch { $rejected = $true }
     if (-not $rejected) { throw "invalid recovery $failure accepted" }
 }
-Write-Host 'Resident script compilation, PID guard and synthetic aggregates verified'
+$fixture=[IntPtr]244
+foreach($front in $fixture,[IntPtr]281,[IntPtr]::Zero) {
+    foreach($windows in 0,1) {
+        foreach($last in 128,129,1) {
+            $reason=Get-ResidentInterruption $fixture $front $windows 128 $last
+            if ($front -eq $fixture -and !$windows -and $last -eq 128) {
+                if ($null -ne $reason) {throw 'valid quiet sample rejected'}
+                continue
+            }
+            $name=if($front -eq [IntPtr]::Zero){'none'}elseif($front -eq $fixture){'fixture'}else{'changed'}
+            if ($null -eq $reason -or ($reason.Keys -join ',') -cne 'foreground,visible_windows,last_input_changed' -or
+                $reason.foreground -cne $name -or $reason.visible_windows -ne $windows -or
+                $reason.last_input_changed -ne ($last -ne 128)) {
+                throw 'wrong or identifying quiet evidence'
+            }
+        }
+    }
+}
+Write-Host 'Resident script compilation, PID guard, 18 quiet observations and synthetic aggregates verified'
