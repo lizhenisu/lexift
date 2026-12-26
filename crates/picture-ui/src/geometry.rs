@@ -16,7 +16,9 @@ pub fn editor_size(image: [u32; 2], work_area: Rect, dpi_scale: f32) -> [u32; 2]
     };
     let area = [work_area.width(), work_area.height()];
     std::array::from_fn(|i| {
-        let min = [780., 540.][i] * dpi;
+        // A short landscape source may become taller after a resize and
+        // quarter-turn. Leave room without resizing the window during edits.
+        let min = [780., 600.][i] * dpi;
         let ideal = [1160., 820.][i] * dpi;
         // Keep the centered image clear of the normal two-row annotation
         // toolbar when the work area permits. A zoomed image can still
@@ -31,6 +33,17 @@ pub fn editor_size(image: [u32; 2], work_area: Rect, dpi_scale: f32) -> [u32; 2]
             .round() as u32
     })
 }
+/// Keep the default strip stable across pan/zoom. When a centered document
+/// nearly fits above the strip at 1:1, share the spare space with the footer.
+/// An oversized document necessarily runs underneath. Ease back to the normal
+/// floating margin as overlap grows instead of jumping at the fit boundary.
+pub(crate) fn toolbar_top(stage_px: f64, image_px: u32, dpi: f32, strip: f32) -> f32 {
+    let last = (stage_px as f32 / dpi - strip).max(0.);
+    let bottom = ((stage_px + f64::from(image_px)) / 2.).ceil() as f32 / dpi;
+    let inset = ((last - bottom).abs() * 0.5).min(14.);
+    (last - inset).max(0.)
+}
+
 #[derive(Clone)]
 pub(crate) struct Layout {
     pub view: PreciseViewport,

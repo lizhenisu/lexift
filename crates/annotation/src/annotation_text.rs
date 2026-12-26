@@ -914,6 +914,9 @@ pub fn draw_text_with_reference(
             }
         });
     }
+    // Preserve fractional stroke coverage before the image compositor
+    // applies rotation, area resampling and final channel rounding.
+    paint.force_hq_pipeline = true;
     paint.set_color_rgba8(
         object.style.color[0],
         object.style.color[1],

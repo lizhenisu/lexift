@@ -272,6 +272,50 @@ fn initial_size_leaves_the_normal_ink_strip_outside_small_images_where_space_per
     );
 }
 
+#[test]
+fn default_strip_clears_the_rotated_image_in_the_previous_client_height() {
+    let strip = Toolbar::STANDARD_HEIGHT_DIP;
+    let y = geometry::toolbar_top(468., 274, 1., strip);
+    assert!(y > 371. && y + strip < 468.);
+    for dpi in [1., 1.25] {
+        let [_, height] = editor_size([400, 240], Rect::new(-1600, 0, 0, 840), dpi);
+        let stage = f64::from(height) - f64::from((geometry::HEADER + geometry::FOOTER + 8.) * dpi);
+        let top = geometry::toolbar_top(stage, 274, dpi, strip);
+        let bottom = ((stage + 274.) / 2.).ceil() as f32 / dpi;
+        assert!(top - bottom >= 6.);
+        for pixels in 90..=920 {
+            let limit = (pixels as f32 / dpi - strip).max(0.);
+            let y = geometry::toolbar_top(f64::from(pixels), 274, dpi, strip);
+            let image_end = ((pixels + 274) as f32 / 2.).ceil() / dpi;
+            assert!((0.0..=limit).contains(&y));
+            if image_end <= limit {
+                assert!(y >= image_end, "{pixels} at {dpi}x");
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn dragged_strip_keeps_its_origin_across_zoom_and_rotation(cx: &mut TestAppContext) {
+    init(cx);
+    let f = Fixture::open(860., false, cx);
+    f.click("picture-annotate", cx);
+    f.modify(cx, |e, w, cx| {
+        let [x, y, _, _] = e.toolbar_bounds(cx);
+        e.on_toolbar(
+            ToolbarEvent::MoveBy(gpui_kit::point(px(7.), px(-20.))),
+            w,
+            cx,
+        );
+        let [moved_x, moved_y, _, _] = e.toolbar_bounds(cx);
+        assert_eq!([moved_x, moved_y], [x + 7., y - 20.]);
+        assert!(e.layout.zoom(2.));
+        assert_eq!(e.toolbar_bounds(cx)[..2], [moved_x, moved_y]);
+        assert!(e.change(Change::Rotate(Turn::Right), cx));
+        assert_eq!(e.toolbar_bounds(cx)[..2], [moved_x, moved_y]);
+    });
+}
+
 #[gpui_kit::test]
 fn crop_and_resize_are_transactions(cx: &mut TestAppContext) {
     init(cx);

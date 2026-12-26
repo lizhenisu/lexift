@@ -461,10 +461,17 @@ impl PictureEditor {
         let size = self.toolbar.read(cx).preferred_size();
         let w = size.width.as_f32();
         let h = size.height.as_f32();
-        let [x, y] = self.toolbar_position.unwrap_or([
-            (self.layout.width() - w) / 2.,
-            self.layout.height() - h - 14.,
-        ]);
+        let [x, y] = self.toolbar_position.unwrap_or_else(|| {
+            [
+                (self.layout.width() - w) / 2.,
+                geometry::toolbar_top(
+                    self.layout.view.size[1],
+                    self.layout.projection.size[1],
+                    self.layout.dpi,
+                    h,
+                ),
+            ]
+        });
         [
             x.clamp(0., (self.layout.width() - w).max(0.)),
             y.clamp(0., (self.layout.height() - h).max(0.)),

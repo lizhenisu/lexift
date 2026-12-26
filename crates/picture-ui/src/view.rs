@@ -134,6 +134,10 @@ impl PictureEditor {
                     cx,
                 )
                 .selected(self.tools)
+                .toggled(self.tools)
+                .when(self.tools && !busy, |button| {
+                    button.bg(cx.theme().accent).text_color(cx.theme().primary)
+                })
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_tools(cx))),
             )
