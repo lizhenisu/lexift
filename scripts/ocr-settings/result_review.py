@@ -140,30 +140,33 @@ def highlight(label, image):
                 tinted += 1
     require(2*tinted > (x1-x0)*(y1-y0), "selected first line lost its highlight")
 
-def verify(stamp, binary, pins):
-    from PIL import Image
-    require(digest(binary) and re.fullmatch(STAMP, stamp), "identity")
-    home = ROOT/"target"/("m12/ui" if pins else "m9/ocr-result")/stamp
-    checksums = {}
 
-    def read(name, cap=131072):
-        path = regular(home/name)
+class Evidence:
+    def __init__(self, stamp, binary, pins, examine):
+        require(digest(binary) and re.fullmatch(STAMP, stamp), "identity")
+        self.home = ROOT/"target"/("m12/ui" if pins else "m9/ocr-result")/stamp
+        self.checksums = {}
+        self.examine = examine
+
+    def read(self, name, cap=131072):
+        path = regular(self.home/name)
         meta = path.stat()
         require(0 < meta.st_size <= cap, "artifact length")
         with path.open("rb") as stream:
             require(os.path.samestat(meta, os.fstat(stream.fileno())), "object replaced")
             data = stream.read(meta.st_size+1)
         require(len(data) == meta.st_size, "incomplete evidence")
-        checksums[name] = sha256(data).hexdigest()
+        self.checksums[name] = sha256(data).hexdigest()
         return data
 
-    def screenshot(label, width, height, light):
-        payload = read(label+".png", 2 << 20)
+    def screenshot(self, label, width, height, light):
+        from PIL import Image
+        payload = self.read(label+".png", 2 << 20)
         with Image.open(BytesIO(payload), formats=["PNG"]) as image:
             require(image.size == (width, height) and image.mode == "RGBA", "capture dimensions")
             image.load()
             require(image.getextrema()[3] == (255, 255), "transparent screen sample")
-            highlight(label, image)
+            self.examine(label, image)
             gray = image.convert("L")
             values = gray.histogram()
             n = width*height
@@ -172,8 +175,15 @@ def verify(stamp, binary, pins):
                     "blank capture or theme mismatch")
             return sha256(image.tobytes()).hexdigest()
 
-    setup, = rows(read("session.json"))
-    result, = rows(read("result.json"))
+    def fingerprint(self):
+        profile = json.dumps(self.checksums, sort_keys=True, separators=(",", ":")).encode()
+        return sha256(profile).hexdigest()
+
+
+def verify(stamp, binary, pins):
+    evidence = Evidence(stamp, binary, pins, highlight)
+    setup, = rows(evidence.read("session.json"))
+    result, = rows(evidence.read("result.json"))
     if pins:
         same(setup, dict(release_sha256=binary, cases=PINS, languages=LOCALES, dpis=DPI,
                          synthetic=True, clipboard=False), "pin setup")
@@ -183,11 +193,10 @@ def verify(stamp, binary, pins):
                          source="controlled UI text", copy="profile digest", system_clipboard=False), "panel setup")
         same(result, dict(status="passed", profiles=16, recognizer_tested=False, clipboard="isolated"),
              "panel completion")
-    stream = rows(read("checks.jsonl"))
+    stream = rows(evidence.read("checks.jsonl"))
     require(all(type(item) is dict for item in stream), "invalid event")
-    stats = Events(stream, screenshot).run(pins)
-    profile = json.dumps(checksums, sort_keys=True, separators=(",", ":")).encode()
-    return dict(**stats, evidence=sha256(profile).hexdigest(), program=binary, stamp=stamp,
+    stats = Events(stream, evidence.screenshot).run(pins)
+    return dict(**stats, evidence=evidence.fingerprint(), program=binary, stamp=stamp,
                 model_used=pins, system_clipboard=False)
 
 

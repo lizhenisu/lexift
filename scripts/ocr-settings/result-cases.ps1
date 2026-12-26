@@ -2,6 +2,8 @@ using namespace Lexift.Appearance
 using namespace Lexift.Background
 
 function Start-ResultCase {
+    param([ValidateSet('paired','light','dark','system')][string]$Theme='paired',
+        [ValidateSet('lavender','lake','teal','amber','rose','graphite')][string]$Accent='lavender')
     $script:stage="$tag/launch"
     if ($null -ne $app -or -not [Source]::Free(1,32)) { throw 'test launcher unavailable' }
     if ((Get-FileHash -LiteralPath $executable).Hash -cne $hash) { throw 'native-tests build changed' }
@@ -10,12 +12,13 @@ function Start-ResultCase {
     New-Item -ItemType Directory -Path $directory | Out-Null
     Assert-OcrPath $directory (Join-Path $root 'target/m3/profiles') -Directory
     $language=if ($locale -eq 'zh') { 'zh-CN' } else { 'en' }
-    $mode=if (($requestedDpi -eq 96) -eq ($locale -eq 'en')) { 'light' } else { 'dark' }
+    $mode=if ($Theme -ne 'paired') { $Theme }
+        elseif (($requestedDpi -eq 96) -eq ($locale -eq 'en')) { 'light' } else { 'dark' }
     [IO.File]::WriteAllText($configuration, @"
 version = 1
 language = "$language"
 theme = "$mode"
-accent = "lavender"
+accent = "$Accent"
 hotkey = "Alt+Space"
 first_tip_shown = true
 show_recent = true
@@ -105,6 +108,31 @@ function Test-CompactSelection {
     }
     Write-Record 'checks.jsonl' @{case=$tag;test='minimum';body_stable=$true;actions_stable=$true;
         labels=$true;selection_preserved=$true}
+}
+
+function Test-PaletteResult {
+    $script:stage="$tag/palette"
+    Assert-ReadyLayout
+    Invoke-ResultControl 'ocr-text'
+    Select-ResultPrefix 13
+    Send-Key $resultWindow 9
+    $names=if ($locale -eq 'zh') {
+        @('识别结果','识别设置','关闭','识别出的文字','复制全文','复制选区','翻译选区')
+    } else {
+        @('Recognized text','OCR settings','Close','Recognized text','Copy all','Copy selection','Translate selection')
+    }
+    $ids=@('ocr-title','ocr-settings','ocr-close','ocr-text','ocr-copy-all','ocr-copy-selection','ocr-translate')
+    $tree=Wait-ResultControls $ids @('ocr-feedback')
+    foreach ($id in $ids) {
+        $script:stage="$tag/label-$id"
+        if ($tree[$id].name -cne $names[$ids.IndexOf($id)]) {throw 'unexpected accessible name'}
+    }
+    $script:stage="$tag/tab"
+    if (!$tree['ocr-copy-all'].focus -or $tree['ocr-text'].focus) {throw 'keyboard focus left the toolbar'}
+    Write-Record 'checks.jsonl' @{case=$tag;test='tab';labels=$ids.Count;focused='ocr-copy-all'}
+    Save-Result 'tab'
+    Test-CompactSelection
+    Invoke-ResultControl 'ocr-close'
 }
 
 function Test-ReadyResult {

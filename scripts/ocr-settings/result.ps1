@@ -1,9 +1,11 @@
 #Requires -Version 7.4
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Scenarios')]
 param(
     [string]$Binary='target/m9/lexift-next-native.exe',
     [ValidateSet('en','zh')][string[]]$Languages=@('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi=@(96,120),
+    [Parameter(ParameterSetName='Palette',Mandatory)][switch]$PaletteGrid,
+    [Parameter(ParameterSetName='Scenarios')]
     [ValidateSet('ready','long','failed','busy')][string[]]$Cases=@('ready','long','failed','busy'),
     [switch]$Check
 )
@@ -20,6 +22,23 @@ $sample=@('Morning light','早上好，你好世界。','아침 햇살') -join [
 if (-not $sample.EndsWith('햇살') -or $sample.Substring(0,17) -cne ('Morning light'+[char]10+'早上好')) {
     throw 'invalid fixture'
 }
+if ($PaletteGrid) {
+    . (Join-Path $PSScriptRoot '../appearance/matrix.ps1')
+    $Cases=@('ready')
+    $themes=@('light','dark','system')
+    $variants=@(foreach ($theme in $themes) {
+        foreach ($accent in $accents) {
+            @{scene='ready'; name="ready-$theme-$accent"; theme=$theme; accent=$accent}
+        }
+    })
+    if ($variants.Count -ne 18 -or ($variants.name|Sort-Object -Unique).Count -ne 18) {
+        throw 'incomplete theme coverage'
+    }
+} else {
+    $variants=@(foreach ($name in $Cases) {
+        @{scene=$name; name=$name; theme='paired'; accent='lavender'}
+    })
+}
 if ($Check) { Write-Host 'Result fixture and PowerShell helpers verified offline'; return }
 
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -32,10 +51,16 @@ $evidence=Join-Path $root "target/m9/ocr-result/$stamp"
 New-Item -ItemType Directory -Path $evidence | Out-Null
 Assert-OcrPath $evidence (Join-Path $root 'target/m9') -Directory
 Write-Host "Evidence target/m9/ocr-result/$stamp"
-Write-Record 'session.json' @{
+$session=@{
     release_sha256=$hash; locales=$Languages; dpi=$Dpi; cases=$Cases
     isolated=$true; source='controlled UI text'; copy='profile digest'; system_clipboard=$false
 }
+if ($PaletteGrid) {
+    $preference=Get-SystemChoice
+    if ($preference -notin 'light','dark') {throw 'system appearance unavailable'}
+    $session.palette=@{themes=$themes; accents=$accents; system=$preference}
+}
+Write-Record 'session.json' $session
 $stage='preflight'
 $observed=@()
 $source=$null
@@ -54,11 +79,13 @@ try {
         foreach ($requestedDpi in $Dpi) {
             $origin=$displays | Where-Object Dpi -eq $requestedDpi | Select-Object -First 1
             if ($null -eq $origin) { throw 'display unavailable' }
-            foreach ($scene in $Cases) {
-                $tag="$locale-$requestedDpi-$scene"
-                Start-ResultCase
+            foreach ($variant in $variants) {
+                $scene=$variant.scene
+                $tag="$locale-$requestedDpi-$($variant.name)"
+                if ($PaletteGrid -and (Get-SystemChoice) -cne $preference) {throw 'system appearance changed'}
+                Start-ResultCase -Theme $variant.theme -Accent $variant.accent
                 switch ($scene) {
-                    'ready' { Test-ReadyResult }
+                    'ready' { if ($PaletteGrid) {Test-PaletteResult} else {Test-ReadyResult} }
                     'long' { Test-LongResult }
                     'failed' { Test-FailedResult }
                     'busy' { Test-BusyResult }
@@ -68,6 +95,10 @@ try {
                 if ($app.HasExited) { throw 'closing result stopped background service' }
                 Quit-FromPanel
                 if ($null -ne $app) { throw 'process still active' }
+                if ($PaletteGrid) {
+                    if ((Get-SystemChoice) -cne $preference) {throw 'system appearance changed'}
+                    Write-Record 'checks.jsonl' @{case=$tag;test='retired';hotkey_free=$true}
+                }
                 $profiles++
                 Write-Host "Passed $tag"
             }
