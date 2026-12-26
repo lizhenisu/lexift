@@ -4,6 +4,34 @@ use super::{Canvas, FontState, Tool};
 use gpui_kit::{App, Context, EventEmitter, Global, Subscription};
 use lexift_ui::{Appearance, Language};
 
+// Layout for interactive handles/caret placement uses thread-local fonts too.
+// Each desktop can host several views and a restored pin concurrently. Only
+// the last canvas on this thread should retire these shared resources.
+pub(super) struct LayoutCache;
+
+impl LayoutCache {
+    pub(super) fn acquire() -> std::rc::Rc<Self> {
+        use std::rc::{Rc, Weak};
+        thread_local! {
+            static CURRENT: std::cell::RefCell<Weak<LayoutCache>> = const { std::cell::RefCell::new(Weak::new()) };
+        }
+        CURRENT.with_borrow_mut(|current| {
+            if let Some(cache) = current.upgrade() {
+                return cache;
+            }
+            let cache = Rc::new(Self);
+            *current = Rc::downgrade(&cache);
+            cache
+        })
+    }
+}
+
+impl Drop for LayoutCache {
+    fn drop(&mut self) {
+        lexift_annotation::clear_render_cache();
+    }
+}
+
 #[derive(Default)]
 struct Choices([Option<String>; 3]);
 impl Global for Choices {}
@@ -67,5 +95,31 @@ impl Canvas {
         }
         cx.emit(FontsChanged { loaded });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{AppContext, TestAppContext};
+    use std::rc::Rc;
+
+    #[gpui_kit::test]
+    fn last_canvas_retires_the_ui_layout_cache(cx: &mut TestAppContext) {
+        let first = cx.new(|cx| Canvas::new(Vec::new(), super::super::Host::Desktop, cx));
+        let second = cx.new(|cx| Canvas::new(Vec::new(), super::super::Host::Pin, cx));
+        let lease = cx.update(|cx| {
+            let a = &first.read(cx)._layout_cache;
+            let b = &second.read(cx)._layout_cache;
+            assert!(Rc::ptr_eq(a, b));
+            Rc::downgrade(a)
+        });
+        // GPUI retires entities at the end of the outer app update. Parking
+        // the executor alone does not flush a drop outside an update.
+        assert_eq!(lease.strong_count(), 2);
+        cx.update(|_| drop(first));
+        assert_eq!(lease.strong_count(), 1);
+        cx.update(|_| drop(second));
+        assert!(lease.upgrade().is_none());
     }
 }

@@ -43,6 +43,7 @@ pub struct Canvas {
     fonts: FontState,
     font_task: Option<Task<()>>,
     _font_subscriptions: [gpui_kit::Subscription; 2],
+    _layout_cache: std::rc::Rc<fonts::LayoutCache>,
     text: Option<TextRequest>,
     pub(crate) parameter_drag: Option<lexift_annotation::ObjectId>,
 }
@@ -64,6 +65,7 @@ impl Canvas {
             fonts: FontState::Idle,
             font_task: None,
             _font_subscriptions: fonts::observe(cx),
+            _layout_cache: fonts::LayoutCache::acquire(),
             text: None,
             parameter_drag: None,
         }

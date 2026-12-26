@@ -1,5 +1,8 @@
 //! System-font glyph rasterization for the transparent annotation surface.
 
+mod faces;
+mod metrics;
+
 use std::{cell::RefCell, collections::HashMap};
 use time::OffsetDateTime;
 
@@ -7,7 +10,7 @@ use crate::{
     annotation::{Bounds, Extra, Object, TextAnnotation, Watermark, WatermarkPosition},
     geometry::Rect,
 };
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use fontdb::{Database, Family, ID, Query, Style as FontStyle, Weight};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect as SkRect, Transform};
 
@@ -32,7 +35,7 @@ pub(crate) fn clear_cache() {
 
 struct FontCatalog {
     db: std::sync::Arc<Database>,
-    bytes: HashMap<ID, (Vec<u8>, u32)>,
+    faces: faces::Faces,
     fallback: HashMap<char, ID>,
     text_fallback: HashMap<(char, bool, bool), ID>,
 }
@@ -42,34 +45,14 @@ impl FontCatalog {
         let db = super::font_service::snapshot().db.clone();
         Self {
             db,
-            bytes: HashMap::new(),
+            faces: faces::Faces::default(),
             fallback: HashMap::new(),
             text_fallback: HashMap::new(),
         }
     }
 
-    fn font(&mut self, id: ID) -> Option<FontRef<'_>> {
-        if !self.bytes.contains_key(&id) {
-            let index = self.db.face(id)?.index;
-            const LIMIT: usize = 64 * 1024 * 1024;
-            let data = self.db.with_face_data(id, |bytes, _| {
-                (bytes.len() <= LIMIT).then(|| bytes.to_vec())
-            })??;
-            if self.bytes.len() >= 24
-                || self
-                    .bytes
-                    .values()
-                    .map(|(bytes, _)| bytes.len())
-                    .sum::<usize>()
-                    + data.len()
-                    > LIMIT
-            {
-                self.bytes.clear();
-            }
-            self.bytes.insert(id, (data, index));
-        }
-        let (bytes, index) = self.bytes.get(&id)?;
-        FontRef::try_from_slice_and_index(bytes, *index).ok()
+    fn font(&mut self, id: ID) -> Option<&FontVec> {
+        self.faces.get(&self.db, id)
     }
 
     /// Preserve requested styles when a character needs another font family.
@@ -81,13 +64,7 @@ impl FontCatalog {
             FontStyle::Normal
         };
         let key = (ch, bold, italic);
-        let primary = Query {
-            families: &[Family::Name(family), Family::SansSerif],
-            weight,
-            style,
-            ..Query::default()
-        };
-        if let Some(id) = self.db.query(&primary)
+        if let Some(id) = self.faces.primary(&self.db, family, bold, italic)
             && self.font(id).is_some_and(|font| font.glyph_id(ch).0 != 0)
         {
             return Some(id);
@@ -148,18 +125,7 @@ impl FontCatalog {
     }
 
     fn find(&mut self, family: &str, bold: bool, italic: bool, ch: char) -> Option<ID> {
-        let name = Family::Name(family);
-        let query = Query {
-            families: &[name, Family::SansSerif],
-            weight: if bold { Weight::BOLD } else { Weight::NORMAL },
-            style: if italic {
-                FontStyle::Italic
-            } else {
-                FontStyle::Normal
-            },
-            ..Query::default()
-        };
-        if let Some(id) = self.db.query(&query)
+        if let Some(id) = self.faces.primary(&self.db, family, bold, italic)
             && self.font(id).is_some_and(|font| font.glyph_id(ch).0 != 0)
         {
             return Some(id);
@@ -202,24 +168,6 @@ impl FontCatalog {
 pub(super) fn normalize_family_names(names: &mut Vec<String>) {
     names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
     names.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
-}
-
-fn glyph_advance(
-    fonts: &mut FontCatalog,
-    family: &str,
-    size: f32,
-    bold: bool,
-    italic: bool,
-    ch: char,
-) -> f32 {
-    let Some(id) = fonts.find_text(family, bold, italic, ch) else {
-        return size * 0.6;
-    };
-    let Some(font) = fonts.font(id) else {
-        return size * 0.6;
-    };
-    font.as_scaled(PxScale::from(size))
-        .h_advance(font.glyph_id(ch))
 }
 
 /// The identical outline path determines visual bounds and paints the glyph.
@@ -284,6 +232,7 @@ struct TextLayout {
     height: f32,
     width: f32,
     lines: Vec<Vec<(usize, f32)>>,
+    glyphs: Vec<metrics::Glyph>,
 }
 
 fn text_layout(text: &TextAnnotation, scale: f32) -> TextLayout {
@@ -306,6 +255,8 @@ fn text_layout(text: &TextAnnotation, scale: f32) -> TextLayout {
         let mut left = 0_f32;
         let mut right = 0_f32;
         let mut lines = Vec::new();
+        let mut run = metrics::Run::new(text, size);
+        let mut glyphs = Vec::new();
         let mut ink_bounds: Option<Bounds> = None;
         let mut offset = 0;
         for (row, line) in text.content.split('\n').enumerate() {
@@ -313,51 +264,29 @@ fn text_layout(text: &TextAnnotation, scale: f32) -> TextLayout {
             let mut x = padding;
             let mut has_ink = false;
             for ch in line.chars() {
-                if let Some(id) = fonts.find_text(&text.font_family, text.bold, text.italic, ch) {
-                    let shear = fonts.text_shear(id, text.italic);
-                    if let Some(font) = fonts.font(id)
-                        && let Some(outline) = font.outline(font.glyph_id(ch))
-                    {
-                        let scaled = font.as_scaled(size);
-                        if let Some(bounds) = glyph_path(
-                            outline,
-                            0.,
-                            0.,
-                            scaled.h_scale_factor(),
-                            scaled.v_scale_factor(),
-                            shear,
-                        )
-                        .and_then(|path| path.compute_tight_bounds())
-                        {
-                            let ink = Bounds::from_corners(
-                                (x + bounds.left(), row as f32 * line_height + bounds.top()),
-                                (
-                                    x + bounds.right(),
-                                    row as f32 * line_height + bounds.bottom(),
-                                ),
-                            );
-                            ink_bounds = Some(ink_bounds.map_or(ink, |previous| Bounds {
-                                left: previous.left.min(ink.left),
-                                top: previous.top.min(ink.top),
-                                right: previous.right.max(ink.right),
-                                bottom: previous.bottom.max(ink.bottom),
-                            }));
-                            top = top.min(row as f32 * line_height + bounds.top());
-                            bottom = bottom.max(row as f32 * line_height + bounds.bottom());
-                            left = left.min(x - padding + bounds.left());
-                            right = right.max(x - padding + bounds.right());
-                            has_ink = true;
-                        }
-                    }
+                let metric = run.get(&mut fonts, ch);
+                if let Some(bounds) = metric.ink {
+                    let ink = Bounds::from_corners(
+                        (x + bounds.left(), row as f32 * line_height + bounds.top()),
+                        (
+                            x + bounds.right(),
+                            row as f32 * line_height + bounds.bottom(),
+                        ),
+                    );
+                    ink_bounds = Some(ink_bounds.map_or(ink, |previous| Bounds {
+                        left: previous.left.min(ink.left),
+                        top: previous.top.min(ink.top),
+                        right: previous.right.max(ink.right),
+                        bottom: previous.bottom.max(ink.bottom),
+                    }));
+                    top = top.min(row as f32 * line_height + bounds.top());
+                    bottom = bottom.max(row as f32 * line_height + bounds.bottom());
+                    left = left.min(x - padding + bounds.left());
+                    right = right.max(x - padding + bounds.right());
+                    has_ink = true;
                 }
-                x += glyph_advance(
-                    &mut fonts,
-                    &text.font_family,
-                    size,
-                    text.bold,
-                    text.italic,
-                    ch,
-                );
+                x += metric.glyph.advance;
+                glyphs.push(metric.glyph);
                 offset += ch.len_utf8();
                 positions.push((offset, x));
             }
@@ -386,6 +315,7 @@ fn text_layout(text: &TextAnnotation, scale: f32) -> TextLayout {
             height: height + padding * 2.,
             width: right - left + padding * 2.,
             lines,
+            glyphs,
         }
     })
 }
@@ -530,19 +460,6 @@ pub fn measure(
     })
 }
 
-/// Measures the same advances and baselines used by `raster`, with only a
-/// small trailing allowance for the insertion caret.
-fn measure_text(content: &str, text: &TextAnnotation, scale: f32, padding: f32) -> (f32, f32) {
-    let size = text.font_size * scale;
-    let mut measured = text.clone();
-    measured.content = content.to_owned();
-    let layout = text_layout(&measured, scale);
-    (
-        (layout.width + 3. * scale * text.layout_scale).max(size + padding * 2.),
-        layout.height,
-    )
-}
-
 pub fn text_padding(text: &TextAnnotation, scale: f32) -> f32 {
     let base = text
         .background
@@ -596,41 +513,31 @@ pub fn draw_composition_underline(
     let Extra::Text(text) = &object.extra else {
         return;
     };
-    let size = text.font_size * scale;
     let mut confirmed = text.content.clone();
     confirmed.replace_range(range.clone(), "");
     let layout = layout_with_reference(text, scale, Some(&confirmed));
     let padding = layout.padding;
     let mut path = PathBuilder::new();
     let mut x = layout.lines[0][0].1;
-    let mut row = 0.;
-    with_fonts(|slot| {
-        let mut fonts = slot.borrow_mut();
-        for (offset, ch) in text.content.char_indices() {
-            if ch == '\n' {
-                row += 1.;
-                x = layout.lines[row as usize][0].1;
-                continue;
-            }
-            let advance = glyph_advance(
-                &mut fonts,
-                &text.font_family,
-                size,
-                text.bold,
-                text.italic,
-                ch,
-            );
-            if range.contains(&offset) {
-                let y = object.bounds.top - monitor.top as f32
-                    + (layout.baseline + row * layout.line_height - layout.descent)
-                        .min(layout.height - padding);
-                let left = object.bounds.left - monitor.left as f32 + x;
-                path.move_to(left, y);
-                path.line_to(left + advance, y);
-            }
-            x += advance;
+    let mut row = 0;
+    let mut glyphs = layout.glyphs.iter();
+    for (offset, ch) in text.content.char_indices() {
+        if ch == '\n' {
+            row += 1;
+            x = layout.lines[row][0].1;
+            continue;
         }
-    });
+        let advance = glyphs.next().expect("one glyph slot per character").advance;
+        if range.contains(&offset) {
+            let y = object.bounds.top - monitor.top as f32
+                + (layout.baseline + row as f32 * layout.line_height - layout.descent)
+                    .min(layout.height - padding);
+            let left = object.bounds.left - monitor.left as f32 + x;
+            path.move_to(left, y);
+            path.line_to(left + advance, y);
+        }
+        x += advance;
+    }
     if let Some(path) = path.finish() {
         let mut paint = Paint::default();
         paint.set_color_rgba8(
@@ -738,7 +645,7 @@ fn blend_pixel(
 
 fn glyph(
     pixmap: &mut Pixmap,
-    font: &FontRef<'_>,
+    font: &FontVec,
     ch: char,
     size: f32,
     position: (f32, f32),
@@ -862,7 +769,7 @@ fn raster(style: &RasterStyle<'_>, canvas_size: (u32, u32)) -> Option<Pixmap> {
                 {
                     glyph(
                         &mut pixmap,
-                        &font,
+                        font,
                         ch,
                         style.size,
                         (x, y),
@@ -946,42 +853,46 @@ pub fn draw_text_with_reference(
         target.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
     let layout = layout_with_reference(text, scale, reference);
-    let paths = with_fonts(|slot| {
-        let mut fonts = slot.borrow_mut();
-        let mut paths = Vec::new();
-        for (row, line) in text.content.split('\n').enumerate() {
-            let mut x = layout.lines[row][0].1;
-            let y = layout.baseline + row as f32 * layout.line_height;
-            for ch in line.chars() {
-                if let Some(id) = fonts.find_text(&text.font_family, text.bold, text.italic, ch) {
-                    let shear = fonts.text_shear(id, text.italic);
-                    if let Some(font) = fonts.font(id) {
-                        let scaled = font.as_scaled(PxScale::from(size));
-                        let glyph_id = font.glyph_id(ch);
-                        if let Some(outline) = font.outline(glyph_id)
-                            && let Some(path) = glyph_path(
-                                outline,
-                                x,
-                                y,
-                                scaled.h_scale_factor(),
-                                scaled.v_scale_factor(),
-                                shear,
-                            )
-                            .and_then(|path| text_path(path, object.bounds, text.rotation, monitor))
-                        {
-                            paths.push(path);
+    // Keep all strokes behind all fills. Ordinary text streams directly to
+    // the canvas. Outlined text reuses a small set of paths between passes;
+    // once either budget is exhausted, regenerate from the same placement.
+    let paths = |emit: &mut dyn FnMut(tiny_skia::Path)| {
+        with_fonts(|slot| {
+            let mut fonts = slot.borrow_mut();
+            let mut glyphs = layout.glyphs.iter();
+            for (row, positions) in layout.lines.iter().enumerate() {
+                let mut x = positions[0].1;
+                let y = layout.baseline + row as f32 * layout.line_height;
+                for glyph in glyphs.by_ref().take(positions.len() - 1) {
+                    if let Some((id, index)) = glyph.face {
+                        let shear = fonts.text_shear(id, text.italic);
+                        if let Some(font) = fonts.font(id) {
+                            let scaled = font.as_scaled(PxScale::from(size));
+                            if let Some(outline) = font.outline(index)
+                                && let Some(path) = glyph_path(
+                                    outline,
+                                    x,
+                                    y,
+                                    scaled.h_scale_factor(),
+                                    scaled.v_scale_factor(),
+                                    shear,
+                                )
+                                .and_then(|path| {
+                                    text_path(path, object.bounds, text.rotation, monitor)
+                                })
+                            {
+                                emit(path);
+                            }
                         }
-                        x += scaled.h_advance(glyph_id);
-                        continue;
                     }
+                    x += glyph.advance;
                 }
-                x += size * 0.6;
             }
-        }
-        paths
-    });
-    // All strokes must be behind every fill, including neighboring glyphs.
+            debug_assert!(glyphs.next().is_none());
+        });
+    };
     let mut paint = Paint::default();
+    let mut replay = None;
     if let Some(outline) = &text.outline {
         paint.set_color_rgba8(outline.color[0], outline.color[1], outline.color[2], 255);
         let stroke = tiny_skia::Stroke {
@@ -989,9 +900,19 @@ pub fn draw_text_with_reference(
             line_join: tiny_skia::LineJoin::Round,
             ..Default::default()
         };
-        for path in &paths {
-            target.stroke_path(path, &paint, &stroke, transform, None);
-        }
+        replay = Some(Vec::new());
+        let mut available = 64 * 1024usize;
+        paths(&mut |path| {
+            target.stroke_path(&path, &paint, &stroke, transform, None);
+            if let Some(saved) = &mut replay {
+                if saved.len() >= 1024 || path.points().len() > available {
+                    replay = None;
+                } else {
+                    available -= path.points().len();
+                    saved.push(path);
+                }
+            }
+        });
     }
     paint.set_color_rgba8(
         object.style.color[0],
@@ -999,8 +920,12 @@ pub fn draw_text_with_reference(
         object.style.color[2],
         255,
     );
-    for path in &paths {
-        target.fill_path(path, &paint, FillRule::Winding, transform, None);
+    let mut fill =
+        |path: tiny_skia::Path| target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    if let Some(saved) = replay {
+        saved.into_iter().for_each(fill);
+    } else {
+        paths(&mut fill);
     }
 }
 
@@ -1246,14 +1171,28 @@ pub fn draw_watermark(
 }
 
 pub fn text_bounds(at: (f32, f32), text: &TextAnnotation, scale: f32) -> Bounds {
-    let padding = text_padding(text, scale);
-    let (w, h) = measure_text(&text.content, text, scale, padding);
-    Bounds {
-        left: at.0,
-        top: at.1,
-        right: at.0 + w,
-        bottom: at.1 + h,
-    }
+    geometry(at, text, scale).0
+}
+
+/// Badge centering needs both the frame with its caret reserve and the
+/// actual ink. Derive them from one layout, including empty lines.
+pub(super) fn geometry(
+    at: (f32, f32),
+    text: &TextAnnotation,
+    scale: f32,
+) -> (Bounds, Option<Bounds>) {
+    let layout = text_layout(text, scale);
+    let size = text.font_size * scale;
+    let width = (layout.width + 3. * scale * text.layout_scale).max(size + layout.padding * 2.);
+    (
+        Bounds {
+            left: at.0,
+            top: at.1,
+            right: at.0 + width,
+            bottom: at.1 + layout.height,
+        },
+        layout.ink_bounds,
+    )
 }
 
 /// Expands the reference application's `$...$` local-time fragments once on Apply.
@@ -1370,6 +1309,33 @@ mod tests {
             points: Vec::new(),
             extra: Extra::Text(text),
         }
+    }
+
+    #[test]
+    fn fallback_pass_for_long_outlines_keeps_the_same_ink_at_the_viewport() {
+        if crate::font_families().is_empty() {
+            return;
+        }
+        let paint = |count: usize| {
+            let mut item = layout_test_object(&"A".repeat(count), 24., 1.25);
+            let Extra::Text(text) = &mut item.extra else {
+                unreachable!()
+            };
+            text.outline = Some(TextOutline {
+                color: [130, 40, 160],
+                width: 4.,
+            });
+            item.bounds = text_bounds((-300., -40.), text, 1.25);
+            let mut pixels = Pixmap::new(256, 100).unwrap();
+            draw_text(&mut pixels, &item, Rect::new(-310, -50, -54, 50), 1.25);
+            pixels.take()
+        };
+        let sample = paint(64);
+        assert!(sample.iter().any(|v| *v != 0));
+        assert_eq!(paint(1_100), sample);
+        assert!(FONTS.with_borrow(|cache| cache.is_some()));
+        crate::clear_render_cache();
+        assert!(FONTS.with_borrow(|cache| cache.is_none()));
     }
 
     #[test]

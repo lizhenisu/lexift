@@ -15,7 +15,7 @@ pub(crate) fn badge_text(object: &Object) -> Option<Object> {
     text.linked_arrow_control = None;
     text.bold = false;
     text.italic = false;
-    let measured = crate::annotation_text::text_bounds((0., 0.), &text, s.scale);
+    let (measured, ink) = crate::annotation_text::geometry((0., 0.), &text, s.scale);
     let center = object.bounds.center();
     let mut bounds = Bounds::from_corners(
         (
@@ -27,7 +27,7 @@ pub(crate) fn badge_text(object: &Object) -> Option<Object> {
             center.1 + measured.height() / 2.,
         ),
     );
-    if let Some(ink) = crate::annotation_text::text_ink_bounds(&text, s.scale) {
+    if let Some(ink) = ink {
         let ink_center = ink.center();
         bounds = bounds.moved(
             center.0 - (bounds.left + ink_center.0),
