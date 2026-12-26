@@ -16,7 +16,7 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| I-06 | 编辑器复用全部适用标注、效果和撤销／重做 | 保留原图空间锚点 | 缩放及方向改变后绘制几何、文字、序号、水印、模糊和贴纸，检查命中、光标、输入法位置和输出图一致。文字按创建时方向读，重新排版不移锚。笔刷轨迹不会因纹理局部朝向重复旋转 | `domain/annotation.rs` `annotation/editor_document.rs` `features/image-import.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
+| I-06 | 编辑器复用全部适用标注、效果和撤销／重做 | 保留原图空间锚点 | 缩放及方向改变后绘制几何、文字、序号、水印、模糊和贴纸，检查命中、光标、输入法位置和输出图一致。实际拼音组字、提交、重开和取消，旋转小图后核对工具条间距。文字按创建时方向读，重新排版不移锚。笔刷轨迹不会因纹理局部朝向重复旋转 | `domain/annotation.rs` `annotation/editor_document.rs` `features/image-import.md` | [实际失败](../scrolling-picture-results.md)、[原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
 | I-07 | 裁剪创建、移动、八向调整、取消和应用，可继续扩大 | 保留完整源和范围外对象 | 负起点、反向、边界容差、不足一像素、半像素向外取整。草稿期间禁止输出和历史操作，失焦回本次手势前，取消不清重做。确认只裁最终成品，跨边缘效果一致。撤销或再扩回能看到原对象 | `domain/image_crop.rs` `annotation/image_crop.rs` `releases/long-image-crop.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
 | I-08 | 向左／右旋转 90°，按当前视图水平和垂直翻转 | 保留八方向合成及可逆几何 | 非对称角标、奇偶像素、镜像后裁剪、文字附带箭头、旋转后重做。独立计算八种映射并逐像素对应，输出尺寸和目标方向正确，四次旋转或两次同轴翻转回原图无累计误差 | `domain/image_transform.rs` `annotation/image_transform.rs` `releases/image-editor-transform.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
 | I-09 | 图片或空白处右键、菜单键及 Shift+F10 调色 | 保留灰度、反色、亮度和对比度九档、恢复原色 | 亮度和对比度从 −100 到 +100、步长 25。恢复仅清四种色变，裁剪、方向、倍率和隐藏标注不变。取消菜单不触发画布手势，候选失败不清重做。用彩色色阶和半透明输入，确认控制层、文字输入和工具条不被变色 | `domain/image_color.rs` `features/image-editor-colors.md` `releases/image-editor-colors.md` | [原生通过](../scrolling-picture-results.md)、[自动化通过](../scrolling-picture-results.md)、待验 |
