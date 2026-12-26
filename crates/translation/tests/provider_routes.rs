@@ -112,6 +112,55 @@ fn check_lm_discovery(f: &Fixture, protocol: Protocol, native: &Secret, gateway:
 }
 
 #[test]
+fn lm_named_error_rejects_partial_chat_end_and_requires_an_explicit_new_request() {
+    let protocol = Protocol::Native;
+    let mut replies = lm_catalog(protocol, "worker-b");
+    for fail in [true, false] {
+        replies.extend(lm_catalog(protocol, "worker-b"));
+        let mut lines = String::new();
+        let mut send = |name: &str, data: serde_json::Value| {
+            lines.push_str(&format!("event: {name}\r\ndata: {data}\r\n\r\n"));
+        };
+        send("chat.start", json!({"type":"chat.start"}));
+        send(
+            "message.delta",
+            json!({"type":"message.delta","content":"OK"}),
+        );
+        if fail {
+            // An SSE error must not require a second error discriminator
+            // in the JSON. The later summary intentionally agrees exactly.
+            send("error", json!({"type":"internal_error"}));
+        }
+        send(
+            "chat.end",
+            json!({"type":"chat.end","result":{
+                "output":[{"type":"message","content":"OK"}],"stats":{"stop_reason":"eosFound"}
+            }}),
+        );
+        replies.push(Reply::stream(lines, false));
+    }
+    let (mut f, native, gateway) = lm_setup(protocol, replies);
+    f.select(LM, "acme/beta");
+    check_lm_discovery(&f, protocol, &native, &gateway);
+    for fail in [true, false] {
+        let result = f.translate();
+        if fail {
+            assert!(matches!(result, Err(Error::Incomplete)));
+        } else {
+            assert!(result.is_ok_and(|t| t.text == "OK"));
+        }
+        check_lm_discovery(&f, protocol, &native, &gateway);
+        let sent = f.server.take();
+        check_lm_headers(&sent, protocol, &native, &gateway);
+        assert!(sent.method == "POST" && sent.path == "/lm/api/v1/chat");
+        assert!(sent.body["stream"] == true && sent.body["model"] == "acme/beta");
+        assert!(sent.body["integrations"] == json!([]) && sent.body["store"] == false);
+        assert!(sent.body.get("previous_response_id").is_none());
+        f.server.no_extra();
+    }
+}
+
+#[test]
 fn lm_studio_generates_by_exact_key_or_live_instance_not_shared_display_name() {
     for protocol in Protocol::ALL {
         let loaded = if protocol == Protocol::Native {
@@ -177,6 +226,7 @@ fn lm_studio_generates_by_exact_key_or_live_instance_not_shared_display_name() {
                     assert!(sent.path == "/lm/api/v1/chat");
                     assert!(body["system_prompt"] == SYSTEM && body["input"] == request().text);
                     assert!(body["store"] == false && body.get("messages").is_none());
+                    assert_eq!(body["integrations"], json!([]));
                     if id == loaded {
                         assert!(body["reasoning"] == "low");
                     } else {

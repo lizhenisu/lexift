@@ -142,6 +142,7 @@ fn all_native_and_compatible_protocols_freeze_prompts_and_verify_stream_completi
                         &body["input"],
                     ),
                     (Provider::LmStudio, Protocol::Native) => {
+                        assert!(body["store"] == false && body["integrations"] == json!([]));
                         ("/api/v1/chat", &body["system_prompt"], &body["input"])
                     }
                     _ => {

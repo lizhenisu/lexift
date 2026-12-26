@@ -99,6 +99,34 @@ fn rejected_and_inconsistent_streams_never_report_success() {
 }
 
 #[test]
+fn lm_error_before_an_identical_partial_summary_cannot_complete_translation() {
+    let first = concat!(
+        "event: chat.start\r\ndata: {\"type\":\"chat.start\"}\r\n\r\n",
+        "event: message.delta\r\ndata: {\"type\":\"message.delta\",\"content\":\"部分\"}\r\n\r\n",
+    );
+    let end = concat!(
+        "event: chat.end\r\ndata: {\"type\":\"chat.end\",\"result\":{\"output\":[",
+        "{\"type\":\"message\",\"content\":\"部分\"}]}}\r\n\r\n",
+    );
+    assert_eq!(
+        parsed(Kind::LmStudio, format!("{first}{end}").as_bytes()).unwrap(),
+        "部分"
+    );
+    for error in [
+        "event: error\r\ndata: {\"type\":\"error\",\"error\":{\"type\":\"internal_error\"}}\r\n\r\n",
+        "event:error\ndata: {\"type\":\"internal_error\"}\n\n",
+        "event: tool_call.failure\ndata: {\"type\":\"tool_call.failure\"}\n\n",
+        "event: message.end\ndata: {\"type\":\"chat.error\"}\n\n",
+    ] {
+        let stream = format!("{first}{error}{end}");
+        assert_eq!(
+            parsed(Kind::LmStudio, stream.as_bytes()),
+            Err(Error::Incomplete)
+        );
+    }
+}
+
+#[test]
 fn non_streaming_payloads_reject_tools_refusals_truncation_and_wrong_roles() {
     for message in [
         json!({"role":"user","content":"abc"}),

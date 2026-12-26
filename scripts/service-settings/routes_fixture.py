@@ -87,7 +87,7 @@ def generation(route, phase):
     text = sample(route, phase)
     data = dict(model=spec.model, stream=spec.stream, **spec.options)
     if route == "lm-native":
-        return "/chat", dict(data, input=text, system_prompt=SYSTEM, store=False)
+        return "/chat", dict(data, input=text, system_prompt=SYSTEM, store=False, integrations=[])
     if route.endswith("-responses"):
         return "/responses", dict(data, input=text, instructions=SYSTEM, store=False)
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}]

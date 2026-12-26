@@ -66,6 +66,7 @@ impl Generation<'_> {
                 body["input"] = json!(self.text);
                 body["system_prompt"] = json!(self.system);
                 body["store"] = json!(false);
+                body["integrations"] = json!([]);
                 if !self.model.reasoning.is_empty() {
                     body["reasoning"] = json!(p.reasoning);
                 }

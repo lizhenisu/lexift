@@ -18,6 +18,16 @@ pub(super) struct Decoder {
     total: usize,
 }
 
+fn rejected_event(name: &str) -> bool {
+    name.contains("tool_call")
+        || name.contains("function_call")
+        || name.contains("refusal")
+        || matches!(
+            name,
+            "response.failed" | "response.incomplete" | "error" | "chat.error"
+        )
+}
+
 impl Decoder {
     pub(super) fn new(kind: Kind) -> Self {
         Self {
@@ -64,10 +74,12 @@ impl Decoder {
         } else if let Some(data) = line.strip_prefix("data:") {
             self.event.push_str(data.strip_prefix(' ').unwrap_or(data));
             self.event.push('\n');
-        } else if !(line.starts_with(':')
-            || line.starts_with("event:")
-            || line.starts_with("id:")
-            || line.starts_with("retry:"))
+        } else if let Some(name) = line.strip_prefix("event:") {
+            // Some servers still end a failed stream with the partial text.
+            if rejected_event(name.trim()) {
+                return Err(Error::Incomplete);
+            }
+        } else if !(line.starts_with(':') || line.starts_with("id:") || line.starts_with("retry:"))
         {
             return Err(Error::InvalidResponse);
         }
@@ -150,14 +162,7 @@ impl Decoder {
             }
             Kind::Responses | Kind::LmStudio => {
                 let name = value["type"].as_str().ok_or(Error::Incomplete)?;
-                if name.contains("tool_call")
-                    || name.contains("function_call")
-                    || name.contains("refusal")
-                    || matches!(
-                        name,
-                        "response.failed" | "response.incomplete" | "error" | "chat.error"
-                    )
-                {
+                if rejected_event(name) {
                     return Err(Error::Incomplete);
                 }
                 match (self.kind, name) {
