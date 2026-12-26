@@ -8,9 +8,9 @@ Status: implemented
 
 ## Decision
 
-[设备](../../../../crates/recorder/src/windows/capture.rs)使用 [DXGI 低功耗顺序](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_6/nf-dxgi1_6-idxgifactory6-enumadapterbygpupreference)中的首个本地硬件，最多检查 32 个候选。排除软件和远程候选。选择不可用时使用隐式硬件。显式设备创建按 [D3D11CreateDevice](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-d3d11createdevice) 的要求配合 `D3D_DRIVER_TYPE_UNKNOWN`。若显式设备、WinRT 桥接或暂存纹理创建失败，释放本次接口后仅重试一次默认硬件。所有尝试都在打开采集目标前完成。指定适配器的测试仍严禁自动回退，软件路径只存在于[隔离测试](../../../../scripts/recorder/legacy/README.md)。
+[设备](../../../../crates/recorder/src/windows/capture.rs)使用 [DXGI 低功耗顺序](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_6/nf-dxgi1_6-idxgifactory6-enumadapterbygpupreference)中的首个本地硬件，最多检查 32 个候选。排除软件和远程候选。选择不可用时使用隐式硬件。显式设备创建按 [D3D11CreateDevice](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-d3d11createdevice) 的要求配合 `D3D_DRIVER_TYPE_UNKNOWN`。若显式设备、WinRT 桥接或暂存纹理创建失败，释放本次接口后仅重试一次默认硬件。选定适配器后才允许响应用户的目标绑定。创建设备与明确开始后的目标绑定可以[并行](2026-12-26-recording-device-readiness.md)。设备必须在取帧授权前成功建立。指定适配器的测试仍严禁自动回退，软件路径只存在于[隔离测试](../../../../scripts/recorder/legacy/README.md)。
 
-工具条准备期间没有采集目标。用户开始后，[主进程](../../../../crates/recorder/src/windows/job.rs)复核遮挡排除和音源准备，再请求绑定，同时打开文件写入器。绑定只获得目标，不创建帧池、会话或订阅。写入器建立后再次核对排除窗口，再由[工作进程](../../../../crates/recorder/src/windows/bridge.rs)接受时间戳晚于绑定指令的首次取帧许可。拒绝重复绑定、过期许可和绑定后直接结束。失败时销毁该进程，重试、恢复和暂停后结束均可在新工作进程按原有授权路径直接创建目标。
+工具条准备期间没有采集目标。用户开始后，[主进程](../../../../crates/recorder/src/windows/job.rs)复核遮挡排除和音源准备，再请求绑定，同时打开文件写入器。绑定只获得目标，不创建帧池、会话或订阅。写入器建立并核实设备就绪后再次核对排除窗口，再由[工作进程](../../../../crates/recorder/src/windows/bridge.rs)接受时间戳晚于绑定指令的首次取帧许可。拒绝重复绑定、过期许可和绑定后直接结束。失败时销毁该进程，重试、恢复和暂停后结束均可在新工作进程按原有授权路径直接创建目标。
 
 首次取帧和从暂停恢复时，初始 GPU 读回可能已经落后于合成器。工作进程持有共享图像槽时，如果第一份候选图像比当前时钟早超过 1/60 秒，则至多再调用一次非阻塞的[帧池读取](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.direct3d11captureframepool.trygetnextframe)。沿用同一授权和尺寸检查，只有严格更新的来源时间才能替换原图。没有新帧时保留已经取得的静止图，读取失败时放弃尚未交付的帧。第一帧仍采用实际来源时间作为媒体起点。之后的常规帧、重建和结束不走二次读取。此策略不增加帧池或跨进程槽位，也不预先假定来源一定会继续刷新。
 
