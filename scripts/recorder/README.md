@@ -349,6 +349,17 @@ pwsh -NoProfile -File scripts/recorder/host-series.ps1 -ReferenceSha256 $referen
 
 仅 Alt+A 由外部程序占用、其他受控按键都可用时，可在两条命令都加 `-BusyAnnotation`。两份程序均通过各自的隔离配置把标注映射为 Alt+F7。每轮开始和结束都复核外部按键仍占用、其他按键按原状态归还。该组仅运行静音及合成系统声，禁止用系统回环或麦克风代替。两版任一侧菜单、配置、帧数或按键分配不匹配，整次对照作废。
 
+### 复核整组数据
+
+[整组复核](series.py)只读取本工作树 `target/m14` 下的完整轮次。输入取自已核对的两份测试程序和上一步的时间戳。使用同一套 Python、FFmpeg、ffprobe 和 NumPy，串行执行。
+
+~~~powershell
+python -B scripts/recorder/test_series.py
+python -B scripts/recorder/series.py $stamp --reference $reference --current $current
+~~~
+
+复核阶段不启动应用。程序核对基准、当前、当前、基准的顺序以及两屏交替、八份互不重复的会话、各自的五个文件摘要和测试配置。对每份保存的样片重新执行[媒体检查](host-output.py)，再从各 40 轮退役记录重算[资源报告](host-lifetime.py)。最后只读重算[两组计时](host-timing.py)，逐字段比较第一次通过的报告，再次检查原始文件身份。拒绝缺失分组、错误版本、重复会话、未通过的初次计时和内容改变。输出中的 `review_resources` 保持为真，仍要逐组核对早晚中位、后半斜率、静置和缺测。两个版本是 Next 测试构建，旧版服务性能另用[同机录制对照](legacy/README.md)。
+
 ### 预览不可用时的恢复
 
 两语都用 `-Hotkeys -PreviewReadLock Direct -ExportReadLock` 和 `-Hotkeys -PreviewReadLock Retry -ExportReadLock`。重试可叠加 `-KeyboardProbe` 检查 Tab 和 Enter。先核对标题、恢复提示、可聚焦按钮及其相互位置，再在跨屏窄窗分开核对主操作和时间轴。预览不可用时另存仍显示强调色，时间轴处于禁用状态。重试成功后恢复时间轴及相应颜色。以 `recovery.jsonl` 核对实际 UIA 流程。首次写入成片审核后用 `python -B scripts/recorder/host-output.py <时间戳> --audit` 只读复核。
