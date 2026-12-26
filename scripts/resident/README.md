@@ -84,6 +84,12 @@ python -I -B scripts/resident-allocations.py <本次输出的时间戳目录名>
 
 `native-tests` 版本仅对本套件的隔离配置记录一次 `panel-recovery.json`，通过 `profiles.jsonl` 最后一项定位。三个字段均从面板开始打开时计算，单位微秒。`device_us` 截至恢复窗口能力，`prepared_us` 截至确定命令、显示器和初始布局，`shown_us` 截至宿主显示窗口。脚本从发出热键计时，覆盖热键派发、UIA 和真实输入回读，两类间隔分开解读。首次显示不依赖参数或历史事件触发尺寸更新，原生对照要求 15 个默认命令的客户区上限为 800 DIP。退出命令精确匹配排在两个拼音子序列之前，三行共 280 DIP。
 
+## 保留复核报告
+
+所有 `analysis.mjs` 模式只新建一次结果文件。再次复核时对同一组参数在末尾加 `--audit`，保留原先的 `--self-test` 选择。程序在内存中重新计算并逐字节检查已有报告，输出 SHA256。缺失、链接、重复写入和字节变化均会拒绝。原始目录和生成报告均限当前项目的 target。更新检查器后若报告格式变化，保留旧报告，使用当时的检查器复核历史结果。
+
+会话、进程退出后的报告与每段空闲使用相同的逻辑处理器数。旧会话没有在启动时单列处理器数，复核其所有空闲区间是否一致。每段的 GPU 计数器实例和最忙引擎占用与同一结束样本核对。计数器未变化的 CPU 读数不能证明绝对零消耗。
+
 ## 多次启动和连续自动恢复
 
 需要增加进程首次唤出样本或复查驱动重建延迟时，可在完整测量中指定 `-Launches 20 -RecoveryRounds 6`。前者取 5–100 个独立进程，后者取 1–100 次实际休眠。末个进程执行全部重开和休眠，每次都等待应用正常的 60 秒定时器和两个新标记。首个标记对应设备卸载，第二个对应一次工作集回收请求。必须是原进程发布的文件且时间比前次新。既有证据不清空。每次恢复交替使用主副屏，执行搜命令、核对控件与 DWM、切换外观、检查持久化和退回前台的完整路径。不能与 `-Quick` 或 `-NoSuspend` 同用。
@@ -100,7 +106,7 @@ node scripts/resident/analysis.mjs --series <这次的时间戳> --self-test
 先按相同条件串行运行 `run.ps1`，每次都用新目录并保留对应测试程序。要求两台屏幕、标准 UIA 读取、真实热键和主题切换，恢复轮数为偶数。选择一种顺序，AB 或 ABBA。A、B 分别传入核验过的旧构建和待测构建 SHA256。下例的 `$a1` 等为 `target/resident` 下的原始运行编号。不要把 `-Quick`、`-NoSuspend` 或 `-SnapshotUia` 的诊断结果混入。
 
 ```powershell
-node --test scripts/resident/idle-comparison.test.mjs scripts/resident/observer.test.mjs
+node --test scripts/resident/idle-comparison.test.mjs scripts/resident/observer.test.mjs scripts/resident/evidence.test.mjs
 node scripts/resident/analysis.mjs --idle-comparison $shaA $shaB $a1 $b1
 node scripts/resident/analysis.mjs --idle-comparison $shaA $shaB $a1 $b1 $b2 $a2
 ```

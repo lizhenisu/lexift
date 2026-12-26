@@ -1,5 +1,6 @@
 // Offline checks for full, alternating two-monitor runs. No input or app APIs.
-import { readFileSync, writeFileSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { folder, readBytes, storeReport, checkIdleCounters } from './evidence.mjs';
 import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -27,13 +28,12 @@ function readSuite(type, argument, retirement=false, snapshotSeries=false) {
   const id = basename(argument);
   const path = join(root,'target',type,id);
   valid(/^\d{8}T\d{6}\.\d{7}Z$/.test(id) && (argument === id || path === resolve(argument)), 'Expected a run in target/' + type);
-  valid(lstatSync(path).isDirectory() && !lstatSync(path).isSymbolicLink() && !existsSync(join(path,'failure.json')), 'Missing or failed ' + type + ' run');
+  const category = folder(folder(root,'target'),type);
+  valid(folder(category,id)===path && !existsSync(join(path,'failure.json')), 'Missing or failed ' + type + ' run');
   const hashes = {};
   function read(file, binary=false) {
     const filename = join(path,file);
-    const stat = lstatSync(filename);
-    valid(stat.isFile() && !stat.isSymbolicLink() && stat.size>0 && stat.size <= 128*1024*1024, 'Invalid input: ' + file);
-    const data = readFileSync(filename);
+    const data = readBytes(filename);
     hashes[file] = digest(data);
     if (binary) return hashes[file];
     const text = data.toString('utf8').replace(/^\uFEFF/,'').replace(/\r?\n$/,'');
@@ -204,7 +204,7 @@ function crossCheck(summary,retired,graphics,original,screenTimes,keys) {
   valid(isDeepStrictEqual(rising,original.filter(k=>k.startsWith('sustained_')).sort()), 'Original growth flags missing or changed');
 }
 
-function idleUsage(start,end,usage) {
+function idleUsage(start,end,usage,resident=true) {
   const period=end.elapsed_ms-start.elapsed_ms;
   count(usage.logical_processors,'logical processors',1);
   const oneCore=100*(end.cpu_ms-start.cpu_ms)/period;
@@ -214,6 +214,11 @@ function idleUsage(start,end,usage) {
         near(usage.private_mib,end.private_bytes/2**20,.00051),'Idle timing or memory summary mismatch');
   for (const k of ['handles','threads','gdi','user','top_level_windows','gpu_committed_bytes','gpu_dedicated_bytes','gpu_shared_bytes']) {
     valid(end[k]===usage[k],'Idle metric mismatch: '+k);
+  }
+  if (resident) {
+    for (const k of ['gpu_memory_instances','gpu_engine_instances','gpu_busiest_engine_pct']) {
+      valid(end[k]===usage[k],'Idle GPU counter mismatch: '+k);
+    }
   }
   return {...usage, cpu_delta_ms:end.cpu_ms-start.cpu_ms};
 }
@@ -338,6 +343,7 @@ function analyzeResident(s,series=false,retirement=false,snapshotSeries=false) {
           ['quick','no_suspend','no_uia','no_toggle','collect_observer'].every(k=>meta[k]===false && r[k]===false),
           'Resident evidence must be a full UIA run with long idle');
   }
+  checkIdleCounters(meta,r,s.idle);
   valid(r.reopen.rounds===n && r.reopen.focus_restored===n && s.trials.length===n+launches+recoveries && s.quit.length===launches,
         'Resident launches, closes or trials missing');
   count(r.startup_focus_changes,'focus changes');
@@ -484,7 +490,9 @@ function analyzeResident(s,series=false,retirement=false,snapshotSeries=false) {
   };
   return {session:s.id, sha256:meta.executable_sha256, source_digests:s.hashes, review:r.review,
           startup:launch, first:firstStats, first_trials:first, startup_focus_changes:r.startup_focus_changes, dpi,
-          reopen:view,last_retired:pairs.at(-1).closed,observer,client,idle,
+          // Original M7 pairs predate UIA observer tracing. Keep the exact
+          // report shape when the raw records contain no observer version.
+          reopen:view,last_retired:pairs.at(-1).closed,observer,client:method==='legacy'?undefined:client,idle,
           observer_handle_change:observer.at(-2).handles-observer[0].handles,
           client_reads:{field:r.uia_field_reads,result:r.uia_tree_reads},recovery:{n:1,p95:null,trial:cold,
             foreground_to_editable_ms:round(cold.editable_ms-cold.foreground_ms)}, checks};
@@ -521,7 +529,7 @@ function analyzeProbe(s,dpi) {
   const snapshots=[];
   while(take.nextPhase()==='idle') snapshots.push(take.take(n,'idle',0));
   valid(snapshots.length>=2,'Missing probe idle endpoints');
-  const idle=idleUsage(snapshots[0],snapshots.at(-1),r.idle);
+  const idle=idleUsage(snapshots[0],snapshots.at(-1),r.idle,false);
   valid(idle.interval_ms>=meta.idle_seconds*1000-250,'Idle sampling interval unexpectedly short');
   idle.at_least_requested_duration=idle.interval_ms>=meta.idle_seconds*1000;
   const cold=s.recovery[0], release=r.suspension;
@@ -667,19 +675,20 @@ function retirementControls(s) {
 
 try {
   const args=process.argv.slice(2);
+  const audit=args.at(-1)==='--audit';
+  if (audit) args.pop();
+  valid(!args.includes('--audit'),'Specify --audit only once at the end.');
   const test=args.includes('--self-test');
   const snapshotSeries=args.includes('--snapshot-series');
   valid(!snapshotSeries||!args.includes('--series'),'Choose one series measurement method.');
   const series=args.includes('--series')||snapshotSeries;
   const retirement=args.includes('--retirement');
   const dirs=args.filter(s=>!['--retirement','--self-test','--series','--snapshot-series'].includes(s));
-  const out=join(root,'target/m7/analysis');
   let result,name;
   if (args[0]==='--idle-comparison') {
-    const audit=args.at(-1)==='--audit';
-    valid(args.length===dirs.length && [5,7].includes(args.length-Number(audit)),'Pass two SHA256s, then AB or ABBA run IDs.');
+    valid(args.length===dirs.length && [5,7].includes(args.length),'Pass two SHA256s, then AB or ABBA run IDs.');
     const {idleArm,compareIdle}=await import('./idle-comparison.mjs');
-    const [,before,after,...ids]=audit ? args.slice(0,-1) : args;
+    const [,before,after,...ids]=args;
     const arms=ids.map(id=>{
       valid(/^\d{8}T\d{6}\.\d{7}Z$/.test(id),'Expected a native run ID');
       const s=readSuite('resident',id);
@@ -713,16 +722,10 @@ try {
     if (test) result.invalid_inputs_rejected=selfTest(a,b);
     name=a.id+'_'+b.id+'.json';
   }
-  mkdirSync(out,{recursive:true});
+  const out=folder(folder(folder(root,'target'),'m7',!audit),'analysis',!audit);
   const report=JSON.stringify(result,null,2)+'\n';
-  if (result.design && args.at(-1)==='--audit') {
-    const path=join(out,name);
-    const file=lstatSync(path);
-    valid(file.isFile() && !file.isSymbolicLink() && file.size===Buffer.byteLength(report)
-          && readFileSync(path,'utf8')===report,'Stored idle comparison changed');
-  } else {
-    writeFileSync(join(out,name),report,result.design ? {flag:'wx'} : undefined);
-  }
+  storeReport(out,name,report,audit);
+  console.log((audit?'Confirmed':'Stored')+' report SHA256 '+digest(report));
   console.log('Verified raw measurements. Review remains open.');
   console.log('Output target/m7/analysis/'+name);
   if (result.resident) console.log('Resident: '+result.resident.review.join(', '));

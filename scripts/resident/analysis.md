@@ -7,11 +7,11 @@
 从仓库根目录运行 Node 24。默认读取以下两个受控目录，参数也可传这两个目录的时间戳。脚本只读已有测量和 resident 留存的测试程序字节，不启动应用，不访问配置，不生成屏幕输入。
 
 ~~~powershell
-node scripts/resident/analysis.mjs --self-test
-node scripts/resident/analysis.mjs target/resident/20261214T134415.4972302Z target/lifecycle/20261214T134852.0093769Z --self-test
+node scripts/resident/analysis.mjs --self-test --audit
+node scripts/resident/analysis.mjs target/resident/20261214T134415.4972302Z target/lifecycle/20261214T134852.0093769Z --self-test --audit
 ~~~
 
-输出为 target/m7/analysis/ 下以两个时间戳组合命名的 JSON。退出码 0 表示原始记录完整、重算一致，报告仍保留 review 和单独的检查结果。缺轮、重复、关键读数缺失、非有限数、时序错误、诊断模式、监视器或 DPI 不匹配、失去前台授权、退役数不符、已发布分位和趋势不一致时拒绝。自检只在内存副本注入 14 种故障。原运行目录和首轮异常不改写。
+输出为 target/m7/analysis/ 下以两个时间戳组合命名的 JSON。末尾的 `--audit` 复算并只读核对已有报告。新样本首次生成时去掉该参数。详见[报告写入与核对规则](README.md)。退出码 0 表示原始记录完整、重算一致，报告仍保留 review 和单独的检查结果。缺轮、重复、关键读数缺失、非有限数、时序错误、诊断模式、监视器或 DPI 不匹配、失去前台授权、退役数不符、已发布分位和趋势不一致时拒绝。自检只在内存副本注入 14 种故障。原运行目录和首轮异常不改写。
 
 | 证据 | 真实常驻程序 | 四窗口探针 |
 | --- | --- | --- |

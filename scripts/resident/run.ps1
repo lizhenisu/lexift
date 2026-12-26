@@ -111,6 +111,7 @@ try {
         snapshot_uia = $SnapshotUia.IsPresent
         trace_observer = $TraceObserver.IsPresent
         read_counts_version = 1
+        logical_processors = [Environment]::ProcessorCount
         observer_apartment = [Threading.Thread]::CurrentThread.GetApartmentState().ToString()
         no_toggle = $NoToggle.IsPresent
         retirement_breaks = $RetirementBreaks.IsPresent
@@ -187,6 +188,7 @@ try {
         snapshot_uia = $SnapshotUia.IsPresent
         trace_observer = $TraceObserver.IsPresent
         read_counts_version = 1
+        logical_processors = [Environment]::ProcessorCount
         observer_handle_deltas = if ($TraceObserver) { Measure-ObserverPhases $trials.ToArray() } else { $null }
         observer_apartment = [Threading.Thread]::CurrentThread.GetApartmentState().ToString()
         no_toggle = $NoToggle.IsPresent
