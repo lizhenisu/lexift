@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [ValidateSet('Smoke','Matrix','Long','Segments','Readiness','Faults','Lifecycle','Soak','SoakTrim','Raw','Prepare')][string]$Mode='Smoke',
+    [ValidateSet('Smoke','Matrix','Long','Segments','Readiness','Presentation','Faults','Lifecycle','Soak','SoakTrim','Raw','Prepare')][string]$Mode='Smoke',
     [switch]$Desktop,
     [switch]$Dense,
     [switch]$Flip,
@@ -20,6 +20,7 @@ if ($extended) {
 }
 if ($Adapter -and $Mode -ne 'Prepare') {throw 'GPU selection is restricted to preparation'}
 if ($Mode -eq 'Readiness') { $Mode='Readiness' }
+if ($Mode -eq 'Presentation') { $Mode='Presentation' }
 if ($Mode -eq 'Segments' -and !($Dense -and $Flip)) {throw 'segments requires the approved flip source'}
 if($Dense -and $Mode -notin 'Smoke','Long','Segments','Raw'){throw 'use the moving field on the dedicated 1080p routes'}
 if($Flip -or $Mode -eq 'Raw'){

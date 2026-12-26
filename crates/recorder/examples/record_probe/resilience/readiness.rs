@@ -9,6 +9,9 @@ enum Case {
     StartCancel,
     StartTimeout,
     Shutdown,
+    FenceCancel,
+    FenceShutdown,
+    FenceTimeout,
 }
 
 fn exact(rx: &Receiver<Notice>) -> Result<Notice> {
@@ -36,6 +39,15 @@ impl Camera {
                 Case::StartTimeout,
                 Case::Shutdown,
             ] {
+                self.readiness_case(index, case)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn presentation(&mut self) -> Result<()> {
+        for index in 0..2 {
+            for case in [Case::FenceCancel, Case::FenceShutdown, Case::FenceTimeout] {
                 self.readiness_case(index, case)?;
             }
         }
@@ -86,7 +98,21 @@ impl Camera {
         ticket.held()?;
         self.empty_scratch()?;
         let started = !matches!(case, Case::IdleCancel | Case::IdleTimeout);
-        if started {
+        let checking = matches!(
+            case,
+            Case::FenceCancel | Case::FenceShutdown | Case::FenceTimeout
+        );
+        let mut stale = None;
+        if checking {
+            let pending = self.host.start_pending_presentation(next(&mut id))?;
+            ticket.pending_presentation()?;
+            if case == Case::FenceTimeout {
+                pending.presented()?;
+                ticket.presented()?;
+            } else {
+                stale = Some(pending);
+            }
+        } else if started {
             self.host.control(next(&mut id), Control::Start)?;
             ticket.waiting()?;
         } else {
@@ -98,10 +124,18 @@ impl Camera {
                 return Err(Error::Stale);
             }
         }
-        let state = if started { "bound" } else { "unbound" };
+        let state = match case {
+            Case::FenceCancel | Case::FenceShutdown => "pending",
+            Case::FenceTimeout => "presented",
+            _ if started => "bound",
+            _ => "unbound",
+        };
         println!("withheld {tag} {} {state}", id.operation);
 
-        let expired = matches!(case, Case::IdleTimeout | Case::StartTimeout);
+        let expired = matches!(
+            case,
+            Case::IdleTimeout | Case::StartTimeout | Case::FenceTimeout
+        );
         let waited = if expired {
             match (case, exact(&rx)?) {
                 (
@@ -112,7 +146,7 @@ impl Camera {
                     },
                 )
                 | (
-                    Case::StartTimeout,
+                    Case::StartTimeout | Case::FenceTimeout,
                     Notice::StartRejected {
                         identity,
                         error: Error::SourceLost,
@@ -127,7 +161,11 @@ impl Camera {
             waited
         } else {
             let cancel = Instant::now();
-            self.stop_waiting(&mut id, &rx, case == Case::Shutdown)?;
+            self.stop_waiting(
+                &mut id,
+                &rx,
+                matches!(case, Case::Shutdown | Case::FenceShutdown),
+            )?;
             let waited = cancel.elapsed();
             if waited >= Duration::from_secs(2) {
                 return Err(Error::new("device cancellation"));
@@ -144,7 +182,33 @@ impl Camera {
         if self.host.control(id, Control::Start) != Err(Error::Stale) {
             return Err(Error::Stale);
         }
-        let (mut id, rx) = if case == Case::StartTimeout {
+        let (mut id, rx) = if checking {
+            let (mut current, notices) = if case == Case::FenceTimeout {
+                self.command(index, 1)?;
+                (id, rx)
+            } else {
+                self.prepare(index, fault_video(), false)?
+            };
+            let fresh = self.host.start_pending_presentation(next(&mut current))?;
+            if let Some(previous) = stale
+                && previous.presented() != Err(Error::Stale)
+            {
+                return Err(Error::Stale);
+            }
+            // The retry has a real, unrestricted READY reply. A stale
+            // acknowledgement cannot substitute for this request's paint.
+            if !matches!(
+                notices.recv_timeout(Duration::from_millis(300)),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                return Err(Error::Stale);
+            }
+            fresh.presented()?;
+            if !matches!(exact(&notices)?, Notice::Started(i) if i == current) {
+                return Err(Error::Stale);
+            }
+            (current, notices)
+        } else if case == Case::StartTimeout {
             self.command(index, 1)?;
             self.host.control(next(&mut id), Control::Start)?;
             if !matches!(exact(&rx)?, Notice::Started(i) if i == id) {

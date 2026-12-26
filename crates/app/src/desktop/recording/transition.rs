@@ -265,6 +265,7 @@ impl Session {
             if id != self.state.identity {
                 break;
             }
+            let mut presentation = None;
             if matches!(
                 action,
                 Action::PrepareBackend
@@ -301,6 +302,16 @@ impl Session {
                     next = self.apply(Event::Interrupted(Interruption::LayoutChanged));
                     continue;
                 }
+                if action == Action::Start {
+                    // Only a user-confirmed Start can overlap binding with
+                    // painting. No frame may be acquired until presented().
+                    if !host.recording_scene_current() || !self.pins.present(cx) {
+                        next = self.apply(Event::Fatal);
+                        continue;
+                    }
+                    presentation = Some(self.recorder.start_pending_presentation(id)?);
+                    self.latest = Some(id);
+                }
                 if controls::present(overlay.ink, cx).await.is_err()
                     || !host.recording_scene_current()
                     || !self.pins.present(cx)
@@ -326,7 +337,7 @@ impl Session {
                         next = self.apply(Event::Fatal);
                         continue;
                     }
-                    self.control(id, Control::Start)?;
+                    presentation.ok_or(Error::Stale)?.presented()?;
                 }
                 Action::Pause => self.control(id, Control::Pause)?,
                 Action::Resume => self.control(id, Control::Resume)?,

@@ -34,7 +34,41 @@ def readiness():
     return sequence + ["passed release"]
 
 
+def presentation():
+    result = ["mode Presentation"]
+    for dpi, base in ((96, 0), (120, 5)):
+        for case, owner, retry, phase, outcome in (
+                ("FenceCancel", 1, 2, "pending", "cancelled 100000"),
+                ("FenceShutdown", 3, 4, "pending", "cancelled 1900000"),
+                ("FenceTimeout", 5, 5, "presented", "expired 5030000")):
+            tag = f"{dpi}-{case}"
+            result.extend([f"withheld {tag} {owner+base} {phase}", f"exited {tag} {outcome}",
+                           f"artifact retry-{tag} 81 Silent 1350000", f"recovered {tag} {retry+base}"])
+    return result + ["passed release"]
+
+
 class DeviceReadiness(unittest.TestCase):
+    def test_presentation_is_a_separate_sequence_with_two_unconfirmed_starts_per_display(self):
+        clips, checks = readiness_receipts(presentation(), presentation=True)
+        self.assertEqual(len(clips), 6)
+        self.assertEqual([x["dpi"] for x in checks if x["same_operation"]], [96, 120])
+        self.assertEqual([x["target"] for x in checks], ["pending", "pending", "presented"]*2)
+        with self.assertRaises(AssertionError):
+            readiness_receipts(presentation())
+        with self.assertRaises(AssertionError):
+            readiness_receipts(readiness(), presentation=True)
+
+    def test_rejects_early_permit_late_cancellation_and_cross_session_fence(self):
+        original = "\n".join(presentation())
+        for old, new in (("pending", "presented"), ("presented", "pending"), ("pending", "bound"),
+                         ("cancelled 1900000", "cancelled 2000000"), ("expired 5030000", "expired 4900000"),
+                         ("recovered 120-FenceTimeout 10", "recovered 120-FenceTimeout 11"),
+                         ("recovered 96-FenceCancel 2", "recovered 96-FenceCancel 1"),
+                         ("96-FenceCancel", "120-FenceCancel"), ("Silent", "System")):
+            self.assertIn(old, original)
+            with self.subTest(old=old), self.assertRaises(AssertionError):
+                readiness_receipts(original.replace(old, new, 1).splitlines(), presentation=True)
+
     def test_lost_reply_must_retire_before_retry_on_both_displays(self):
         clips, actions = readiness_receipts(readiness())
         self.assertEqual(len(clips), 10)

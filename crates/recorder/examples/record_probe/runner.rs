@@ -355,6 +355,7 @@ impl Camera {
             #[cfg(feature = "prepare-profile")]
             "Prepare" => self.measure_preparation(),
             "Readiness" => self.readiness(),
+            "Presentation" => self.presentation(),
             "Faults" => self.faults(),
             "Lifecycle" => self.lifecycle(),
             #[cfg(feature = "heap-stats")]

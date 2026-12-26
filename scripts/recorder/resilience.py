@@ -51,16 +51,24 @@ def fault_receipts(lines):
 READINESS = ("IdleCancel", "IdleTimeout", "StartCancel", "StartTimeout", "Shutdown")
 
 
-def readiness_receipts(lines):
-    require(len(lines) == 2 + 8*len(READINESS) and lines[0] == "mode Readiness" and
+PRESENTATION = ("FenceCancel", "FenceShutdown", "FenceTimeout")
+
+
+def readiness_receipts(lines, *, presentation=False):
+    sequence = PRESENTATION if presentation else READINESS
+    mode = "Presentation" if presentation else "Readiness"
+    require(len(lines) == 2 + 8*len(sequence) and lines[0] == f"mode {mode}" and
             lines[-1] == "passed release", "incomplete device trace")
     outputs, actions = {}, []
     operation = 0
     for dpi in (96, 120):
-        for case in READINESS:
+        for case in sequence:
             operation += 1
             tag = f"{dpi}-{case}"
-            target = "unbound" if case.startswith("Idle") else "bound"
+            if presentation:
+                target = "presented" if case == "FenceTimeout" else "pending"
+            else:
+                target = "unbound" if case.startswith("Idle") else "bound"
             offset = 1 + 4*len(actions)
             start, end, clip, recovery = lines[offset:offset+4]
             require(start == f"withheld {tag} {operation} {target}", "unexpected device binding")
@@ -73,7 +81,7 @@ def readiness_receipts(lines):
                     "wrong device deadline")
             require(re.fullmatch(rf"artifact retry-{tag} [1-9][0-9]{{1,2}} Silent [1-9][0-9]{{6}}", clip),
                     "missing or unexpected recovery clip")
-            same_operation = case == "StartTimeout"
+            same_operation = case in ("StartTimeout", "FenceTimeout")
             if not same_operation:
                 operation += 1
             require(recovery == f"recovered {tag} {operation}", "wrong retry identity")
@@ -159,8 +167,8 @@ def run(stamp):
             stream.write(json.dumps(value) + "\n")
         if lines[0] == "mode Faults":
             check_outputs(folder, lines, record, fault_receipts(lines))
-        elif lines[0] == "mode Readiness":
-            outputs, actions = readiness_receipts(lines)
+        elif lines[0] in ("mode Readiness", "mode Presentation"):
+            outputs, actions = readiness_receipts(lines, presentation=lines[0] == "mode Presentation")
             for action in actions:
                 record(action)
             check_outputs(folder, lines, record, outputs, readiness=True)

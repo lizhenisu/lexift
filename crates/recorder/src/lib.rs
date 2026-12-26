@@ -11,7 +11,7 @@ mod service;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use service::Recorder;
+pub use service::{Recorder, StartPresentation};
 #[cfg(all(windows, feature = "native-tests"))]
 pub use windows::device_probe::DeviceTicket;
 #[cfg(all(windows, feature = "native-tests"))]

@@ -278,6 +278,7 @@ impl Job {
         id: Identity,
         action: Control,
         window_epoch: u64,
+        presentation: Option<crate::service::PresentationWait>,
         gate: &Mutex<Gate>,
     ) -> Result<()> {
         #[cfg(feature = "prepare-profile")]
@@ -371,7 +372,7 @@ impl Job {
                     return Err(Error::new("Recording audio preparation is pending"));
                 }
                 let b = self.request.bounds;
-                let started = (|| -> Result<()> {
+                let prepared = (|| -> Result<()> {
                     if let Some(input) = self.audio.preparing(self.audio.mode)? {
                         return Err(failure(input, AudioFault::InitializationFailed));
                     }
@@ -393,6 +394,14 @@ impl Job {
                     {
                         self.diagnostics.opening.writer = qpc_100ns().unwrap_or_default();
                     }
+                    Ok(())
+                })();
+                // Wait even on a failed bind or writer. Its rejection belongs
+                // to the very same Start, not to a closing or replaced UI.
+                if let Some(wait) = presentation {
+                    wait.confirm(gate, id, window_epoch)?;
+                }
+                let started = prepared.and_then(|()| {
                     self.authorize(gate, false)?;
                     #[cfg(feature = "native-tests")]
                     {
@@ -400,7 +409,7 @@ impl Job {
                         self.diagnostics.opening.grant = qpc_100ns().unwrap_or_default();
                     }
                     Ok(())
-                })();
+                });
                 if let Err(error) = started {
                     self.capture.take();
                     self.encoder.take();
@@ -1227,10 +1236,10 @@ pub(crate) fn run(
                 }
                 job = Some(next)
             }
-            Ok(Message::Control(id, action, epoch)) => {
+            Ok(Message::Control(id, action, epoch, presentation)) => {
                 if !cancelled
                     && let Some(current) = &mut job
-                    && let Err(e) = current.control(id, action, epoch, &gate)
+                    && let Err(e) = current.control(id, action, epoch, presentation, &gate)
                 {
                     current.fail(e);
                 }

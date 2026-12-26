@@ -10,6 +10,10 @@ use std::{
     thread,
 };
 
+mod start;
+pub(crate) use start::PresentationWait;
+pub use start::StartPresentation;
+
 pub(super) enum Message {
     Prepare {
         request: Prepare,
@@ -20,7 +24,7 @@ pub(super) enum Message {
         #[cfg(feature = "prepare-profile")]
         probe: Option<Box<crate::windows::preparation::Host>>,
     },
-    Control(Identity, Control, u64),
+    Control(Identity, Control, u64, Option<PresentationWait>),
     Wake,
 }
 /// The private reader is the only strong owner. Waking it must be a
@@ -32,6 +36,7 @@ pub(super) trait CaptureWait: Send + Sync {
 #[derive(Default)]
 pub(super) struct Gate {
     capture_wait: Option<std::sync::Weak<dyn CaptureWait>>,
+    presentation: Option<SyncSender<()>>,
     pub latest: Option<Identity>,
     pub cancelling: bool,
     pub closed: bool,
@@ -114,6 +119,7 @@ impl Gate {
     }
 
     fn cancel_work(&mut self) {
+        self.presentation.take();
         if let Some(wait) = self.capture_wait.take().and_then(|w| w.upgrade()) {
             wait.interrupt();
         }
@@ -398,6 +404,14 @@ impl Recorder {
         if control == Control::Cancel {
             return self.release(id);
         }
+        self.enqueue_control(id, control, None).map(|_| ())
+    }
+    fn enqueue_control(
+        &self,
+        id: Identity,
+        control: Control,
+        fence: Option<(SyncSender<()>, PresentationWait)>,
+    ) -> Result<u64> {
         let mut gate = self.gate.lock().unwrap();
         if gate.shutdown.is_some() || gate.cancelling || !gate.owns(id) || gate.latest == Some(id) {
             return Err(Error::Stale);
@@ -407,10 +421,12 @@ impl Recorder {
         {
             return Err(Error::Busy);
         }
-        self.send(Message::Control(id, control, gate.window_epoch))?;
+        let (confirmation, wait) = fence.unzip();
+        self.send(Message::Control(id, control, gate.window_epoch, wait))?;
+        gate.presentation = confirmation;
         gate.allowed = Allowed::Waiting;
         gate.latest = Some(id);
-        Ok(())
+        Ok(gate.window_epoch)
     }
     pub fn release(&self, id: Identity) -> Result<()> {
         let mut gate = self.gate.lock().unwrap();
@@ -537,7 +553,7 @@ mod tests {
             ));
             assert!(matches!(rx.try_recv(), Ok(Message::Wake)));
             assert!(
-                matches!(rx.try_recv(),Ok(Message::Control(owner,c,1)) if owner==next&&c==command)
+                matches!(rx.try_recv(),Ok(Message::Control(owner,c,1,None)) if owner==next&&c==command)
             );
         }
     }

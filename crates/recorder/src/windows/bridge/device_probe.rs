@@ -121,6 +121,28 @@ impl DeviceTicket {
         }
         Ok(())
     }
+    /// Binding must be possible while the presentation is deliberately
+    /// pending. Entering the device wait now would bypass the UI fence.
+    pub fn pending_presentation(&self) -> Result<()> {
+        if !matches!(self.step()?, Step::Bound)
+            || !matches!(
+                self.events.recv_timeout(Duration::from_millis(300)),
+                Err(RecvTimeoutError::Timeout)
+            )
+            || self.status()? != WAIT_TIMEOUT
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    pub fn presented(&self) -> Result<()> {
+        if !matches!(self.step()?, Step::Waiting) || self.status()? != WAIT_TIMEOUT {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
     pub fn waiting(&self) -> Result<()> {
         if !matches!(self.step()?, Step::Bound)
             || !matches!(self.step()?, Step::Waiting)

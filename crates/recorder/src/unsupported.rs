@@ -2,6 +2,12 @@ use crate::{Control, Error, Identity, Listener, Prepare, Result};
 use std::path::PathBuf;
 
 pub struct Recorder(std::convert::Infallible);
+pub struct StartPresentation(std::convert::Infallible);
+impl StartPresentation {
+    pub fn presented(self) -> Result<()> {
+        match self.0 {}
+    }
+}
 impl Recorder {
     pub fn new(_: PathBuf) -> Result<Self> {
         Err(Error::Unsupported)
@@ -25,6 +31,9 @@ impl Recorder {
         match self.0 {}
     }
     pub fn refresh_layer(&self, _: Identity) {}
+    pub fn start_pending_presentation(&self, _: Identity) -> Result<StartPresentation> {
+        match self.0 {}
+    }
     pub fn control(&self, _: Identity, _: Control) -> Result<()> {
         match self.0 {}
     }
