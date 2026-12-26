@@ -12,7 +12,7 @@
 | W-04 | Explorer 重建通知区图标 | 保留故障恢复，区分消息注入和真实重启 | 隔离桌面实际重启 Shell，图标应重新登记一次，键鼠操作仍有效，旧版与新版图标不相互覆盖。注入添加或版本设置失败，清理半注册状态。托盘与热键均失败时设置中心可重试或退出 | `windows/tray.rs` 计划 | [原生通过](../m3-results.md)、[环境未覆盖](../system-results.md)、[原生通过](../deployment-results.md)、[实际失败](../deployment-results.md)、待验 |
 | W-05 | 现有翻译 Alt+X、标注 Alt+A、OCR Alt+T、截图 Alt+S，另有固定 Alt+1 和录制期间两键 | 保留独立入口，增加 Alt+Space，统一热键录制及冲突检查 | 验证 Ctrl、Alt、Shift、Win 与 A–Z、数字、F1 至 F12、空格及按 Shift 后改变的字形。单修饰键、无修饰键、多主键、重复、固定键冲突和系统占用明确拒绝。截图内 Alt+W 等局部键不滥注册为全局 | `domain/runtime_config.rs` `windows/hotkey.rs` `domain/recording_hotkeys.rs` 计划 | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[原生通过](../system-results.md)、[原生通过](../deployment-results.md)、[实际失败](../deployment-results.md)、待验 |
 | W-06 | 设置录制、取消、注册、替换及回滚 | 保留实际键优先，保护用户原热键归属 | 按 Esc 取消、失焦、重复改键、系统占用、旧版占键和落盘失败各一轮。旧组合仍能触发原实例，失败保留草稿和反馈。成功后旧键释放，指南与提示同步，重启复核。退出后由夹具重新占用全部已释放键 | `runtime/hotkey_manager.rs` `windows/hotkey.rs` `releases/screenshot-hotkey.md` | [自动化通过](../m8-results.md)、[原生通过](../m8-results.md)、[原生通过](../system-results.md)、[原生通过](../deployment-results.md)、[实际失败](../deployment-results.md)、待验 |
-| W-07 | 登录自启动，关闭启动项及安装路径变更后修正 | 保留用户级选择，独立值名和正确引号 | 默认不注册。开关后检查仅 Next 的 Run 值变化，带空格和非 ASCII 路径正确。隔离账户实际注销登录验证静默后台与热键，升级后检查路径，权限拒绝保留前值，卸载仅清自己的值 | `windows/autostart.rs` `releases/release-checklist.md` | [自动化通过](../m7-results.md)、[原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md)、[原生通过](../deployment-results.md)、[自动化通过](../deployment-results.md)、待验 |
+| W-07 | 登录自启动，关闭启动项及安装路径变更后修正 | 保留用户级选择，独立值名和正确引号 | 默认不注册。开关后检查仅 Next 的 Run 值变化，带空格和非 ASCII 路径正确。隔离账户实际注销登录验证静默后台与热键，升级后检查路径，权限拒绝保留前值，卸载仅清自己的值 | `windows/autostart.rs` `releases/release-checklist.md` | [自动化通过](../m7-results.md)、[原生通过](../m7-results.md)、[环境未覆盖](../m7-results.md)、[原生通过](../deployment-results.md)、[自动化通过](../deployment-results.md)、[实际失败](../deployment-results.md)、待验 |
 
 ## 平台服务与资源
 
@@ -37,7 +37,7 @@
 
 ## 登录与迁移验证范围
 
-W-07、W-12、W-16 的 [三次开机记录](../deployment-results.md)包括真实升级、迁移后的静默登录、禁用后不启动、默认卸载保留本轮合成凭证。另需确认单独注销登录、拒绝写启动项时的回退、凭证系统不可用及清除时的引用范围。仅在专机测试合成数据。普通测试包的原生通过不能代替最终候选复测。
+W-07、W-12、W-16 的 [三次开机记录](../deployment-results.md)包括真实升级、迁移后的静默登录、禁用后不启动、默认卸载保留本轮合成凭证。补充的注销测试确认了系统启动时间不变、两次登录会话更新、真实拒写反馈、原值保留、恢复权限后的成功重试与禁用后不再启动。另已核对随机凭证写入、替换与故障回滚。仍需确认凭证系统整体不可用及完整安装的清除范围。仅在专机测试合成数据。普通测试包的原生通过不能代替最终候选复测。
 
 ## 旧版隔离核对
 
