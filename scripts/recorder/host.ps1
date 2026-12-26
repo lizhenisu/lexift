@@ -23,6 +23,7 @@ param(
     [switch]$CaptureLoss,
     [switch]$HelperExitProbe,
     [switch]$MissingMedia,
+    [switch]$DeviceProof,
     [ValidateSet('None','Lazy','Linked')][string]$MediaModules='None',
     [ValidateSet('None','Retry','Direct')][string]$PreviewReadLock='None',
     [switch]$SlowPreview,
@@ -88,10 +89,13 @@ param(
     [switch]$SceneProof
 )
 $hostOptionNames=@($PSBoundParameters.Keys)
+if ($DeviceProof -and ($FrameRate -ne 60 -or @($hostOptionNames | Where-Object {
+    $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyAnnotation','DeviceProof'
+}).Count)) {throw 'use a dedicated silent device timeout test'}
 if ($AudioProof -and (!$Audio -or !$SceneProof -or $SyntheticInput -ne 'Mixed' -or
     @($hostOptionNames | Where-Object {
         $_ -notin 'Binary','Desktop','Dpi','FrameRate','Standard','Language','Theme','Accent','Audio',
-            'AudioProof','SyntheticInput','SceneProof'
+            'AudioProof','SyntheticInput','SceneProof','BusyAnnotation'
     }).Count)) {
     throw 'Audio proof requires its own mixed-source recording with -Audio and -SceneProof'
 }
@@ -106,7 +110,7 @@ $timedBindings=$TimingMatrix -and $Cycles -in 4,40 -and $Audio -and $SyntheticIn
     !@($hostOptionNames | Where-Object {
         $_ -notin 'Binary','Desktop','Dpi','Language','Cycles','TimingMatrix','Audio','SyntheticInput','BusyAnnotation'
     }).Count
-if ($BusyAnnotation -and ($BusyBindings -or (!$SlowPreview -and !$timedBindings -and ($PreviewReadLock -eq 'None' -or
+if ($BusyAnnotation -and ($BusyBindings -or (!$DeviceProof -and !$AudioProof -and !$SlowPreview -and !$timedBindings -and ($PreviewReadLock -eq 'None' -or
     !$ExportReadLock -or !$Hotkeys -or @($hostOptionNames | Where-Object {
         $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyAnnotation',
             'Hotkeys','PreviewReadLock','ExportReadLock','KeyboardProbe'
@@ -298,6 +302,7 @@ if ($RejectSwitch){
         [IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None).Dispose()
 }
 if ($MissingMedia){New-OwnedRoot (Join-Path $directory 'record-missing-media')}
+if ($DeviceProof){New-OwnedRoot (Join-Path $directory 'record-device-timeout')}
 if ($AudioProof){New-OwnedRoot (Join-Path $directory 'record-audio-proof')}
 if ($VisibleSeconds){New-OwnedRoot (Join-Path $directory "observe-$VisibleSeconds")}
 $executableHash=(Get-FileHash -LiteralPath $executable).Hash
@@ -396,7 +401,7 @@ try{
         recovery_layout=($PreviewReadLock -ne 'None');preview_lock=$PreviewReadLock;export_lock=[bool]$ExportReadLock;motion=$ContentMotion;
         visible_passes=$VisiblePasses;visible_seconds=$VisibleSeconds;options_probe=[bool]$OptionsProbe;option_keys=[bool]$OptionKeys;
         clock_sha256=$ClockSha256;missing_media=[bool]$MissingMedia;feedback_geometry=[bool]$MissingMedia;
-        media_modules=$MediaModules;ink_probe=$InkProbe;
+        media_modules=$MediaModules;ink_probe=$InkProbe;device_proof=[bool]$DeviceProof;
         switch_proof=[bool]$SwitchProof;repeat_drawing=[bool]$RepeatDrawing;reject_switch=[bool]$RejectSwitch}
     if ($ReadOnlyScene -or $InkProbe -ne 'None'){$setup.ink_affinity=17}
     if ($ExportReadLock -and $PreviewReadLock -in 'Direct','Retry' -and !$Gif -and !$Edited -and
@@ -509,7 +514,7 @@ try{
         if ($null -ne $cursor){[Desktop]::Move($cursor.X,$cursor.Y)}
         if ($null -ne $previous){[Desktop]::RestoreCoordinates($previous)}
         foreach ($image in Get-ChildItem -LiteralPath $directory -Filter 'record-*.png' -File){
-            if (!$ReadOnlyScene -and !$DynamicInk -and $image.Name -cmatch '^record-[12]-(?:ready|pause|active|countdown|menu-[1-4]|audio-denied|audio-timeout|audio-preview)\.png$' -and
+            if (!$ReadOnlyScene -and !$DynamicInk -and $image.Name -cmatch '^record-[12]-(?:ready|pause|active|countdown|menu-[1-4]|audio-denied|audio-timeout|audio-preview|device-timeout)\.png$' -and
                -not ($image.Attributes -band [IO.FileAttributes]::ReparsePoint)){
                 Copy-Item -LiteralPath $image.FullName -Destination (Join-Path $evidence $image.Name)
             }

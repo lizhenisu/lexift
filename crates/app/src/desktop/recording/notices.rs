@@ -119,7 +119,7 @@ impl Session {
                     Err(Error::AudioCapture(failure)) => {
                         #[cfg(all(windows, feature = "recording-images"))]
                         {
-                            self.proof.audio_alert = Some("audio-denied");
+                            self.proof.startup_alert = Some("audio-denied");
                         }
                         self.report_audio_failure(failure, cx);
                         Event::AudioConfigurationFailed
@@ -164,17 +164,30 @@ impl Session {
                 if let Error::AudioCapture(failure) = error {
                     #[cfg(all(windows, feature = "recording-images"))]
                     {
-                        self.proof.audio_alert = Some("audio-timeout");
+                        self.proof.startup_alert = Some("audio-timeout");
                     }
                     self.report_audio_failure(failure, cx);
+                    Event::AudioStartRejected
                 } else {
-                    self.report(
-                        "录制未能开始，请检查音源和存储空间",
-                        "Couldn’t start. Check audio and available space.",
-                        cx,
-                    );
+                    if error == Error::SourceLost {
+                        #[cfg(all(windows, feature = "recording-images"))]
+                        {
+                            self.proof.startup_alert = Some("device-timeout");
+                        }
+                        self.report(
+                            "屏幕采集失败，请重试",
+                            "Screen capture failed. Try again.",
+                            cx,
+                        );
+                    } else {
+                        self.report(
+                            "录制未能开始，请检查音源和存储空间",
+                            "Couldn’t start. Check audio and available space.",
+                            cx,
+                        );
+                    }
+                    Event::StartRejected
                 }
-                Event::StartRejected
             }
             Notice::Paused(_) => Event::Paused,
             Notice::Resumed(_) => {

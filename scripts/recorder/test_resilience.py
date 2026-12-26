@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from resilience import INTERRUPTIONS, PREPARATION, START, VIDEO, fault_receipts
+from resilience import INTERRUPTIONS, PREPARATION, START, VIDEO, fault_receipts, readiness_receipts
 from verify import check_recovery_spectra
 
 
@@ -17,6 +17,50 @@ def receipts():
         lines.append(f"audio-error {tag} {stage} {endpoint} {reason}")
     return lines + ["recovered " + tag for tag in sorted(set(PREPARATION) | START.keys() |
                                                          INTERRUPTIONS.keys() | VIDEO)]
+
+
+def readiness():
+    sequence = ["mode Readiness"]
+    for dpi, base in ((96, 0), (120, 9)):
+        for name, src, target, state, cause, latency in (
+                ("IdleCancel", 1, 2, "unbound", "cancelled", 3_000),
+                ("IdleTimeout", 3, 4, "unbound", "expired", 5_000_000),
+                ("StartCancel", 5, 6, "bound", "cancelled", 1_999_999),
+                ("StartTimeout", 7, 7, "bound", "expired", 6_999_999),
+                ("Shutdown", 8, 9, "bound", "cancelled", 19_000)):
+            tag = f"{dpi}-{name}"
+            sequence.extend([f"withheld {tag} {base+src} {state}", f"exited {tag} {cause} {latency}",
+                             f"artifact retry-{tag} 81 Silent 1350000", f"recovered {tag} {base+target}"])
+    return sequence + ["passed release"]
+
+
+class DeviceReadiness(unittest.TestCase):
+    def test_lost_reply_must_retire_before_retry_on_both_displays(self):
+        clips, actions = readiness_receipts(readiness())
+        self.assertEqual(len(clips), 10)
+        self.assertEqual(set(clips.values()), {"Silent"})
+        self.assertEqual([a["dpi"] for a in actions if a["same_operation"]], [96, 120])
+        self.assertEqual(sum("expired_us" in a for a in actions), 4)
+
+    def test_no_missing_duplicate_or_reordered_event(self):
+        valid = readiness()
+        for i in range(1, len(valid)-1):
+            for bad in (valid[:i] + valid[i+1:], valid[:i] + valid[i-1:],
+                        valid[:i] + [valid[i+1], valid[i]] + valid[i+2:]):
+                with self.subTest(line=i), self.assertRaises(AssertionError):
+                    readiness_receipts(bad)
+
+    def test_deny_early_binding_grants_wrong_deadline_and_lost_identity(self):
+        valid = "\n".join(readiness())
+        for old, new in (("1 unbound", "1 bound"), ("7 bound", "7 unbound"),
+                         ("expired 5000000", "expired 4999999"), ("expired 6999999", "expired 7000000"),
+                         ("cancelled 1999999", "cancelled 2000000"), ("cancelled 3000", "expired 5100000"),
+                         ("Shutdown 9", "Shutdown 8"), ("StartTimeout 7\n", "StartTimeout 8\n"),
+                         ("120-IdleCancel", "96-IdleCancel"), ("Silent", "Mixed"),
+                         ("passed release", "failed driver"), ("withheld", "granted")):
+            self.assertIn(old, valid)
+            with self.subTest(old=old), self.assertRaises(AssertionError):
+                readiness_receipts(valid.replace(old, new, 1).splitlines())
 
 
 class Recovery(unittest.TestCase):

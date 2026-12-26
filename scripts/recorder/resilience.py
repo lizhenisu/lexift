@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from fractions import Fraction
 import numpy as np
-from verify import ROOT, FINAL, PAUSED, probe, require, video_stream, audio_stream
+from verify import ROOT, FINAL, PAUSED, probe, require, video_stream, audio_stream, changing, video_policy
 
 
 PREPARATION = {"AudioUnavailable": "MissingEndpoint", "AudioDenied": "PermissionDenied",
@@ -48,8 +48,42 @@ def fault_receipts(lines):
     return outputs
 
 
-def faults(folder, lines, record):
-    outputs = fault_receipts(lines)
+READINESS = ("IdleCancel", "IdleTimeout", "StartCancel", "StartTimeout", "Shutdown")
+
+
+def readiness_receipts(lines):
+    require(len(lines) == 2 + 8*len(READINESS) and lines[0] == "mode Readiness" and
+            lines[-1] == "passed release", "incomplete device trace")
+    outputs, actions = {}, []
+    operation = 0
+    for dpi in (96, 120):
+        for case in READINESS:
+            operation += 1
+            tag = f"{dpi}-{case}"
+            target = "unbound" if case.startswith("Idle") else "bound"
+            offset = 1 + 4*len(actions)
+            start, end, clip, recovery = lines[offset:offset+4]
+            require(start == f"withheld {tag} {operation} {target}", "unexpected device binding")
+            timeout = case.endswith("Timeout")
+            cause = "expired" if timeout else "cancelled"
+            match = re.fullmatch(rf"exited {tag} {cause} ([1-9][0-9]{{0,6}})", end)
+            require(match, "missing device exit")
+            elapsed = int(match[1])
+            require(5_000_000 <= elapsed < 7_000_000 if timeout else elapsed < 2_000_000,
+                    "wrong device deadline")
+            require(re.fullmatch(rf"artifact retry-{tag} [1-9][0-9]{{1,2}} Silent [1-9][0-9]{{6}}", clip),
+                    "missing or unexpected recovery clip")
+            same_operation = case == "StartTimeout"
+            if not same_operation:
+                operation += 1
+            require(recovery == f"recovered {tag} {operation}", "wrong retry identity")
+            actions.append(dict(case=case, dpi=dpi, **{cause + "_us": elapsed},
+                                target=target, same_operation=same_operation))
+            outputs["retry-" + tag] = "Silent"
+    return outputs, actions
+
+
+def check_outputs(folder, lines, record, outputs, *, readiness=False):
     require({p.stem for p in (folder / "clips").glob("*.mp4")} == set(outputs), "partial artifact policy")
     seen = set()
     for line in lines:
@@ -78,7 +112,12 @@ def faults(folder, lines, record):
             require(track["codec_name"] == "aac" and track["profile"] == "LC" and
                     int(track["sample_rate"]) == 48000 and track["channels"] == 2, "fault AAC policy")
             audio_stream(path, audio, len(ids), 60, recovery=True)
-        record({"tag": tag, "frames": len(ids), "audio": audio})
+        summary = {"tag": tag, "frames": len(ids), "audio": audio}
+        if readiness:
+            require(78 <= len(ids) <= 96, "wrong recovery duration")
+            video_policy(path, video, 640, 360, 60, len(ids), elapsed)
+            summary["rate"] = changing(ids, len(ids), 60)
+        record(summary)
     require(seen == set(outputs), "missing results")
     record({"artifacts": len(outputs), "retry_passes": sum(s.startswith("retry-") for s in seen),
             "audio_errors": sum(s.startswith("audio-error ") for s in lines)})
@@ -119,7 +158,12 @@ def run(stamp):
             print(json.dumps(value))
             stream.write(json.dumps(value) + "\n")
         if lines[0] == "mode Faults":
-            faults(folder, lines, record)
+            check_outputs(folder, lines, record, fault_receipts(lines))
+        elif lines[0] == "mode Readiness":
+            outputs, actions = readiness_receipts(lines)
+            for action in actions:
+                record(action)
+            check_outputs(folder, lines, record, outputs, readiness=True)
         elif lines[0] == "mode Lifecycle":
             resources(folder, lines, record)
         else:

@@ -261,7 +261,9 @@ class TraceTest(unittest.TestCase):
         direct = target[target.index("fn bind("):target.index("fn start(")]
         self.assertIn("Target::bind_requested(", direct)
         self.assertIn("Some(self.monitor)", direct)
-        marks = [binding.index(k) for k in ("checked_display(roi, bounds)?", "expected.is_some_and(",
+        self.assertIn("if before.0.is_null()", target)
+        self.assertEqual(target.count("Dpi::physical()?"), 2)
+        marks = [binding.index(k) for k in ("Dpi::physical()?", "checked_display(roi, bounds)?", "expected.is_some_and(",
                                               "runtime::keep_code_loaded()?", "Self::open(",
                                               "interop.CreateForWindow(super::guarded::window(info.rcMonitor)?)")]
         self.assertEqual(marks, sorted(marks))

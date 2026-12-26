@@ -1,5 +1,6 @@
 //! All failures are explicit injections within the disposable, silent test build.
 use super::*;
+mod readiness;
 use std::io::{self, Write};
 
 fn event(rx: &Receiver<Notice>) -> Result<Notice> {
@@ -78,12 +79,7 @@ impl Camera {
         if !matches!(event(&rx)?,Notice::Retired(i) if i==id) {
             return Err(Error::Stale);
         }
-        if self.out.join("scratch").exists()
-            && fs::read_dir(self.out.join("scratch"))?.next().is_some()
-        {
-            return Err(Error::new("temporary stream leak"));
-        }
-        Ok(())
+        self.empty_scratch()
     }
 
     pub(super) fn retire_recording(&mut self, i: usize, cancel: bool) -> Result<()> {

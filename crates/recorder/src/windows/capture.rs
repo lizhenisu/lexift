@@ -74,7 +74,22 @@ impl std::ops::Deref for Capture<'_> {
         self.prepared
     }
 }
-struct Dpi(DPI_AWARENESS_CONTEXT);
+pub(super) struct Dpi(DPI_AWARENESS_CONTEXT);
+impl Dpi {
+    pub(super) fn physical() -> Result<Self> {
+        // SAFETY: Only the calling worker thread changes. Reject failure
+        // before resolving either a display or the controlled window.
+        let before =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        // This API returns null on failure. -1 is the valid UNAWARE context.
+        if before.0.is_null() {
+            return Err(Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
+        Ok(Self(before))
+    }
+}
 impl Drop for Dpi {
     fn drop(&mut self) {
         unsafe {
@@ -201,9 +216,7 @@ impl Target {
         bounds: Rect,
         expected: Option<HMONITOR>,
     ) -> Result<Self> {
-        let _dpi = Dpi(unsafe {
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-        });
+        let _dpi = Dpi::physical()?;
         let _apartment = Apartment::new()?;
         let (monitor, info) = checked_display(roi, bounds)?;
         if expected.is_some_and(|handle| handle != monitor) {
@@ -243,9 +256,7 @@ impl Device {
         #[cfg(feature = "prepare-profile")] mut profile: Option<&mut dyn DeviceObserver>,
         #[cfg(feature = "adapter-profile")] mut experiment: Option<&mut dyn AdapterExperiment>,
     ) -> Result<Self> {
-        let dpi = Dpi(unsafe {
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-        });
+        let dpi = Dpi::physical()?;
         if roi.right <= roi.left
             || roi.bottom <= roi.top
             || (roi.right - roi.left) % 2 != 0
@@ -639,7 +650,39 @@ mod policy_tests {
     use windows::Win32::Foundation::E_FAIL;
 
     #[test]
-    fn optional_hardware_can_retry_only_before_binding() {
+    fn physical_coordinates_restore_both_thread_contexts() {
+        use super::Dpi;
+        use windows::Win32::UI::HiDpi::*;
+
+        std::thread::spawn(|| {
+            // SAFETY: Change only this private thread, which owns no windows.
+            let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) };
+            assert!(!old.0.is_null());
+            let _restore = Dpi(old);
+            let check = |expected| {
+                // SAFETY: Read-only comparison of the current thread context.
+                assert!(unsafe {
+                    AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), expected).as_bool()
+                });
+            };
+            check(DPI_AWARENESS_CONTEXT_UNAWARE);
+            {
+                let _device = Dpi::physical().unwrap();
+                check(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                {
+                    let _target = Dpi::physical().unwrap();
+                    check(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                }
+                check(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+            check(DPI_AWARENESS_CONTEXT_UNAWARE);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn optional_hardware_falls_back_once_before_streaming() {
         for (candidate, works, implicit, expected, success) in [
             (None, true, true, vec![None], true),
             (None, false, false, vec![None], false),

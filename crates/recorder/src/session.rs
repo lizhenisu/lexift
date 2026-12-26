@@ -99,6 +99,7 @@ pub enum Event {
     CountdownFailed,
     ReadyRestored,
     StartRejected,
+    AudioStartRejected,
     ConfigureVideo(Video),
     ConfigureAudio(lexift_media::audio::Mode),
     VideoConfigured,
@@ -289,7 +290,8 @@ impl State {
             (Phase::Ready, Event::Start) if self.audio_ready => {
                 (Phase::Starting, Some(Action::Start))
             }
-            (Phase::Starting, Event::StartRejected) => {
+            (Phase::Starting, Event::StartRejected) => (Phase::Ready, None),
+            (Phase::Starting, Event::AudioStartRejected) => {
                 self.audio_ready = false;
                 (Phase::Ready, None)
             }
@@ -513,7 +515,32 @@ mod tests {
         assert!(send(&mut s, Event::ConfigureVideo(Video::default())).is_none());
     }
     #[test]
-    fn rejected_start_preserves_preparation_and_requires_explicit_reprepare() {
+    fn retry_after_video_failure_keeps_the_approved_audio_and_rejects_late_start() {
+        use lexift_media::audio::Mode;
+        for mode in [Mode::Silent, Mode::System, Mode::Microphone, Mode::Mixed] {
+            let mut s = state();
+            send(&mut s, Event::ViewReady);
+            send(&mut s, Event::BackendReady);
+            if mode != Mode::Silent {
+                send(&mut s, Event::ConfigureAudio(mode));
+                send(&mut s, Event::AudioConfigured);
+            }
+            assert_eq!(send(&mut s, Event::Start), Some(Action::Start));
+            let failed = s.identity;
+            send(&mut s, Event::StartRejected);
+            assert_eq!(s.phase, Phase::Ready);
+            assert_eq!(s.audio, mode);
+            assert!(s.audio_ready);
+            assert_eq!(send(&mut s, Event::Start), Some(Action::Start));
+            assert!(s.apply(failed, Event::Started).is_none());
+            assert_eq!(s.phase, Phase::Starting);
+            send(&mut s, Event::Started);
+            assert_eq!(s.phase, Phase::Recording);
+        }
+    }
+
+    #[test]
+    fn audio_failure_preserves_preparation_and_requires_explicit_reprepare() {
         let b = Rect {
             left: 0,
             top: 0,
@@ -525,7 +552,7 @@ mod tests {
         send(&mut state, Event::BackendReady);
         send(&mut state, Event::Start);
         let old = state.identity;
-        send(&mut state, Event::StartRejected);
+        send(&mut state, Event::AudioStartRejected);
         assert_eq!(state.phase, Phase::Ready);
         assert!(!state.audio_ready);
         assert!(send(&mut state, Event::Start).is_none());

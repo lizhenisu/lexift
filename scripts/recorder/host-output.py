@@ -412,6 +412,24 @@ def interaction_proof(setup, events, reference=None):
     def rows(name):
         return [e for e in events if e["step"] == name]
 
+    if setup.get("device_proof"):
+        order = ("ready", "device-rejection", "started", "device-retry", "preview", "saved")
+        require(setup["device_proof"] is True and setup.get("audio") is False and
+                setup.get("fps") == 60 and setup.get("language") in ("zh", "en") and
+                setup.get("dpi") in (96, 120) and
+                [e["step"] for e in events if e["step"] in order] == list(order),
+                "device failure or retry order")
+        rejection = rows("device-rejection")[0]
+        require(set(rejection) == {"step", "prepare_ms", "start_ms", "retry", "timer", "retired", "exports"}
+                and all(rejection[k] is True for k in ("retry", "timer", "retired"))
+                and all(type(rejection[k]) is int for k in ("prepare_ms", "start_ms", "exports"))
+                and 5000 <= rejection["prepare_ms"] < 8500 and 0 < rejection["start_ms"] < rejection["prepare_ms"]
+                and rejection["exports"] == 0, "invalid device rejection")
+        require(rows("device-retry")[0].get("feedback_cleared") is True and
+                not any(rows(name) for name in ("audio-toggle", "audio-selection", "audio-rejection")),
+                "old error survived retry or sound changed")
+    else:
+        require(not rows("device-rejection") and not rows("device-retry"), "unrequested device fault")
     if setup.get("audio_proof"):
         rejection = rows("audio-rejection")
         require(setup.get("audio") and setup.get("scene_proof") and setup.get("synthetic_input") == "Mixed"
@@ -729,6 +747,11 @@ def review(stamp, audit=False):
     reference = system_reference(folder, audit) if setup.get("missing_media") else None
     interaction_proof(setup, events, reference)
     delayed = delay_checks.receipts(setup, events)
+    if setup.get("device_proof"):
+        meta = probe(folder / "record-1-device-timeout.png", "-show_streams")["streams"][0]
+        dpi = setup["dpi"]
+        require(meta["codec_name"] == "png" and
+                (meta["width"], meta["height"]) == (620*dpi//96, 60*dpi//96), "device alert geometry")
     if setup.get("audio_proof"):
         # The preview includes a native resize frame outside the GPUI client.
         # Use the Win32 client measurement independently checked against the

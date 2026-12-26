@@ -22,6 +22,26 @@ check_gain = review["check_gain"]
 
 
 class HostEvidence(unittest.TestCase):
+    def test_failed_graphics_readiness_needs_immediate_silent_retry(self):
+        setup = dict(device_proof=True, dpi=96, language="en", audio=False, fps=60)
+        rejection = dict(step="device-rejection", prepare_ms=5080, start_ms=4700,
+                         retry=True, timer=True, retired=True, exports=0)
+        valid = [dict(step="ready"), rejection, dict(step="started"),
+                 dict(step="device-retry", feedback_cleared=True), dict(step="preview"), dict(step="saved")]
+        interaction_proof(setup, valid)
+        for bad in [valid[1:], valid + [valid[2]], valid + [dict(step="audio-toggle")],
+                    valid[:3]+[dict(step="device-retry", feedback_cleared=False)]+valid[4:],
+                    valid[:1]+[valid[2], valid[1]]+valid[3:]]:
+            with self.assertRaises(AssertionError):
+                interaction_proof(setup, bad)
+        for field, value in [("retry", False), ("timer", False), ("retired", 1), ("exports", 1),
+                             ("prepare_ms", 4999), ("prepare_ms", 8500), ("start_ms", 5080)]:
+            with self.subTest(field=field), self.assertRaises(AssertionError):
+                interaction_proof(setup, [valid[0], {**rejection, field: value}] + valid[2:])
+        for bad in [dict(device_proof=False), dict(audio=True), dict(fps=30), dict(dpi=144)]:
+            with self.assertRaises(AssertionError):
+                interaction_proof({**setup, **bad}, valid)
+
     def test_access_denial_timeout_and_interruption_belong_to_one_retry(self):
         setup = dict(audio_proof=True, scene_proof=True, audio=True, synthetic_input="Mixed")
         rows = [

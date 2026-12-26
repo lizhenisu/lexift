@@ -71,7 +71,8 @@ pub(super) fn run() -> Result<()> {
     }
     // SAFETY: The dedicated process exits after the one test run.
     if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
-        .is_invalid()
+        .0
+        .is_null()
     {
         return Err(deny());
     }

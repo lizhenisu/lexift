@@ -5,7 +5,7 @@ use super::{
 use lexift_capture::Rect;
 use std::{
     io::{self, ErrorKind, Read},
-    sync::mpsc::{Receiver, SyncSender, TryRecvError},
+    sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
@@ -96,7 +96,10 @@ impl DeviceWait {
     ) -> io::Result<bool> {
         let reply = if wait {
             rx.recv_timeout(self.remaining())
-                .map_err(|_| ErrorKind::TimedOut)?
+                .map_err(|error| match error {
+                    RecvTimeoutError::Timeout => ErrorKind::TimedOut,
+                    RecvTimeoutError::Disconnected => ErrorKind::BrokenPipe,
+                })?
         } else {
             match rx.try_recv() {
                 Ok(value) => value,
@@ -190,6 +193,11 @@ mod tests {
         tx.try_send([READY, 0, 110]).unwrap();
         assert!(expired.complete(&rx, true, || 150).is_err());
         drop(tx);
-        assert!(pending.complete(&rx, false, || 150).is_err());
+        for block in [false, true] {
+            assert_eq!(
+                pending.complete(&rx, block, || 150).unwrap_err().kind(),
+                ErrorKind::BrokenPipe
+            );
+        }
     }
 }

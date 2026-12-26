@@ -16,6 +16,8 @@ mod audio_source;
 #[path = "synthetic.rs"]
 mod audio_source;
 mod bridge;
+#[cfg(feature = "native-tests")]
+pub(crate) use bridge::device_probe;
 mod capture;
 mod diagnostics;
 #[cfg(feature = "native-tests")]

@@ -10,14 +10,14 @@ pub(super) struct Scenes {
     jobs: BTreeMap<&'static str, Task<()>>,
     section: usize,
     choosing: bool,
-    pub(super) audio_alert: Option<&'static str>,
+    pub(super) startup_alert: Option<&'static str>,
 }
 impl Session {
     pub(super) fn capture_controls(&mut self, profile: &Profile, cx: &mut AsyncApp) {
         let Some(dir) = profile.evidence.as_deref() else {
             return;
         };
-        // Four menus, ready/countdown/active/pause, two audio rejections
+        // Four menus, ready/countdown/active/pause, two startup alerts
         // and the interrupted preview title. At most one image per label.
         const MAX_SCENES: usize = 4 + 4 + 2 + 1;
         if !profile.test_selection || !approved(dir) || self.proof.jobs.len() >= MAX_SCENES {
@@ -36,7 +36,7 @@ impl Session {
                 4 => "menu-4",
                 _ => return,
             },
-            Phase::Ready => self.proof.audio_alert.take().unwrap_or("ready"),
+            Phase::Ready => self.proof.startup_alert.take().unwrap_or("ready"),
             Phase::PendingSave
                 if self.artifact.as_ref().is_some_and(|a| {
                     matches!(

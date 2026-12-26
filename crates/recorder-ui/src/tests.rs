@@ -275,6 +275,61 @@ fn shortcut_feedback_keeps_the_clock_visible_and_the_controls_live(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn retry_after_video_failure_dismisses_the_previous_alert(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        super::init(cx);
+        Appearance::default().install(cx);
+    });
+    for keyboard in [false, true] {
+        let output = Rc::new(RefCell::new(Vec::new()));
+        let log = output.clone();
+        let mut owner = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(620.), px(60.)), |w, cx| {
+                let bar = cx.new(|cx| {
+                    let mut t = Toolbar::new(presentation(Phase::Ready), cx);
+                    t.report(
+                        Feedback::new("屏幕采集失败，请重试", "Screen capture failed. Try again."),
+                        cx,
+                    );
+                    t
+                });
+                bar.focus_handle(cx).focus(w, cx);
+                App::subscribe(cx, &bar, move |_, event: &ToolbarEvent, _| {
+                    log.borrow_mut().push(event.clone())
+                })
+                .detach();
+                owner = Some(bar.clone());
+                Root::new(bar, w, cx)
+            })
+            .into();
+        let owner = owner.unwrap();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("record-feedback").visible());
+            if keyboard {
+                owner.update(cx, |bar, cx| bar.commit(cx));
+            } else {
+                w.click("record-start", cx);
+            }
+            owner.update(cx, |bar, cx| {
+                bar.commit(cx);
+                bar.set_presentation(presentation(Phase::Recording), cx);
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("record-feedback").is_none());
+            assert!(w.find("record-pause").visible());
+            w.remove_window();
+        })
+        .unwrap();
+        assert_eq!(&*output.borrow(), &[ToolbarEvent::Request(Event::Start)]);
+        drop(owner);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
 fn language_switch_relabels_the_current_alert_without_restarting_its_timer(
     cx: &mut TestAppContext,
 ) {

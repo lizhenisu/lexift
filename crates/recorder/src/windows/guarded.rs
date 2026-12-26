@@ -178,6 +178,11 @@ fn diagnostic_folder(
     Some(destination)
 }
 
+pub(super) fn device_timeout(workspace: &std::path::Path, request: &crate::Prepare) -> bool {
+    request.identity.session == 1
+        && diagnostic_folder(workspace, request, "record-device-timeout").is_some()
+}
+
 pub(super) fn missing_media(workspace: &std::path::Path, request: &crate::Prepare) -> bool {
     request.identity.session == 1
         && diagnostic_folder(workspace, request, "record-missing-media").is_some()

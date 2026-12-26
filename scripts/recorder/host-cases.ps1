@@ -31,6 +31,7 @@ function Open-RecordToolbar {
     if ($ReadOnlyScene){Test-ScenePreparation $pair}
     if ($MediaModules -ne 'None'){Write-MediaPresence 'selected'}
     if ($MissingMedia){Test-NoMediaRecovery}
+    if ($DeviceProof){$script:deviceBegan=[Diagnostics.Stopwatch]::StartNew()}
     if ($ShapedSelection -and $shapePass -eq 2) {
         Invoke-Control $pair.main 'anno-output-more'
         Invoke-RecordControl $pair.main 'record-selection'
@@ -259,6 +260,37 @@ function Confirm-AudioAlert([IntPtr]$Window,[string]$Code,[string]$Caption,[stri
     }
 }
 
+function Test-DeviceTimeout([IntPtr]$Toolbar) {
+    $script:stage='device-timeout'
+    Confirm-DisposableHost
+    $caption=if ($Language -ceq 'zh'){'屏幕采集失败，请重试'}else{'Screen capture failed. Try again.'}
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    Invoke-RecordControl $Toolbar 'record-start'
+    $alert=Wait-RecordControl $Toolbar 'record-feedback' ('^'+[regex]::Escape($caption)+'$') -Timeout 8500
+    $fromStart=$timer.ElapsedMilliseconds
+    $total=$deviceBegan.ElapsedMilliseconds
+    if ($total -lt 5000 -or $total -ge 8500 -or $fromStart -le 0) {throw 'unexpected device deadline'}
+    $client=[Desktop]::Client($app.Id,$Toolbar)
+    $record=Wait-RecordControl $Toolbar 'record-start' -Timeout 900
+    $countdown=Wait-RecordControl $Toolbar 'record-timer' -Timeout 900
+    if ($alert.name -cne $caption -or $alert.x -lt $client.Left -or $alert.y -lt $client.Top -or
+        $alert.x+$alert.width -gt $countdown.x -or $alert.y+$alert.height -gt $client.Bottom+1 -or
+        $countdown.x+$countdown.width -gt $record.x) {throw 'overlapping retry controls'}
+    Wait-RecorderHotkeys $true
+    Assert-RecordReleased
+    $image=Join-Path $directory 'record-1-device-timeout.png'
+    while (!(Test-Path -LiteralPath $image -PathType Leaf)) {
+        if ($deviceBegan.ElapsedMilliseconds -gt 9000 -or ![Desktop]::Owned($app.Id,$Toolbar)) {
+            throw 'missing device feedback image'
+        }
+        [Threading.Thread]::Sleep(15)
+    }
+    if ([IO.Directory]::GetFileSystemEntries($exports).Length -or
+        [Desktop]::Find($app.Id,$previewTitle) -ne [IntPtr]::Zero) {throw 'rejected start published output'}
+    Write-Record 'review.jsonl' @{step='device-rejection';prepare_ms=$total;start_ms=$fromStart;
+        retry=$true;timer=$true;retired=$true;exports=0}
+}
+
 function Test-AudioFaults([IntPtr]$Toolbar){
     $script:stage='audio-access'
     Invoke-RecordControl $Toolbar 'record-audio'
@@ -314,6 +346,7 @@ function Start-Recording([IntPtr]$Toolbar){
         Invoke-RecordControl $Toolbar "record-$FrameRate"
         Wait-RecordControl $Toolbar 'record-start'|Out-Null
     }
+    if ($DeviceProof){Test-DeviceTimeout $Toolbar}
     if ($AudioProof){Test-AudioFaults $Toolbar}
     if ($Audio) {
         $script:stage='audio-options'
@@ -361,6 +394,10 @@ function Start-Recording([IntPtr]$Toolbar){
     Write-Record 'review.jsonl' @{step='started';input_to_controls_ms=$timer.ElapsedMilliseconds;countdown=[bool]$Delay}
     Wait-RecorderHotkeys $false
     Assert-LockedRecordingOptions $Toolbar 'running'
+    if ($DeviceProof) {
+        if ((Read-RecordControls $Toolbar).ContainsKey('record-feedback')) {throw 'stale device error'}
+        Write-Record 'review.jsonl' @{step='device-retry';feedback_cleared=$true}
+    }
     if ($held.Count) {
         $script:stage='conflict'
         $message=switch ($Conflict) {

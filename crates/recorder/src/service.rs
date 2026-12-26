@@ -15,6 +15,8 @@ pub(super) enum Message {
         request: Prepare,
         listener: Listener,
         layer: Option<crate::layer::Active>,
+        #[cfg(feature = "native-tests")]
+        device_hold: Option<crate::windows::device_probe::Hold>,
         #[cfg(feature = "prepare-profile")]
         probe: Option<Box<crate::windows::preparation::Host>>,
     },
@@ -214,9 +216,31 @@ impl Recorder {
             request,
             listener,
             None,
+            #[cfg(feature = "native-tests")]
+            None,
             #[cfg(feature = "prepare-profile")]
             None,
         )
+    }
+
+    /// Withhold a real device reply for one controlled window. Never grant
+    /// frames to this worker. A subsequent retry gets a fresh capture.
+    #[cfg(feature = "native-tests")]
+    pub fn prepare_wait_for_test(
+        &self,
+        request: Prepare,
+        listener: Listener,
+    ) -> Result<crate::DeviceTicket> {
+        let (hold, ticket) = crate::windows::device_probe::Hold::arm(&request)?;
+        self.begin(
+            request,
+            listener,
+            None,
+            Some(hold),
+            #[cfg(feature = "prepare-profile")]
+            None,
+        )?;
+        Ok(ticket)
     }
 
     /// Only the explicit diagnostic can request the fixed timing reply.
@@ -228,7 +252,7 @@ impl Recorder {
         listener: Listener,
     ) -> Result<crate::PreparationTicket> {
         let (probe, ticket) = crate::windows::preparation::Host::arm(&request)?;
-        self.begin(request, listener, None, Some(probe))?;
+        self.begin(request, listener, None, None, Some(probe))?;
         Ok(ticket)
     }
 
@@ -242,7 +266,7 @@ impl Recorder {
     ) -> Result<crate::PreparationWait> {
         let (mut probe, _) = crate::windows::preparation::Host::arm(&request)?;
         let wait = probe.withhold();
-        self.begin(request, listener, None, Some(probe))?;
+        self.begin(request, listener, None, None, Some(probe))?;
         Ok(wait)
     }
 
@@ -258,6 +282,8 @@ impl Recorder {
             request,
             listener,
             Some(crate::layer::Active::new(layer)),
+            #[cfg(feature = "native-tests")]
+            None,
             #[cfg(feature = "prepare-profile")]
             None,
         )
@@ -268,6 +294,7 @@ impl Recorder {
         request: Prepare,
         listener: Listener,
         layer: Option<crate::layer::Active>,
+        #[cfg(feature = "native-tests")] device_hold: Option<crate::windows::device_probe::Hold>,
         #[cfg(feature = "prepare-profile")] mut probe: Option<
             Box<crate::windows::preparation::Host>,
         >,
@@ -301,6 +328,8 @@ impl Recorder {
             request,
             listener: observed,
             layer,
+            #[cfg(feature = "native-tests")]
+            device_hold,
             #[cfg(feature = "prepare-profile")]
             probe,
         })?;

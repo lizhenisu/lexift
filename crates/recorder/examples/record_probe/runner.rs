@@ -171,12 +171,7 @@ impl Camera {
         }
         Ok(())
     }
-    fn prepare(
-        &mut self,
-        index: usize,
-        video: Video,
-        high_res: bool,
-    ) -> Result<(Identity, Receiver<Notice>)> {
+    fn request(&mut self, index: usize, video: Video, high_res: bool) -> Result<Prepare> {
         let hwnd = HWND(self.sources[index] as _);
         self.command(index, 2)?;
         let mut r = RECT::default();
@@ -194,13 +189,29 @@ impl Camera {
             operation: self.seq,
             request: 1,
         };
-        let request = Prepare {
+        Ok(Prepare {
             identity,
             video,
             bounds: Rect::new(r.left, r.top, r.left + w, r.top + h),
             monitor_bounds: Rect::new(r.left, r.top, r.right, r.bottom),
             excluded_windows: vec![],
-        };
+        })
+    }
+    fn empty_scratch(&self) -> Result<()> {
+        let scratch = self.out.join("scratch");
+        if scratch.exists() && fs::read_dir(scratch)?.next().is_some() {
+            return Err(Error::new("temporary stream leak"));
+        }
+        Ok(())
+    }
+    fn prepare(
+        &mut self,
+        index: usize,
+        video: Video,
+        high_res: bool,
+    ) -> Result<(Identity, Receiver<Notice>)> {
+        let request = self.request(index, video, high_res)?;
+        let identity = request.identity;
         let (send, rx) = sync_channel(64);
         self.host.prepare(
             request,
@@ -211,10 +222,7 @@ impl Camera {
         if !matches!(receive(&rx,"prepare")?,Notice::Prepared(i) if i==identity) {
             return Err(Error::Stale);
         }
-        let scratch = self.out.join("scratch");
-        if scratch.exists() && fs::read_dir(scratch)?.next().is_some() {
-            return Err(Error::new("preparation started writing"));
-        }
+        self.empty_scratch()?;
         self.command(index, 1)?;
         Ok((identity, rx))
     }
@@ -346,6 +354,7 @@ impl Camera {
         match mode {
             #[cfg(feature = "prepare-profile")]
             "Prepare" => self.measure_preparation(),
+            "Readiness" => self.readiness(),
             "Faults" => self.faults(),
             "Lifecycle" => self.lifecycle(),
             #[cfg(feature = "heap-stats")]
@@ -432,7 +441,8 @@ pub fn run() -> Result<()> {
     restrict_recording_for_test(pid, &sources)?;
     // SAFETY: This is the new verification process prior to any window.
     if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
-        .is_invalid()
+        .0
+        .is_null()
     {
         return Err(Error::new("dpi"));
     }

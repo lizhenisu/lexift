@@ -252,21 +252,11 @@ def synchronization(video, audio, fps, active):
             "drift_upper_ms": drift + uncertainty*2}
 
 
-def inspect(task, *, diagnostic=False):
-    path, parts, long = task
-    start = time.monotonic()
-    (_, number, dpi, fps, quality, audio, width, height, count, duration,
-     source_frames, changes, samples, submitted, encoded, sealed, finalize,
-     capture, conversion, submit, texture) = parts
-    fps, count, w, h = int(fps), int(count), int(width), int(height)
-    streams = probe(path, "-show_streams")["streams"]
-    require(len(streams) == 1 + (audio != "Silent"), "stream count")
-    v = next(item for item in streams if item["codec_type"] == "video")
+def video_policy(path, v, w, h, fps, count, duration):
     require(v["codec_name"] == "h264" and v["profile"] == "High" and v["pix_fmt"] == "yuv420p",
             "codec policy")
     require((v["width"], v["height"]) == (w, h), "unexpected dimensions")
     require(Fraction(v["avg_frame_rate"]) == fps and int(v["nb_frames"]) == count, "cadence")
-    require(int(encoded) > 0 and int(sealed) > 0, "encoding observations")
     tb = Fraction(v["time_base"])
     require(abs(Fraction(v["duration"]) - Fraction(count, fps)) <= tb + Fraction(1, 1000000),
             "video duration")
@@ -280,7 +270,20 @@ def inspect(task, *, diagnostic=False):
     for i, f in enumerate(frames):
         require(all(f.get(k) == value for k, value in colors.items()), "decoded color fields")
         require(abs(f["pts"]*tb - Fraction(i, fps)) <= tb, "nonuniform PTS")
-    del frames
+
+
+def inspect(task, *, diagnostic=False):
+    path, parts, long = task
+    start = time.monotonic()
+    (_, number, dpi, fps, quality, audio, width, height, count, duration,
+     source_frames, changes, samples, submitted, encoded, sealed, finalize,
+     capture, conversion, submit, texture) = parts
+    fps, count, w, h = int(fps), int(count), int(width), int(height)
+    streams = probe(path, "-show_streams")["streams"]
+    require(len(streams) == 1 + (audio != "Silent"), "stream count")
+    v = next(item for item in streams if item["codec_type"] == "video")
+    require(int(encoded) > 0 and int(sealed) > 0, "encoding observations")
+    video_policy(path, v, w, h, fps, count, duration)
     ids, flashes = video_stream(path)
     rate = changing(ids, count, fps)
     require(int(changes) >= (27 if fps == 30 else 54) * count / fps, "submission rate")

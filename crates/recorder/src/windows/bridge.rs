@@ -106,6 +106,8 @@ fn bytes(roi: Rect, monitor: Rect) -> io::Result<usize> {
         .map_err(|_| ErrorKind::InvalidInput.into())
 }
 
+#[cfg(feature = "native-tests")]
+pub(crate) mod device_probe;
 mod opening;
 use opening::{DeviceWait, Wake};
 
@@ -488,6 +490,8 @@ pub(super) struct Capture {
     notice: Arc<Notice>,
     texture: u64,
     device_wait: Option<DeviceWait>,
+    #[cfg(feature = "native-tests")]
+    device_hold: Option<device_probe::Hold>,
 }
 impl Drop for Capture {
     fn drop(&mut self) {
@@ -517,6 +521,7 @@ impl Capture {
         monitor: Rect,
         notice: Arc<Notice>,
         clean: bool,
+        #[cfg(feature = "native-tests")] device_hold: Option<device_probe::Hold>,
         #[cfg(feature = "prepare-profile")] profile: Option<&mut preparation::Host>,
     ) -> windows::core::Result<PendingCapture> {
         Self::start(
@@ -524,6 +529,8 @@ impl Capture {
             monitor,
             notice,
             clean,
+            #[cfg(feature = "native-tests")]
+            device_hold,
             #[cfg(feature = "prepare-profile")]
             profile,
         )
@@ -534,6 +541,7 @@ impl Capture {
         monitor: Rect,
         notice: Arc<Notice>,
         clean: bool,
+        #[cfg(feature = "native-tests")] device_hold: Option<device_probe::Hold>,
         #[cfg(feature = "prepare-profile")] mut profile: Option<&mut preparation::Host>,
     ) -> io::Result<PendingCapture> {
         let len = bytes(roi, monitor)?;
@@ -545,19 +553,8 @@ impl Capture {
                 right: monitor.right,
                 bottom: monitor.bottom,
             };
-            use windows::Win32::UI::HiDpi::{
-                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
-            };
-            // SAFETY: The host's worker may not inherit the test controller's
-            // thread-local awareness. Always restore its previous mode.
-            let previous =
-                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-            if previous.is_invalid() {
-                return denied();
-            }
-            let checked = super::guarded::window(r);
-            unsafe { SetThreadDpiAwarenessContext(previous) };
-            let h = checked.map_err(|_| ErrorKind::PermissionDenied)?;
+            let _dpi = capture::Dpi::physical().map_err(|_| ErrorKind::PermissionDenied)?;
+            let h = super::guarded::window(r).map_err(|_| ErrorKind::PermissionDenied)?;
             (
                 super::guarded::owner().ok_or(ErrorKind::PermissionDenied)?,
                 h.0 as isize,
@@ -623,6 +620,8 @@ impl Capture {
             notice: notice.clone(),
             texture: 0,
             device_wait: None,
+            #[cfg(feature = "native-tests")]
+            device_hold,
         };
         let h = source.child.as_raw_handle();
         lexift_worker::verify_child(&source.child)?;
@@ -654,11 +653,25 @@ impl Capture {
         let incoming = extension.clone();
         #[cfg(feature = "prepare-profile")]
         let hold = profile.as_ref().and_then(|probe| probe.hold.clone());
+        #[cfg(feature = "native-tests")]
+        let mut device_probe = source
+            .device_hold
+            .as_ref()
+            .map(|h| h.reader(&source.child))
+            .transpose()?;
         source.pump = Some(
             thread::Builder::new()
                 .name("lexift-source-reader".into())
                 .spawn(move || {
                     while let Ok(response) = read(&mut output) {
+                        #[cfg(feature = "native-tests")]
+                        if let Some(probe) = &mut device_probe {
+                            match probe.withhold(response) {
+                                Some(false) => {}
+                                Some(true) => continue,
+                                None => break,
+                            }
+                        }
                         #[cfg(feature = "prepare-profile")]
                         if let Some(target) = &incoming {
                             if response[0] != READY
@@ -814,9 +827,21 @@ impl Capture {
         }
         if let Some(pending) = self.device_wait {
             self.notice.consume();
-            let completed = pending
-                .complete(&self.updates, block, || capture::qpc_100ns().unwrap_or(0))
-                .map_err(|_| fail())?;
+            #[cfg(feature = "native-tests")]
+            if block && let Some(hold) = &self.device_hold {
+                hold.waiting();
+            }
+            let result =
+                pending.complete(&self.updates, block, || capture::qpc_100ns().unwrap_or(0));
+            #[cfg(feature = "native-tests")]
+            if let Some(hold) = &self.device_hold
+                && matches!(&result, Err(error) if error.kind() == ErrorKind::TimedOut)
+                && pending.remaining().is_zero()
+                && !self.interrupted()
+            {
+                hold.expired();
+            }
+            let completed = result.map_err(|_| fail())?;
             if self.interrupted() || block && !completed {
                 return Err(fail());
             }
@@ -852,6 +877,13 @@ impl Capture {
         self.grant(REFRESH)
     }
     fn send_command(&mut self, command: u8) -> windows::core::Result<i64> {
+        #[cfg(feature = "native-tests")]
+        if command != BIND
+            && let Some(hold) = &self.device_hold
+        {
+            hold.invalid();
+            return Err(windows::core::Error::from_hresult(E_FAIL));
+        }
         if self.interrupted() || (command != BIND && self.device_wait.is_some()) {
             return Err(windows::core::Error::from_hresult(E_FAIL));
         }
@@ -865,6 +897,10 @@ impl Capture {
             .ok_or_else(reject)?
             .write_all(&grant)
             .map_err(|_| reject())?;
+        #[cfg(feature = "native-tests")]
+        if let Some(hold) = &self.device_hold {
+            hold.bound();
+        }
         Ok(time)
     }
     fn grant(&mut self, command: u8) -> windows::core::Result<i64> {

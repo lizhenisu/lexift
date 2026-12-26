@@ -188,6 +188,9 @@ impl Toolbar {
         if self.pending || self.section.is_some() {
             return;
         }
+        if event == Event::Start && self.feedback.take().is_some() {
+            cx.notify();
+        }
         self.pending = true;
         cx.emit(ToolbarEvent::Request(event));
     }

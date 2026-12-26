@@ -31,6 +31,10 @@ struct Job {
     prepare_only: bool,
     #[cfg(feature = "native-tests")]
     audio_proof: Option<guarded::AudioProof>,
+    #[cfg(feature = "native-tests")]
+    device_hold: Option<device_probe::Hold>,
+    #[cfg(feature = "native-tests")]
+    device_ticket: Option<crate::DeviceTicket>,
     runtime: Option<Runtime>,
     estimated_texture_bytes: u64,
     wake: Option<SyncSender<Message>>,
@@ -71,6 +75,10 @@ impl Job {
             prepare_only: false,
             #[cfg(feature = "native-tests")]
             audio_proof: None,
+            #[cfg(feature = "native-tests")]
+            device_hold: None,
+            #[cfg(feature = "native-tests")]
+            device_ticket: None,
             workspace,
             runtime: None,
             estimated_texture_bytes: 0,
@@ -118,6 +126,8 @@ impl Job {
             self.request.monitor_bounds,
             self.arrival_notice(),
             self.layer.is_some(),
+            #[cfg(feature = "native-tests")]
+            self.device_hold.take(),
             #[cfg(feature = "prepare-profile")]
             self.probe.as_deref_mut(),
         )
@@ -172,6 +182,12 @@ impl Job {
         #[cfg(feature = "native-tests")]
         {
             self.audio_proof = guarded::AudioProof::new(&self.workspace, &self.request);
+            if self.device_hold.is_none() && guarded::device_timeout(&self.workspace, &self.request)
+            {
+                let (hold, ticket) = device_probe::Hold::arm(&self.request)?;
+                self.device_hold = Some(hold);
+                self.device_ticket = Some(ticket);
+            }
         }
         #[cfg(feature = "prepare-profile")]
         if let Some(profile) = &mut self.probe {
@@ -372,7 +388,13 @@ impl Job {
                 if let Err(error) = started {
                     self.capture.take();
                     self.encoder.take();
-
+                    #[cfg(feature = "native-tests")]
+                    if let Some(ticket) = self.device_ticket.take() {
+                        ticket.rejected()?;
+                        if error != Error::SourceLost {
+                            return Err(Error::Stale);
+                        }
+                    }
                     (self.listener)(Notice::StartRejected {
                         identity: id,
                         error,
@@ -1157,6 +1179,8 @@ pub(crate) fn run(
                 request,
                 listener,
                 layer,
+                #[cfg(feature = "native-tests")]
+                device_hold,
                 #[cfg(feature = "prepare-profile")]
                 probe,
             }) => {
@@ -1166,6 +1190,10 @@ pub(crate) fn run(
                     probe.stamp(preparation::Phase::Dispatch);
                     next.prepare_only = true;
                     next.probe = Some(probe);
+                }
+                #[cfg(feature = "native-tests")]
+                {
+                    next.device_hold = device_hold;
                 }
                 next.layer = layer;
                 next.wake = Some(sender.clone());
