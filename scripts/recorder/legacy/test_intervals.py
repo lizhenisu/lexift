@@ -28,15 +28,69 @@ def static_batch(mode, index, backend):
     return result
 
 
-def analyze(mode, batches):
+def with_members(mode):
+    batches = [static_batch(mode, i, b) for i, b in enumerate(order(mode))]
+    for batch, backend in zip(batches, order(mode), strict=True):
+        for row in batch:
+            job = row["cost"]
+            for i, point in enumerate([job["samples"][1], *job["interior"], job["samples"][2]]):
+                nt = i * 22_000_000
+                point.update(host_cpu_ticks=nt, worker_cpu_ticks=i*100 if backend == "next" else 0)
+    return batches
+
+
+def analyze(mode, batches, members=False):
     measured, missing = [], []
     for backend, batch in zip(order(mode), batches, strict=True):
-        rows = validate(batch, mode, backend, cycles=True, gaps=missing)
+        rows = validate(batch, mode, backend, cycles=True, gaps=missing, member_times=members)
         measured.append([dict(raw, **resource_cost(raw)) for raw in rows])
-    return interval_summary(mode, measured), missing
+    return interval_summary(mode, measured, member_times=members), missing
 
 
 class Tests(unittest.TestCase):
+    def test_member_clocks_never_replace_missing_job_cpu(self):
+        mode = "HdIntervals"
+        batches = with_members(mode)
+        job = batches[0][0]["cost"]
+        points = [job["samples"][1], *job["interior"]]
+        for field in ["user_ticks", "kernel_ticks"]:
+            points[1][field] = points[0][field]
+            points[3][field] = points[2][field]
+        for at in (2, 3):
+            points[at]["host_cpu_ticks"] = points[1]["host_cpu_ticks"]
+        report, missing = analyze(mode, batches, True)
+        self.assertEqual(missing, [])
+        self.assertEqual(report["missing_intervals"], 2)
+        self.assertIsNone(report["clips"][0]["intervals"][0]["cpu_pct"])
+        self.assertEqual(report["clips"][0]["intervals"][0]["member_cpu_ticks"], 22_000_000)
+        self.assertEqual(report["member_comparison"], dict(
+            both_zero=1, job_only=1, members_only=1, both_positive=45, max_difference_ticks=44_000_000))
+
+    def test_rejects_unscoped_or_regressing_process_counters(self):
+        mode = "CostIntervals"
+        valid = with_members(mode)
+        with self.assertRaises(ValueError):
+            analyze(mode, valid)
+        for field, value in (("host_cpu_ticks", 0), ("worker_cpu_ticks", 1),
+                             ("host_cpu_ticks", True), ("host_cpu_ticks", 1 << 63)):
+            data = deepcopy(valid)
+            data[0][0]["cost"]["interior"][2][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                analyze(mode, data, True)
+        for idx in (0, 1, 2, 3):
+            data = deepcopy(valid)
+            del data[idx][0]["cost"]["samples"][2]["worker_cpu_ticks"]
+            with self.assertRaises(ValueError):
+                analyze(mode, data, True)
+        for idx in (0, 3):
+            data = deepcopy(valid)
+            data[1][0]["cost"]["samples"][idx]["host_cpu_ticks"] = 9
+            with self.assertRaises(ValueError):
+                analyze(mode, data, True)
+        with self.assertRaises(ValueError):
+            validate(check.rows("CostSmoke", 0, "rc18"), "CostSmoke", "rc18", cycles=True, member_times=True)
+
+
     def test_two_static_clips_per_batch(self):
         for mode in INTERVALS:
             self.assertEqual(order(mode), ["rc18", "next", "next", "rc18"])

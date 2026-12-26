@@ -472,7 +472,7 @@ fn run() -> Test<()> {
         return Err("controlled window too small");
     }
     let job = metered
-        .then(|| accounting::Job::attach(legacy))
+        .then(|| accounting::Job::attach(legacy, intervals))
         .transpose()?;
     let work = out.join("scratch");
     fs::create_dir(&work).map_err(|_| "scratch")?;

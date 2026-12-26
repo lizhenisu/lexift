@@ -48,7 +48,10 @@ def stop_parts(row):
     return dict(zip(STOP_PARTS, durations, strict=True))
 
 
-def cost_samples(row, mode, backend, prior, checkpoints, cycles, gaps):
+MEMBER_TIMES = ("host_cpu_ticks", "worker_cpu_ticks")
+
+
+def cost_samples(row, mode, backend, prior, checkpoints, cycles, gaps, member_times=False):
     require(backend in {"rc18", "next"}, "unattributed job")
     cost = row["cost"]
     timed = checkpoints and backend == "next"
@@ -72,9 +75,15 @@ def cost_samples(row, mode, backend, prior, checkpoints, cycles, gaps):
     points = [*samples[:2], *interior, *samples[2:]]
     for n, item in enumerate(points):
         recording = 0 < n < len(points)-1
-        require(type(item) is dict and set(item) == set(counters) and
+        expected = counters + MEMBER_TIMES if recording and member_times else counters
+        require(type(item) is dict and set(item) == set(expected) and
                 all(type(v) is int and 0 <= v < 2**63 for v in item.values()), "job counters")
         children = backend == "next"
+        if member_times and recording:
+            require(long_still and (children or item["worker_cpu_ticks"] == 0),
+                    "process time outside controlled diagnostic")
+            if n > 1:
+                require(all(item[k] >= prior[k] for k in MEMBER_TIMES), "process time regressed")
         require(item["active"] == 1+int(children and recording) and item["terminated"] == 0 and
                 item["processes"] == (row["clip"]+int(n > 0) if children else 1) and
                 item["job_peak"] > 0, "unverified job membership")
@@ -125,7 +134,8 @@ def resource_cost(row):
                 job_peak_bytes=max(point["job_peak"] for point in (before, start, end, after)))
 
 
-def validate(rows, mode, backend=None, *, checkpoints=True, cycles=False, gaps=None):
+def validate(rows, mode, backend=None, *, checkpoints=True, cycles=False, gaps=None, member_times=False):
+    require(not member_times or mode in INTERVALS and cycles, "process samples require intervals")
     expected = cases(mode)
     w, h = extent(mode)
     prior = None
@@ -149,7 +159,7 @@ def validate(rows, mode, backend=None, *, checkpoints=True, cycles=False, gaps=N
                 all(type(row[k]) in (float,int) and math.isfinite(row[k]) and row[k]>=0
                     for k in STAGES), "timing")
         if metered:
-            prior = cost_samples(row, mode, backend, prior, checkpoints, cycles, gaps)
+            prior = cost_samples(row, mode, backend, prior, checkpoints, cycles, gaps, member_times)
     return rows
 
 
@@ -257,7 +267,7 @@ def startup_cost(rows, baseline, full):
                 passed=current*10 <= previous*11 if full and len(rows) >= MINIMUM else None)
 
 
-def interval_summary(mode, rounds):
+def interval_summary(mode, rounds, *, member_times=False):
     require(mode in INTERVALS and len(rounds) == 4, "static diagnostic scope")
     clips = []
     missing = 0
@@ -275,13 +285,26 @@ def interval_summary(mode, rounds):
                                     cpu_pct=cpu*10/elapsed if cpu else None,
                                     host_cycles=last["host_cycles"]-first["host_cycles"],
                                     worker_cycles=last["worker_cycles"]-first["worker_cycles"]))
+                if member_times:
+                    offsets = {k:last[k]-first[k] for k in MEMBER_TIMES}
+                    windows[-1].update(offsets, member_cpu_ticks=sum(offsets.values()))
             require(len(windows) == 6 and sum(w["cpu_ticks"] for w in windows) ==
                     cpu_ticks(samples[0], samples[-1]), "segment accounting")
             clips.append(dict(index=index, backend=backend, clip=item["clip"], dpi=item["dpi"],
                               fps=item["fps"], frames=item["frames"], cpu_pct=item["record_cpu_pct"],
                               intervals=windows))
-    return dict(scope="static diagnostics only", physical_extent=extent(mode),
-                missing_intervals=missing, clips=clips)
+    result = dict(scope="static diagnostics only", physical_extent=extent(mode),
+                  missing_intervals=missing, clips=clips)
+    if member_times:
+        values = [w for c in clips for w in c["intervals"]]
+        require(len(values) == 48, "incomplete process comparison")
+        result["member_comparison"] = dict(
+            both_zero=sum(w["cpu_ticks"] == 0 and w["member_cpu_ticks"] == 0 for w in values),
+            job_only=sum(w["cpu_ticks"] > 0 and w["member_cpu_ticks"] == 0 for w in values),
+            members_only=sum(w["cpu_ticks"] == 0 and w["member_cpu_ticks"] > 0 for w in values),
+            both_positive=sum(w["cpu_ticks"] > 0 and w["member_cpu_ticks"] > 0 for w in values),
+            max_difference_ticks=max(abs(w["cpu_ticks"]-w["member_cpu_ticks"]) for w in values))
+    return result
 
 
 def assess(mode, rounds):
@@ -350,6 +373,7 @@ def review(build, run):
     home = checked(root / "runs" / identifier(run), folder=True)
     plan, captured = (load(home / name) for name in ("plan.json","captured.json"))
     mode = plan["mode"]
+    member_times = mode in INTERVALS and cycles and b"GetProcessTimes(" in checked(accounting).read_bytes()
     sequence = order(mode)
     require(plan == dict(schema=1, build=build, mode=mode, order=sequence, receipt=digest(root / "build.json"))
             and captured["plan"] == digest(home / "plan.json") and len(captured["rounds"]) == len(sequence),
@@ -369,7 +393,7 @@ def review(build, run):
                     "native completion")
             unmeasured = []
             rows = validate([json.loads(line) for line in records[1:-1]], mode, backend,
-                            checkpoints=checkpoints, cycles=cycles, gaps=unmeasured)
+                            checkpoints=checkpoints, cycles=cycles, gaps=unmeasured, member_times=member_times)
             gaps.extend(dict(index=index, backend=backend, clip=clip) for clip in unmeasured)
             require(len(arm["clips"]) == len(rows) and
                     {p.name for p in folder.iterdir()} == {"scratch",f"arm-{mode}"} |
@@ -402,7 +426,7 @@ def review(build, run):
     elif mode in INTERVALS:
         # No dynamic clips, percentiles or pass claim. Zero time deltas
         # stay missing even when the enclosing interval is measurable.
-        report.update(interval_summary(mode, rounds))
+        report.update(interval_summary(mode, rounds, member_times=member_times))
         report["status"] = "failed" if gaps else "observation"
     else:
         report.update(assess(mode,rounds))

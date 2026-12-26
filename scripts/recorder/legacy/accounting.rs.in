@@ -9,11 +9,12 @@ use std::{
     time::Instant,
 };
 use windows::Win32::{
-    Foundation::HANDLE,
+    Foundation::{FILETIME, HANDLE},
     System::{
         JobObjects::*,
         Threading::{
-            GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION,
         },
         WindowsProgramming::QueryProcessCycleTime,
     },
@@ -30,9 +31,30 @@ struct Members {
     ids: [usize; 2],
 }
 
-fn cycles(job: HANDLE, active: u32) -> Test<[u64; 2]> {
+// Only the interval experiment records a second reading for the exact
+// job members. Discard creation/exit timestamps and never infer CPU time
+// from cycles. Both returned durations are expressed in 100 ns units.
+fn process_cpu(process: HANDLE) -> Test<u64> {
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: a pseudo-handle to this process or a live handle of a
+    // verified member, and four independent writable FILETIME values.
+    unsafe {
+        GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user)
+            .map_err(|_| "process times")?;
+    }
+    let value = |t: FILETIME| u64::from(t.dwLowDateTime) | (u64::from(t.dwHighDateTime) << 32);
+    value(kernel)
+        .checked_add(value(user))
+        .ok_or("process time overflow")
+}
+
+fn cycles(job: HANDLE, active: u32, observe: bool) -> Test<([u64; 2], [u64; 2])> {
     let mut members = Members::default();
     let mut result = [0; 2];
+    let mut times = [0; 2];
     // SAFETY: the two-DWORD header and aligned pointer slots match the
     // Win32 variable-size ID list. Excess membership fails the bounded call.
     unsafe {
@@ -52,6 +74,9 @@ fn cycles(job: HANDLE, active: u32) -> Test<[u64; 2]> {
             return Err("job host");
         }
         QueryProcessCycleTime(GetCurrentProcess(), &mut result[0]).map_err(|_| "host cycles")?;
+        if observe {
+            times[0] = process_cpu(GetCurrentProcess())?;
+        }
         if active == 2 {
             let id = members.ids[usize::from(members.ids[0] == host as usize)];
             let id = u32::try_from(id).map_err(|_| "worker identity")?;
@@ -67,19 +92,23 @@ fn cycles(job: HANDLE, active: u32) -> Test<[u64; 2]> {
                 return Err("worker membership");
             }
             QueryProcessCycleTime(handle, &mut result[1]).map_err(|_| "worker cycles")?;
+            if observe {
+                times[1] = process_cpu(handle)?;
+            }
         }
     }
-    Ok(result)
+    Ok((result, times))
 }
 
 pub(crate) struct Job {
     handle: OwnedHandle,
     origin: Instant,
     children: bool,
+    intervals: bool,
 }
 
 impl Job {
-    pub fn attach(legacy: bool) -> Test<Self> {
+    pub fn attach(legacy: bool, intervals: bool) -> Test<Self> {
         // SAFETY: no name or inheritable handle. Only this process is
         // assigned. The system accounts for children it creates later.
         let job = unsafe {
@@ -92,6 +121,7 @@ impl Job {
             handle: job,
             origin: Instant::now(),
             children: !legacy,
+            intervals,
         })
     }
 
@@ -133,13 +163,20 @@ impl Job {
         {
             return Err("job scope");
         }
-        let [host_cycles, worker_cycles] = cycles(job, info.ActiveProcesses)?;
-        Ok(serde_json::json!({
+        let observe = self.intervals && during;
+        let ([host_cycles, worker_cycles], [host, worker]) =
+            cycles(job, info.ActiveProcesses, observe)?;
+        let mut sample = serde_json::json!({
             "host_cycles":host_cycles, "worker_cycles":worker_cycles,
             "at_us":self.origin.elapsed().as_micros(),
             "user_ticks":info.TotalUserTime, "kernel_ticks":info.TotalKernelTime,
             "processes":info.TotalProcesses, "active":info.ActiveProcesses,
             "terminated":info.TotalTerminatedProcesses, "job_peak":memory.PeakJobMemoryUsed
-        }))
+        });
+        if observe {
+            sample["host_cpu_ticks"] = host.into();
+            sample["worker_cpu_ticks"] = worker.into();
+        }
+        Ok(sample)
     }
 }
