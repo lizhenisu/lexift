@@ -11,8 +11,8 @@ pub mod tray;
 mod view;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    SharedString, Subscription, Window,
+    AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    ScrollHandle, SharedString, Subscription, Window,
     component::{
         ActiveTheme as _,
         input::{InputEvent, InputState},
@@ -42,6 +42,7 @@ pub struct Panel {
     results: TargetList,
     context: ContextState,
     scroll: ScrollHandle,
+    notification: Option<AnyView>,
     max_height: f32,
     recents: Vec<CommandId>,
     applied_query: SharedString,
@@ -119,6 +120,7 @@ impl Panel {
             results: results::initial(&catalog, ""),
             context: ContextState::default(),
             scroll: ScrollHandle::new(),
+            notification: None,
             max_height: MAX_HEIGHT,
             recents: Vec::new(),
             catalog,
@@ -178,6 +180,17 @@ impl Panel {
 
     pub fn set_max_height(&mut self, limit: f32) {
         self.max_height = limit.clamp(1., MAX_HEIGHT);
+    }
+
+    /// Room for a localized two-line notice below the results, in rems.
+    pub const NOTIFICATION_HEIGHT: f32 = 3.;
+
+    /// Keep window-level feedback separate from source and preview status.
+    /// The host owns its lifetime and only supplies a view while visible.
+    pub fn set_notification(&mut self, view: Option<AnyView>, cx: &mut Context<Self>) {
+        self.notification = view;
+        self.reveal_selection();
+        cx.notify();
     }
 
     fn rebuild(&mut self, preserve: bool) {

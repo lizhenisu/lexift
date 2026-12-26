@@ -7,13 +7,15 @@ mod feedback_tests;
 mod view;
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, FocusHandle, Task, WeakFocusHandle, Window,
+    App, AppContext, Context, Entity, EntityId, FocusHandle, Task, WeakEntity, WeakFocusHandle,
+    Window,
     base::{
         Root, RootPlugin, ToastManager, ToastMotion, ToastOptions, ToastStackState,
         ToastTransitionStatus,
     },
     component::notification::NotificationType,
 };
+use lexift_panel::Panel;
 use lexift_recorder_ui::Feedback;
 use lexift_ui::Msg;
 use std::time::Duration;
@@ -48,6 +50,7 @@ struct Stack {
     layout: ToastStackState,
     scope: FocusHandle,
     previous: Option<WeakFocusHandle>,
+    panel: Option<WeakEntity<Panel>>,
 }
 
 impl Stack {
@@ -76,9 +79,18 @@ struct Layer {
     clock: Option<Task<()>>,
 }
 
+// Only the panel mounts the same stack in its layout. Both links are weak,
+// so a pending animation cannot keep a window or its search session alive.
+struct InlineNotice {
+    owner: WeakEntity<Layer>,
+    _changes: gpui_kit::Subscription,
+}
+
 impl RootPlugin for Layer {
     fn has_open_layers(&self, _: &App) -> bool {
-        self.stack.is_some()
+        self.stack
+            .as_ref()
+            .is_some_and(|stack| stack.panel.is_none())
     }
 }
 
@@ -118,11 +130,30 @@ impl Layer {
     fn push(&mut self, message: Message, w: &mut Window, cx: &mut Context<Self>) -> EntityId {
         let channel = message.channel();
         let stack = self.stack.get_or_insert_with(|| {
+            let panel = Root::read(w, cx).view().clone().downcast::<Panel>().ok();
+            if let Some(panel) = panel.as_ref().map(Entity::downgrade) {
+                // A dispatch failure can be reported from a panel callback.
+                // Finish that update before touching the panel's layout.
+                cx.defer_in(w, move |layer, _, cx| {
+                    if layer.stack.is_none() {
+                        return;
+                    }
+                    let owner = cx.entity();
+                    let notice = cx.new(|cx| InlineNotice {
+                        owner: owner.downgrade(),
+                        _changes: cx.observe(&owner, |_, _, cx| cx.notify()),
+                    });
+                    let _ = panel.update(cx, |view, cx| {
+                        view.set_notification(Some(notice.into()), cx)
+                    });
+                });
+            }
             Box::new(Stack {
                 items: ToastManager::new(ToastMotion::sonner()),
                 layout: ToastStackState::default(),
                 scope: cx.focus_handle(),
                 previous: None,
+                panel: panel.as_ref().map(Entity::downgrade),
             })
         });
         stack.remember_focus(w, cx);
@@ -211,6 +242,9 @@ impl Layer {
             .iter()
             .any(|(_, _, phase)| !paused || phase != ToastTransitionStatus::Present);
         if stack.items.is_empty() {
+            if let Some(panel) = stack.panel.take() {
+                let _ = panel.update(cx, |view, cx| view.set_notification(None, cx));
+            }
             self.stack = None;
         }
         if !running && let Some(finishing) = self.clock.take() {

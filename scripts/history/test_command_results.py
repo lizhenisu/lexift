@@ -23,7 +23,7 @@ def sample(retired=True, lock=True, rapid=True, version=3):
 
     def stored(phase, count, diagnostics=1):
         point = dict(files=3, scanned=True, sqlite=True)
-        if version == 3:
+        if version >= 3:
             point["diagnostics"] = diagnostics
         point["commits" if phase == "crash" else "records"] = count
         add("data-"+phase, **point)
@@ -50,12 +50,42 @@ def sample(retired=True, lock=True, rapid=True, version=3):
 
 class CommandTests(unittest.TestCase):
     def test_full_and_partial_modes_have_separate_transcripts(self):
-        for options in product((True, False), (True, False), (True, False), (2, 3)):
+        for options in product((True, False), (True, False), (True, False), (2, 3, 4)):
             config, rows = sample(*options)
             results.check_commands(rows, TAG, config)
             for option in ("retired_preview", "writer_lock", "rapid_commands"):
                 with self.subTest(options=options, option=option), self.assertRaises(ValueError):
                     results.check_commands(rows, TAG, dict(config, **{option: not config[option]}))
+
+    def test_notices_and_retirement_match_both_the_row_and_keyboard_hints(self):
+        matrix = [("en", 120, "commands")]
+        row = {"width": 710, "height": 220, "focused": True,
+               "panel-search": [72, 34, 575, 29], "app.toggle-theme": [21, 91, 668, 60]}
+        notice = row | {"height": 280, "app-feedback": [56, 184, 593, 25],
+                        "app-feedback-close": [659, 182, 30, 30]}
+        checks = []
+        for kind in ("refused", "busy-record"):
+            name = TAG + "/" + kind
+            checks.extend([dict(test=name, before=row, during=notice), dict(test=name, after=row)])
+        results.check_alerts(checks, matrix, True)
+        results.check_alerts(checks[:2], matrix, False)
+        for bad in (checks[::-1], checks[2:], checks + checks, checks[:-1]):
+            with self.assertRaises(ValueError):
+                results.check_alerts(bad, matrix, True)
+        for phase, key, value in (
+            ("before", "focused", 1), ("during", "app-feedback", [56, 110, 593, 25]),
+            ("during", "app-feedback-close", [659, 98, 30, 30]),
+            ("during", "app-feedback-close", [659, 210, 30, 30]),
+            ("during", "app-feedback-close", [600, 182, 30, 30]),
+            ("during", "app.toggle-theme", [21, 92, 668, 60]),
+            ("after", "height", 280), ("after", "focused", False),
+            ("after", "panel-search", [72., 34, 575, 29]),
+        ):
+            bad = deepcopy(checks)
+            item = bad[int(phase == "after")]
+            item[phase] = item[phase] | {key: value}
+            with self.subTest(phase=phase, key=key, value=value), self.assertRaises(ValueError):
+                results.check_alerts(bad, matrix, True)
 
     def test_clock_order_cannot_substitute_for_normal_command_cases(self):
         options, ordinary = sample(False, False, False)

@@ -59,6 +59,60 @@ function Start-CommandSnapshot {
     }
 }
 
+# Measure the actual search and command target before submitting, after the
+# notification animation, and again once a real close click has retired it.
+function Read-CommandTargets([IntPtr]$Panel, [switch]$Alert) {
+    $ids=@('panel-search','app.toggle-theme')
+    if ($Alert) { $ids+=@('app-feedback','app-feedback-close') }
+    $tree=Wait-Controls $Panel $ids
+    $rect=[Desktop]::Client($app.Id,$Panel)
+    $result=[ordered]@{width=$rect.Width;height=$rect.Height;focused=$tree['panel-search'].focused}
+    foreach ($id in $ids) {
+        $control=$tree[$id]
+        $result[$id]=@($control.x,$control.y,$control.width,$control.height)
+    }
+    return $result
+}
+
+function Invoke-CommandWithAlert([IntPtr]$Panel) {
+    [Desktop]::Unicode($app.Id,$Panel,'toggle')
+    Wait-Absent $Panel @('app.settings','app.guide')
+    [Threading.Thread]::Sleep(100)
+    $baseline=Read-CommandTargets $Panel
+    Send-Key $Panel 13
+    return $baseline
+}
+
+function Assert-CommandAlert([IntPtr]$Panel, $Baseline, [string]$Case) {
+    [Threading.Thread]::Sleep(400)
+    $active=Read-CommandTargets $Panel -Alert
+    Save-Client $Panel "$tag-$Case"|Out-Null
+    Write-Record 'layout.jsonl' @{test="$tag/$Case";before=$Baseline;during=$active}
+    $row=$active['app.toggle-theme']
+    foreach ($id in 'app-feedback','app-feedback-close') {
+        $box=$active[$id]
+        if ($box[1] -lt ($row[1]+$row[3]) -or $box[0] -lt 0 -or $box[3] -le 0 -or
+            ($box[0]+$box[2]) -gt $active.width -or ($box[1]+$box[3]) -gt $active.height) {
+            throw 'notice obscured a command or escaped the panel'
+        }
+    }
+    Invoke-Control $Panel 'app-feedback-close'
+    Wait-Absent $Panel @('app-feedback','app-feedback-close')
+    [Threading.Thread]::Sleep(100)
+    $after=Read-CommandTargets $Panel
+    Write-Record 'layout.jsonl' @{test="$tag/$Case";after=$after}
+    if (!$Baseline.focused -or !$active.focused -or !$after.focused -or $after.height -ne $Baseline.height) {
+        throw 'search focus or panel height did not recover'
+    }
+    foreach ($snapshot in $active,$after) {
+        foreach ($id in 'panel-search','app.toggle-theme') {
+            if (($snapshot[$id] -join ',') -cne ($Baseline[$id] -join ',')) {
+                throw 'search or command geometry changed'
+            }
+        }
+    }
+}
+
 function Test-CommandContention([IntPtr]$Settings){
     $configWatch=$null
     $writer=Start-CommandSnapshot -Writer
@@ -69,12 +123,12 @@ function Test-CommandContention([IntPtr]$Settings){
         $configWatch=[Lexift.HistoryTests.ConfigPublications]::new($directory)
         $panel=Open-HotPanel 32 $Settings
         $timer=[Diagnostics.Stopwatch]::StartNew()
-        Invoke-PanelCommand $panel 'toggle' 'app.toggle-theme'
+        $baseline=Invoke-CommandWithAlert $panel
         $message=if($locale -eq 'zh'){'操作已完成，最近使用记录未保存。'}else{"Action completed. Couldn’t save recent activity."}
         Wait-Text $panel 'app-feedback' $message
         $recordMs=$timer.ElapsedMilliseconds
         Wait-TestValue $(if ($mode -eq 'dark'){'theme = "light"'}else{'theme = "dark"'})
-        Save-Client $panel "$tag-busy-record"|Out-Null
+        Assert-CommandAlert $panel $baseline 'busy-record'
         Send-Key $panel 27
         [void](Wait-Controls $panel @('app.settings','app.guide'))
         Send-Key $panel 27
@@ -143,10 +197,10 @@ function Test-RejectedCommand([IntPtr]$Settings){
     try {
         if ([Lexift.Installation.Native]::FileIdentity($guard.SafeFileHandle) -cne $key){throw 'changed settings identity'}
         $panel=Open-HotPanel 32 $Settings
-        Invoke-PanelCommand $panel 'toggle' 'app.toggle-theme'
+        $baseline=Invoke-CommandWithAlert $panel
         $message=if($locale -eq 'zh'){'设置未能保存。请检查文件权限后重试。'}else{"Couldn’t save this setting. Check file permissions and try again."}
         Wait-Text $panel 'app-feedback' $message
-        Save-Client $panel "$tag-refused"|Out-Null
+        Assert-CommandAlert $panel $baseline 'refused'
         Send-Key $panel 27
         [void](Wait-Controls $panel @('app.settings','app.guide'))
         Send-Key $panel 27

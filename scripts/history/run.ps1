@@ -141,7 +141,7 @@ try {
     $evidence=$folder
     Write-Host "Evidence target/m11/history/ui/$stamp"
     Write-Record 'session.json' @{
-        suite_version=3
+        suite_version=4
         busy_annotation=$BusyAnnotation.IsPresent
         sha256=$hash;cases=$runs;locales=$Languages;dpi=$Dpi;synthetic=$true;clipboard='in-memory'
         geometry_only=$GeometryOnly.IsPresent;reopen_only=$ReopenOnly.IsPresent;corruption_only=$CorruptionOnly.IsPresent

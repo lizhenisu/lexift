@@ -57,6 +57,14 @@ impl Panel {
             })
     }
 
+    fn notification_height(&self) -> f32 {
+        if self.notification.is_some() {
+            Self::NOTIFICATION_HEIGHT
+        } else {
+            0.
+        }
+    }
+
     fn preview_height(&self) -> f32 {
         self.context.expanded.as_ref().map_or(0., |p| {
             let chosen: f32 = match p.request.target.source {
@@ -65,14 +73,14 @@ impl Panel {
                 _ if matches!(&p.content,Some(Preview::Text{text,..}) if text.len()<=25 && !text.contains(['\r','\n'])) => 6.0,
                 _ => 8.25,
             };
-            chosen.min((self.max_height / self.rem - 13.).max(2.))
+            chosen.min((self.max_height / self.rem - self.notification_height() - 13.).max(2.))
         })
     }
 
     pub(super) fn content_height(&self) -> f32 {
         let count = self.results.items().len();
         let notice = if self.notice().is_some() { NOTICE } else { 0. };
-        let extra = self.preview_height() + notice;
+        let extra = self.preview_height() + notice + self.notification_height();
         Self::fit_rows(count, self.rem, self.max_height, extra, |i| {
             self.has_header(i)
         })

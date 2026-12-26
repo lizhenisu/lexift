@@ -1,4 +1,4 @@
-use super::{Channel, Item, Layer, Message};
+use super::{Channel, InlineNotice, Item, Layer, Message, Panel};
 use gpui_kit::{
     assets::IconName,
     base::{ToastMotion, ToastStack, ToastTransitionStatus},
@@ -9,6 +9,7 @@ use gpui_kit::{
         h_flex,
         notification::NotificationType,
     },
+    prelude::FluentBuilder as _,
     *,
 };
 use lexift_ui::Appearance;
@@ -18,6 +19,7 @@ impl Layer {
         item: &Entity<Item>,
         phase: ToastTransitionStatus,
         compact: bool,
+        inline: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let key = item.entity_id();
@@ -53,15 +55,26 @@ impl Layer {
             .occlude()
             .relative()
             .w_full()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .rounded(theme.radius_lg)
-            .shadow_md()
-            .py(px(if compact { 8. } else { 12. }))
-            .pl_4()
-            .pr_2()
+            .when_else(
+                inline,
+                |row| {
+                    row.h(rems(Panel::NOTIFICATION_HEIGHT))
+                        .pl_5()
+                        .pr_4()
+                        .bg(tint.opacity(0.07))
+                },
+                |card| {
+                    card.border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .rounded(theme.radius_lg)
+                        .shadow_md()
+                        .py(px(if compact { 8. } else { 12. }))
+                        .pl_4()
+                        .pr_2()
+                },
+            )
             .gap_2()
             .child(
                 Icon::default()
@@ -119,15 +132,38 @@ impl Layer {
             Animation::new(duration).with_easing(cubic_bezier(0.25, 0.1, 0.25, 1.)),
             move |element, progress| {
                 let opacity = if closing { 1. - progress } else { progress };
-                element.opacity(opacity).top(px(-8.) * (1. - opacity))
+                element
+                    .opacity(opacity)
+                    .when(!inline, |card| card.top(px(-8.) * (1. - opacity)))
             },
         )
         .into_any_element()
     }
 }
 
+impl Render for InlineNotice {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.owner
+            .update(cx, |layer, cx| layer.render_stack(window, cx))
+            .unwrap_or_else(|_| Empty.into_any_element())
+    }
+}
+
 impl Render for Layer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self
+            .stack
+            .as_ref()
+            .is_some_and(|stack| stack.panel.is_some())
+        {
+            return Empty.into_any_element();
+        }
+        self.render_stack(window, cx)
+    }
+}
+
+impl Layer {
+    fn render_stack(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(stack) = self.stack.as_mut() else {
             return Empty.into_any_element();
         };
@@ -145,6 +181,7 @@ impl Render for Layer {
                 }
             });
         }
+        let inline = stack.panel.is_some();
         let bounds = window.fully_visible_bounds();
         let theme = &cx.theme().notification;
         let margin = &theme.margins;
@@ -160,16 +197,26 @@ impl Render for Layer {
         let mut group = ToastStack::new("desktop-notifications", stack.layout.clone())
             .focus_handle(stack.scope.clone())
             .placement(Anchor::TopRight)
-            .absolute()
-            .top(bounds.top() + margin.top)
-            .right(window.viewport_size().width - bounds.right() + margin.right)
-            .w(width)
-            .max_h(bounds.size.height);
+            .when_else(
+                inline,
+                |group| group.w_full(),
+                |group| {
+                    group
+                        .absolute()
+                        .top(bounds.top() + margin.top)
+                        .right(window.viewport_size().width - bounds.right() + margin.right)
+                        .w(width)
+                        .max_h(bounds.size.height)
+                },
+            );
         for (_, item, phase) in stack.items.visible(theme.max_items) {
             group = group.item(
                 ("notice-row", item.entity_id()),
-                Self::card(item, phase, compact, cx),
+                Self::card(item, phase, compact, inline, cx),
             );
+        }
+        if inline {
+            return group.into_any_element();
         }
         // Kit defers a dialog above normal content. These messages must stay
         // readable while an exit confirmation or settings operation is active.

@@ -140,6 +140,102 @@ fn app_feedback_tracks_language_without_replacing_the_toast_or_resetting_its_lif
 }
 
 #[gpui_kit::test]
+fn panel_notices_occupy_one_row_and_leave_the_command_target_available(cx: &mut TestAppContext) {
+    use lexift_commands::{Catalog, TOGGLE_THEME};
+    use lexift_panel::Panel;
+    use std::sync::Arc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        install(cx);
+        Appearance::default().with_language(English).install(cx);
+    });
+    let window = cx.open_window(size(px(568.), px(224.)), |w, cx| {
+        let view = cx.new(|cx| Panel::new(Arc::new(Catalog::builtins()), w, cx));
+        w.activate_window();
+        Root::new(view, w, cx)
+    });
+    cx.run_until_parked();
+    let window: AnyWindowHandle = window.into();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.input("toggle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (panel, row) = cx
+        .update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let panel = Root::read(w, cx)
+                .view()
+                .clone()
+                .downcast::<Panel>()
+                .ok()
+                .unwrap();
+            assert_eq!(panel.read(cx).preferred_height(), 176.);
+            let row = w.find(TOGGLE_THEME.as_str()).bounds();
+            panel.update(cx, |_, cx| {
+                show(NotificationType::Error, Msg::SettingsSaveFailed, w, cx)
+            });
+            (panel, row)
+        })
+        .unwrap();
+    for (language, message) in [
+        (English, Msg::SettingsSaveFailed),
+        (SimplifiedChinese, Msg::HistorySaveFailed),
+    ] {
+        advance(cx, 1);
+        cx.update_window(window, |_, w, cx| {
+            cx.global::<Appearance>()
+                .with_language(language)
+                .install(cx);
+            show(NotificationType::Error, message, w, cx);
+        })
+        .unwrap();
+        advance(cx, 1);
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(panel.read(cx).preferred_height(), 224.);
+            assert_eq!(w.find("panel-search").focused(), Some(true));
+            assert_eq!(w.find(TOGGLE_THEME.as_str()).bounds(), row);
+            let text = w.find("app-feedback");
+            let close = w.find("app-feedback-close");
+            assert_eq!(text.label(), Some(language.label(message)));
+            assert!(text.visible() && close.visible());
+            assert!(text.bounds().top() >= row.bottom());
+            assert!(text.bounds().right() <= close.bounds().left());
+            assert!(close.bounds().top() >= row.bottom());
+            assert_eq!(mounted(w, cx).len(), 1);
+        })
+        .unwrap();
+    }
+    cx.update_window(window, |_, w, cx| w.click("app-feedback-close", cx))
+        .unwrap();
+    advance(cx, 1);
+    let owner = cx
+        .update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(panel.read(cx).preferred_height(), 176.);
+            assert_eq!(w.find("panel-search").focused(), Some(true));
+            assert!(w.try_find("app-feedback").is_none());
+            show(NotificationType::Error, Msg::QueueFull, w, cx);
+            layer(w, cx).downgrade()
+        })
+        .unwrap();
+    advance(cx, 1);
+    let weak = panel.downgrade();
+    drop(panel);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("app-feedback").visible());
+        w.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none() && owner.upgrade().is_none());
+}
+
+#[gpui_kit::test]
 fn preview_wait_retraction_returns_keyboard_focus_and_releases_the_paused_stack(
     cx: &mut TestAppContext,
 ) {

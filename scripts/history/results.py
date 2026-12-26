@@ -197,6 +197,50 @@ def check_commands(rows, tag, session):
     require(next(stream, None) is None)
 
 
+def check_alerts(rows, matrix, locked):
+    stream = iter(rows)
+    field, command = "panel-search", "app.toggle-theme"
+    message, close = "app-feedback", "app-feedback-close"
+
+    def bounds(state, dpi, active):
+        scale = dpi / 96
+        keys = {field, command}
+        if active:
+            keys.update((message, close))
+        require(set(state) == keys | {"width", "height", "focused"} and state["focused"] is True)
+        w, h = state["width"], state["height"]
+        require(type(w) is int and type(h) is int and w == 568 * scale
+                and h == (224 if active else 176) * scale)
+        for key in keys:
+            rect = state[key]
+            require(type(rect) is list and len(rect) == 4 and all(type(p) is int for p in rect))
+            x, y, width, height = rect
+            require(x >= 0 and y >= 0 and width > 0 and height > 0
+                    and x+width <= w and y+height <= h)
+        require(state[field][1]+state[field][3] <= state[command][1])
+        if active:
+            # Leave both the original result and the keyboard hints unobstructed.
+            bottom = state[command][1] + state[command][3]
+            for key in (message, close):
+                _, y, _, height = state[key]
+                require(y >= bottom and y+height <= h - 42 * scale)
+            require(state[message][0]+state[message][2] <= state[close][0])
+            require(min(state[close][2:]) >= 23 * scale)
+
+    for lang, dpi, case in matrix:
+        for reason in (("refused", "busy-record") if locked else ("refused",)):
+            key = f"{lang}-{dpi}-{case}/{reason}"
+            alert, retired = next(stream, {}), next(stream, {})
+            require(set(alert) == {"test", "before", "during"} and set(retired) == {"test", "after"}
+                    and alert["test"] == retired["test"] == key)
+            before, during, after = alert["before"], alert["during"], retired["after"]
+            bounds(before, dpi, False)
+            bounds(during, dpi, True)
+            bounds(after, dpi, False)
+            require(before == after and all(before[k] == during[k] for k in (field, command)))
+    require(next(stream, None) is None)
+
+
 def command_profiles(session, checks, matrix, profiles):
     require(session["cases"] == ["commands"] and session["commands_only"] is True)
     expected = [f"{lang}-{dpi}-{action}" for lang, dpi, action in matrix]
@@ -228,8 +272,8 @@ def verify(stamp, expected):
         require(isinstance(values, list) and values and len(set(values)) == len(values) and
                 all(type(v) is type(allowed[0]) and v in allowed for v in values))
     version = session.get("suite_version", 1)
-    require(type(version) is int and version in (1, 2, 3))
-    if version == 3 or "busy_annotation" in session:
+    require(type(version) is int and version in (1, 2, 3, 4))
+    if version >= 3 or "busy_annotation" in session:
         require(type(session["busy_annotation"]) is bool)
         require(not (session["busy_annotation"] and session.get("controlled_editor")))
     runs = session["cases"]
@@ -238,6 +282,8 @@ def verify(stamp, expected):
     require(type(result["profiles"]) is int and len(matrix) == result["profiles"])
     if "commands" in runs or session.get("commands_only"):
         command_profiles(session, checks, matrix, records(stamp, "profiles.jsonl"))
+        if version >= 4 and not session.get("skewed_clock"):
+            check_alerts(records(stamp, "layout.jsonl"), matrix, session["writer_lock"])
     summaries = []
     for lang, dpi, case in matrix:
         tag = f"{lang}-{dpi}-{case}"
@@ -317,7 +363,7 @@ def verify(stamp, expected):
             profile["check"] = "image-preview"
         elif case == "text":
             check_geometry(checks, tag, dpi)
-            if version == 3 or "busy_annotation" in session:
+            if version >= 3 or "busy_annotation" in session:
                 evidence(checks, f"{tag}/disclosure-first", visible=True, recording=False)
                 if not session.get("geometry_only"):
                     for part in ("compact", "recording", "paused"):

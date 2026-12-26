@@ -361,6 +361,15 @@ impl Render for Panel {
             .child(self.list(cx))
             .children(self.preview_view(window, cx))
             .children(self.feedback_view(cx))
+            .when_some(self.notification.clone(), |column, notice| {
+                column.child(
+                    div()
+                        .flex_none()
+                        .h(rems(Self::NOTIFICATION_HEIGHT))
+                        .overflow_hidden()
+                        .child(notice),
+                )
+            })
             .child(self.hints(cx))
             .child(self.announcement())
     }
