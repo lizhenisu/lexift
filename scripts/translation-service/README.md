@@ -87,3 +87,22 @@ python -I -B scripts/translation-service/quality.py $stamp --experiment --self-t
 `against_current` 按相同协议、样本和运行位置对照新增与消失的提示项。`fixed` 中位置为流式布尔值，`automatic` 中为第 1 或 2 遍。`different` 在前者比较流式与完整结果，在后者比较两次采样。自动采样有波动，不应择优或按累计次数当作独立语义样本。更换提示前要分别复核两种参数、两个方向、主样本及留出集，检查换行改善时是否增加照抄、数量、单位、技术词或顺序问题。若根据本轮结果再改候选，需另备新的留出集。
 
 正常结束（退出码 0、状态 `review`）只表明传输、收据和复算检查通过。结构、覆盖或身份检查失败时返回 1，不统计结果。结构完整但取消后的独立重试短句未通过质量要求时，输出 `failed` 诊断，列出 `recovery_failures` 并返回 2。该批试验判定失败，不把失败路径计入 `cancellation_and_retry`，不在失败基线上运行变异测试。报告保留模板与输入摘要、数量及判据结果，无法据此还原译文或确认全部语义。扩展实验不修改生产提示、用户文件或自动重试策略。
+
+## 仅供明确获准的线上验收录入
+
+此入口独立于应用、普通设置和自动测试。用途仅限为 DeepL 或 DeepSeek 暂存专用测试密钥。准备、打开、提交和取消都不联系服务。存入密钥不构成网络调用、扣费或读取凭据的授权。
+
+```powershell
+cargo build --offline --locked --release -p lexift-platform --example translation_keys
+if ($LASTEXITCODE) { throw 'Entry build failed' }
+$sha = (Get-FileHash -LiteralPath target/release/examples/translation_keys.exe).Hash
+pwsh -NoProfile -NonInteractive -File scripts/translation-service/check-keys.ps1 -Sha256 $sha
+if ($LASTEXITCODE) { throw 'Offline validation failed' }
+pwsh -NoProfile -NonInteractive -File scripts/translation-service/prepare-keys.ps1 -Sha256 $sha
+```
+
+- 审查[入口](../../crates/platform/examples/translation_keys.rs)及[Windows 实现](../../crates/platform/examples/translation_keys/prompt.rs)。[准备工具](prepare-keys.ps1)在忽略的 `target/translation-keys` 下新建仅当前用户有权访问的随机子目录，按 SHA256 核对两份独立程序。旧目录保留原样。只打开已核对的本轮目录中的相应文件，切勿在聊天、脚本参数、文件或环境变量里输入密钥。
+- `Lexift-Next-DeepL.exe` 和 `Lexift-Next-DeepSeek.exe` 使用[系统密码框](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-creduipromptforcredentialsw)。服务名固定。只在密码框输入对应的专用 API 密钥，禁止使用个人账户密码。接受 8 至 240 个无空白的可打印 ASCII 字符。取消不写入。提交只更新当前批次、当前服务的通用凭据。同一程序重新打开使用新的临时对话框标识，未读取此前的密钥。
+- [Windows 凭据管理器](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)中的目标使用 `LexiftNext.Verification.v1/` 前缀及本轮随机标识，不使用普通应用的命名空间。仅限本次登录会话，注销失效。拒绝保存时不回退到磁盘。**同一登录会话中的其他程序可能访问凭据。** 入口只处理用户直接输入的值，清零本地缓冲。程序不读取剪贴板，粘贴时仍应留意系统剪贴板历史与同步。
+- [离线检查](check-keys.ps1)只对另外创建的全新目录使用[隐藏桌面探针](EntryProbe.cs)，检查输入掩码、只读字段、取消和合成值写入。测试只清除该探针当次生成的合成凭据，不接受人工录入目录或外部键名参数。不得在个人账户提示框自动填入任何信息。
+- 线上测试前另行确认服务、DeepL Free 或 Pro、允许的请求数、字符或 token 上限。只使用约定的固定样本，限制到相应官方地址。任何失败和超时均计入配额，禁止自动重试。禁止输出用户密钥、请求头、服务响应正文或测试凭据目标。
