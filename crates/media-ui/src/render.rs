@@ -14,6 +14,8 @@ use gpui_kit::{
 use interaction::time;
 use lexift_media::{ExportStage, Speed};
 use lexift_ui::Language;
+#[cfg(test)]
+mod audio_tests;
 mod graphics;
 mod recovery;
 
@@ -41,12 +43,29 @@ fn title(stage: ExportStage, l: Language) -> &'static str {
         ExportStage::Publishing => l.text("正在保存", "Saving"),
     }
 }
-fn audio(mode: ExportAudio, l: Language) -> (&'static str, I) {
+fn audio(mode: ExportAudio, l: Language) -> &'static str {
     match mode {
-        ExportAudio::Original => (l.text("原声", "Original"), I::Volume2),
-        ExportAudio::HalfVolume => (l.text("50% 音量", "50% volume"), I::Volume1),
-        ExportAudio::RemoveTrack => (l.text("移除音轨", "Remove audio"), I::VolumeX),
+        ExportAudio::Original => l.text("原声", "Original"),
+        ExportAudio::HalfVolume => l.text("50% 音量", "50% volume"),
+        ExportAudio::RemoveTrack => l.text("移除音轨", "Remove audio"),
     }
+}
+
+// The speaker beside Play controls monitoring only. Keep the export
+// selection readable even when the rest of the strip becomes compact.
+fn export_audio(mode: Option<ExportAudio>, l: Language, wide: bool) -> (&'static str, String) {
+    let full = mode.map_or(l.text("没有音轨", "No audio track"), |v| audio(v, l));
+    let label = match (mode, wide) {
+        (Some(ExportAudio::RemoveTrack), true) => l.text("已移除音轨", "Audio removed"),
+        (Some(ExportAudio::RemoveTrack), false) => l.text("已移除", "Removed"),
+        (Some(ExportAudio::HalfVolume), false) => "50%",
+        (None, false) => l.text("无音轨", "No track"),
+        _ => full,
+    };
+    (
+        label,
+        format!("{}  {full}", l.text("成品声音", "Export audio")),
+    )
 }
 fn speed(speed: Speed) -> &'static str {
     match speed {
@@ -257,12 +276,8 @@ impl Editor {
         let blocked = !self.editable();
         let crop = l.text("裁剪画面", "Crop");
         let speed_label = l.text("播放与导出速度", "Playback and export speed");
-        let (volume, icon) = if self.has_audio() {
-            audio(current.edit.audio, l)
-        } else {
-            (mute, I::VolumeX)
-        };
-        let sound_label = l.text("成品声音", "Export audio");
+        let (volume, sound_label) =
+            export_audio(self.has_audio().then_some(current.edit.audio), l, wide);
         let owner = cx.weak_entity();
         let volume_owner = owner.clone();
         h_flex()
@@ -340,8 +355,8 @@ impl Editor {
                     }),
             )
             .child(
-                action("video-audio", format!("{sound_label}  {volume}"), icon)
-                    .when(wide || !self.has_audio(), |b| b.label(volume))
+                action("video-audio", sound_label, I::AudioLines)
+                    .label(volume)
                     .disabled(blocked || !self.has_audio())
                     .dropdown_menu(move |mut menu, _, _| {
                         for mode in [
@@ -350,7 +365,7 @@ impl Editor {
                             ExportAudio::RemoveTrack,
                         ] {
                             let owner = volume_owner.clone();
-                            let (label, _) = audio(mode, l);
+                            let label = audio(mode, l);
                             menu = menu.item(
                                 PopupMenuItem::new(label)
                                     .checked(current.edit.audio == mode)

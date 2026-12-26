@@ -705,6 +705,7 @@ function Test-Preview([IntPtr]$Preview){
         Wait-RecordControl $Preview 'video-duration' $one|Out-Null
     }
     if ($WindowProbe){Test-PreviewChrome $Preview}
+    if ($SoundLabels){Save-SoundControls $Preview $false}
     $script:stage='resize'
     $other=$displays|Where-Object Dpi -ne $Dpi
     [Desktop]::Place($app.Id,$Preview,$other,640,360)
@@ -713,7 +714,8 @@ function Test-Preview([IntPtr]$Preview){
     foreach($id in 'video-play','video-save','video-stage','video-start','video-end','video-speed'){
         Wait-RecordControl $Preview $id|Out-Null
     }
-    Save-Client $Preview 'compact'|Out-Null
+    if ($SoundLabels){Save-SoundControls $Preview $true}
+    else{Save-Client $Preview 'compact'|Out-Null}
     if ($ShellProof){Test-ProductRecordingMove $Preview $other.Dpi}
     [Desktop]::Place($app.Id,$Preview,($displays|Where-Object Dpi -eq $Dpi),960,760)
     [void][Desktop]::DwmFlush()

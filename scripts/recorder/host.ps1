@@ -41,6 +41,7 @@ param(
     [switch]$OptionKeys,
     [switch]$MeasureIdle,
     [switch]$TimingMatrix,
+    [switch]$SoundLabels,
     [ValidateSet('zh','en')][string]$Language='zh',
     [ValidateSet('light','dark','system')][string]$Theme,
     [ValidateSet('lavender','lake','teal','amber','rose','graphite')][string]$Accent='lavender',
@@ -89,6 +90,9 @@ param(
     [switch]$SceneProof
 )
 $hostOptionNames=@($PSBoundParameters.Keys)
+if ($SoundLabels -and @($hostOptionNames | Where-Object {
+    $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','Audio','OutputSound','SoundLabels','BusyAnnotation'
+}).Count) {throw 'use a dedicated preview audio layout check'}
 if ($DeviceProof -and ($FrameRate -ne 60 -or @($hostOptionNames | Where-Object {
     $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyAnnotation','DeviceProof'
 }).Count)) {throw 'use a dedicated silent device timeout test'}
@@ -110,7 +114,7 @@ $timedBindings=$TimingMatrix -and $Cycles -in 4,40 -and $Audio -and $SyntheticIn
     !@($hostOptionNames | Where-Object {
         $_ -notin 'Binary','Desktop','Dpi','Language','Cycles','TimingMatrix','Audio','SyntheticInput','BusyAnnotation'
     }).Count
-if ($BusyAnnotation -and ($BusyBindings -or (!$DeviceProof -and !$AudioProof -and !$SlowPreview -and !$timedBindings -and ($PreviewReadLock -eq 'None' -or
+if ($BusyAnnotation -and ($BusyBindings -or (!$DeviceProof -and !$AudioProof -and !$SlowPreview -and !$timedBindings -and !$SoundLabels -and ($PreviewReadLock -eq 'None' -or
     !$ExportReadLock -or !$Hotkeys -or @($hostOptionNames | Where-Object {
         $_ -notin 'Binary','Desktop','Dpi','Language','Theme','Accent','FrameRate','BusyAnnotation',
             'Hotkeys','PreviewReadLock','ExportReadLock','KeyboardProbe'
@@ -123,6 +127,7 @@ if ($BusyBindings -and !$ShapedSelection -and $QuitDuring -eq 'None' -and !$Shel
 . (Join-Path $PSScriptRoot '../recognition/session.ps1')
 . (Join-Path $PSScriptRoot '../screenshot/client.ps1')
 . (Join-Path $PSScriptRoot 'host-controls.ps1')
+if ($SoundLabels) { . (Join-Path $PSScriptRoot 'host-sound.ps1') }
 if ($SlowPreview) {. (Join-Path $PSScriptRoot 'host-delay.ps1')}
 . (Join-Path $PSScriptRoot 'host-recovery.ps1')
 . (Join-Path $PSScriptRoot 'host-cases.ps1')
@@ -403,6 +408,7 @@ try{
         clock_sha256=$ClockSha256;missing_media=[bool]$MissingMedia;feedback_geometry=[bool]$MissingMedia;
         media_modules=$MediaModules;ink_probe=$InkProbe;device_proof=[bool]$DeviceProof;
         switch_proof=[bool]$SwitchProof;repeat_drawing=[bool]$RepeatDrawing;reject_switch=[bool]$RejectSwitch}
+    if ($SoundLabels) {$setup.sound_layout=$true}
     if ($ReadOnlyScene -or $InkProbe -ne 'None'){$setup.ink_affinity=17}
     if ($ExportReadLock -and $PreviewReadLock -in 'Direct','Retry' -and !$Gif -and !$Edited -and
         !$CropProbe -and $PlaybackRate -eq '1x' -and $OutputSound -eq 'Original') {

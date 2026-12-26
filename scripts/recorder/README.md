@@ -128,6 +128,12 @@ python -B scripts/recorder/host-lifetime.py <本次时间戳>
 - 第 2 版色卡在中心增加同号标记。完整画面与中央裁剪输出均可检查首尾编号、更新率和暂停前后时钟跳变。GIF 逐帧解析原始延迟、全局调色板、循环及结束块。若只读复核既有证据，使用 `python -B scripts/recorder/host-output.py <时间戳> --audit`。旧版色卡裁剪后无保留编号，旧样本无法补证。用 `python -B scripts/recorder/test_host.py` 检查计数器回绕、双重停顿、倒退、首尾错误和错位标记等判据。
 - `-MeasureIdle` 仅配合多轮测试使用。结束最后一轮后停止色卡动画，等待宿主自身的图形会话暂停与工作集回收回执，采样 15 秒空闲 CPU、句柄、线程、窗口与 GPU，再打开新录制并保存。空闲测量与每轮关窗时仍持有共享图形设备的统计分开。
 
+## 试听与成品声音
+
+`host.ps1 -SoundLabels` 先在正常预览读取播放、试听、时间、裁剪、速度、成品声音和保存七个控件，再将同一窗口移至另一块屏幕、收至 640×360，重新核对布局。另传 `-Binary $exe -Desktop -Dpi 96 -Language en -Theme dark`，在另一屏用 120、中文、浅色重复。分别不传音频选项、只加 `-Audio`、加 `-Audio -OutputSound Half` 和加 `-Audio -OutputSound Remove`。有源音轨时先点击试听静音。输出仍须由独立解码核对原声、减半或无音轨。只能使用受控测试程序，音频使用合成双音，不读真实设备。
+
+[控制器](host-sound.ps1)在截图前后检查控件归属、读屏名称、启用状态、位置和尺寸。只保留几何与布尔断言。[输出复核](host-output.py)调用[布局检查](sound_layout.py)，核对两张 PNG 的摘要、宽高和跨屏比例。还要确认一行内的间隔、相对位置、图标峰值和右侧文字区域实际着色。该项不能判断字体与具体字形是否合适，另查看 `audio-wide.png` 和 `compact.png`。离线判定用 `python -I -B scripts/recorder/test_sound_layout.py`。
+
 ## 交互与保存恢复专项
 
 下列开关仅用于同一受控测试构建，沿用前述命令、专用目录和独立验证脚本。每次运行另存证据。建议先单独运行，再组合复验。

@@ -43,8 +43,12 @@ def check_bindings(setup, status):
               and setup.get("audio") is True and setup.get("synthetic_input") == "System"
               and setup.get("keys") is False and setup.get("scene_proof") is False
               and setup.get("source") == "guarded synthetic rear HWND" and setup.get("fixture_version") == 2)
+    sound_layout = (setup.get("sound_layout") is True and setup.get("cycles") == 0 and
+                    setup.get("synthetic_input") == "Mixed" and setup.get("keys") is False and
+                    setup.get("scene_proof") is False and setup.get("source") == "guarded synthetic rear HWND"
+                    and setup.get("fixture_version") == 2 and not setup.get("timing_matrix"))
     require(type(single) is bool and not (single and busy) and
-            (not single or setup.get("slow_preview") is True or recovery or timing), "unexpected shortcut conflict")
+            (not single or setup.get("slow_preview") is True or recovery or timing or sound_layout), "unexpected shortcut conflict")
     held = [49, 65] if busy else []
     ours = [32, 83, 84, 88, 118] if busy else [32, 49, 65, 83, 84, 88]
     if single:

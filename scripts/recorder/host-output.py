@@ -17,6 +17,7 @@ from verify import FLAGS, ROOT, probe, require, stream, check_colors, audio_stre
 import visible
 import tone_segments
 from option_checks import check_options
+from sound_layout import inspect_layout
 from ink_checks import check_ink
 from ink_pixels import InkPixels
 from quit_checks import check_bindings, check_quit
@@ -1005,6 +1006,8 @@ def review(stamp, audit=False):
         report["visible"] = dict(passes=len(readings), rate_min_hz=min(r["rate_hz"] for r in readings),
                                  max_residual_ms=max(r["max_residual_ms"] for r in readings),
                                  review=sorted({s for r in readings for s in r["review"]}))
+    if setup.get("sound_layout"):
+        report["sound_layout"] = inspect_layout(folder, setup, pixels)
     if not audit:
         with (folder / "host-decode.json").open("x", encoding="utf8") as out:
             json.dump(report, out)
