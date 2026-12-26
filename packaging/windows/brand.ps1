@@ -10,7 +10,10 @@ function New-InstallerArt {
     try {
         foreach($kind in 'welcome','header') {
             $sidebar=$kind -eq 'welcome'
-            $width=if($sidebar){328}else{300}
+            # Modern UI pages place text in dialog units but scale the artwork
+            # to the page height. On Chinese Windows the 164:314 art extended
+            # into the heading. Reserve a gutter and scale the mark uniformly.
+            $width=if($sidebar){280}else{300}
             $height=if($sidebar){628}else{114}
             $bitmap=[Bitmap]::new($width,$height,[Imaging.PixelFormat]::Format24bppRgb)
             $canvas=[Graphics]::FromImage($bitmap)
@@ -28,14 +31,14 @@ function New-InstallerArt {
                         $fill=[SolidBrush]::new([Color]::FromArgb((48+22*$i),149,120,222))
                         $edge=[Pen]::new([Color]::FromArgb(170,255,255,255),2)
                         try {
-                            $shape.AddBezier(-8,($y+84),65,($y+61),156,($y+4),351,($y-12))
-                            $shape.AddLine(351,663,-8,663)
+                            $shape.AddBezier(-8,($y+84),55,($y+61),133,($y+4),($width+23),($y-12))
+                            $shape.AddLine(($width+23),663,-8,663)
                             $shape.CloseFigure()
                             $canvas.FillPath($fill,$shape)
                             $canvas.DrawPath($edge,$shape)
                         } finally { $edge.Dispose(); $fill.Dispose(); $shape.Dispose() }
                     }
-                    $canvas.DrawImage($mark,100,147,128,128)
+                    $canvas.DrawImage($mark,[int](($width-128)/2),147,128,128)
                 } else {
                     $canvas.DrawImage($mark,194,20,74,74)
                 }

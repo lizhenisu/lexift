@@ -85,6 +85,64 @@ namespace Lexift.Installation
             return button;
         }
 
+        [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr control, int field);
+        // Evaluate the actual painted sidebar, not the nominal width in
+        // dialog units. The logo and the waves interrupt the violet fill,
+        // so require a continuous run of lightly coloured columns.
+        internal static int ArtworkWidth(Frame frame)
+        {
+            if (frame.Width < 300 || frame.Height < 200 ||
+                frame.Pixels.Length != checked(4 * frame.Width * frame.Height))
+                throw new InvalidOperationException("unexpected sidebar image");
+            int right = 0;
+            for (int x = frame.Width / 5; x < frame.Width / 2; ++x)
+            {
+                int count = 0, tinted = 0;
+                for (int y = frame.Height / 20; y < frame.Height * 4 / 5; ++y)
+                {
+                    int p = 4 * (frame.Width * y + x);
+                    int b = frame.Pixels[p], g = frame.Pixels[p + 1], r = frame.Pixels[p + 2];
+                    if (b >= 180 && b > r + 4 && b > g + 4) ++tinted;
+                    ++count;
+                }
+                if (tinted * 5 > count * 3) right = x + 1;
+            }
+            if (right <= frame.Width / 4 || right >= frame.Width / 2)
+                throw new InvalidOperationException("unrecognized sidebar pixels");
+            return right;
+        }
+
+        public static int SidebarGap(int pid, IntPtr window)
+        {
+            var origin = new Point();
+            if (!Owned(pid, window) || window != GetForegroundWindow() || Class(window) != "#32770" ||
+                !GetClientRect(window, out var client) || !ClientToScreen(window, ref origin) ||
+                client.Width < 300 || client.Height < 200 || client.Width > 2600 || client.Height > 1900)
+                throw new InvalidOperationException("unknown illustrated dialog");
+            int first = int.MaxValue, rows = 0;
+            foreach (var child in Children(pid, window))
+            {
+                var kind = Class(child);
+                if (kind == "Edit") throw new InvalidOperationException("unexpected path editor");
+                if (kind != "Static" || (GetWindowLongW(child, -16) & 31) == 14) continue;
+                if (!GetWindowRect(child, out var rect)) throw new InvalidOperationException("control bounds");
+                if (rect.Top >= origin.Y + client.Height * 4 / 5) continue;
+                string text = Text(pid, child);
+                bool intro = text.Contains("Alt+Space", StringComparison.Ordinal) &&
+                    (text.Contains("快捷面板", StringComparison.Ordinal) ||
+                     text.Contains("command panel", StringComparison.Ordinal));
+                if (!intro && !text.Contains("Lexift Next", StringComparison.Ordinal)) continue;
+                first = Math.Min(first, rect.Left - origin.X);
+                ++rows;
+            }
+            if (rows < 2) throw new InvalidOperationException("missing heading or instructions");
+            int art = ArtworkWidth(Print(window, client.Width, client.Height, default));
+            if (!Owned(pid, window) || window != GetForegroundWindow() ||
+                !GetClientRect(window, out var after) || !after.Equals(client))
+                throw new InvalidOperationException("illustration changed");
+            return first - art;
+        }
+
         public static bool Visible(int pid, IntPtr window) => Owned(pid, window);
 
         public static IntPtr Active(int pid)

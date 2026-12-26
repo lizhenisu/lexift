@@ -16,7 +16,7 @@ namespace Lexift.Installation
 
         public sealed class Frame
         {
-            public int Width, Height, MaskWidth, MaskHeight, Controls;
+            public int Width, Height, MaskWidth, MaskHeight, Controls, ArtworkGap;
             public byte[] Pixels;
         }
 
@@ -77,6 +77,9 @@ namespace Lexift.Installation
                         rect.Bottom > client.Height + 2 || rect.Right > client.Width + 2)
                         throw new InvalidOperationException("clipped control");
                 }
+                var gap = page == "welcome" ? SidebarGap(pid, hwnd) : 0;
+                if (page == "welcome" && gap < 12)
+                    throw new InvalidOperationException("welcome artwork overlaps text margin");
                 Rect mask = default;
                 if (page == "directory")
                 {
@@ -92,6 +95,7 @@ namespace Lexift.Installation
                         client.Width,client.Height,(double)physicalDpi / windowDpi))))
                     throw new InvalidOperationException("page changed");
                 result.Controls = selected.VisibleControls.Count;
+                result.ArtworkGap = gap;
                 return result;
             }
             finally { SetThreadDpiAwarenessContext(previous); }

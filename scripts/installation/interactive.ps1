@@ -55,6 +55,7 @@ function Save-WizardFrame {
         page=$Page; display_dpi=$screen.Dpi; window_dpi=$wndDpi; width=$client.Width; height=$client.Height
         render_width=$frame.Width; render_height=$frame.Height; controls=$frame.Controls
         mask_width=$frame.MaskWidth; mask_height=$frame.MaskHeight; own_client_only=$true
+        illustration_gap=$frame.ArtworkGap
     }
 }
 
@@ -181,8 +182,13 @@ try {
     $sites = @($_.ScriptStackTrace -split '\r?\n' | ForEach-Object {
         if ($_ -match '([a-zA-Z0-9_-]+\.ps1): line (\d+)') { "$($Matches[1])@$($Matches[2])" }
     })
+    $reason=$_.Exception.GetBaseException().Message
+    if($reason -cnotin 'missing heading or instructions','unrecognized sidebar pixels','welcome artwork overlaps text margin',
+            'unexpected path editor','unknown illustrated dialog','page changed','clipped control','no owned wizard',
+            'outside work area','redaction verification','unexpected cancellation','page timeout','invalid edit bounds',
+            'control bounds','unavailable control','cancellation timeout','page identity'){$reason='unknown'}
     Write-Record 'result.json' @{
-        status='failed'; stage=$stage; error=$_.Exception.GetBaseException().GetType().Name
+        reason=$reason; status='failed'; stage=$stage; error=$_.Exception.GetBaseException().GetType().Name
         sites=$sites; line=$_.InvocationInfo.ScriptLineNumber; retired=$retired
     }
 } finally {
