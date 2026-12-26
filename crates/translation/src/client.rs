@@ -1,3 +1,5 @@
+#[cfg(all(test, windows))]
+mod allowance;
 mod discover;
 mod generation;
 mod http;
@@ -18,6 +20,8 @@ pub struct Client {
     connect: Duration,
     discovery: Duration,
     generation: Duration,
+    #[cfg(all(test, windows))]
+    acceptance: Option<Arc<allowance::Budget>>,
 }
 
 pub(crate) struct Endpoint {
@@ -49,6 +53,8 @@ impl Client {
             connect: Duration::from_secs(5),
             discovery: Duration::from_secs(10),
             generation: Duration::from_secs(120),
+            #[cfg(all(test, windows))]
+            acceptance: None,
         })
     }
 

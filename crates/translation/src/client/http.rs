@@ -104,7 +104,13 @@ impl Client {
         {
             builder = builder.no_proxy();
         }
+        #[cfg(all(test, windows))]
+        if self.acceptance.is_some() {
+            builder = builder.no_proxy();
+        }
         Ok(Http {
+            #[cfg(all(test, windows))]
+            acceptance: self.acceptance.clone(),
             client: builder.build().map_err(transport)?,
             discovery: self.discovery,
             generation: self.generation,
@@ -120,6 +126,8 @@ impl Client {
 
 pub(super) struct Http {
     client: reqwest::Client,
+    #[cfg(all(test, windows))]
+    acceptance: Option<std::sync::Arc<super::allowance::Budget>>,
     pub discovery: Duration,
     pub generation: Duration,
 }
@@ -151,6 +159,11 @@ impl Http {
         if endpoint.isolated && !loopback(&base_url(&url)?) {
             return Err(Error::Restricted);
         }
+        #[cfg(all(test, windows))]
+        let body = match &self.acceptance {
+            Some(budget) => budget.reserve(endpoint, &url, body)?,
+            None => body,
+        };
         let mut request = if let Some(body) = body {
             let encoded = serde_json::to_vec(&body).map_err(|_| Error::BadRequest)?;
             if encoded.len() > MAX_BODY
