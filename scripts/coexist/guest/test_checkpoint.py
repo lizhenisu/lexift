@@ -42,7 +42,7 @@ class CheckpointControls(unittest.TestCase):
         return context, rows
 
     def test_all_transitions_are_explicit(self):
-        for case in "ABCD":
+        for case in c.CASES:
             context, rows = self.rows(case)
             c.verify(rows, context, self.packages, self.samples)
             self.assertEqual(set(rows[-1]["files"]), set() if case == "D" else set(c.PRESETS))

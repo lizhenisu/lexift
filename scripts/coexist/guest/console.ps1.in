@@ -1,0 +1,256 @@
+#Requires -Version 7.4
+# One ordinary, interactive console on an already proven disposable guest.
+# No remote commands are accepted. Stop at the first mismatched precondition.
+[CmdletBinding()]
+param([Parameter(Mandatory)][ValidateSet('A','B','C','D','F','H','L','M','N')][string]$Scenario,[Parameter(Mandatory)][ValidatePattern('^[D-Z]:$')][string]$MediaRoot,[switch]$BriefReader)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$run='@RUN@'
+$proofSha='@PROOF@'
+$manifestSha='@MANIFEST@'
+$defaultReceipt='@DEFAULTRECEIPT@'
+$defaultInstaller='@DEFAULTINSTALLER@'
+$media=$MediaRoot+'\'
+$runtime=Join-Path ($env:SystemDrive+'\') "LXQ-$run"
+if($PSScriptRoot -ine $runtime -or (Get-ExecutionPolicy) -ne 'RemoteSigned' -or
+   $Scenario -cnotin 'A','B','C','D','F','H','L','M','N' -or
+   $proofSha -cnotmatch '^[A-F0-9]{64}$' -or $manifestSha -cnotmatch '^[A-F0-9]{64}$'){exit 67}
+if($Scenario -ceq 'D'){
+    if($defaultReceipt -cnotmatch '^[a-f0-9]{64}$' -or $defaultInstaller -cnotmatch '^[a-f0-9]{64}$'){exit 67}
+}elseif($defaultReceipt -or $defaultInstaller){exit 67}
+if($BriefReader -and $Scenario -cne 'F'){exit 67}
+$signIn=$Scenario -cin 'L','M','N'
+$resuming=$Scenario -cin 'M','N'
+$stage='binding'
+$output=$null
+$code=1
+$initial=[DateTime]::UtcNow
+[Console]::Out.WriteLine('entered')
+function Write-LabSignal([string]$State,[hashtable]$Detail=@{}){
+    $event=[ordered]@{state=$State;ms=[int]([DateTime]::UtcNow-$initial).TotalMilliseconds;detail=$Detail}
+    $line=(ConvertTo-Json $event -Depth 10 -Compress)+[char]10
+    $output.Write([Text.Encoding]::UTF8.GetBytes($line))
+    $output.Flush($true)
+}
+function Assert-File([string]$Path,[string]$Digest){
+    $f=Get-Item -LiteralPath $Path -Force
+    if($f.PSIsContainer -or $f.LinkType -or ($f.Attributes -band 1024) -or $Digest -cnotmatch '^[0-9A-Fa-f]{64}$' -or
+            (Get-FileHash -LiteralPath $f.FullName).Hash -ine $Digest){throw 'file identity'}
+}
+function Assert-BlankProducts{
+    foreach($name in 'lexift','lexift-next','lexift-deploy'){
+        if(Get-Process -Name $name -ErrorAction SilentlyContinue){throw 'active app'}
+    }
+    $desk=[Environment]::GetFolderPath('DesktopDirectory','DoNotVerify')
+    $programs=[Environment]::GetFolderPath('Programs','DoNotVerify')
+    foreach($path in @("$local\Lexift","$local\LexiftNext","$local\Programs\Lexift","$local\Programs\Lexift Next",
+        "$local\com.lexift.app","$env:APPDATA\Lexift","$env:APPDATA\com.lexift.app",
+        "$desk\Lexift.lnk","$desk\Lexift Next.lnk","$programs\Lexift.lnk","$programs\Lexift","$programs\Lexift Next.lnk")){
+        if(Test-Path -LiteralPath $path){throw 'nonblank folder'}
+    }
+    foreach($kind in 'Registry32','Registry64'){
+        foreach($hive in 'CurrentUser','LocalMachine'){
+            $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$kind)
+            try{
+                foreach($product in 'Lexift','LexiftNext'){
+                    if($base.OpenSubKey("Software\Microsoft\Windows\CurrentVersion\Uninstall\$product")){throw 'registration'}
+                    $key=$base.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+                    if($key){
+                        try{if($key.GetValueNames() -contains $product){throw 'startup value'}}finally{$key.Dispose()}
+                    }
+                }
+                if($base.OpenSubKey('Software\Lexift\Lexift')){throw 'legacy registration'}
+            }finally{$base.Dispose()}
+        }
+    }
+}
+try{
+    if(!$IsWindows -or ![Environment]::Is64BitProcess -or $run -cnotmatch '^[a-f0-9]{10}$' -or
+        $env:COMPUTERNAME -ine "LX$run" -or $env:USERNAME -cne "LxGuest-$run" -or
+        $env:USERPROFILE -ine ([IO.Path]::Combine($env:SystemDrive+'\','Users',"LxGuest-$run"))){throw 'binding'}
+    $local=[Environment]::GetFolderPath('LocalApplicationData','DoNotVerify')
+    if($local -ine "$env:USERPROFILE\AppData\Local" -or $env:LOCALAPPDATA -ine $local -or
+        $env:APPDATA -ine "$env:USERPROFILE\AppData\Roaming"){throw 'redirected profile'}
+    for($parent=Get-Item -LiteralPath $local -Force;$parent;$parent=$parent.Parent){
+        if($parent.Attributes -band 1024){throw 'profile redirection'}
+    }
+    $mediaDrive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($media))
+    if($mediaDrive.DriveType -ne 'CDRom' -or $mediaDrive.VolumeLabel -cne 'LEXIFTQA' -or
+        $mediaDrive.RootDirectory.FullName.TrimEnd('\') -ine $media.TrimEnd('\')){throw 'wrong media'}
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $sessionId=(Get-Process -Id $PID).SessionId
+    if($identity.Groups.Value -contains 'S-1-5-32-544' -or $identity.Groups.Value -notcontains 'S-1-5-32-545' -or
+        $sessionId -lt 1 -or ![Environment]::UserInteractive -or
+        !@(Get-Process -Name explorer|Where-Object SessionId -eq $sessionId).Count){throw 'session'}
+    if($PSHOME -ine "$runtime\sh"){throw 'harness'}
+    $env:PATH="$runtime\py;$runtime\sh;$env:SystemRoot\System32;$env:SystemRoot"
+    $env:PSModulePath="$runtime\sh\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+    $qadir=Join-Path $local "QA-$run-$Scenario"
+    if(Test-Path -LiteralPath $qadir){throw 'reuse'}
+    [void](New-Item -Path $qadir -ItemType Directory)
+    $output=[IO.File]::Open((Join-Path $qadir 'signals.jsonl'),'CreateNew','Write','Read')
+    Write-LabSignal 'bound' @{scenario=$Scenario;standard=$true;session=$sessionId}
+    $stage='isolation'
+    if([Environment]::OSVersion.Version.Build -ne 26200 -or
+        (Get-CimInstance Win32_ComputerSystem).Model -ine 'Virtual Machine' -or
+        @(Get-CimInstance Win32_NetworkAdapter|Where-Object {$_.PhysicalAdapter -or $_.NetEnabled}).Count -or
+        @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4').Count){throw 'isolation'}
+    foreach($name in 'vmicrdv','vmicguestinterface'){
+        $svc=Get-Service -Name $name
+        if($svc.Status -ne 'Stopped' -or $svc.StartType -ne 'Disabled'){throw 'sharing'}
+    }
+    $clipSettings=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Clipboard',$false)
+    $explicitOff=0
+    if($clipSettings){
+        try{
+            foreach($name in 'EnableClipboardHistory','EnableCloudClipboard'){
+                if($name -notin $clipSettings.GetValueNames()){continue}
+                if($clipSettings.GetValueKind($name) -ne 'DWord' -or $clipSettings.GetValue($name) -ne 0){throw 'clipboard policy'}
+                $explicitOff++
+            }
+        }finally{$clipSettings.Dispose()}
+    }
+    Write-LabSignal 'sharing-prefs' @{off=$explicitOff;unset=(2-$explicitOff)}
+    $stage='clean-install'
+    if(!$resuming){
+        Assert-BlankProducts
+        Write-LabSignal 'empty' @{no_apps=$true;no_profiles=$true;sharing=$false;online=$false}
+    }else{Write-LabSignal 'resume' @{sharing=$false;online=$false;phase=$Scenario}}
+    $stage='manifest'
+    $map=Join-Path $media 'files.json'
+    Assert-File $map $manifestSha
+    $inventory=Get-Content -LiteralPath $map -Raw|ConvertFrom-Json -AsHashtable
+    if($inventory.run -cne $run -or $inventory.scenarios -cnotcontains $Scenario -or
+        $inventory.files.Count -gt 96 -or
+        ($Scenario -cin 'D','F','H' -and @($inventory.scenarios).Count -ne 1)){throw 'catalog'}
+    if($signIn -ne (($inventory.scenarios -join '') -ceq 'LMN')){throw 'wrong sign in media'}
+    foreach($item in $inventory.files){
+        $entry=[string]$item.name
+        if($entry -cnotmatch '^(?:Cargo\.toml|(?:scripts|target|tools)/[a-zA-Z0-9_./-]+)$' -or
+            $entry.Contains('..') -or $entry.Contains('//')){throw 'path'}
+        $source=Join-Path $media $entry
+        Assert-File $source $item.sha256
+        if($entry.StartsWith('tools/')){continue}
+        $dst=Join-Path $qadir $entry
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
+        [IO.File]::Copy($source,$dst,$false)
+        Assert-File $dst $item.sha256
+    }
+    $stage='preflight'
+    $proof=Join-Path $media 'target/proof.json'
+    Assert-File $proof $proofSha
+    $spec=Get-Content -LiteralPath $proof -Raw|ConvertFrom-Json
+    $now=Join-Path $media $inventory.current
+    $older=Join-Path $media $inventory.previous
+    $old=Join-Path $media $inventory.legacy
+    $checker=Join-Path $media 'scripts/coexist/guest/preflight.py'
+    $py=Join-Path $runtime 'py/python.exe'
+    $localProof=Join-Path $qadir 'local-proof.json'
+    & $py -I -B $checker --old $old --next $now --next-sha256 $spec.next.setup_sha256 --next-record-sha256 $spec.next.record_sha256 --previous $older --previous-sha256 $spec.upgrade_fixture.setup_sha256 --previous-record-sha256 $spec.upgrade_fixture.record_sha256 > $localProof
+    if($LASTEXITCODE){throw 'package preflight'}
+    Assert-File $localProof $proofSha
+    Write-LabSignal 'payloads' @{proof=$proofSha;current=$spec.next.setup_sha256;previous=$spec.upgrade_fixture.setup_sha256;legacy=$spec.legacy.setup_sha256}
+    $stage='controls'
+    Set-Location -LiteralPath $qadir
+    $shell=Join-Path $runtime 'sh/pwsh.exe'
+    $check=Join-Path $qadir 'scripts/installation/check.ps1'
+    & $shell -NoProfile -NonInteractive -File $check *> (Join-Path $qadir 'check.log')
+    if($LASTEXITCODE){throw 'harness'}
+    if(!$resuming){Assert-BlankProducts}
+    Write-LabSignal 'controls' @{passed=$true}
+    $stage='installed-pair'
+    $runner=Join-Path $qadir 'scripts/coexist/guest/paired.ps1'
+    $report=Join-Path $qadir 'paired.log'
+    $child=[Diagnostics.Process]::new()
+    try{
+        $si=$child.StartInfo
+        $si.FileName=$shell
+        $si.WorkingDirectory=$qadir
+        $si.WindowStyle='Hidden'
+        $si.UseShellExecute=$false
+        $si.CreateNoWindow=$true
+        $si.RedirectStandardOutput=$true
+        $si.RedirectStandardError=$true
+        foreach($piece in '-NoProfile','-NonInteractive','-File',$runner,'-Scenario',$Scenario,
+                 '-RunId',$run,'-ProofHash',$proofSha,'-CatalogHash',$manifestSha,'-Volume',$MediaRoot){
+            $si.ArgumentList.Add($piece)
+        }
+        if($Scenario -ceq 'D'){
+            if($spec.next.setup_sha256 -cne $defaultInstaller -or $spec.next.archived_m7){throw 'default installer'}
+            foreach($piece in '-ClearVerifiedSamples','-KeepProof',$defaultReceipt,'-KeepInstaller',$defaultInstaller){
+                $si.ArgumentList.Add($piece)
+            }
+        }
+        if($BriefReader){$si.ArgumentList.Add('-BriefReader')}
+        if(!$child.Start()){throw 'launch'}
+        $nil=$child.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $stream=[IO.File]::Open($report,'CreateNew','Write','Read')
+        try{
+            $err=$child.StandardError.BaseStream.CopyToAsync($stream)
+            if(!$child.WaitForExit(320000)){throw 'pair timeout'}
+            $processExit=$child.ExitCode
+            if($err.IsCompleted){[void]$err.GetAwaiter().GetResult()}
+            $stream.Flush()
+        }finally{$stream.Dispose()}
+    }finally{$child.Dispose()}
+    $stage='pair-receipts'
+    $folder=Join-Path $qadir 'target/pair'
+    foreach($bundle in 'checks','events','checkpoints'){
+        $path=Join-Path $folder ($bundle+'.jsonl')
+        if(!(Test-Path -LiteralPath $path)){continue}
+        $item=Get-Item -LiteralPath $path -Force
+        if($item.PSIsContainer -or $item.LinkType -or ($item.Attributes -band 1024) -or $item.Length -gt 128KB){throw 'record scope'}
+        foreach($line in (Get-Content -LiteralPath $path -Encoding UTF8)){
+            $step=$line|ConvertFrom-Json -AsHashtable
+            if($bundle -eq 'events'){
+                if($step.action -cnotmatch '^[a-zA-Z0-9_.-]{1,90}$'){throw 'event'}
+                $fields=@{}
+                foreach($pair in $step.checks.GetEnumerator()){
+                    if($pair.Key -cmatch '^[a-zA-Z_]{1,40}$' -and
+                        ($pair.Value -is [bool] -or $pair.Value -is [long] -or
+                        ($pair.Value -is [string] -and $pair.Value -cmatch '^(?:[a-fA-F0-9]{64}|0[.]0[.]1-rc[.](?:14|18)|Alt\+(?:Space|A)|left|right|keyboard)$'))){
+                        $fields[$pair.Key]=$pair.Value
+                    }
+                }
+                Write-LabSignal 'paired' @{action=$step.action;checks=$fields}
+            }elseif($bundle -eq 'checks'){
+                if($step.Contains('exit_code')){
+                    Write-LabSignal 'exit-code' @{stage=$step.test;exit=[int]$step.exit_code;expected=[int]$step.expected}
+                }
+            }else{
+                if($step.context.packages -ine $proofSha -or $step.context.case -cne $Scenario -or !$step.files_checked){throw 'checkpoint identity'}
+                Write-LabSignal 'checkpoint' $step
+            }
+        }
+    }
+    $summaryFile=Join-Path $folder 'result.json'
+    if(!(Test-Path -LiteralPath $summaryFile)){
+        $diagnostic=Get-Content -LiteralPath $report -First 10
+        $codes=@([regex]::Matches(($diagnostic -join ' '),'paired(?:-[a-z]+)?\.ps1: ?[0-9]+|Line |[0-9]{1,3} \||[a-zA-Z]+(?:Error|Exception)|guest path redirection|dedicated lab required|changed input|wrong packages|not digitally signed')|ForEach-Object {$_.Value.Trim(' ','|')})
+        Write-LabSignal 'pair-error' @{exit=$processExit;codes=$codes}
+        throw 'missing result'
+    }
+    $summary=Get-Content -LiteralPath $summaryFile -Raw|ConvertFrom-Json -AsHashtable
+    if($processExit -ne 0 -or $summary.status -cne 'passed'){
+        Write-LabSignal 'pair-error' $summary
+        throw 'pair failed'
+    }
+    if(!$summary.verified -or $summary.case -cne $Scenario -or $summary.proof -cne $proofSha){throw 'pair identity'}
+    if($signIn){
+        Write-LabSignal 'passed' @{case=$Scenario;login=$true;source=$spec.next.setup_sha256}
+    }elseif($Scenario -cin 'D','F'){
+        Write-LabSignal 'passed' @{case=$Scenario;interactive=$true;clear=($Scenario -ceq 'D');source=$spec.next.setup_sha256}
+    }else{
+        Write-LabSignal 'passed' @{case=$Scenario;verified_retention=$true;source=$spec.next.setup_sha256}
+    }
+    $code=0
+}catch{
+    [Console]::Out.WriteLine(('stop {0} {1} {2}' -f $stage,$_.Exception.GetBaseException().GetType().Name,$_.InvocationInfo.ScriptLineNumber))
+    if(!$output){exit (10000+$_.InvocationInfo.ScriptLineNumber)}
+    if($output){
+        Write-LabSignal 'failed' @{stage=$stage;error=$_.Exception.GetBaseException().GetType().Name;line=$_.InvocationInfo.ScriptLineNumber}
+    }
+}finally{
+    if($output){$output.Dispose()}
+}
+exit $code

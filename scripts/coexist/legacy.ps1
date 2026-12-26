@@ -138,6 +138,7 @@ function Invoke-LegacyMenu {
 }
 
 function Test-LegacyWindows {
+    param([switch]$FitGuestSettings)
     Invoke-LegacyIcon
     $guide = Wait-LegacyWindow Guide
     Save-LegacyClient $guide Guide
@@ -148,6 +149,11 @@ function Test-LegacyWindows {
     Close-PairOverflow
     Invoke-LegacyMenu Settings -Capture
     $window = Wait-LegacyWindow Settings
+    if ($FitGuestSettings) {
+        [Threading.Thread]::Sleep(210)
+        $moved = [LegacyTray]::RecenterGuestSettings($legacy.Id,$window)
+        Write-Step 'legacy-settings-bounds' @{ moved=$moved; same_size=$true }
+    }
     Save-LegacyClient $window Settings
     [Desktop]::Close($legacy.Id,$window)
     Wait-LegacyWindow Settings -Closed

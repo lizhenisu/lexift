@@ -95,6 +95,33 @@ namespace Lexift.Coexist
             return affinity;
         }
 
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Desktop.Rect rect);
+
+        // The old program sometimes reopens its settings under the taskbar.
+        // Only the disposable one-screen guest can request this move. Keep
+        // the original client size and leave obstruction checks to the caller.
+        public static bool RecenterGuestSettings(int pid, IntPtr window)
+        {
+            var displays = Desktop.Displays();
+            if (displays.Length != 1 || !IsOwnedRole(pid, window, true) ||
+                window != Desktop.GetForegroundWindow() || Desktop.Find(pid, "Lexift Settings") != window ||
+                !GetWindowRect(window, out var bounds))
+                throw new InvalidOperationException("unexpected guest settings window");
+            var work = displays[0].Work;
+            var before = Desktop.Client(pid, window);
+            if (work.Contains(bounds)) return false;
+            if (bounds.Width > work.Width || bounds.Height > work.Height ||
+                !SetWindowPos(window, IntPtr.Zero, work.Left + (work.Width - bounds.Width) / 2,
+                    work.Top + (work.Height - bounds.Height) / 2, 0, 0, 0x0015))
+                throw new InvalidOperationException("cannot place guest settings");
+            Desktop.DwmFlush();
+            var after = Desktop.Client(pid, window);
+            if (window != Desktop.GetForegroundWindow() || !work.Contains(after) ||
+                before.Width != after.Width || before.Height != after.Height)
+                throw new InvalidOperationException("guest settings changed while moving");
+            return true;
+        }
+
         public static void BackMenu(int pid, IntPtr menu, IntPtr backdrop)
         {
             // The old popup is topmost. A regular static backing may be put

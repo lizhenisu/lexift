@@ -51,6 +51,8 @@ CASES = {
     "C": ("empty", "legacy", "older", "busy-upgrade", "busy-uninstall", "upgraded",
           "downgrade", "legacy-survives", "retained"),
     "D": ("empty", "current", "cleared"),
+    "F": ("empty", "current", "retained"),
+    "H": ("empty", "legacy", "both", "next-survives", "retained"),
 }
 
 
@@ -92,8 +94,8 @@ def package_record(data: bytes, trusted: str, scenario: str) -> dict:
     if scenario == "C":
         require(all(record["next"][key] != record["upgrade_fixture"][key]
                     for key in ("setup_sha256", "binary_sha256")), "identical upgrade inputs")
-    if scenario == "D":
-        require(record["next"]["archived_m7"] is False, "archived purge fixture not approved")
+    if scenario in {"D", "F"}:
+        require(record["next"]["archived_m7"] is False, "archived removal fixture not approved")
     return record
 
 
