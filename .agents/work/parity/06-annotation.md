@@ -38,7 +38,7 @@
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
 | A-22 | 普通桌面标注保存完整显示器画面 | 保留以主工具条中心所在显示器为准 | 物理分辨率含任务栏，按点击时冻结草稿、样式和 DPI，取随后的完整帧。独立解码 PNG／JPEG 对比全部效果、擦除和水印，排除控制点、光标与浮层。取消和失败不改撤销栈，导出后原编辑继续，外部前台不被夺回 | `lexift-app/src/annotation_export.rs` `annotation/export_render.rs` `annotation/annotation-download.md` | [原生通过](../m11-results.md)、待验 |
-| A-23 | 动态画布、连续笔迹与高成本效果共存 | 验证 GPUI 呈现边界，仅按实测瓶颈引入原生表面 | 编号帧背景和连续笔迹，测输入到可见像素、帧间隔与 P95、漏帧、过期显示、GPU 和内存。换屏、缩放、驱动恢复、反复关闭。必要时分开看绘制、桌面合成及捕获延迟。一个绘制区域只有一个呈现方 | `windows/annotation_gpu/scheduler.rs` `windows/annotation_gpu/recovery.rs` `refactoring/annotation-refactor.md` 计划 | [自动化通过](../m11-results.md)、[原生通过](../m11-results.md)、待验 |
+| A-23 | 动态画布、连续笔迹与高成本效果共存 | 验证 GPUI 呈现边界，仅按实测瓶颈引入原生表面 | 编号帧背景和连续笔迹，测输入到可见像素、帧间隔与 P95、漏帧、过期显示、GPU 和内存。换屏、缩放、驱动恢复、反复关闭。必要时分开看绘制、桌面合成及捕获延迟。一个绘制区域只有一个呈现方 | `windows/annotation_gpu/scheduler.rs` `windows/annotation_gpu/recovery.rs` `refactoring/annotation-refactor.md` 计划 | [自动化通过](../m11-results.md)、[原生通过](../m11-results.md)、[实际失败](../m11-results.md)、待验 |
 
 ## 证据边界
 

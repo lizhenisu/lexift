@@ -80,3 +80,10 @@ cargo test --offline --release --locked -p lexift-deploy -- --ignored --exact pr
 | 英语 | 23,171,460 | `6DEBB60D80550AE68E608DC08D66CA395D24AF39D2DB688319385A5876197223` |
 
 [只读预检](../../scripts/coexist/guest/README.md)同时核对旧版 rc.18、前序 alpha.0 和本次普通安装包，预期载荷通过，见 `target/integration/inspect1196-guest.json`。Windows 报告普通包未签名。未验证来宾隔离、系统信任、真实并存、安装、运行、升级或卸载。候选须从附带完整证据的干净提交另行构建、核对和实机安装。
+
+## 2026-12-26 · W-17 清理命令数据库前核对真实架构
+
+- 旧逻辑只检索首页的建表语句。合成数据库另有一张表时，即使产品表原样保留，也不能把整个文件认作仅属于应用。测试 `target/integration/layout1340-page.log` 的 512、1,024、4,096、32,768、65,536 字节页均可复现。随后 `purgered1341-red.log` 两项 Rust 测试证实额外表和失去有效指针的建表文本均会被原版本接受。始终使用合成数据库，没有执行用户目录清理。
+- [识别实现](../../crates/storage/src/history/identity.rs)按 [SQLite 文件结构](https://www.sqlite.org/fileformat2.html)核对同一文件的实际长度、页数、首个活动单元与唯一表定义。若有未合并的写前日志，检查帧的累计校验和架构页。默认保留数据。只有显式选中清除才检查这些文件，无法确认、非预期架构、损坏或过大的写前日志均不予清除。该检查用于判断文件归属，不验证全部用户数据行。详见[安装事务](../notes/implemented/architecture/2026-12-14-user-install-transaction.md)。
+- R120 的 `r120a-database.log` 包含 26 项部署、11 项存储单元、7 项命令历史、5 项清理识别和 8 项设置，共 57 项 Release 通过。测试八种页大小、截断、错位、真 WAL 与未合并的额外表。不能认领时整次清理终止，设置、数据库与内存凭证均保留。另从本机构建原先忽略的双包测试，按完整名称单独执行 1 项。两个已验证 OCR 包在故障回滚后都仍可用，随后只对同一临时目录进行明确清理，见 `purge1345-rollback.log`。该测试没有运行向导或操作真实凭证。
+- `r120a-fmt.log`、`r120a-normal.log`、`r120a-lint.log` 对应工作区格式、默认及全特性所有目标严格 Clippy，三项通过。应用受控 Release 104 + 2 项通过。R120 测试程序 SHA256 `E1B026DF8DBD2A97547A0DFF6633107637FE492A63E8B83E79354EFCC322B29F`。完整安装器与可恢复来宾内的正式两版操作仍须独立验收。

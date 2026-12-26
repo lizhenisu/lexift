@@ -6,7 +6,7 @@
 
 | 编号 | 旧版行为或新增场景 | 对齐方式 | 复测步骤与通过条件 | 依据 | Next |
 |---|---|---|---|---|---|
-| H-01 | 新版最近使用的命令 | 新增独立 SQLite，仅记录成功命令 ID 和时间 | 执行成功、失败、取消、双击、关闭后迟到、数据库锁定、崩溃重启和清空。只验收实际成功项，核对顺序和持久性，检查表、索引、WAL、临时文件与日志无测试正文、图像、凭证、路径或搜索词。出错不重复执行命令 | 计划 | [自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md)、待验 |
+| H-01 | 新版最近使用的命令 | 新增独立 SQLite，仅记录成功命令 ID 和时间 | 执行成功、失败、取消、双击、关闭后迟到、数据库锁定、崩溃重启和清空。只验收实际成功项，核对顺序和持久性，检查表、索引、WAL、临时文件与日志无测试正文、图像、凭证、路径或搜索词。出错不重复执行命令 | 计划 | [自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md)、[实际失败](../style-save-results.md)、待验 |
 | H-02 | 划词工具条第三个按钮打开文字历史，主动启用前不监听 | 保留默认关闭和明确同意，独立于近期命令 | 首次打开与空目录、配置写失败、重启、暂停记录分别测试。确认保存后才注册事件并读取当前文本一次，暂停保留现有记录并撤销监听。历史窗口独立，退出不恢复旧工具条 | `domain/clipboard_history.rs` `windows/clipboard_history/monitor.rs` `features/clipboard-history.md` | [自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md)、[环境未覆盖](../style-save-results.md)、待验 |
 | H-03 | 文本按完整内容精确去重，默认 50 条，可设 10 至 200 条 | 保留单条 1 MiB UTF-8、总计 16 MiB 的限制 | 首尾空白、多行、换行差异、表情、多字节边界、超限、精确重复。重复移顶保持 ID，超限从最旧处淘汰。快速降低数量、停用、删除与异步写入交错时不能复活旧记录 | `domain/clipboard_history.rs` `domain/settings.rs` | [自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md) |
 | H-04 | 排除凭证、敏感复制、模拟取词临时内容及 Windows 排除标记 | 保留剪贴板序列归属和隐私保护 | 测试受控敏感文本、文字贴图复制、格式排除标记、模拟复制快照、用户并发复制与取消临时取词。只排除应用持有的临时序列，保留真实用户新内容，图像不写进文字历史 | `windows/clipboard_history/monitor.rs` `windows/clipboard_history/transient.rs` `windows/clipboard.rs` | [自动化通过](../style-save-results.md)、[原生通过](../style-save-results.md)、[环境未覆盖](../style-save-results.md)、待验 |
