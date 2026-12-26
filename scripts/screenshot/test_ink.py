@@ -52,6 +52,47 @@ class Tests(unittest.TestCase):
         self.assertEqual(gaps, [17.0] * 38)
         self.assertEqual(ink.summary(list(range(1, 101)))["p95"], 95)
 
+    def test_poll_clock_matches_every_input_and_observed_edge(self):
+        row = make_trace()
+        row["edges"] = [2 * ((i + 1) // 2) for i in range(78)]
+        row["timeline_ms"] = [
+            t + d for t in row["input"] for d in (0, 0, 0, 0.125, 0.25, 3.25, 3.5)
+        ]
+        report, *_ = ink.check_trace(row, require_timing=True)
+        phases = report["timing"]["phases_ms"]
+        self.assertEqual(phases["move"]["max"], 0.125)
+        self.assertEqual(phases["readback"]["p95"], 3.)
+        self.assertEqual(report["timing"]["slowest"]["readback_ms"], 6.)
+        # The final edge can arrive on a poll after the last movement.
+        drained = copy.deepcopy(row)
+        drained["samples"] += 1
+        drained["visible_at"][-2:] = [79, 79]
+        drained["seen"][-2:] = [667.0, 667.0]
+        drained["edges"][-1:] = [76, 78]
+        drained["timeline_ms"].extend([659., 663., 663., 663., 663.5, 666., 667.])
+        tail, *_ = ink.check_trace(drained)
+        self.assertEqual(tail["timing"]["samples"], 79)
+        self.assertEqual(tail["timing"]["slowest"]["wait_ms"], 4.)
+        for field in ("edges", "timeline_ms"):
+            broken = copy.deepcopy(row)
+            del broken[field]
+            with self.assertRaises(ValueError):
+                ink.check_trace(broken)
+            with self.assertRaises(ValueError):
+                ink.check_trace(row | {field: row[field][:-1]})
+        with self.assertRaises(ValueError):
+            ink.check_trace(make_trace(), require_timing=True)
+        for field, index, value in (
+            ("timeline_ms", 1, -1), ("timeline_ms", 9, 8.6), ("timeline_ms", 13, 12.5),
+            ("timeline_ms", 3, float("nan")), ("timeline_ms", 12, True),
+            ("edges", 0, 1), ("edges", 0, 2), ("edges", 2, 1), ("edges", 77, 77),
+            ("edges", 10, 10.0),
+        ):
+            bad = copy.deepcopy(row)
+            bad[field][index] = value
+            with self.subTest(field=field, index=index), self.assertRaises(ValueError):
+                ink.check_trace(bad)
+
     def test_incomplete_or_contradictory_trace(self):
         for field, value in (("missing", 1), ("backwards", 1), ("distinct", 40),
                              ("samples", 90), ("seen", [0] * 77)):

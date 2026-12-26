@@ -135,10 +135,57 @@ def check_cursors(records, dpi):
                 and row["expected"] == row["observed"] == style, "cursor mismatch")
 
 
-def check_trace(row):
+def timing(row, latency):
+    # Each sample starts before the timer and ends after the color scan.
+    # Compare the original send/seen arrays against the independently logged
+    # leading edge of *every* poll, including repeats and the final drain.
+    n = row["samples"]
+    times = row.get("timeline_ms")
+    edges = row.get("edges")
+    require(type(times) is list and len(times) == 7 * n
+            and type(edges) is list and len(edges) == n, "incomplete timeline")
+    require(all(type(t) in (float, int) and 0 <= t < 3000 for t in times)
+            and all(a <= b for a, b in zip(times, times[1:])), "invalid poll clocks")
+    clocks = [times[i:i + 7] for i in range(0, len(times), 7)]
+    parts = {key: [] for key in ("wait", "guard", "move", "occlusion", "readback", "scan")}
+    late, outside = [], []
+    shown = 0
+    for i, (marks, edge) in enumerate(zip(clocks, edges, strict=True)):
+        start, ready, send, _, _, _, end = marks
+        require(type(edge) is int and shown <= edge <= min(i + 1, STEPS), "invalid leading edge")
+        if i < STEPS:
+            require(send == row["input"][i], "mismatched send clock")
+        if i:
+            outside.append(start - clocks[i - 1][-1])
+            # Count only time in excess of the scheduled wait. A long
+            # readback can put the probe past the deadline before the wait.
+            due = clocks[i - 1][2] + 1000 / 120
+            late.append(max(0, ready - max(start, due)))
+        for key, a, b in zip(parts, marks[:-1], marks[1:], strict=True):
+            if key != "move" or i < STEPS:
+                parts[key].append(b - a)
+        for point in range(shown, edge):
+            require(row["visible_at"][point] == i + 1 and row["seen"][point] == end,
+                    "poll and visible frame disagree")
+        shown = edge
+    require(shown == STEPS, "unfinished sequence")
+    worst = max(range(STEPS), key=latency.__getitem__)
+    last = row["visible_at"][worst]
+    return {
+        "samples": n, "phases_ms": {k: summary(v) for k, v in parts.items()},
+        "timer_overrun_ms": summary(late), "between_polls_ms": summary(outside),
+        "slowest": {"input": worst + 1, "visible_at": last, "ms": round(latency[worst], 3),
+                    "readback_ms": round(sum(parts["readback"][worst:last]), 3),
+                    "wait_ms": round(sum(parts["wait"][worst + 1:last]), 3)},
+    }
+
+
+def check_trace(row, *, require_timing=False):
     moves, seen, sample = (row[field] for field in ("input", "seen", "visible_at"))
-    require(len(moves) == len(seen) == len(sample) == STEPS, "incomplete stroke")
-    require(row["missing"] == row["backwards"] == 0, "missing or stale update")
+    require(all(type(v) is list and len(v) == STEPS for v in (moves, seen, sample)),
+            "incomplete stroke")
+    require(all(type(row[k]) is int for k in ("missing", "backwards", "distinct"))
+            and row["missing"] == row["backwards"] == 0, "missing or stale update")
     require(all(type(value) in (int, float) and 0 <= value < 3000 for value in moves + seen),
             "invalid trace clock")
     require(type(row["samples"]) is int and STEPS <= row["samples"] <= 400
@@ -163,15 +210,18 @@ def check_trace(row):
             updates.append(observed)
         latency.append(observed - sent)
     intervals = [b - a for a, b in zip(updates, updates[1:])]
-    return {
+    report = {
         "input_hz": round((STEPS - 1) * 1000 / (moves[-1] - moves[0]), 2),
         "observed_hz": round((len(updates) - 1) * 1000 / (updates[-1] - updates[0]), 2),
         "updates": len(updates), "coalesced": STEPS - len(updates),
         "input_to_visible_ms": summary(latency), "between_updates_ms": summary(intervals),
-    }, latency, intervals
+    }
+    if require_timing or "edges" in row or "timeline_ms" in row:
+        report["timing"] = timing(row, latency)
+    return report, latency, intervals
 
 
-def inspect(stamp, sha):
+def inspect(stamp, sha, *, require_timing=False):
     require(re.fullmatch(r"\d{8}T\d{6}\.\d{7}Z", stamp), "invalid trial stamp")
     require(re.fullmatch(r"[0-9a-fA-F]{64}", sha), "invalid executable hash")
     folder = ROOT / stamp
@@ -193,6 +243,7 @@ def inspect(stamp, sha):
     outputs = []
     if cadence:
         strokes = rows(folder, "strokes.jsonl", len(data))
+        require_timing |= any("edges" in row or "timeline_ms" in row for row in data)
     for index, dpi in enumerate(order):
         image = check_image(folder, dpi, cadence)
         if cadence:
@@ -201,7 +252,7 @@ def inspect(stamp, sha):
                 require(strokes[i] == {"dpi": dpi, "row": y, "blue": 992, "outside": 0}
                         and data[i]["dpi"] == dpi and data[i]["row"] == y
                         and data[i]["stage"] == f"{dpi}-cadence-{y}", "unexpected stroke")
-                trial, values, gaps = check_trace(data[i])
+                trial, values, gaps = check_trace(data[i], require_timing=require_timing)
                 measurements.append(trial)
                 delays.extend(values)
                 intervals.extend(gaps)
@@ -220,11 +271,12 @@ def inspect(stamp, sha):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha256", required=True, help="expected SHA256 of the captured build")
+    parser.add_argument("--timing", action="store_true", help="require all seven poll clocks on cadence trials")
     parser.add_argument("stamp", nargs="+", help="UTC directory name under target/m10/screen")
     args = parser.parse_args()
     try:
         require(len(set(args.stamp)) == len(args.stamp), "repeated trial")
-        reports = [inspect(stamp, args.sha256) for stamp in args.stamp]
+        reports = [inspect(stamp, args.sha256, require_timing=args.timing) for stamp in args.stamp]
     except (OSError, KeyError, ValueError, TypeError, OverflowError, subprocess.SubprocessError) as exc:
         parser.error("ink evidence rejected (" + type(exc).__name__ + ")")
     print(json.dumps(reports, ensure_ascii=True, allow_nan=False))

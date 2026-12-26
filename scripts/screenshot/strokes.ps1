@@ -87,7 +87,12 @@ function Test-InkCadence([int]$Scale){
         [Desktop]::EnsureClear($app.Id,$w,$client)
         $trace=$script:inkTrace
         $script:inkTrace=$null
-        Write-Record 'cadence.jsonl' @{stage=$stage; dpi=$Scale; row=$row; input=$trace.Input; seen=$trace.Seen; samples=$trace.Samples; visible_at=$trace.Sample; distinct=$trace.Frames; missing=$trace.Missing; backwards=$trace.Backwards}
+        Write-Record 'cadence.jsonl' @{
+            stage=$stage; dpi=$Scale; row=$row; input=$trace.Input; seen=$trace.Seen
+            samples=$trace.Samples; visible_at=$trace.Sample; distinct=$trace.Frames
+            missing=$trace.Missing; backwards=$trace.Backwards
+            timeline_ms=$trace.Timeline; edges=$trace.VisibleEdges
+        }
         if($trace.Missing -or $trace.Backwards -or $trace.Frames -lt 2){throw 'stale, missing or static stroke'}
     }
     $script:stage="$Scale-cadence-output"

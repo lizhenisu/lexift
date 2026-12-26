@@ -81,25 +81,35 @@ namespace Lexift.Strokes
             public double[] Input { get; } = new double[Steps];
             public double[] Seen { get; } = new double[Steps];
             public int[] Sample { get; } = new int[Steps];
+            // One bounded observation per poll, including polls with no new edge.
+            // Do not allocate or serialize records on the input path.
+            internal readonly double[] Clocks = new double[Limit * Phases];
+            internal readonly int[] Edges = new int[Limit];
+            public double[] Timeline => Clocks[..(Samples * Phases)];
+            public int[] VisibleEdges => Edges[..Samples];
             public int Samples;
             public int Frames;
             public int Missing;
             public int Backwards;
         }
         private const int Steps = 78, Increment = 6;
+        private const int Phases = 7, Limit = 400;
         private const int Width = Steps * Increment;
         private static bool Blue(int color) =>
             Math.Abs(((color >> 16) & 255) - 0x25) <= 2 &&
             Math.Abs(((color >> 8) & 255) - 0x6f) <= 2 &&
             Math.Abs((color & 255) - 0xe3) <= 2;
 
-        private static int Observe(IntPtr window, IntPtr screen, IntPtr dc, IntPtr data, int x, int y)
+        private static int Observe(IntPtr window, IntPtr screen, IntPtr dc, IntPtr data, int x, int y,
+            Stopwatch clock, out double readStart, out double readEnd)
         {
             for (int dx=0; dx<=Width; dx+=Width / 3)
                 if (WindowFromPoint(new Point { X=x+dx, Y=y }) != window)
                     throw new InvalidOperationException("obscured stroke row");
+            readStart = clock.Elapsed.TotalMilliseconds;
             if (!BitBlt(dc,0,0,Width,1,screen,x,y,0x40CC0020) || !GdiFlush())
                 throw new InvalidOperationException("stroke observation failed");
+            readEnd = clock.Elapsed.TotalMilliseconds;
             for (int sample=Steps; sample>0; sample--)
                 if (Blue(Marshal.ReadInt32(data,(sample*Increment-1)*4))) return sample;
             return 0;
@@ -132,24 +142,33 @@ namespace Lexift.Strokes
                     throw new InvalidOperationException("DIB allocation failed");
                 previous=SelectObject(dc,bitmap);
                 if (previous==IntPtr.Zero || previous==new IntPtr(-1)) throw new InvalidOperationException("DIB selection failed");
-                if (Observe(window,screen,dc,data,x,y)!=0) throw new InvalidOperationException("stroke row already painted");
+                var clock=Stopwatch.StartNew();
+                if (Observe(window,screen,dc,data,x,y,clock,out _,out _)!=0) throw new InvalidOperationException("stroke row already painted");
                 var result=new Trace();
                 int shown=0, sent=0;
-                var clock=Stopwatch.StartNew();
                 double next=0;
+                clock.Restart();
                 while (clock.Elapsed.TotalMilliseconds<2400 && shown<Steps) {
+                    if (result.Samples >= Limit) throw new InvalidOperationException("too many stroke samples");
+                    int offset=result.Samples*Phases;
+                    result.Clocks[offset]=clock.Elapsed.TotalMilliseconds;
                     Until(timer,clock,next);
+                    result.Clocks[offset+1]=clock.Elapsed.TotalMilliseconds;
                     Guard(pid,window,x+sent*Increment,y,true);
                     double now=clock.Elapsed.TotalMilliseconds;
+                    result.Clocks[offset+2]=now;
                     if (sent<Steps) {
                         result.Input[sent]=now;
                         sent++;
                         if (!SetCursorPos(x+sent*Increment,y)) throw new InvalidOperationException("stroke movement failed");
                     }
+                    result.Clocks[offset+3]=clock.Elapsed.TotalMilliseconds;
                     next=now+1000d/120;
-                    int edge=Observe(window,screen,dc,data,x,y);
+                    int edge=Observe(window,screen,dc,data,x,y,clock,
+                        out result.Clocks[offset+4],out result.Clocks[offset+5]);
                     var stamp=clock.Elapsed.TotalMilliseconds;
-                    result.Samples++;
+                    result.Clocks[offset+6]=stamp;
+                    result.Edges[result.Samples++]=edge;
                     if (edge>sent) throw new InvalidOperationException("edge preceded the input");
                     if (edge<shown) result.Backwards++;
                     if (edge>shown) {
