@@ -422,3 +422,18 @@ GDI+ 读取首张标注，独立脚本检查矩形四条边的中心线、限定
 - GPU 对象计数按目标 PID 归属，并分别记录宿主、WGC 子进程、观察者及来源。进程句柄保留到验证结束。PDH 无实例和有实例但读数为零分开记录。应答超时、被迫关闭 Job、活动源不再更新、退出前未取得正常退出回执都视为失败。程序退出后的计数与应用驻留期间的开销分开报告。
 
 连续重开使用单一 `mixedDrain` 用例和单屏，附加 `-ReopenCount 40 -Settle`。保留初始和最后一个采集进程的句柄，中间每个都单独核验后释放。每次新开应取得另一进程和新鲜回执。仅将验证身份内上一份零长度的关闭回执按本轮顺序改名，保留首次失败的原件。不要外部清除标记或复用测试目录。两次驻留观测分别在首次混合清空后和重开后最后一次清空时启动。每次在 5、62 和 68 秒读取应用、来源、观察者的进程 CPU 累计时间、线程、句柄、窗口、工作集、私有内存以及 GPU 计数。核验器的 `idle_delta` 给出第二次减去第一次的 68 秒差值。单次运行结果只作同机趋势对照。
+
+### 图片和贴图的文字回归
+
+使用同一专用测试程序和独立合成目录执行下面的用例。图形、贴图以及输入法用例会占用前台。每次核对程序的事前摘要、测试输入、屏幕顺序和原应用均已退出。仅在专用测试窗口内输入。检查器拒绝读取非合成配置及外部路径。
+
+~~~powershell
+& ./scripts/picture-ui/run.ps1 -Binary $appCopy -Languages en,zh -Dpi 120,96 -Cases glyphDefault,glyphPinDefault,glyph,glyphPin,glyphLimit,glyphLimitTurn,glyphPinLimit,glyphTurn
+& ./scripts/picture-ui/run.ps1 -Binary $appCopy -Languages en,zh -Dpi 120,96 -Cases glyphIme,glyphImeTurn,glyphPinIme
+python -I -B scripts/picture-ui/test_verify_glyph.py
+python -I -B scripts/picture-ui/verify_glyph.py $trustedSha $stamp
+~~~
+
+- 各组先核对当前界面的默认字体。简体中文为微软雅黑，英语为 Segoe UI。`glyphDefault` 与 `glyphPinDefault` 保持各自的默认字体，其他对照使用同一微软雅黑字体，便于用固定的墨迹面积和通道误差验证。需要两种字体均已安装。换用其他平台时须重建相应证据。
+- `glyphLimit`、`glyphLimitTurn` 和 `glyphPinLimit` 在未变换、缩小右转及贴图编辑状态下分别通过自有窗口的 UIA 输入固定边界值。核对焦点、错误与按钮的间距、Ctrl+Enter、取消、全选修复、鼠标完成及二次打开后的锚点。贴图第一次正常保存，第二次另存为新文件。另检查退出编辑时仍为同一被动窗口。
+- 每组在本机的 `glyph.jsonl` 记录受控配置编号、字体、输入方式和四个 PNG 的 SHA256。复核用例仅接受完整通过的批次。可同时指定最多 12 轮不同的时间编号。核对源图、无标注底图、实际保存和重做输出的 PNG 数据并由 FFmpeg 独立解码。重建已知色块和变换，检查文字覆盖面积、颜色、锚点、组字或超限记录，再比较相同条件下不同入口的完整像素。

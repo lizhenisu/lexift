@@ -46,7 +46,7 @@ function Read-GlyphBounds([Drawing.Bitmap]$Image) {
         Write-Record 'checks.jsonl' @{test=$stage;pixels=$wide*$high;changed=$count;red=$red;left=$left;top=$top;width=$span;height=$height;
             coverage=$coverage;peak=$peak;max_channel_error=$errorPeak}
         # Whole-pixel area baselines of the matching unscaled 96 DPI exports.
-        $expected=if($ime){292.0}else{274.0}
+        $expected=if($ime){292.0}elseif($fontUsed -ceq 'Segoe UI'){251.6329113924049}else{274.0}
         if ($peak -lt 210 -or $errorPeak -gt 2.1 -or [Math]::Abs($coverage-$expected) -gt $expected*0.05 -or
             (!$ime -and $red -lt 110) -or $count -gt 2600 -or $span -lt 64 -or $span -gt 132 -or
             $height -lt 16 -or $height -gt 31 -or [Math]::Abs($left-29) -gt 9 -or [Math]::Abs($top-38) -gt 9){
@@ -95,14 +95,121 @@ function Send-PicturePinyin([IntPtr]$Window) {
     if(!(Confirm-PictureTextField $Window '设置 123')){throw 'unexpected suffix'}
 }
 
+# Exercise the actual field in an ordinary editor or an active image pin.
+# Nothing is pasted or read from the system clipboard.
+function Set-PictureTextLimit {
+    param([IntPtr]$Window, [switch]$Exceed)
+    $value=('文'*21845)+'a'
+    $count=65536
+    if ($Exceed){$value+='b'; $count++}
+    if ([Text.Encoding]::UTF8.GetByteCount($value) -ne $count){throw 'synthetic input size'}
+    Confirm-PictureFixture
+    $condition=[PropertyCondition]::new([AutomationElement]::AutomationIdProperty,'picture-text-input')
+    $fields=[AutomationElement]::FromHandle($Window).FindAll([TreeScope]::Descendants,$condition)
+    if ($fields.Count -ne 1){throw 'unexpected field count'}
+    $field=$fields[0]
+    $provider=$null
+    if (!$field.TryGetCurrentPattern([ValuePattern]::Pattern,[ref]$provider) -or $provider.Current.IsReadOnly -or
+        $field.Current.ProcessId -ne $app.Id -or !$field.Current.HasKeyboardFocus -or $field.Current.IsPassword -or
+        ![Desktop]::Owned($app.Id,$Window) -or [Desktop]::GetForegroundWindow() -ne $Window) {throw 'controlled focus'}
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    $provider.SetValue($value)
+    while (!(Confirm-PictureTextField $Window $value)){
+        if ($watch.ElapsedMilliseconds -gt 3800){throw 'boundary value rejected'}
+        [Threading.Thread]::Sleep(22)
+    }
+    $ack=$watch.ElapsedMilliseconds
+    $ids=@('picture-text-input','picture-text-editor','picture-text-apply','picture-text-cancel')
+    if ($Exceed){$ids+='picture-text-error'}
+    $form=Wait-Controls $Window $ids
+    $inputField=$form['picture-text-input']
+    $apply=$form['picture-text-apply']
+    $cancel=$form['picture-text-cancel']
+    if (!$inputField.focused -or !$cancel.enabled -or $apply.enabled -eq $Exceed.IsPresent -or
+        $form.ContainsKey('picture-text-error') -ne $Exceed.IsPresent) {throw 'boundary controls'}
+    $receipt=@{test=$stage;limit=$count;focus=$true;apply=$apply.enabled;ack_ms=$ack;pin=$pinned}
+    if ($Exceed){
+        $notice=$form['picture-text-error']
+        $message=if ($zh){'文字超过 64 KiB，请缩短后重试。'}else{'Text exceeds 64 KiB. Shorten it to continue.'}
+        $before=$notice.y-$inputField.y-$inputField.height
+        $after=[Math]::Min($cancel.y,$apply.y)-$notice.y-$notice.height
+        if ($notice.name -cne $message -or $before -lt 0 -or $after -lt 0){throw 'boundary placement'}
+        $receipt.gaps=@($before,$after)
+        Send-Key $Window 13 17
+        [Threading.Thread]::Sleep(155)
+        if (!(Confirm-PictureTextField $Window $value)){throw 'lost invalid draft'}
+        if ($pinned -and [Lexift.PictureTests.Pin]::Passive($app.Id,$Window)){throw 'lost edit role'}
+        $receipt.preserved=$true
+    }
+    Write-Record 'checks.jsonl' $receipt
+}
+
+function Assert-PictureFont([IntPtr]$Window,[string]$Expected) {
+    [void](Wait-Controls $Window @('anno-prop-font'))
+    Invoke-Control $Window 'anno-prop-font'
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        $items=Wait-Controls $Window @('anno-value')
+        $chosen=@($items.Keys | Where-Object {
+            $_ -cmatch '^anno-option-[0-9]+$' -and $items[$_].selected -eq $true -and !$items[$_].offscreen
+        })
+        if ($chosen.Count -eq 1 -and $items[$chosen[0]].name -ceq $Expected){return}
+        [Threading.Thread]::Sleep(30)
+    } while ($watch.ElapsedMilliseconds -lt 2700)
+    throw 'unexpected default or selected family'
+}
+
+function Set-PictureGlyphFont([IntPtr]$Window) {
+    $default=if ($zh){'微软雅黑'}else{'Segoe UI'}
+    Assert-PictureFont $Window $default
+    $selected=$default
+    if (!$zh -and $suite -notin 'glyphDefault','glyphPinDefault'){
+        # The original physical ink bounds were measured with Microsoft YaHei.
+        # Verify the locale default first, then make this particular comparison
+        # with the same face and the original thresholds on both locales.
+        $selected='微软雅黑'
+        $field=Wait-Controls $Window @('anno-value')
+        if (!$field['anno-value'].focused){Invoke-Control $Window 'anno-value'}
+        if (!(Wait-Controls $Window @('anno-value'))['anno-value'].focused){throw 'font search focus'}
+        Send-Key $Window 65 17
+        [Desktop]::Unicode($app.Id,$Window,$selected)
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            $options=Wait-Controls $Window @('anno-value')
+            $matchesByName=@($options.Keys|Where-Object {
+                $_ -cmatch '^anno-option-[0-9]+$' -and $options[$_].name -ceq $selected -and !$options[$_].offscreen
+            })
+            if ($matchesByName.Count -eq 1){break}
+            if ($watch.ElapsedMilliseconds -gt 2600){throw 'reference family unavailable'}
+            [Threading.Thread]::Sleep(28)
+        } while ($true)
+        Invoke-Control $Window $matchesByName[0]
+        Wait-Absent $Window @('anno-value')
+        Assert-PictureFont $Window $selected
+    }
+    Send-Key $Window 27
+    Wait-Absent $Window @('anno-value')
+    Write-Record 'checks.jsonl' @{test="$tag/font";initial=$default;selected=$selected}
+    return $selected
+}
+
 function Test-PictureGlyph {
     $script:stage="$tag/open"
-    $editor=Wait-Window $editorTitle
+    $pinned=$suite -in 'glyphPin','glyphPinIme','glyphPinLimit','glyphPinDefault'
+    $repair=$suite -in 'glyphLimit','glyphLimitTurn','glyphPinLimit'
+    if ($pinned){
+        $pin=Wait-ImagePin 400 240
+        Wait-TestFocus
+        Open-PinEditor
+        $editor=$pin
+    }else{
+        $editor=Wait-Window $editorTitle
+    }
     [void](Wait-PictureReady $editor '400 × 240 px')
     $reference='source'
     $wide=400
     $high=240
-    if($suite -in 'glyphTurn','glyphImeTurn'){
+    if($suite -in 'glyphTurn','glyphImeTurn','glyphLimitTurn'){
         $script:stage="$tag/prepare"
         Invoke-Control $editor 'picture-resize'
         [void](Wait-Controls $editor @('picture-size-apply','picture-width','picture-height'))
@@ -122,8 +229,11 @@ function Test-PictureGlyph {
     Assert-FixturePixels 'copied' $reference
     Wait-Window 'Lexift Next' -Closed
     $script:stage="$tag/input"
-    Invoke-Control $editor 'picture-annotate'
+    if (!$pinned){Invoke-Control $editor 'picture-annotate'}
     Invoke-Control $editor 'anno-text'
+    $script:stage="$tag/font-choice"
+    $fontUsed=Set-PictureGlyphFont $editor
+    $script:stage="$tag/input"
     $tree=Wait-Controls $editor @('anno-text','picture-stage')
     $canvas=$tree['picture-stage']
     $box=[Desktop]::Client($app.Id,$editor)
@@ -134,19 +244,38 @@ function Test-PictureGlyph {
     $form=Wait-Controls $editor @('picture-text-input','picture-text-apply')
     $field=$form['picture-text-input']
     if(!$field.focused){throw 'text input not focused'}
-    $ime=$suite -in 'glyphIme','glyphImeTurn'
+    if ($repair){
+        $script:stage="$tag/boundary-cancel"
+        Set-PictureTextLimit $editor
+        Set-PictureTextLimit $editor -Exceed
+        Save-PictureFrame $editor 'boundary'
+        Send-Key $editor 27
+        Wait-Absent $editor @('picture-text-input','picture-text-error')
+        $tree=Wait-PictureReady $editor $dims
+        if ($reference -eq 'source' -and $tree['picture-undo'].enabled){throw 'cancel added history'}
+        $script:stage="$tag/boundary-repair"
+        [Desktop]::Click($app.Id,$editor,($left+26),($top+32))
+        [void](Wait-Controls $editor @('picture-text-input','picture-text-apply'))
+        Set-PictureTextLimit $editor -Exceed
+        Send-Key $editor 65 17
+    }
+    $ime=$suite -in 'glyphIme','glyphImeTurn','glyphPinIme'
     if($ime){
         Send-PicturePinyin $editor
     }else{
         [Desktop]::Unicode($app.Id,$editor,'示例 A13')
     }
+    if ($repair){
+        Wait-Absent $editor @('picture-text-error')
+        if (!(Confirm-PictureTextField $editor '示例 A13')){throw 'invalid repaired text'}
+    }
     Save-PictureFrame $editor 'input'
-    Send-Key $editor 13 17
+    if ($repair){Invoke-Control $editor 'picture-text-apply'}else{Send-Key $editor 13 17}
     Wait-Absent $editor @('picture-text-input')
     [void](Wait-PictureReady $editor $dims)
     Save-PictureFrame $editor 'glyph'
     $script:stage="$tag/measure"
-    $image=Save-SyntheticOutput $editor 'ink'
+    $image=Save-SyntheticOutput $editor 'ink' -PinWindow:$pinned
     try {$center=Read-GlyphBounds $image}finally{$image.Dispose()}
     [void](Wait-PictureReady $editor $dims)
     $script:stage="$tag/reedit"
@@ -169,7 +298,7 @@ function Test-PictureGlyph {
     [void](Wait-PictureReady $editor $dims)
     [Threading.Thread]::Sleep(170)
     $script:stage="$tag/replay"
-    $image=Save-SyntheticOutput $editor 'crop'
+    $image=Save-SyntheticOutput $editor 'crop' -PinWindow:$pinned
     try{
         $original=[Drawing.Bitmap]::new((Join-Path $directory 'ink.png'))
         try {
@@ -181,7 +310,27 @@ function Test-PictureGlyph {
         }finally{$original.Dispose()}
     }finally{$image.Dispose()}
     Write-Record 'checks.jsonl' @{test=$stage;rgba_equal=$true;pixels=$wide*$high}
-    [Desktop]::Close($app.Id,$editor)
-    Wait-Window $editorTitle -Closed
+    if ($pinned){
+        if ([Lexift.PictureTests.Pin]::Passive($app.Id,$editor)){throw 'lost edit role'}
+        Invoke-Control $editor 'picture-done'
+        if ((Wait-ImagePin 400 240) -ne $editor){throw 'pin replaced during drawing'}
+        Wait-TestFocus
+        Invoke-PinChoice @('close')
+        Wait-Window $pinTitle -Closed
+        Write-Record 'checks.jsonl' @{test="$tag/pin-return";same_window=$true;passive=$true}
+    }else{
+        [Desktop]::Close($app.Id,$editor)
+        Wait-Window $editorTitle -Closed
+    }
     Assert-FixturePixels 'fixture' 'source'
+    Confirm-PictureFixture
+    $hashes=[ordered]@{}
+    foreach ($name in 'fixture','copied','ink','crop'){
+        $file=Join-Path $directory "$name.png"
+        $id=[Native]::Inspect($file,$false)
+        if (!$id -or [IO.FileInfo]::new($file).Length -gt 2000000){throw 'glyph file identity'}
+        $hashes[$name]=[Native]::Hash($file)
+        if ([Native]::Inspect($file,$false) -cne $id){throw 'glyph file identity'}
+    }
+    Write-Record 'glyph.jsonl' @{case=$tag;profile=$identity;sha256=$hashes;pin=$pinned;repair=$repair;ime=$ime;font=$fontUsed}
 }

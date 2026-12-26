@@ -3,10 +3,19 @@ using namespace Lexift.Installation
 using namespace Lexift.PictureTests
 
 function Save-SyntheticOutput {
-    param([IntPtr]$Editor,[ValidateSet('crop','ink')][string]$Name)
+    param([IntPtr]$Editor,[ValidateSet('crop','ink')][string]$Name,[switch]$PinWindow)
     Confirm-PictureFixture
-    [Pin]::SaveAs($app.Id,$Editor)
+    if ($PinWindow){
+        if ((Wait-Window $pinTitle) -ne $Editor -or [Pin]::Passive($app.Id,$Editor) -or
+            [Desktop]::GetForegroundWindow() -ne $Editor){throw 'lost edit role'}
+        # After the first save, Ctrl+S preserves the previous destination.
+        # Use the active pin's Save As chord to keep both original outputs.
+        if ($Name -eq 'ink'){Send-Key $Editor 83 17}else{[Pin]::SavePinAs($app.Id,$Editor)}
+    }else{
+        [Pin]::SaveAs($app.Id,$Editor)
+    }
     $dialog=Wait-Window $saveTitle
+    if ([Native]::Inspect((Join-Path $directory "$Name.png"),$false)){throw 'owned image already exists'}
     [void](Wait-Controls $dialog @('picture-save-name','picture-save-submit'))
     Invoke-Control $dialog 'picture-save-name'
     Send-Key $dialog 65 17
@@ -14,7 +23,8 @@ function Save-SyntheticOutput {
     [Threading.Thread]::Sleep(150)
     Invoke-Control $dialog 'picture-save-submit'
     Wait-Window $saveTitle -Closed
-    [void](Wait-Window $editorTitle)
+    $returnTitle=if ($PinWindow){$pinTitle}else{$editorTitle}
+    if ((Wait-Window $returnTitle) -ne $Editor){throw 'wrong save owner'}
     $path=Join-Path $directory "$Name.png"
     if (-not [Native]::Inspect($path,$false) -or [IO.FileInfo]::new($path).Length -gt 2000000){throw 'missing controlled image'}
     return [Drawing.Bitmap]::new($path)

@@ -57,12 +57,12 @@ recent_limit = 5
     Set-TestFocus
     [Desktop]::Move(($display.Work.Left+105),($display.Work.Top+90))
     $entry=switch($suite){
-        {$_ -in 'appearance','exif','navigation','enlarge','large','renderCancel','center','halfOutput','reopen','historyEnter','historyTab','historyFault','historyOrigin','sequence','sourceEditor','importBusy','editor','glyph','glyphTurn','glyphIme','glyphImeTurn','inkRetained','dimensions','dimensionPaste','ocrEditor','ocrInput','ocrBlank','ocrFault','ocrMissing','copyRetry','saveFocusEditor','saveFocusCancel','copyConflict'}{'--open-image'}
+        {$_ -in 'appearance','exif','navigation','enlarge','large','renderCancel','center','halfOutput','reopen','historyEnter','historyTab','historyFault','historyOrigin','sequence','sourceEditor','importBusy','editor','glyph','glyphTurn','glyphIme','glyphImeTurn','glyphLimit','glyphLimitTurn','glyphDefault','inkRetained','dimensions','dimensionPaste','ocrEditor','ocrInput','ocrBlank','ocrFault','ocrMissing','copyRetry','saveFocusEditor','saveFocusCancel','copyConflict'}{'--open-image'}
         {$_ -in 'text','stack','textRetry','textLink','textBlur','textClose','textEdges'}{'--pin-text'}
         bytes{'--background'}
         historyClipboard {if ($zh){'--background'}else{'--pin-image'}}
         {$_ -in 'importInvalid','importEmpty','importFocus'} {'--background'}
-        {$_ -in 'pin','policy','alpha','through','geometry','cycles','across','gesture','viewport','cropPin','pinSequence','sourcePin','turnPin','colors','inkPin','inkScale','inkCustom','siblings','recoverFault','recoverAll','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrLines','saveFocusPin','saveFocusEdit','copyExit','copyClose','previewExit','copyCancel','copyTimeout','copyCycles','copyVisibility'}{'--pin-image'}
+        {$_ -in 'pin','policy','alpha','through','geometry','cycles','across','gesture','viewport','cropPin','pinSequence','glyphPin','glyphPinIme','glyphPinLimit','glyphPinDefault','sourcePin','turnPin','colors','inkPin','inkScale','inkCustom','siblings','recoverFault','recoverAll','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrLines','saveFocusPin','saveFocusEdit','copyExit','copyClose','previewExit','copyCancel','copyTimeout','copyCycles','copyVisibility'}{'--pin-image'}
         default { throw 'unknown test entry' }
     }
     if($entry -in '--pin-image','--pin-text') {

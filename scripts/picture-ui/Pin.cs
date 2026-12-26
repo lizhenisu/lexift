@@ -468,6 +468,14 @@ namespace Lexift.PictureTests
         public static void SaveAs(int pid,IntPtr hwnd) {
             Idle(); Owned(pid,hwnd);
             if(hwnd!=GetForegroundWindow() || !Editor(pid,hwnd)) throw new InvalidOperationException("editor lost focus");
+            SendSaveAs();
+        }
+        public static void SavePinAs(int pid,IntPtr hwnd) {
+            Idle(); Owned(pid,hwnd);
+            if(hwnd!=GetForegroundWindow() || Passive(pid,hwnd)) throw new InvalidOperationException("active pin lost focus");
+            SendSaveAs();
+        }
+        static void SendSaveAs() {
             Send(new Input{Type=1,Key=17},new Input{Type=1,Key=16},new Input{Type=1,Key=83},
                 new Input{Type=1,Key=83,Up=2},new Input{Type=1,Key=16,Up=2},new Input{Type=1,Key=17,Up=2});
         }

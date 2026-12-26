@@ -9,7 +9,7 @@ param(
     [string]$Archives,
     [ValidateSet('en','zh')][string[]]$Languages=@('en','zh'),
     [ValidateSet(96,120)][int[]]$Dpi=@(96,120),
-    [ValidateSet('editor','pin','text','textRetry','textLink','textBlur','textClose','textEdges','large','center','halfOutput','renderCancel','siblings','recoverFault','recoverAll','policy','alpha','through','geometry','across','cycles','reopen','stack','bytes','appearance','gesture','viewport','cropPin','pinSequence','sourcePin','sourceEditor','turnPin','colors','navigation','inkPin','inkScale','inkCustom','inkRetained','dimensions','dimensionPaste','exif','enlarge','glyph','glyphTurn','glyphIme','glyphImeTurn','ocrEditor','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrLines','ocrInput','ocrBlank','ocrFault','ocrMissing','copyExit','copyClose','copyRetry','saveFocusEditor','saveFocusPin','saveFocusEdit','saveFocusCancel','previewExit','copyConflict','copyCancel','copyTimeout','copyCycles','copyVisibility','historyEnter','historyTab','historyFault','historyClipboard','historyOrigin','importInvalid','importBusy','importEmpty','importFocus','sequence')][string[]]$Cases=@('editor','pin','text'),
+    [ValidateSet('editor','pin','text','textRetry','textLink','textBlur','textClose','textEdges','large','center','halfOutput','renderCancel','siblings','recoverFault','recoverAll','policy','alpha','through','geometry','across','cycles','reopen','stack','bytes','appearance','gesture','viewport','cropPin','pinSequence','sourcePin','sourceEditor','turnPin','colors','navigation','inkPin','inkScale','inkCustom','inkRetained','dimensions','dimensionPaste','exif','enlarge','glyph','glyphTurn','glyphIme','glyphImeTurn','glyphLimit','glyphLimitTurn','glyphPin','glyphPinIme','glyphPinLimit','glyphDefault','glyphPinDefault','ocrEditor','ocrPin','ocrPair','ocrFocus','ocrMenuClose','ocrExit','ocrView','ocrLines','ocrInput','ocrBlank','ocrFault','ocrMissing','copyExit','copyClose','copyRetry','saveFocusEditor','saveFocusPin','saveFocusEdit','saveFocusCancel','previewExit','copyConflict','copyCancel','copyTimeout','copyCycles','copyVisibility','historyEnter','historyTab','historyFault','historyClipboard','historyOrigin','importInvalid','importBusy','importEmpty','importFocus','sequence')][string[]]$Cases=@('editor','pin','text'),
     [ValidateSet('1000x1000','4000x2000','5000x4000','8000x5000','600x16000','600x32768')]
     [string[]]$Sizes=@('1000x1000','4000x2000','5000x4000','8000x5000','600x16000','600x32768'),
     [ValidateRange(1,100)][int]$Cycles=10,
@@ -30,7 +30,7 @@ if ($Check -or 'importFocus' -in $Cases) {
     Add-Type -Path (Join-Path $PSScriptRoot 'ImportMeter.cs')
     . (Join-Path $PSScriptRoot 'slow-import.ps1')
 }
-if ($Check -or 'glyphIme' -in $Cases -or 'glyphImeTurn' -in $Cases){
+if ($Check -or 'glyphIme' -in $Cases -or 'glyphImeTurn' -in $Cases -or 'glyphPinIme' -in $Cases){
     Add-Type -Path (Join-Path $PSScriptRoot '../native/ShellProbe.cs')
 }
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -226,7 +226,7 @@ try {
                     {$_ -in 'ocrView','ocrLines'} { Test-PictureRecognitionView }
                     ocrInput  { Test-PictureRecognitionInput }
                     {$_ -in 'ocrBlank','ocrFault','ocrMissing'} { Test-PictureRecognitionFailure }
-                    {$_ -in 'glyph','glyphTurn','glyphIme','glyphImeTurn'} { Test-PictureGlyph }
+                    {$_ -in 'glyph','glyphTurn','glyphIme','glyphImeTurn','glyphLimit','glyphLimitTurn','glyphPin','glyphPinIme','glyphPinLimit','glyphDefault','glyphPinDefault'} { Test-PictureGlyph }
                     {$_ -in 'policy','alpha','through','geometry','across','recoverAll'} { Test-PinPolicy }
                     default { throw 'unknown picture scenario' }
                 }
@@ -246,7 +246,8 @@ try {
     $controls=@($lastTree.Keys|Where-Object {$_ -match '^(picture-|pin-menu|anno-|dialog-)'})
     $reason=$_.Exception.GetBaseException().Message
     $safe=if ($reason -cin 'controlled focus','unexpected foreground or policy','wrong receiver band','lost passthrough policy','receiver not active','passthrough target changed','missing controlled mouse message','operator input active','pin origin unavailable','pin capture lost','pin movement failed','pin no longer present','pin state','cross-display physical placement','pin occluded','pointer target changed','focus or activation changed','panel unavailable','picture command unavailable','native foreground window timeout','initial foreground changed','unstable fixture before launch','menu bounds','long output wait','missing image output','pin, menu or edge survived close'){$reason}else{'other'}
-    $known=@('unexpected glyph position or output size','text field lost its original anchor',
+    $known=@('boundary value rejected','boundary controls','lost invalid draft','lost edit role','boundary placement',
+        'unexpected glyph position or output size','text field lost its original anchor',
         'invalid zoom display','initial zoom mismatch','initial image does not fit',
         'text copy outcome not presented','selection expanded during retry','menu escape closed the text pin','text pin remained hidden after escape',
         'text resize mismatch','minimum tracking mismatch','link did not wrap','deferred text committed','retry after blur unavailable',
