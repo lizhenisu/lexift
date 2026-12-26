@@ -214,9 +214,12 @@ pub fn run() -> Result<()> {
     // SAFETY: Single-purpose helper with a private MTA and dedicated device.
     let _apt = unsafe {
         RoInitialize(RO_INIT_MULTITHREADED)?;
-        Apartment(SetThreadDpiAwarenessContext(
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        ))
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if previous.0.is_null() {
+            RoUninitialize();
+            return Err(failed());
+        }
+        Apartment(previous)
     };
     let target = Fixture::parse()?;
     eprintln!("authorized");
