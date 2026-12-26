@@ -245,3 +245,38 @@ R116 `AE35CC16080DD636B3A5EBE25505744D590F4BE8EE8390DC61F8C425DB075D17`。只对
 - 8 组各验证 3 个协议配置、4 个提交和 1 个拦截，共 144 个 HTTP 请求，含模型发现。复核 40 份操作回执与相应截图摘要，8 次失败拦截均随后恢复。16 次语言切换重新检查窗口身份、系统标题、读屏名称和设置前台焦点。切换后检查原文与译文仍保留，配置文件摘要未变。
 - 实际查看共 21 张窗口图，覆盖两种语言、两个 DPI 方向、浅深主题和两提供方。核对模型设置、思考与采样限制、提交结果、回退、固定文档的语言变化。英文长错误换行后未压住设置入口，失败时结果区动作禁用，重试和恢复后可执行项一致。窄设置页为纵向滚动视口。
 - 此项没有访问真实模型或付费服务。LM Studio 实际运行时与在线限额下的结果分别验证。离线 LM Studio 不需要用户的服务密钥。
+
+### 2026-12-26 · 真实 DeepL 与 DeepSeek 双向验收
+
+用户确认两个测试入口已录入并授权调用。只取本轮、当前登录会话下的独立服务目标。为验证双向行为，实际各使用 2 次翻译。两服务只处理预先写入测试程序的合成材料，未使用日常配置、文件、选区和历史。回执不包含测试目标、请求、响应正文或密钥。
+
+[仅限 Windows 单元测试目标的入口](../../crates/translation/src/client/allowance.rs)和[执行器](../../scripts/translation-service/approved.ps1)调用应用相同的翻译流程。[凭据检查](../../crates/translation/src/client/allowance/session.rs)按 [DeepL 官方规则](https://developers.deepl.com/docs/getting-started/auth)在内存中识别服务地址。DeepSeek 使用 [模型列表](https://api-docs.deepseek.com/api/list-models)和 `deepseek-flash` 的[流式对话](https://api-docs.deepseek.com/api/create-chat-completion)，关闭思考，每次最多生成 256 个 token。不切换到其他模型或其他站点。普通程序不包含该验收分支。仅本轮测试关闭代理并核对请求顺序、地址、所有字段及输入，发出前计数，错误和超时均不自动再发。
+
+- `allowcheck1576` 格式、翻译全目标全特性严格 Clippy 通过，Release 59 项常规通过，4 项忽略。测试程序 SHA256 `8493A5E590D0066E2522E439E74EA57AB963C7CE4C84705E36EC63B572C3E1B4`。另用精确选择器独立执行同一项获准的线上测试，每服务一轮。此前在非人工录入目录进行 `checkunapproved1576`、`checkexcess1576`、`checkbudget1576` 和 `checkmissing1576`，分别拒绝未授权、超额、字符不足与凭据缺失。
+- 下表中毫秒为一次应用客户端调用的墙钟耗时。DeepSeek 每次生成前重新获取服务目录。进度只记非最终增量的回调次数。首条输入 49 个 Unicode 标量，第二条 22 个。每种服务各 71 个，不是服务商结算单。共 4 次翻译及 2 次列表查询，没有重复尝试。
+
+| 本地回执 | 服务 | 方向 | 目录请求 | 翻译请求 | 流式进度 | 耗时 ms | 两行、数字顺序、逐行关键词 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| realdeepl1576 | DeepL | 英 → 中 | 0 | 1 | 0 | 1496 | 通过 |
+| realdeepl1576 | DeepL | 中 → 英 | 0 | 1 | 0 | 1259 | 通过 |
+| realseek1576 | DeepSeek | 英 → 中 | 1 | 1 | 9 | 650 | 通过 |
+| realseek1576 | DeepSeek | 中 → 英 | 1 | 1 | 5 | 640 | 通过 |
+
+这里只验证两个方向的小样本。完整语义、其他语对、其他模型与实际服务异常另行评估。严格区分真实网络与上节的本机窗口回归。凭据仍遵循登录会话期限，工具未将其迁移到用户配置。
+
+### 2026-12-26 · LM Studio 隔离运行前核验
+
+用户已同意[LM Studio 条款](https://lmstudio.ai/app-terms)并允许本次隔离验证。[无界面运行文档](https://lmstudio.ai/docs/developer/core/headless)提供 Windows 安装入口。仅以文本确认[官方安装描述](https://lmstudio.ai/install.ps1)的下载源、版本和架构，描述 SHA256 为 `347DD33A7FF62BEB457AD65E6EE78FB94AA7E0AD7341820C8E52CA006EDD110C`。没有执行远端脚本。在官方 HTTPS 地址直接下载 Windows x64 full 0.1.6-1 归档，不使用 Cookie 或重定向。压缩包和内容只保留在忽略的测试目录，禁止随应用分发。
+
+- `runtime1573` 1,228,939,502 字节，SHA256 `93A20BD73A9420B38AA6130B733BFD3B185C4860ECDF28FB246F907132689D10`。重新计算的 SHA512 与官方两个校验资源均一致，值为 `55CE913D0449F3EDF71BA0E712B7DE3A7617CAFE0E520FA4A76FADD3FC83D987695528DD7B22A010331A0CBD6746D691E8E47BBC42E4A2F8C9B66D8FC3D96D71`。
+- `inspectlm1574` 只读检查 7,138 个条目的相对路径、链接、数量、大小与类型，解压总大小 2,735,242,927 字节。首轮 `publisher1574` 直接按斜杠查询内部路径只定位到守护程序，保留现场。确认原条目含 Windows 反斜杠后，`publisher1575` 逐项规范化分隔符并要求唯一匹配。未改动归档。
+- `llmster.exe` 与 `lms.exe` 的 Authenticode 均返回 Valid，有时间戳，同一 Element Labs Inc. 证书。实际摘要分别为 `EBE7B308EE1BE4EADC70F0F42A8736AED3C16665892134EC5DD834325099D830` 和 `05CDA8C1B43E5E78E00A7C4E8FEC472737F9287DA9A7CA42907C71B107481F60`。此项没有在宿主运行两者、改变安装、PATH 或登录设置。
+- 复用[本地模型检查](../../scripts/translation-service/model.ps1)锁定的 Qwen2.5 1.5B GGUF Q4_K_M，模型层 986,048,512 字节，SHA256 `183715C435899236895DA3869489CC30AC241476B4971A20285B1A462818A5B4`。后续只向离线专机提供这一份模型副本。[导入](https://lmstudio.ai/docs/cli/local-models/import)指定复制，[载入](https://lmstudio.ai/docs/cli/local-models/load)禁止 GPU 卸载，[服务](https://lmstudio.ai/docs/cli/serve/server-start)限定 IPv4 回环。
+- 这里只报告来源与隔离前检查。实际启动、协议与译文质量尚需运行验证。
+
+### 2026-12-26 · 离线 LM Studio 的程序和介质
+
+- 收拢 [DeepL 地址选择](../../crates/translation/src/store.rs)到原有函数。线上记录对应调整前的测试二进制，未因这次测试代码清理重复计费。产品地址选择逻辑不变。新增[来宾测试](../../crates/translation/tests/studio_guest.rs)与 Ollama 共用[原有语料](../../crates/translation/tests/local_model/corpus.rs)，选前八项，仍单独按模型和协议报告。
+- `lmcontrol1580` 拒绝宿主绑定，3 项 LM Studio 合成对照通过。Ollama 的 12 个基准、25 个实验以及失败恢复和迟到结果的负向控制通过。`firstguard1580` 确认专机脚本、原生助手、19 个升级回执、12 个清除授权决策、15 项预检、11 项检查点与 17 项复核用例。`lmverify1580` 通过格式、两配置工作区全目标严格 Clippy 和翻译 Release 60 项常规测试，5 项按定义忽略。授权服务没有混入该批。
+- `lmbuild1580` 编译成功后包装工具未识别 Cargo 报告的路径。改按相对路径规范化，并要求目标目录与文件的 Cargo 标识相同。`lmbuild1581` 静态 CRT、宿主路径排除、目标选择和错误机器身份拒绝通过。测试程序 3,710,976 字节，SHA256 `DADBC544933BE7A6825415BCD48CA379445FFB0328E4119171518A333D14793B`。不含在线验证开关。
+- `lmmodel1582o` 只读介质 SHA256 `FEB5BE04C82A3D3F6791DFE9B37F03B3803221910A39F8275EADF416E38177B3`，输入清单 SHA256 `2B71557821BCF7125C2BF28980B4FC6F2D5AEB75327A132C0710DE6E1CB334E9`，独立解包复核全部 10 文件。只有隔离控制器、工具包、模型层、运行时、测试程序和对应验证材料。受控账户、工作目录、脚本及网络守卫仍须实机通过。未运行时不据此推断实际模型、协议或质量通过。

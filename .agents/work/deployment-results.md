@@ -287,3 +287,21 @@ cargo test --offline --release --locked -p lexift-deploy -- --ignored --exact pr
 - `markcheck1559a` 使用 `prepack14` 中已核对的普通程序，SHA256 `95BFFC9E876F209EED4ABAB7FE09C39B7643CAD7BF58B2844F843B4A812DFCAD`。R127 受控镜像确实包含 `record-timing` 和 `record-device-timeout`。在普通程序的内存副本中仅加入这两项，旧版[PE 检查](../../scripts/distribution/pe.py)没有报告，UTF-8 首例失败。
 - 增加两项后，`markcheck1559b` 验证普通程序没有诊断标记或其他问题。两份内存副本的 UTF-8 与 UTF-16LE 两项均识别并拒绝，已有成组的[负向测试](../../scripts/distribution/test_audit.py)也通过。上述均为只读分析，没有启动待检应用或写入已有安装程序。正式候选制作时仍需对其程序、部署助手与安装器重新核对。
 - `firstguard1547` 通过[控制器检查](../../scripts/coexist/guest/check.ps1)，包含脚本解析、助手编译、合成像素、12 个清除授权、19 个升级记录、15 项预检、11 项检查点、17 项回执测试。宿主日志 SHA256 `E8BE58A6F47841BAD1D196F917042D7601CD9D25865707B041512FA861171C2B`。新增场景的来宾操作尚待验证。
+
+### 2026-12-26 · 启动专机前的物理内存诊断
+
+用户明确说明无在用程序并授权清理无用进程。检查时无残留的 Lexift 受控进程或构建任务。仅处理当前会话可核对发布方、无近期高 CPU 活动且不在前台的常用桌面进程。[请求 Windows 回收工作集](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset)后，`trimwork1576` 中 10 个进程的工作集之和下降 596 MiB，系统可用物理内存从 3,519 增至稳定后 3,657 MiB，不能把重复统计的共享页当作实际回收量。未强制结束进程或禁用服务。
+
+`idlewsl1576` 在系统二进制签名和两次运行状态检查通过后，使用 [WSL 关闭命令](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)退出仍驻留的轻量虚拟机。两发行版都已停止，未发现活动客户端，未停止后台 Docker 服务、未改动发行版或正在运行的客户机。复查 WSL 虚拟机数量为零，可用物理内存从本次操作前的 4,153 增至 4,510 MiB。
+
+按 [Hyper-V 内存说明](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/dynamic-memory)分开记录宿主可用内存和虚拟化计数。一次实测平衡器可用值等于总物理容量 15,552 MiB，可用于平衡的量为 3,250 MiB，同次系统可用内存 3,876 MiB。以最大值启动有误判风险。仍须检查实际余量、提交量、换页和专机条件，未由以上读数推断安装场景通过。
+
+### 2026-12-26 · 录入、付费测试及来宾诊断的分发边界
+
+`isolatepe1581a` 在扫描前拒绝了已被下一次 Cargo 构建更新的单测程序。使用 `lmverify1580` 日志重新核对路径、摘要和唯一测试名。`isolatepe1581c` 在真实静态程序上发现实例名未保留完整的连续 UTF-8 字节串，不能仅按该值判定。在实际程序确认六个可用标记，保留对实例名的过滤，总共七项。
+
+`isolatepe1582a` 在原始的 `prepack14` 普通程序内存副本上注入七项，旧检查返回空标记，保留首败。更新[发布前检查](../../scripts/distribution/pe.py)后，`isolatepe1582b` 验证原程序未受影响，UTF-8 与 UTF-16LE 对照均报告全部七个诊断标记并拒绝。[完整标记负控](../../scripts/distribution/test_audit.py)通过。未改动任何已打包文件或用户配置。正式候选仍须复核。
+
+### 2026-12-26 · 主机进程对象计数复查
+
+`memoryprobe1581` 使用 [Windows 对象计数](https://learn.microsoft.com/en-us/previous-versions/aa394269(v=vs.85))，起点进程对象 73,943，活动进程和独立进程枚举均为 268。仅启动四个隐藏的、已核对发布方的短时测试进程，等待指定退出码，显式释放调用方句柄。约 2、12、37 秒后以初始 PID、创建时间和各自的退出码确认四个已退出对象仍可查询。第二次在原启动器也已退出后约 106 秒，两份新样本仍能匹配。[进程退出](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-process)和系统对象回收是两个观察点。没有据此归因于特定应用或驱动，也没有从对象数量推算释放字节数。此现象单独记录，不影响独立测得的应用进程资源数据。
