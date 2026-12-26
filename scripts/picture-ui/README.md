@@ -184,6 +184,8 @@ Copy-Item -LiteralPath target/release/lexift-next.exe -Destination $appCopy
 
 ### 实时贴图的来源、拒绝与最后呈现
 
+整窗来源 `frame`、`multiHover` 与 `multiSelected` 的原始帧包含系统绘制的控件。新版[整窗检查](live-child.ps1)先核实受控程序、同一窗口线程、固定父子关系、位置及无遮挡状态，仅在内存中保留 500 × 250 子窗口组的真实 RGB 参考。使用 GDI+ 解码冻结后的原尺寸 PNG 后，编号区和纯色区照常逐点核对，[控件区](ChildFrame.cs)另行逐点核对全部颜色通道和不透明度。`exact` 仍指编号和背景，`os_child` 是控件区域大小，`child_exact` 是实际匹配数。窗口被挡或有像素差异即失败。旧记录缺少 `child_exact`，不能倒推该区域通过。运行 `live.ps1 -Check` 验证正反行距、通道、透明度、首末像素及截断反例，此命令不触发真实捕获。
+
 ```powershell
 & ./scripts/picture-ui/live.ps1 -Binary $appCopy -Language en -Dpi 96 -Cases freePending,polygonPending,polygonDraft,lostBeforeStart
 & ./scripts/picture-ui/live.ps1 -Binary $appCopy -Language zh -Dpi 120 -Cases multiHover,multiSelected,menu,marked,duplicate,hidden

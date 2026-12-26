@@ -30,6 +30,8 @@ if ($ReopenCount -gt 1 -and ($Cases.Count -ne 1 -or $Cases[0] -ne 'mixedDrain' -
 . (Join-Path $PSScriptRoot '../preferences/bootstrap.ps1') -WithTrayProbe:$retirementTest
 Add-Type -Path (Join-Path $PSScriptRoot '../installation/Native.cs')
 Add-Type -Path (Join-Path $PSScriptRoot 'Pin.cs')
+Add-Type -Path (Join-Path $PSScriptRoot 'ChildFrame.cs')
+. (Join-Path $PSScriptRoot 'live-child.ps1')
 . (Join-Path $PSScriptRoot '../desktop-capture/source.ps1')
 . (Join-Path $PSScriptRoot '../recognition/session.ps1')
 . (Join-Path $PSScriptRoot '../screenshot/client.ps1')
@@ -61,7 +63,11 @@ if($Check -or $testInk){
     Initialize-AnnotationImport
 }
 
-if ($Check){Write-Host 'Loaded live pin integration harness';return}
+if ($Check){
+    Test-GroupComparison
+    Write-Host 'Loaded live pin integration harness and checked child image comparison'
+    return
+}
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $executable=[IO.Path]::GetFullPath($Binary,$root)
 if (!$executable.StartsWith((Join-Path $root 'target/'),[StringComparison]::OrdinalIgnoreCase) -or
@@ -175,6 +181,8 @@ recent_limit=5
                 Write-Host "Passed $tag"
                 continue
             }
+            $wholeWindow=$case -in 'frame','multiHover','multiSelected'
+            $group=if ($wholeWindow) {Get-TestGroupReference} else {$null}
             $stage="$tag/select"
             if ($case -eq 'reuseFrame') {
                 [void](Set-CaptureDocument $desktopSource -Axis Vertical -Dpi $scale -Offset 149)
@@ -198,7 +206,6 @@ recent_limit=5
                 Write-Host "Passed $tag"
                 continue
             }
-            $wholeWindow=$case -in 'frame','multiHover','multiSelected'
             $crop=if($wholeWindow){
                 @{left=0;top=0;width=$card.Width;height=$card.Height}
             }else{
@@ -296,10 +303,16 @@ recent_limit=5
                 try {
                     $blue=$desktopSource.Displays[0].Hwnd -eq $card.Hwnd
                     $exact=[Lexift.PictureTests.Pin]::Document($locked.Scan0,$locked.Stride,$bitmap.Width,$bitmap.Height,$crop.left,$crop.top,$blue)
+                    $matched=if ($wholeWindow) {
+                        $group.Compare($locked.Scan0,$locked.Stride,$bitmap.Width,$bitmap.Height)
+                    } else {0}
                 } finally {$bitmap.UnlockBits($locked)}
-                $skipped=$bitmap.Width*$bitmap.Height-$exact
-                if($skipped -ne $(if($wholeWindow){125000}else{0})){throw 'unexpected unverified area'}
-                Write-Record 'checks.jsonl' @{test=$stage;decoder='GDI+';width=$bitmap.Width;height=$bitmap.Height;exact=$exact;os_child=$skipped}
+                $child=$bitmap.Width*$bitmap.Height-$exact
+                if ($child -ne $(if($wholeWindow){125000}else{0})) {throw 'unexpected unverified area'}
+                Write-Record 'checks.jsonl' @{test=$stage;decoder='GDI+';width=$bitmap.Width;height=$bitmap.Height;
+                    exact=$exact;os_child=$child;child_exact=$matched}
+                if ($matched -ne $child) {throw 'control group pixel mismatch'}
+                $group=$null
             } finally {$bitmap.Dispose()}
             Wait-Window 'Lexift Next' -Closed
             $stage="$tag/shutdown"
@@ -318,7 +331,9 @@ recent_limit=5
         if($_ -match '([a-z0-9_-]+\.ps1): line (\d+)'){"$($Matches[1])@$($Matches[2])"}
     })
     $reason=$_.Exception.GetBaseException().Message
-    $known='unexpected live pin','unconfirmed capture retained','live source failure','multiple live pin owners',
+    $known='unexpected fixture group owner','unexpected fixture surface','unexpected fixture group thread',
+        'fixture group moved or changed','incomplete control group','control group pixel mismatch',
+        'unexpected live pin','unconfirmed capture retained','live source failure','multiple live pin owners',
         'live selection altered','hidden pin became visible','wrong live menu','hidden freeze timeout','live identity lost',
         'changed frame not presented','live pin shadow mismatch','frozen document mismatch','frame dimensions',
         'window background mismatch','unexpected unverified area','invalid readback bounds','incorrect live selection extent',
