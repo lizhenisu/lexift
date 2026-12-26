@@ -27,6 +27,12 @@ def require(ok):
         raise ValueError("history verification failed")
 
 
+def unique(pairs):
+    value = dict(pairs)
+    require(len(value) == len(pairs))
+    return value
+
+
 def records(stamp, leaf):
     require(re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{7}Z", stamp))
     path = ROOT
@@ -43,7 +49,7 @@ def records(stamp, leaf):
         require(os.path.samestat(details, os.fstat(stream.fileno())))
         payload = stream.read(details.st_size + 1)
     require(len(payload) == details.st_size)
-    values = [json.loads(line) for line in payload.splitlines()]
+    values = [json.loads(line, object_pairs_hook=unique) for line in payload.splitlines()]
     require(all(isinstance(row, dict) for row in values))
     return values
 
@@ -127,36 +133,79 @@ def check_preview(rows, tag, dpi):
 
 
 def check_commands(rows, tag, session):
-    evidence(rows, f"{tag}/failed-command", settings_preserved=True, history_preserved=True)
-    evidence(rows, f"{tag}/committed-theme", publications=1)
-    evidence(rows, f"{tag}/completed", isolated=True, wal_recovery=True, ordered=True, cancelled=True, cleared=True)
-    guide_count = 2
-    if session.get("writer_lock"):
-        guide_count += 1
-        evidence(rows, f"{tag}/locked-theme", publications=1)
-        busy = only(rows, f"{tag}/busy")
-        require(busy["held_ms"] >= 5500 and 0 <= busy["record_ms"] < 3000 and 0 <= busy["clear_ms"] < 3000)
-    if session.get("retired_preview"):
-        guide_count += 1
-        evidence(rows, f"{tag}/retired", computed=True, after_reopen=True, recorded=False, replay=False)
-    if session.get("rapid_commands"):
-        click = only(rows, f"{tag}/double-activation")
-        require(0 <= click["interval_ms"] < click["system_limit_ms"])
-    phases = ["guide"] * guide_count + ["live", "crash", "restart", "settings", "settings", "empty", "quit"]
-    data = [r for r in rows if r["test"].startswith(f"{tag}/data-")]
-    require([r["test"] for r in data] == [f"{tag}/data-{step}" for step in phases])
-    for index, (phase, row) in enumerate(zip(phases, data, strict=True)):
-        require(row["sqlite"] is True)
-        if phase != "live":
-            require(row["scanned"] is True and 1 <= row["files"] <= 3)
-            if session.get("suite_version",1) >= 3:
-                require(type(row["diagnostics"]) is int and row["diagnostics"] == int(index != 0))
+    stream = iter(r for r in rows if r["test"].startswith(tag+"/"))
+    version = session.get("suite_version", 1)
+    for option in ("retired_preview", "writer_lock", "rapid_commands"):
+        require(type(session.get(option, False)) is bool)
+
+    def take(name, measures=(), **fields):
+        item = next(stream, None)
+        expected = dict(test=tag+"/"+name, **fields)
+        require(item is not None and set(item) == set(expected).union(measures))
+        for key, value in expected.items():
+            require(type(item[key]) is type(value) and item[key] == value)
+        require(all(type(item[k]) is int and item[k] >= 0 for k in measures))
+        return item
+
+    def database(phase, count, before_fault=False):
+        # The read transaction stays active during live. Its shared-memory
+        # index can be checked only after the two owners have exited.
+        if phase == "live":
+            take("data-live", sqlite=True, records=count)
+            return
+        fields = dict(sqlite=True, scanned=True)
+        if version >= 3:
+            fields["diagnostics"] = int(not before_fault)
         if phase == "crash":
-            require(row["commits"] >= 1)
-            if session.get("rapid_commands"):
-                require(row["commits"] == 1)
+            row = take("data-crash", ("commits",), files=3, **fields)
+            require(row["commits"] >= 1 and (not session.get("rapid_commands") or row["commits"] == 1))
         else:
-            require(row["records"] == {"guide": 1, "live": 2, "restart": 2, "settings": 3, "empty": 0, "quit": 1}[phase])
+            row = take("data-"+phase, ("files",), records=count, **fields)
+            require(1 <= row["files"] <= 3)
+
+    database("guide", 1, before_fault=True)
+    database("guide", 1)
+    take("failed-command", settings_preserved=True, history_preserved=True)
+    if session.get("retired_preview"):
+        database("guide", 1)
+        take("retired", computed=True, after_reopen=True, recorded=False, replay=False)
+    if session.get("writer_lock"):
+        take("locked-theme", publications=1)
+        wait = take("busy", ("held_ms", "record_ms", "clear_ms"))
+        require(wait["held_ms"] >= 5500 and max(wait["record_ms"], wait["clear_ms"]) < 3000)
+        database("guide", 1)
+    if session.get("rapid_commands"):
+        click = take("double-activation", ("interval_ms", "system_limit_ms"))
+        require(click["interval_ms"] < click["system_limit_ms"])
+    database("live", 2)
+    take("committed-theme", publications=1)
+    database("crash", None)
+    database("restart", 2)
+    database("settings", 3)
+    database("settings", 3)
+    database("empty", 0)
+    database("quit", 1)
+    take("completed", isolated=True, wal_recovery=True, ordered=True, cancelled=True, cleared=True)
+    require(next(stream, None) is None)
+
+
+def command_profiles(session, checks, matrix, profiles):
+    require(session["cases"] == ["commands"] and session["commands_only"] is True)
+    expected = [f"{lang}-{dpi}-{action}" for lang, dpi, action in matrix]
+    groups = itertools.groupby(checks, key=lambda row: row["test"].split("/", 1)[0])
+    require([label for label, _ in groups] == expected)
+    identities = set()
+    for data, (lang, dpi, _) in zip(profiles, matrix, strict=True):
+        label = f"h{lang}{dpi}"
+        require(set(data) == {"name", "id"} and data["name"] == label and
+                re.fullmatch(label+r"-[a-f0-9]{32}", data["id"]) and data["id"] not in identities)
+        identities.add(data["id"])
+    if session.get("suite_version", 1) >= 3:
+        for other in ("controlled_editor", "feedback_only", "geometry_only", "reopen_only", "corruption_only",
+                      "image_capacity_only", "long_text_only", "measure_suspend", "storage_guards"):
+            require(session[other] is False)
+        require(type(session["image_cycles"]) is int and session["image_cycles"] == 0)
+        require(all(type(session[k]) is bool for k in ("writer_lock", "retired_preview", "rapid_commands")))
 
 
 def verify(stamp, expected):
@@ -168,7 +217,8 @@ def verify(stamp, expected):
     require(result["system_clipboard"] is False and result["injected_paste"] is False)
     for key, allowed in (("locales", ("zh", "en")), ("dpi", (96, 120))):
         values = session[key]
-        require(values and len(set(values)) == len(values) and set(values) <= set(allowed))
+        require(isinstance(values, list) and values and len(set(values)) == len(values) and
+                all(type(v) is type(allowed[0]) and v in allowed for v in values))
     version = session.get("suite_version", 1)
     require(type(version) is int and version in (1, 2, 3))
     if version == 3 or "busy_annotation" in session:
@@ -178,6 +228,8 @@ def verify(stamp, expected):
     require(runs and len(set(runs)) == len(runs))
     matrix = list(itertools.product(session["locales"], session["dpi"], runs))
     require(type(result["profiles"]) is int and len(matrix) == result["profiles"])
+    if "commands" in runs or session.get("commands_only"):
+        command_profiles(session, checks, matrix, records(stamp, "profiles.jsonl"))
     summaries = []
     for lang, dpi, case in matrix:
         tag = f"{lang}-{dpi}-{case}"

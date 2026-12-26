@@ -104,18 +104,41 @@ def reject_content(raw, identity, retired=False):
 
 
 def committed_frames(data):
+    # The command probe starts with a fresh DB, then holds a reader across
+    # exactly the tested operation. No previous checkpoint generations or
+    # unfinished tail are expected. This is not a general WAL recovery tool.
+    # https://www.sqlite.org/fileformat2.html#walformat
+    require(32 < len(data) <= LIMIT)
     magic, version, page = struct.unpack_from(">III", data)
     require(magic in (0x377F0682, 0x377F0683) and version == 3_007_000)
     require(512 <= page <= 65536 and page & (page - 1) == 0)
     count, remainder = divmod(len(data) - 32, 24 + page)
     require(count > 0 and remainder == 0)
+    words = struct.Struct("<II" if magic == 0x377F0682 else ">II")
+
+    def update(pair, raw):
+        a, b = pair
+        for left, right in words.iter_unpack(raw):
+            a = (a + left + b) & 0xFFFFFFFF
+            b = (b + right + a) & 0xFFFFFFFF
+        return a, b
+
+    running = update((0, 0), data[:24])
+    require(running == struct.unpack_from(">II", data, 24))
     committed = 0
+    has_command = False
     for index in range(count):
         frame = 32 + index * (24 + page)
+        number, pages = struct.unpack_from(">II", data, frame)
+        require(0 < number <= LIMIT // page and pages <= LIMIT // page)
         require(data[frame + 8:frame + 16] == data[16:24])
-        if struct.unpack_from(">I", data, frame + 4)[0]:
+        payload = data[frame + 24:frame + 24 + page]
+        running = update(update(running, data[frame:frame + 8]), payload)
+        require(running == struct.unpack_from(">II", data, frame + 16))
+        has_command |= b"app.toggle-theme" in payload
+        if pages:
             committed += 1
-    require(committed > 0 and b"app.toggle-theme" in data)
+    require(committed > 0 and pages > 0 and has_command)
     return committed
 
 
@@ -217,10 +240,17 @@ def self_test():
         else:
             raise ValueError("schema negative control")
     sample = bytearray(32 + 24 + 512)
-    struct.pack_into(">III", sample, 0, 0x377F0682, 3_007_000, 512)
     struct.pack_into(">II", sample, 32, 2, 2)
     sample[-16:] = b"app.toggle-theme"
-    require(committed_frames(sample) == 1)
+    # Two fixed vectors calculated independently of this reader.
+    for magic, header, frame in (
+        (0x377F0682, "D4CB03138CA4DAB8", "81D930706E6C37BC"),
+        (0x377F0683, "1604CAD7BCDDA490", "8B65424318F76194"),
+    ):
+        struct.pack_into(">III", sample, 0, magic, 3_007_000, 512)
+        sample[24:32] = bytes.fromhex(header)
+        sample[48:56] = bytes.fromhex(frame)
+        require(committed_frames(sample) == 1)
     for invalid in (sample[:32], sample[:-1], bytes(len(sample))):
         try:
             committed_frames(invalid)
