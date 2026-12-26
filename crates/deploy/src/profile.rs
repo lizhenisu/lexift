@@ -6,7 +6,7 @@ use crate::{
     files::{self, Changes, Directory},
 };
 use lexift_ocr::{Pack, REMOVAL_MARKER};
-use lexift_storage::{PreferenceFile, Settings, Store};
+use lexift_storage::{PreferenceFile, RecentDatabase, Settings, Store};
 use lexift_translation::{ProfileRemoval, Store as Translation};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -80,12 +80,19 @@ fn documents(changes: &mut Changes, root: &Path) -> Result<()> {
     }
     let recent = root.join(Store::HISTORY_FILE);
     if files::exists(&recent)? {
-        checked(changes, &recent, 65_536, |bytes, _| {
-            Store::recognizes_recent(bytes)
+        let mut owner = None;
+        let hash = files::inspected(&recent, 65_536, |bytes, size| {
+            owner = RecentDatabase::identify(bytes, size);
+            owner.is_some()
         })?;
+        let owner = owner.ok_or(Failure::Data)?;
+        changes.retire(&recent, hash)?;
         for suffix in ["-journal", "-wal", "-shm"] {
             let path = root.join(format!("{}{suffix}", Store::HISTORY_FILE));
-            checked(changes, &path, 32, |bytes, len| {
+            // Only the WAL may contain a newer schema page. Bound the
+            // uninstall-only read and preserve oversized or ambiguous data.
+            let limit = if suffix == "-wal" { 8 << 20 } else { 32 };
+            checked(changes, &path, limit, |bytes, len| {
                 len == 0
                     || match suffix {
                         "-journal" => {
@@ -94,14 +101,10 @@ fn documents(changes: &mut Changes, root: &Path) -> Result<()> {
                                     .starts_with(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7])
                                     || bytes.starts_with(&[0; 28]))
                         }
-                        "-wal" => {
-                            bytes.len() == 32
-                                && bytes[4..8] == 3_007_000_u32.to_be_bytes()
-                                && (bytes.starts_with(&0x377f0682_u32.to_be_bytes())
-                                    || bytes.starts_with(&0x377f0683_u32.to_be_bytes()))
-                        }
+                        "-wal" => bytes.len() as u64 == len && owner.recognizes_wal(bytes),
                         "-shm" => {
-                            len.is_multiple_of(32_768)
+                            owner.uses_wal()
+                                && len.is_multiple_of(32_768)
                                 && bytes.starts_with(&3_007_000_u32.to_le_bytes())
                         }
                         _ => false,

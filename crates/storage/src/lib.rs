@@ -10,7 +10,7 @@ pub use document::PreferenceFile;
 mod history;
 mod settings;
 
-pub use history::Recent;
+pub use history::{Recent, RecentDatabase};
 pub use settings::{Accent, Change, Language, Settings, Theme};
 
 /// The caller must supply a dedicated Next directory. Construction performs no I/O.

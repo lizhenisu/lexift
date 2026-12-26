@@ -57,28 +57,10 @@ fn validate_schema(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-impl Store {
-    /// Check the exact schema and version of a recent-commands database
-    /// without opening SQLite or replaying a journal during uninstallation.
-    /// Only the first (schema) page is relevant. Use up to 64 KiB of input.
-    pub fn recognizes_recent(prefix: &[u8]) -> bool {
-        if !prefix.starts_with(b"SQLite format 3\0")
-            || prefix.len() < 100
-            || prefix[60..64] != (VERSION as u32).to_be_bytes()
-        {
-            return false;
-        }
-        let size = match u16::from_be_bytes([prefix[16], prefix[17]]) {
-            1 => 65_536,
-            n if n >= 512 && n.is_power_of_two() => usize::from(n),
-            _ => return false,
-        };
-        prefix.get(..size).is_some_and(|page| {
-            page.windows(CREATE_TABLE.len())
-                .any(|text| text == CREATE_TABLE.as_bytes())
-        })
-    }
+mod identity;
+pub use identity::RecentDatabase;
 
+impl Store {
     /// Keep the database closed between commands. This also allows a failed or
     /// locked database to be repaired without restarting the application.
     fn database(&self, create: bool) -> Result<Option<Connection>> {

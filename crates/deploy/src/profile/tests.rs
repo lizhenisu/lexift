@@ -106,6 +106,22 @@ fn preserve_unlisted_content_legacy_and_user_media() -> Result<()> {
 }
 
 #[test]
+fn unverified_recent_database_prevents_the_entire_explicit_purge() -> Result<()> {
+    let (_folder, path, translator, config) = sample()?;
+    let file = path.join(Store::HISTORY_FILE);
+    let settings = fs::read(path.join(Store::CONFIG_FILE))?;
+    let mut changed = fs::read(&file)?;
+    // Keep the expected SQL in place but report an additional schema cell.
+    changed[104] = 2;
+    fs::write(&file, &changed)?;
+    assert!(matches!(prepare(&path, &translator), Err(Failure::Data)));
+    assert_eq!(fs::read(&file)?, changed);
+    assert_eq!(fs::read(path.join(Store::CONFIG_FILE))?, settings);
+    assert!(translator.secret(&config, Provider::DeepL)?.is_some());
+    Ok(())
+}
+
+#[test]
 fn unknown_versions_corrupt_archives_and_modified_ocr_block_purge() -> Result<()> {
     let (folder, path, translator, config) = sample()?;
     let (archive, _, _) = lexift_history_native::archive_layout();
