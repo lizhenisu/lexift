@@ -23,6 +23,7 @@ pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-nat
 pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-native.exe -ImageCyclesOnly -Cycles 100 -MeasureSuspend -Languages en -Dpi 96
 pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-native.exe -CorruptionOnly
 pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-native.exe -CommandsOnly
+pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-native.exe -CommandsOnly -SkewedClock
 pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-native.exe -CommandsOnly -RapidCommands
 pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-native.exe -CommandsOnly -RapidCommands -WriterLock -RetiredPreview
 pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-native.exe -LongTextOnly
@@ -74,6 +75,8 @@ pwsh -NoProfile -File scripts/history/run.ps1 -Binary target/m10/lexift-next-nat
 `-CommandsOnly` 在全新配置内使用独立 SQLite 读取器。先取消受控查询，再执行一次成功命令，允许本次隔离数据库进入 WAL 模式。读取器持有第一份快照，下一次真实命令提交后保留未合并的 WAL。只对本次脚本启动且进程对象、路径、哈希、专用标记、窗口及焦点均匹配的宿主执行中断。先检查数据库、WAL 与共享内存索引里是否含有合成查询、路径或图片标识，再由程序自己启动恢复。复核表、索引、记录次序、时间、取消清空与确认清空，正常退出后仅有退出命令。`-RapidCommands` 在同一次系统双击间隔内操作同一行，验证仅提交一次。这里在写入提交后中断进程，未模拟整机掉电。
 
 在该独立配置开始写入前，读取事务已固定第一份快照。停止进程后，按 [SQLite 写前日志格式](https://www.sqlite.org/fileformat2.html#walformat)复算日志头和每帧的累计校验值，核对字节序、页序号、代号、页内容和提交标记。只接受完整日志，并要求在数据页中找到预期命令。受控场景没有旧检查点留下的尾帧。普通 SQLite 恢复不使用此脚本，真实重启时仍由应用自身恢复。单独的 `test_command_wal.py` 在本项目 `target/m11/history/wal-controls` 中建立新的合成数据库，保留失败样本的检查结果。不会打开现有配置和数据库。
+
+`-SkewedClock` 与 `-CommandsOnly` 单独组合。Python 在内存中按安装夹具的精确表定义生成两条时间戳相同、时间在次日的命令记录，用 SQLite 序列化接口将整库交给 PowerShell。只允许在本轮尚未启动的新配置中独占新建，随后只读核对。程序打开时先检查两项的命令 ID 排序，切换一次主题并重开面板，正常退出并重启后再核对。界面空查询中退出项保留在最后，数据库中的退出时间按实际排序。测试不会改变系统时钟。
 
 `-WriterLock` 仅用于 `-CommandsOnly`。隔离配置中已有一笔成功记录后，通过独立进程取得 SQLite 写锁并持有至少 5.5 秒。切换主题应生效一次并及时说明记录未保存。确认清空时应报告失败并保留记录。释放写锁后继续测试正常记录、WAL 恢复和清空。两次切换分别以本配置目录的文件变更事件计数，最终文件只能发布一次。
 

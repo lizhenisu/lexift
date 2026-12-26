@@ -13,6 +13,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2] / "target/m3/profiles"
 LIMIT = 4 * 1024 * 1024
+FUTURE = ("app.guide", "app.settings")
+ORDER = {"order-initial": FUTURE, "order-live": FUTURE+("app.toggle-theme",),
+         "order-restart": FUTURE+("app.quit", "app.toggle-theme")}
 ROWS = {
     "guide": ("app.guide",),
     "live": ("app.toggle-theme", "app.guide"),
@@ -64,7 +67,7 @@ def scope(identity):
     return path
 
 
-def verify_database(db, expected):
+def verify_database(db, expected, *, clock=False):
     require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
     require(db.execute("PRAGMA user_version").fetchone() == (1,))
     tables = db.execute("SELECT type, name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").fetchall()
@@ -83,14 +86,18 @@ def verify_database(db, expected):
     ).fetchall()
     require(tuple(row[0] for row in records) == expected)
     now = time.time_ns() // 1_000_000
-    require(all(type(stamp) is int and 0 <= now - stamp < 3_600_000 for _, stamp in records))
+    require(all(type(stamp) is int for _, stamp in records))
+    if clock:
+        require(expected in ORDER.values() and records[0][1] == records[1][1]
+                and 82_800_000 < records[0][1] - now <= 86_400_000)
+    require(all(0 <= now - stamp < 3_600_000 for _, stamp in (records[2:] if clock else records)))
     return len(records)
 
 
-def read_database(path, expected):
+def read_database(path, expected, *, clock=False):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
-        return verify_database(db, expected)
+        return verify_database(db, expected, clock=clock)
 
 
 def reject_content(raw, identity, retired=False):
@@ -225,7 +232,26 @@ def hold_writer(path):
         verify_database(db, ROWS["guide"])
 
 
+def order_seed():
+    # Reuse the installer fixture's exact schema with no profile access.
+    import base64
+    import importlib.util
+    source = Path(__file__).resolve().parents[1]/"installation"/"verify-profile.py"
+    spec = importlib.util.spec_from_file_location("installation_fixture", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("PRAGMA user_version=1")
+        db.execute(module.TABLE)
+        later = time.time_ns() // 1_000_000 + 86_400_000
+        db.executemany("INSERT INTO recent_commands VALUES (?,?)", [(k, later) for k in reversed(FUTURE)])
+        db.commit()
+        verify_database(db, FUTURE, clock=True)
+        return base64.b64encode(db.serialize()).decode("ascii")
+
+
 def self_test():
+    require(0 < len(order_seed()) <= 65536)
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("PRAGMA user_version=1")
         db.execute("CREATE TABLE recent_commands(command_id TEXT PRIMARY KEY NOT NULL,"
@@ -289,6 +315,9 @@ def run():
         return self_test()
     phase, identity = sys.argv[1:]
     path = scope(identity)
+    if phase in ORDER:
+        count = read_database(path, ORDER[phase], clock=True)
+        return dict(rows=count, **scan(path, phase))
     if phase == "reader":
         return reader(path)
     if phase == "writer":
@@ -302,6 +331,9 @@ def run():
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(run()))
+        if sys.argv[1:] == ["--order-seed"]:
+            print(order_seed())
+        else:
+            print(json.dumps(run()))
     except (OSError, KeyError, ValueError, TypeError, sqlite3.Error, struct.error):
         sys.exit("Command history fixture invariant failed")

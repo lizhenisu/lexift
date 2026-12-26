@@ -163,6 +163,14 @@ def check_commands(rows, tag, session):
             row = take("data-"+phase, ("files",), records=count, **fields)
             require(1 <= row["files"] <= 3)
 
+    require(type(session.get("skewed_clock", False)) is bool)
+    if session.get("skewed_clock"):
+        require(not any(session.get(k) for k in ("writer_lock", "retired_preview", "rapid_commands")))
+        for moment, count in (("initial", 2), ("live", 3), ("restart", 4)):
+            take("order-"+moment, ordered=True, rows=count, sqlite=True, scanned=True)
+        require(next(stream, None) is None)
+        return
+
     database("guide", 1, before_fault=True)
     database("guide", 1)
     take("failed-command", settings_preserved=True, history_preserved=True)
@@ -302,7 +310,7 @@ def verify(stamp, expected):
             profile["check"] = "image-capacity"
         elif session.get("commands_only") and case == "commands":
             check_commands(checks, tag, session)
-            profile["check"] = "commands"
+            profile["check"] = "clock-order" if session.get("skewed_clock") else "commands"
         elif case == "images":
             require(version >= 2)
             check_preview(checks, tag, dpi)

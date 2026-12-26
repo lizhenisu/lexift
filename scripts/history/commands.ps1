@@ -274,3 +274,68 @@ function Test-CommandHistory {
     Assert-CommandState 'quit'
     Write-Record 'checks.jsonl' @{test="$tag/completed";isolated=$true;wal_recovery=$true;ordered=$true;cancelled=$true;cleared=$true}
 }
+
+# A clock rollback is represented only by two future timestamps inside
+# a newly created test database. Never set the host clock or edit a live file.
+function Read-CommandOrder([string]$When,[string[]]$Commands) {
+    $script:stage="$tag/order-$When"
+    $panel=Open-HotPanel
+    $ids=@($Commands|ForEach-Object {"recent-app.$_"})
+    $tree=Wait-Controls $panel $ids
+    $ordered=$true
+    for ($i=1;$i -lt $ids.Count;$i++) {
+        $earlier=$tree[$ids[$i-1]]
+        $later=$tree[$ids[$i]]
+        if ($earlier.y -gt $later.y -or ($earlier.y -eq $later.y -and $earlier.x -ge $later.x)) {
+            $ordered=$false
+        }
+    }
+    Save-Client $panel "$tag-clock-$When"|Out-Null
+    Send-Key $panel 27
+    Wait-Window 'Lexift Next' -Closed
+    Wait-TestFocus
+    Assert-HistoryRoot
+    if ([Lexift.Installation.Native]::Inspect($database,$false) -cne $databaseKey) {throw 'clock database changed'}
+    $proof=python -I -B $inspector "order-$When" $identity|ConvertFrom-Json
+    if ($LASTEXITCODE -or $proof.rows -ne $ids.Count -or !$proof.scanned -or $proof.diagnostics -ne 0) {
+        throw 'clock database order mismatch'
+    }
+    Write-Record 'checks.jsonl' @{test=$stage;ordered=$ordered;rows=$proof.rows;sqlite=$true;scanned=$true}
+    return $ordered
+}
+
+function Test-CommandClock {
+    $script:stage="$tag/order-seed"
+    Assert-HistoryRoot
+    $database=Join-Path $directory 'recent.sqlite3'
+    if ($kind -cne 'commands' -or $null -ne $app -or [IO.Path]::Exists($database)) {throw 'fresh command fixture required'}
+    $data=python -I -B $inspector --order-seed
+    if ($LASTEXITCODE -or $data.Length -gt 65536) {throw 'invalid seed'}
+    $bytes=[Convert]::FromBase64String($data)
+    Assert-HistoryRoot
+    $file=[IO.File]::Open($database,'CreateNew','Write','None')
+    try {
+        $databaseKey=[Lexift.Installation.Native]::FileIdentity($file.SafeFileHandle)
+        $file.Write($bytes)
+    } finally {$file.Dispose()}
+    if (!$databaseKey -or [Lexift.Installation.Native]::Inspect($database,$false) -cne $databaseKey) {throw 'unverified seed'}
+    Start-HistoryWindow 'background'
+    $initial=Read-CommandOrder 'initial' @('guide','settings')
+    $panel=Open-HotPanel
+    Invoke-PanelCommand $panel 'toggle' 'app.toggle-theme'
+    Wait-TestValue $(if($mode -eq 'dark'){'theme = "light"'}else{'theme = "dark"'})
+    Send-Key $panel 27
+    [void](Wait-Controls $panel @('app.settings','app.guide'))
+    Send-Key $panel 27
+    Wait-Window 'Lexift Next' -Closed
+    Wait-TestFocus
+    $live=Read-CommandOrder 'live' @('guide','settings','toggle-theme')
+    Stop-HistorySession
+    Start-HistoryWindow 'background'
+    # The panel keeps Quit last on an empty query to prevent accidental
+    # activation. The independent stored order keeps its actual timestamp.
+    $restart=Read-CommandOrder 'restart' @('guide','settings','toggle-theme','quit')
+    Stop-HistorySession
+    $script:stage="$tag/order-compare"
+    if ($initial -isnot [bool] -or $live -isnot [bool] -or $restart -isnot [bool] -or !$initial -or !$live -or !$restart) {throw 'in-memory and stored recent order differ'}
+}

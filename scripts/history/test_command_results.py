@@ -57,6 +57,18 @@ class CommandTests(unittest.TestCase):
                 with self.subTest(options=options, option=option), self.assertRaises(ValueError):
                     results.check_commands(rows, TAG, dict(config, **{option: not config[option]}))
 
+    def test_clock_order_cannot_substitute_for_normal_command_cases(self):
+        options, ordinary = sample(False, False, False)
+        skewed = dict(options, skewed_clock=True)
+        rows = [dict(test=TAG+"/order-"+name, ordered=True, rows=n, sqlite=True, scanned=True)
+                for n, name in enumerate(("initial", "live", "restart"), 2)]
+        results.check_commands(rows, TAG, skewed)
+        for settings, invalid in ((options, rows), (skewed, ordinary), (skewed, rows[1:]),
+                                  (dict(skewed, writer_lock=True), rows),
+                                  (skewed, [rows[0], dict(rows[1], ordered=False), rows[2]])):
+            with self.assertRaises(ValueError):
+                results.check_commands(invalid, TAG, settings)
+
     def test_injection_omission_and_reordering(self):
         config, rows = sample()
         for i in range(len(rows)):

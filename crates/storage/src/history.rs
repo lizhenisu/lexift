@@ -129,9 +129,9 @@ impl Store {
         Ok(Some(connection))
     }
 
-    /// Call only after a successful execution. An older result cannot demote
-    /// a command that has already completed again.
-    pub fn record_success(&mut self, id: CommandId, unix_ms: i64) -> Result<()> {
+    /// Record a completed command and return the exact retained order of this
+    /// commit. A repeated command with an older timestamp cannot demote it.
+    pub fn record_success(&mut self, id: CommandId, unix_ms: i64) -> Result<Vec<Recent>> {
         if !CommandId::is_valid_key(id.as_str()) || unix_ms < 0 {
             return Err(Error::InvalidRecord);
         }
@@ -150,8 +150,12 @@ impl Store {
              )",
             [Self::MAX_HISTORY],
         )?;
+        // Read within the write transaction. A different writer cannot change
+        // the snapshot between the update and the read, and a failed commit
+        // never publishes speculative results to the caller.
+        let retained = Self::entries(&transaction, Self::MAX_HISTORY)?;
         transaction.commit()?;
-        Ok(())
+        Ok(retained)
     }
 
     /// Most recent first, with a stable command-ID tie break for equal timestamps.
@@ -162,6 +166,10 @@ impl Store {
         let Some(connection) = self.database(false)? else {
             return Ok(Vec::new());
         };
+        Self::entries(&connection, limit)
+    }
+
+    fn entries(connection: &Connection, limit: usize) -> Result<Vec<Recent>> {
         let mut query = connection.prepare(
             "SELECT command_id, unix_ms FROM recent_commands
              ORDER BY unix_ms DESC, command_id LIMIT ?1",

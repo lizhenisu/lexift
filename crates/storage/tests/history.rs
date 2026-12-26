@@ -38,6 +38,38 @@ fn successful_ids_are_unique_ordered_and_bounded_across_restarts() {
 }
 
 #[test]
+fn committed_order_matches_a_fresh_reader_after_ties_and_clock_rollback() {
+    let root = tempdir().unwrap();
+    let mut writer = store(root.path());
+    for (id, stamp) in [
+        (OPEN_SETTINGS, 500),
+        (QUIT, 500),
+        (TOGGLE_THEME, 300),
+        (OPEN_SETTINGS, 100),
+        (TOGGLE_THEME, 299),
+    ] {
+        let published = writer.record_success(id, stamp).unwrap();
+        assert_eq!(
+            published,
+            store(root.path()).recent(Store::MAX_HISTORY).unwrap()
+        );
+    }
+    let list = writer.recent(3).unwrap();
+    let ids: Vec<_> = list
+        .iter()
+        .map(|item| (item.id(), item.unix_ms()))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (QUIT.as_str(), 500),
+            (OPEN_SETTINGS.as_str(), 500),
+            (TOGGLE_THEME.as_str(), 300)
+        ]
+    );
+}
+
+#[test]
 fn retention_discards_oldest_and_uses_a_stable_tie_break() {
     let root = tempdir().unwrap();
     let mut writer = store(root.path());
@@ -54,8 +86,15 @@ fn retention_discards_oldest_and_uses_a_stable_tie_break() {
          SELECT 'test.' || n, 1000 + n FROM seq;",
     )
     .unwrap();
-    writer.record_success(TOGGLE_THEME, 2000).unwrap();
+    let retained = writer.record_success(TOGGLE_THEME, 2000).unwrap();
     let all = writer.recent(usize::MAX).unwrap();
+    assert_eq!(retained, all);
+    let expired = writer.record_success(OPEN_SETTINGS, 0).unwrap();
+    assert_eq!(expired, retained);
+    assert_eq!(
+        store(root.path()).recent(Store::MAX_HISTORY).unwrap(),
+        expired
+    );
     assert_eq!(all.len(), Store::MAX_HISTORY);
     assert_eq!(all[0].id(), TOGGLE_THEME.as_str());
     assert_eq!(all.last().unwrap().id(), "test.2");
@@ -132,6 +171,33 @@ fn metadata_only_schema_rejects_input_text_and_clear_does_not_reset_settings() {
             .windows(OPEN_SETTINGS.as_str().len())
             .any(|b| b == OPEN_SETTINGS.as_str().as_bytes())
     );
+}
+
+#[test]
+fn invalid_retained_row_aborts_publication_and_does_not_commit_the_next_command() {
+    let root = tempdir().unwrap();
+    let mut writer = store(root.path());
+    writer.record_success(OPEN_SETTINGS, 1).unwrap();
+    let db = Connection::open(root.path().join(Store::HISTORY_FILE)).unwrap();
+    db.execute_batch(
+        "PRAGMA ignore_check_constraints=ON;
+         INSERT INTO recent_commands VALUES ('test.bad', -1);
+         PRAGMA ignore_check_constraints=OFF;",
+    )
+    .unwrap();
+    assert_eq!(writer.record_success(QUIT, 2), Err(Error::InvalidHistory));
+    let count: usize = db
+        .query_row(
+            "SELECT count(*) FROM recent_commands WHERE command_id='app.quit'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    writer.clear_recent().unwrap();
+    let fresh = writer.record_success(QUIT, 3).unwrap();
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].id(), QUIT.as_str());
 }
 
 #[test]

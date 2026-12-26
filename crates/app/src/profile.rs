@@ -139,6 +139,11 @@ pub(super) struct Profile {
     pub(super) evidence: Option<std::path::PathBuf>,
 }
 
+fn resolve_recents(rows: &[data::Recent]) -> Vec<Option<CommandId>> {
+    let catalog = crate::entry::catalog();
+    rows.iter().map(|row| catalog.resolve(row.id())).collect()
+}
+
 impl Profile {
     pub(super) fn preference_store(&self) -> Option<Store> {
         self.store.clone()
@@ -153,10 +158,11 @@ impl Profile {
     ) -> Self {
         let recent = match &mut store {
             None => Some(Vec::new()),
-            Some(store) => store.recent(Store::MAX_HISTORY).ok().map(|rows| {
-                let catalog = crate::entry::catalog();
-                rows.iter().map(|row| catalog.resolve(row.id())).collect()
-            }),
+            Some(store) => store
+                .recent(Store::MAX_HISTORY)
+                .ok()
+                .as_deref()
+                .map(resolve_recents),
         };
         let startup_enabled = startup.as_ref().and_then(|service| service.enabled().ok());
         let capture = store
@@ -332,41 +338,15 @@ impl Profile {
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default();
-                    let result = store.record_success(id, now.as_millis() as i64);
+                    let result = store
+                        .record_success(id, now.as_millis() as i64)
+                        .map(|rows| resolve_recents(&rows));
                     (store, result)
                 })
                 .await;
             self.store = Some(store);
-            result?;
-            if let Some(items) = &mut self.recent {
-                items.retain(|old| *old != Some(id));
-                items.insert(0, Some(id));
-                items.truncate(Store::MAX_HISTORY);
-            } else {
-                self.reload_recent(cx).await?;
-            }
+            self.recent = Some(result?);
         }
-        Ok(())
-    }
-
-    async fn reload_recent(&mut self, cx: &mut AsyncApp) -> data::Result<()> {
-        let Some(mut store) = self.store.take() else {
-            return Ok(());
-        };
-        let (store, loaded) = cx
-            .background_spawn(async move {
-                let loaded = store.recent(Store::MAX_HISTORY);
-                (store, loaded)
-            })
-            .await;
-        self.store = Some(store);
-        let catalog = crate::entry::catalog();
-        self.recent = Some(
-            loaded?
-                .iter()
-                .map(|row| catalog.resolve(row.id()))
-                .collect(),
-        );
         Ok(())
     }
 }

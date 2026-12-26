@@ -15,6 +15,7 @@ param(
     [switch]$RapidCommands,
     [switch]$WriterLock,
     [switch]$RetiredPreview,
+    [switch]$SkewedClock,
     [switch]$LongTextOnly,
     [switch]$EditorOnly,
     [switch]$FeedbackOnly,
@@ -89,6 +90,9 @@ $runs=$Cases
 if ($RapidCommands -and !$CommandsOnly){throw 'choose the commands-only suite for double clicks'}
 if ($WriterLock -and !$CommandsOnly){throw 'choose the commands-only suite for writer contention'}
 if ($RetiredPreview -and !$CommandsOnly){throw 'choose the commands-only suite for a retired operation'}
+if ($SkewedClock -and (!$CommandsOnly -or $WriterLock -or $RapidCommands -or $RetiredPreview)) {
+    throw 'use SkewedClock with CommandsOnly as a separate run'
+}
 if ($CommandsOnly){
     if ($GeometryOnly -or $ReopenOnly -or $CorruptionOnly){throw 'separate suites required'}
     $runs=@('commands')
@@ -143,7 +147,7 @@ try {
         geometry_only=$GeometryOnly.IsPresent;reopen_only=$ReopenOnly.IsPresent;corruption_only=$CorruptionOnly.IsPresent
         commands_only=$CommandsOnly.IsPresent;rapid_commands=$RapidCommands.IsPresent;long_text_only=$LongTextOnly.IsPresent
         writer_lock=$WriterLock.IsPresent
-        retired_preview=$RetiredPreview.IsPresent
+        retired_preview=$RetiredPreview.IsPresent;skewed_clock=$SkewedClock.IsPresent
         image_capacity_only=$ImageCapacityOnly.IsPresent
         image_cycles=$(if($ImageCyclesOnly){$Cycles}else{0})
         measure_suspend=$MeasureSuspend.IsPresent
@@ -196,6 +200,7 @@ recent_limit = 5
                 elseif ($EditorOnly){Test-HistoryEditor $scenario}
                 elseif ($FeedbackOnly){Test-HistoryFeedback}
                 elseif ($StorageOnly){Test-HistoryStorage $scenario}
+                elseif ($SkewedClock){Test-CommandClock}
                 elseif ($CommandsOnly){Test-CommandHistory}
                 elseif ($ImageCyclesOnly){Test-HistoryCycles}
                 elseif ($ImageCapacityOnly){Test-ImageList}
