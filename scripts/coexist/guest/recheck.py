@@ -279,7 +279,27 @@ def wizard(body, result, case, baseline, brief=False):
     match(steps[-1], clear=purge, presets=6, samples=8, uninstalled=True)
 
 
-def desktop(body, result, case, packages, ledger):
+def startup_observations(actions, case, starts, exits, required):
+    fresh = [i for i, row in enumerate(actions) if row["action"] == "first-desktop"]
+    repeat = [i for i, row in enumerate(actions) if row["action"] == "return-desktop"]
+    if not (required or fresh or repeat):
+        return
+    require(case == "A" and len(fresh) == len(repeat) == 1 and len(starts) == len(exits) == 2,
+            "missing entry samples")
+    require(fresh[0] + 1 == starts[0] < exits[0] < repeat[0] and repeat[0] + 1 == starts[1] < exits[1],
+            "startup order")
+    tip, quiet = (actions[index]["checks"] for index in (fresh[0], repeat[0]))
+    match(tip, foreground=True, passive=True, aligned=True, empty_history=True, defaults=True, old_unchanged=True)
+    match(quiet, foreground=True, silent=True, duplicates=3, normal=2, single=True)
+    require(type(tip.get("no_database")) is bool and type(tip.get("empty_database")) is bool
+            and tip["no_database"] != tip["empty_database"], "missing initial database state")
+    require(type(tip.get("duration_ms")) is int and 4300 <= tip["duration_ms"] <= 7000,
+            "first launch tip")
+    require(type(quiet.get("duration_ms")) is int and quiet["duration_ms"] >= 6000
+            and type(quiet.get("samples")) is int and quiet["samples"] >= 60, "short relaunch test")
+
+
+def desktop(body, result, case, packages, ledger, *, first_run=False):
     match(result, verified_retention=True)
     start = ["install-legacy", "install-next"]
     stop = ["remove-next", "remove-legacy"]
@@ -343,6 +363,7 @@ def desktop(body, result, case, packages, ledger):
             and old_starts[0] < b, "incorrect order of interactive tests")
     old_exit = checks("old-quit", len(old_starts), tray=True, exit=True)
     new_exit = checks("next-quit", len(new_starts), tray=True, exit=True)
+    startup_observations(actions, case, new_starts, new_exit, first_run)
     old_removed, = checks("legacy-retained", absent=True, data=True)
     new_removed, = checks("next-retained", absent=True, data=True)
     kept, = checks("retained-history", integrity=True, preferences=True, success=True)
@@ -372,7 +393,9 @@ def main():
     parser.add_argument("--brief-reader", action="store_true")
     parser.add_argument("--logoff", action="store_true")
     parser.add_argument("--startup-denial", action="store_true")
+    parser.add_argument("--first-run", action="store_true")
     args = parser.parse_args()
+    require(not args.first_run or args.case == "A", "unexpected first launch")
     require(not args.startup_denial or args.case == "L", "unexpected startup check")
     require(all((value is not None) == (args.case == "J") for value in (args.vault_sha256, args.platform_sha256)),
             "unexpected probe inputs")
@@ -418,7 +441,7 @@ def main():
         if args.case in {"F", "D"}:
             wizard(body, result, args.case, args.default_receipt, args.brief_reader)
         else:
-            desktop(body, result, args.case, packages, ledger)
+            desktop(body, result, args.case, packages, ledger, first_run=args.first_run)
     fingerprint = sha("".join(sha(data) for data in raw).encode())
     print(json.dumps(dict(case=args.case, checks=count, receipt_set=fingerprint, replay=True,
                           current=packages["next"]["setup_sha256"]), sort_keys=True))

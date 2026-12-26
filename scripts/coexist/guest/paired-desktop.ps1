@@ -92,7 +92,7 @@ function Assert-OldRunning{
     $handle.Dispose()
 }
 
-function New-InstalledInstance([ValidateSet('next','legacy')][string]$Edition) {
+function New-InstalledInstance([ValidateSet('next','legacy')][string]$Edition,[switch]$Plain) {
     $proc=[Diagnostics.Process]::new()
     $info=$proc.StartInfo
     $info.UseShellExecute=$false
@@ -103,10 +103,11 @@ function New-InstalledInstance([ValidateSet('next','legacy')][string]$Edition) {
     $info.RedirectStandardError=$true
     $info.WindowStyle='Hidden'
     $info.WorkingDirectory=$evidence
-    $info.ArgumentList.Add('--background')
+    if($Plain -and ($Edition -cne 'next' -or $Scenario -cne 'A')){throw 'unexpected launch'}
+    if(!$Plain){$info.ArgumentList.Add('--background')}
     if($Edition -eq 'next'){
         $info.FileName=$installedExe
-        $info.ArgumentList.Add('--en')
+        if(!$Plain){$info.ArgumentList.Add('--en')}
         Start-VerifiedProcess $proc
     }else{
         Assert-LegacyFiles
@@ -158,12 +159,104 @@ function Start-PairLegacy{
     Write-Step $stage @{tray=$true;annotation=$true;instance=$true}
 }
 
-function Start-PairNext{
+# This path runs only in A. The verified legacy installation has synthetic
+# preferences and is already running. The Next profile is still untouched.
+function Assert-PassiveEntry {
+    if($app.HasExited -or [Desktop]::GetForegroundWindow() -ne $source.Window -or
+       [Desktop]::Find($app.Id,$settingsTitle) -ne [IntPtr]::Zero){
+        throw 'interactive startup'
+    }
+}
+
+function Confirm-NewUserTip {
+    $script:stage='first-desktop'
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-PassiveEntry
+        $tip=[Desktop]::Find($app.Id,'Lexift Next')
+        if ($tip -ne [IntPtr]::Zero){break}
+        if($timer.ElapsedMilliseconds -gt 7000){throw 'first tip not shown'}
+        [Threading.Thread]::Sleep(20)
+    }while($true)
+    $shown=$timer.ElapsedMilliseconds
+    if(![TrayProbe]::IsPassiveHint($app.Id,$tip)){throw 'tip role'}
+    $tree=Wait-Controls $tip @('tip-status')
+    if($tree['tip-status'].name -cne 'Lexift Next is ready'){throw 'ready message'}
+    $box=[Desktop]::Client($app.Id,$tip)
+    $screen=@([Desktop]::Displays()|Where-Object {$_.Work.Contains($box)})
+    if($screen.Count -ne 1 -or $screen[0].Dpi -ne [Desktop]::GetDpiForWindow($tip) -or
+       [Math]::Abs($screen[0].Work.Right-$box.Right-$screen[0].Scale(16)) -gt 1 -or
+       [Math]::Abs($screen[0].Work.Bottom-$box.Bottom-$screen[0].Scale(16)) -gt 1){throw 'tip position'}
+    do {
+        Assert-PassiveEntry
+        if($timer.ElapsedMilliseconds-$shown -gt 7000){throw 'tip remained visible'}
+        [Threading.Thread]::Sleep(25)
+    }while([Desktop]::Owned($app.Id,$tip))
+    $elapsed=$timer.ElapsedMilliseconds-$shown
+    if($elapsed -lt 4300 -or $elapsed -gt 7000){throw 'tip lifetime'}
+    $before=Get-PairedFile $configuration
+    $receipt=python -I -B (Join-Path $PSScriptRoot 'retained.py') $RunId --initial
+    if($LASTEXITCODE -or $receipt -cnotin 'absent','empty' -or (Get-PairedFile $configuration) -cne $before){
+        throw 'default settings or history'
+    }
+    Assert-PassiveEntry
+    Confirm-OldData
+    Assert-OldRunning
+    Write-Step 'first-desktop' @{foreground=$true;passive=$true;aligned=$true;duration_ms=$elapsed
+        empty_history=$true;defaults=$true;old_unchanged=$true
+        no_database=($receipt -ceq 'absent');empty_database=($receipt -ceq 'empty')}
+}
+
+function Confirm-ReturningUser {
+    $script:stage='return-desktop'
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $samples=0
+    $duplicates=[Collections.Generic.List[Diagnostics.Process]]::new()
+    try {
+        do {
+            Assert-PassiveEntry
+            if ([Desktop]::Find($app.Id,'Lexift Next') -ne [IntPtr]::Zero){throw 'unexpected second tip'}
+            ++$samples
+            if($duplicates.Count -lt 3 -and $timer.ElapsedMilliseconds -ge 500){
+                $normal=$duplicates.Count -ne 1
+                $duplicates.Add((New-InstalledInstance next -Plain:$normal))
+                continue
+            }
+            [Threading.Thread]::Sleep(40)
+        }while($timer.ElapsedMilliseconds -lt 6000)
+        if($samples -lt 60 -or $duplicates.Count -ne 3){throw 'short observation'}
+        foreach ($copy in $duplicates) {
+            if(!$copy.WaitForExit(1000) -or $copy.ExitCode -ne 0){throw 'duplicate'}
+        }
+    } finally {
+        foreach($copy in $duplicates){$copy.Dispose()}
+    }
+    Assert-PassiveEntry
+    Assert-ProcessState $app.Id
+    if([Desktop]::Find($app.Id,'Lexift Next') -ne [IntPtr]::Zero){throw 'late tip'}
+    Write-Step 'return-desktop' @{foreground=$true;silent=$true;duplicates=3;normal=2;single=$true
+        duration_ms=$timer.ElapsedMilliseconds;samples=$samples}
+}
+
+function Start-PairNext([switch]$FirstStart,[switch]$ReturnStart){
+    if(($FirstStart -and $ReturnStart) -or (($FirstStart -or $ReturnStart) -and $Scenario -cne 'A')){
+        throw 'unexpected first-run scenario'
+    }
+    if($FirstStart){
+        Assert-OldRunning
+        Confirm-OldData
+        foreach($path in $configuration,$nextHistory){
+            if(Test-Path -LiteralPath $path){throw 'new user already has Next data'}
+        }
+    }
     $script:stage='next-start'
     Assert-ProcessState
     if(![Source]::Free(1,32)){throw 'panel key unavailable'}
     Set-TestFocus
-    $script:app=New-InstalledInstance next
+    $script:app=New-InstalledInstance next -Plain:$ReturnStart
+    if($FirstStart){Confirm-NewUserTip}
+    if($ReturnStart){Confirm-ReturningUser}
+    $script:stage='next-start'
     $timer=[Diagnostics.Stopwatch]::StartNew()
     do{
         if($app.HasExited){throw 'early next exit'}

@@ -5,7 +5,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from recheck import cycle, inspector, login_actions, login_cycles, records, session, system_tests, wizard
+from recheck import cycle, inspector, login_actions, login_cycles, records, session, startup_observations, system_tests, wizard
+from retained import initial_defaults
 
 
 def rows(states, *items):
@@ -38,6 +39,47 @@ class ReplayControls(unittest.TestCase):
         packages = dict(legacy=dict(setup_sha256="one"), next=dict(setup_sha256="two"),
                         upgrade_fixture=dict(setup_sha256="three"))
         return session(events, "E", packages, "proof")
+
+    def test_fresh_and_returning_user(self):
+        first = dict(foreground=True, passive=True, aligned=True, duration_ms=5000, empty_history=True,
+                     defaults=True, old_unchanged=True, no_database=True, empty_database=False)
+        later = dict(foreground=True, silent=True, duplicates=3, normal=2, single=True,
+                     duration_ms=6113, samples=126)
+        rows = [dict(action="first-desktop", checks=first), dict(action="next-start"), dict(action="next-quit"),
+                dict(action="return-desktop", checks=later), dict(action="next-start"), dict(action="next-quit")]
+
+        def inspect(events, case="A", required=True):
+            startup_observations(events, case, [1, 4], [2, 5], required)
+
+        inspect(rows)
+        empty = deepcopy(rows)
+        empty[0]["checks"].update(no_database=False, empty_database=True)
+        inspect(empty)
+        del empty[0]["checks"]["empty_database"]
+        self.assertRaises(ValueError, inspect, empty)
+        inspect([], required=False)  # Archived receipt without the additional check.
+        self.assertRaises(ValueError, inspect, [])
+        self.assertRaises(ValueError, inspect, rows, "H")
+        self.assertRaises(ValueError, inspect, rows[3:]+rows[:3])
+        self.assertRaises(ValueError, inspect, rows+rows[:1])
+        for index, key, value in ((0, "duration_ms", 4299), (0, "duration_ms", 7001),
+                                  (0, "aligned", False), (0, "passive", False), (0, "defaults", 1),
+                                  (0, "empty_database", True), (0, "no_database", False),
+                                  (0, "empty_database", 0), (0, "old_unchanged", False),
+                                  (3, "samples", 59), (3, "silent", False), (3, "duration_ms", 5999),
+                                  (3, "foreground", False), (3, "duplicates", 2), (3, "normal", 3)):
+            invalid = deepcopy(rows)
+            invalid[index]["checks"][key] = value
+            self.assertRaises(ValueError, inspect, invalid, "A", False)
+
+    def test_first_profile_does_not_inherit_old_options(self):
+        defaults = dict(version=1, theme="system", accent="lavender", language="en", hotkey="Alt+Space",
+                        first_tip_shown=True, show_recent=True, recent_limit=5)
+        initial_defaults(defaults)
+        for key, value in (("theme", "light"), ("language", "en-US"), ("first_tip_shown", 1),
+                           ("selection_toolbar", True), ("annotation_hotkey", "Ctrl+F9"),
+                           ("show_recent", False), ("version", True)):
+            self.assertRaises(ValueError, initial_defaults, dict(defaults, **{key: value}))
 
     def test_identity_and_order(self):
         bundle = receipts()

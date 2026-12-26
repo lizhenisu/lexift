@@ -89,7 +89,7 @@ function Test-PairedDesktop {
     }else{
         Start-PairLegacy
         if($Scenario -eq 'C'){Invoke-RealUpgrade}
-        Start-PairNext
+        Start-PairNext -FirstStart:($Scenario -ceq 'A')
         Invoke-CurrentTray 'app.settings'
         if($Scenario -eq 'C'){
             Invoke-Control $settings 'nav-appearance'
@@ -152,7 +152,7 @@ function Invoke-PairedCase {
         Test-PairPanel
         Test-PairDuplicate next
         Stop-PairNext
-        Start-PairNext
+        Start-PairNext -ReturnStart:($Scenario -ceq 'A')
         Test-PairPanel
         Stop-PairNext
         Uninstall-NextPackage
