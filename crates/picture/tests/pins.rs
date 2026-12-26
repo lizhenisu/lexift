@@ -94,6 +94,51 @@ fn presets_wheel_anchors_and_drag_leave_a_visible_grip_without_orientation_drift
     assert_eq!(pins.get(id).unwrap().state().placement, start);
 }
 #[test]
+fn every_opacity_and_window_decoration_is_local_to_its_acknowledged_pin() {
+    let mut pins = Pins::new();
+    let doc = fixture(101, 120);
+    let a = insert(&mut pins, doc.clone());
+    let b = insert(&mut pins, doc);
+    let original = pins.get(a).unwrap().state();
+    assert!(original.topmost && original.shadow);
+    assert_eq!(original.policy.opacity, Opacity::Full);
+    assert_eq!(pins.get(b).unwrap().state(), original);
+    assert_eq!(Opacity::ALL.map(Opacity::percent), [100, 80, 60, 40, 20]);
+    for n in -1..=101 {
+        let expected = [20, 40, 60, 80, 100].contains(&n).then_some(n);
+        assert_eq!(
+            Opacity::from_percent(n).map(|level| i32::from(level.percent())),
+            expected
+        );
+    }
+    apply(&mut pins, b, A::Shadow(false));
+    assert!(pins.get(b).unwrap().state().topmost);
+    apply(&mut pins, b, A::Topmost(false));
+    let before = pins.get(b).unwrap().state();
+    assert!(!before.topmost && !before.shadow);
+    // Visit all five as changes, including a return to fully opaque.
+    for opacity in Opacity::ALL.into_iter().rev() {
+        let previous = pins.get(b).unwrap().state();
+        let denied = pins.request(b, A::Opacity(opacity)).unwrap().unwrap();
+        assert_eq!(pins.get(b).unwrap().state(), previous);
+        assert!(pins.ack(&denied, false));
+        assert_eq!(pins.get(b).unwrap().state(), previous);
+        let retry = pins.request(b, A::Opacity(opacity)).unwrap().unwrap();
+        assert!(!pins.ack(&denied, true));
+        assert!(pins.ack(&retry, true));
+        let mut expected = before;
+        expected.policy.opacity = opacity;
+        assert_eq!(pins.get(b).unwrap().state(), expected);
+        assert!(pins.request(b, A::Opacity(opacity)).unwrap().is_none());
+        assert_eq!(pins.get(a).unwrap().state(), original);
+    }
+    apply(&mut pins, b, A::Shadow(true));
+    assert!(!pins.get(b).unwrap().state().topmost);
+    apply(&mut pins, b, A::Topmost(true));
+    assert_eq!(pins.get(b).unwrap().state(), original);
+}
+
+#[test]
 fn restoring_input_disarms_late_enables_and_partial_failures_keep_unrelated_state() {
     let doc = fixture(125, 80);
     let mut pins = Pins::new();
