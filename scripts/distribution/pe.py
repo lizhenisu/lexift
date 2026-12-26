@@ -49,6 +49,8 @@ TEST_STRINGS = (
     "--recording-window-pointer-proof", "pointer-proof-arm-window-", "LexiftNextWindowCursorProof",
     "--recording-prepare-only", "LXPREP01", "prepared 24 released 24", "soak-bytes", "soak-optimize",
     "record-timing", "record-device-timeout",
+    "LEXIFT_TEST_APPROVED_TRANSLATION", "LexiftNext.Verification.v1/", "LexiftNext.Input.v1/",
+    "LEXIFT_VERIFIED_LM_GUEST", "local-check.jsonl", "studio_guest.rs", "lexift-verified-qwen",
     "r10-gpu-baseline", "r10-gpu-low-power", "r10-gpu-output",
     "pointer-proof-arm-", "pointer-proof-ready", "pointer-proof-clip.mp4", "pointer-proof-complete.json",
     "reject-ink-confirmation", "ink-denied.json", "ink-interrupted.txt",
