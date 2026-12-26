@@ -336,6 +336,12 @@ pwsh -NoProfile -File scripts/recorder/host.ps1 -Desktop -Binary $hostImage -Vis
 
 `python -B scripts/recorder/compare.py <基准一> <当前一> <基准二> <当前二>` 分别读取四个已解码及已通过负例的 80 片矩阵。每组探针和色卡摘要须一致，每条记录独立。UI 点击路径用 `python -B scripts/recorder/host-timing.py <当前96甲> <当前120甲> <当前96乙> <当前120乙> --reference <基准96甲> <基准120甲> <基准96乙> <基准120乙>`。两工具都可用 `--read-only` 复核，默认另存带时间戳的报告。首编码 750 ms、封尾 2 s 及同机退化不超过 10% 同时核查总体和各 DPI、帧率、画质组合。任一组样本不到 20 个，只能观察。绝对达标不能代替有基准的相对门槛。
 
+### 开始阶段的独立读数
+
+`pwsh -NoProfile -File scripts/recorder/check-timing.ps1` 检查无界面的输入解析。`python -B scripts/recorder/test_timing.py` 检查计时与先后顺序。`python -B scripts/recorder/host-timing.py <会话> --opening` 只读一批完整的 4 或 40 次测试。在原有两端计数之间增加收到开始指令、写入器就绪、发出取帧许可、收到采集回执、首帧送到宿主、首次提交六个 QPC 读数。时间戳只在 `native-tests` 生成，不增加编码器轮询。写在封尾计时结束之后，需原有受控窗口与隔离计时目录，逐项匹配进程、轮次和原始两个端点。
+
+每一项显示中位数和 P95，按帧率、音源另列。阶段之间可能重叠，写入器完成不代表目标绑定已经完成。发出许可至回执可能包含等待目标。不要相加各段 P95。原有镜像缺少分段读数时拒绝输出分解，完整计时仍用同一组起点和终点复算。分段结果不改变交错序列的时间、内容和资源验收。
+
 ### 交错复测完整应用
 
 用[整组执行脚本](host-series.ps1)比较两份已经核对来源的 `native-tests` Release 宿主。放在 `target/m14/bin/host-<SHA256 大写前 12 位>.exe`，不启用画面取证、堆统计或私有指针专项特性。只比较同样的工具条交互、授权窗口、合成系统声及静音。旧版 rc.18 没有此测试协议，另用[静音服务对照](legacy/README.md)。

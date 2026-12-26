@@ -188,12 +188,40 @@ pub(super) fn missing_media(workspace: &std::path::Path, request: &crate::Prepar
         && diagnostic_folder(workspace, request, "record-missing-media").is_some()
 }
 
+/// Bounded, test-only observations of one start. No additional encoder
+/// queries or clock conversion from a media timestamp.
+#[derive(Default)]
+pub(super) struct Opening {
+    pub control: i64,
+    pub writer: i64,
+    pub permit: i64,
+    pub grant: i64,
+    pub first_frame: i64,
+    pub submitted: i64,
+}
+
+impl Opening {
+    fn valid(&self, encoded: i64) -> bool {
+        let samples = [
+            self.control,
+            self.writer,
+            self.permit,
+            self.grant,
+            self.first_frame,
+            self.submitted,
+            encoded,
+        ];
+        self.control > 0 && samples.is_sorted()
+    }
+}
+
 /// Times are monotonic 100 ns QPC readings, not wall-clock times.
 pub(super) fn timing(
     workspace: &std::path::Path,
     request: &crate::Prepare,
     first: Option<i64>,
     sealed: Option<i64>,
+    opening: &Opening,
 ) {
     use std::{fs, io::Write};
     let (Some(first), Some(sealed)) = (first, sealed) else {
@@ -212,6 +240,21 @@ pub(super) fn timing(
         let fps = request.video.frame_rate.get();
         let high = u8::from(request.video.quality == crate::Quality::High);
         let _ = writeln!(file, "{pid} {session} {fps} {high} {first} {sealed}");
+        if opening.valid(first)
+            && let Ok(mut detail) =
+                fs::File::create_new(destination.join(format!("opening-{session}.txt")))
+        {
+            let _ = writeln!(
+                detail,
+                "{pid} {session} {first} {sealed} {} {} {} {} {} {}",
+                opening.control,
+                opening.writer,
+                opening.permit,
+                opening.grant,
+                opening.first_frame,
+                opening.submitted,
+            );
+        }
     }
 }
 

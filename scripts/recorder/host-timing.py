@@ -45,6 +45,10 @@ def read(stamp, seen=None):
     return folder, setup, rows
 
 
+PHASES = ("input_to_control", "control_to_writer", "writer_to_permit", "permit_to_grant",
+          "grant_to_first_frame", "frame_to_submit", "submit_to_encoded")
+
+
 def align(events, count, dpi):
     require(count in (4, 40) and len(events) == count and dpi in (96, 120), "timing shape")
     rows = []
@@ -68,8 +72,18 @@ def align(events, count, dpi):
         encoded, sealed = row["encoded_100ns"], row["sealed_100ns"]
         require(previous < start <= start_ack < stop and start < encoded < stop <= stop_ack and stop < sealed,
                 "stale or inverted timestamps")
+        require(("opening_100ns" in row) == ("opening_100ns" in events[0]), "partial opening trace")
+        detail = {}
+        if "opening_100ns" in row:
+            markers = row["opening_100ns"]
+            require(type(markers) is list and len(markers) == len(PHASES)-1 and
+                    all(type(v) is int and v > 0 for v in markers), "invalid opening trace")
+            bounds = [start, *markers, encoded]
+            require(bounds == sorted(bounds), "out of order opening trace")
+            detail = dict(opening_ms={k: float((b-a)/Fraction(10000)) for k, a, b in
+                                      zip(PHASES, bounds[:-1], bounds[1:], strict=True)})
         previous = max(sealed, stop_ack)
-        rows.append(dict(dpi=dpi, fps=fps, quality="standard" if row["standard"] else "high",
+        rows.append(dict(**detail, dpi=dpi, fps=fps, quality="standard" if row["standard"] else "high",
                          system=row["system_sound"], start_ms=float((encoded-start)/10000),
                          start_lower_ms=max(0., float((encoded-start_ack)/10000)),
                          stop_ms=float((sealed-stop)/10000),
@@ -105,6 +119,24 @@ def matrix(stamps, seen):
     return folder, first["sha256"], rows, conditions
 
 
+def opening(stamp):
+    """One same-run decomposition. This is never a substitute for the timing gates."""
+    _, digest, rows, _ = matrix([stamp], set())
+    require(all("opening_ms" in r for r in rows), "counter details unavailable")
+
+    def stages(part):
+        result = dict(samples=len(part), total=summarize(part)["input_to_first"])
+        for phase in PHASES:
+            points = [r["opening_ms"][phase] for r in part]
+            result[phase] = dict(median_ms=median(points), p95_ms=p95(points))
+        return result
+
+    return dict(session=stamp, sha256=digest, dpi=rows[0]["dpi"], overall=stages(rows),
+                frame_rate={fps: stages([r for r in rows if r["fps"] == fps]) for fps in (30, 60)},
+                audio={mode: stages([r for r in rows if r["system"] == enabled])
+                       for mode, enabled in (("silent", False), ("system", True))})
+
+
 def review(stamps, reference=None, *, write=True):
     all_runs = [*stamps, *(reference or [])]
     require(len(all_runs) == len(set(all_runs)), "distinct timing runs required")
@@ -129,9 +161,14 @@ if __name__ == "__main__":
     parser.add_argument("runs", nargs="+")
     parser.add_argument("--reference", nargs="+", help="matched baseline runs for comparison")
     parser.add_argument("--read-only", action="store_true", help="print the report without writing a file")
+    parser.add_argument("--opening", action="store_true", help="read the opening counters for one run")
     args = parser.parse_args()
     try:
-        review(args.runs, args.reference, write=not args.read_only)
+        if args.opening:
+            require(len(args.runs) == 1 and not args.reference, "expected one run without a baseline")
+            print(json.dumps(opening(args.runs[0]), allow_nan=False))
+        else:
+            review(args.runs, args.reference, write=not args.read_only)
     except AssertionError as error:
         parser.exit(1, f"Host timing failed: {error}\n")
     except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):

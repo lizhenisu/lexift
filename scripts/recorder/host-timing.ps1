@@ -1,5 +1,7 @@
 using namespace Lexift.Appearance
 
+. (Join-Path $PSScriptRoot 'host-trace.ps1')
+
 # Include mouse placement and the normal 25 ms dispatch guard in the
 # conservative upper bound. Neither the fixture nor the app polls the
 # encoder more frequently than a normal recording.
@@ -44,9 +46,20 @@ function Write-RecordTiming([int]$Index,$Selection,$Start,$Stop){
         throw 'untagged or mismatched recording timing'
     }
     # The screenshot selection already owns timing.jsonl in this run.
-    Write-Record 'recording-timing.jsonl' @{
+    $measurement=@{
         round=$Index;dpi=$Dpi;fps=$Selection.fps;standard=$Selection.standard;system_sound=$Selection.system_sound
         qpc_frequency=[Diagnostics.Stopwatch]::Frequency;start_before=$Start[0];start_after=$Start[1]
         finish_before=$Stop[0];finish_after=$Stop[1];encoded_100ns=[long]$Matches[5];sealed_100ns=[long]$Matches[6]
     }
+    # Older reference images emit just the original pair. Never infer a
+    # missing stage from the reported duration or the media time origin.
+    $detail=Join-Path $timingFolder "opening-$Index.txt"
+    if (Test-Path -LiteralPath $detail) {
+        $entry=Get-Item -LiteralPath $detail -Force -ErrorAction Stop
+        if ($entry.PSIsContainer -or $entry.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            $entry.Length -gt 256) {throw 'invalid opening evidence'}
+        $line=[IO.File]::ReadAllText($detail).Trim()
+        Add-OpeningCounters $line $app.Id $Index $measurement
+    }
+    Write-Record 'recording-timing.jsonl' $measurement
 }

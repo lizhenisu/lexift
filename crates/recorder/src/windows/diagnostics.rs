@@ -59,6 +59,8 @@ pub(super) struct Diagnostics {
     pub first_encoded: Option<Duration>,
     #[cfg(feature = "native-tests")]
     pub first_encoded_qpc: Option<i64>,
+    #[cfg(feature = "native-tests")]
+    pub opening: super::guarded::Opening,
     pub encoded_statistics_unavailable: bool,
 }
 

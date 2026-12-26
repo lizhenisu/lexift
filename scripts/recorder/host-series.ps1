@@ -25,6 +25,8 @@ $current=$CurrentSha256.ToUpperInvariant()
 if ($prior -ceq $current) {throw 'expected distinct host builds'}
 Add-Type -Path (Join-Path $PSScriptRoot '../installation/Native.cs')
 
+. (Join-Path $PSScriptRoot 'host-trace.ps1')
+
 function Open-SeriesImage([string]$Digest) {
     $path=Join-Path $area ('bin/host-'+$Digest.Substring(0,12)+'.exe')
     $key=[Native]::Inspect($path,$false)
@@ -150,8 +152,8 @@ try {
         $reference=$stamps.reference.ToArray()
         python -B (Join-Path $PSScriptRoot 'host-timing.py') @ids --reference @reference *> (Join-Path $out 'comparison.log')
         $code=$LASTEXITCODE
-        $reportName=[string](Get-Content (Join-Path $out 'comparison.log') -Head 1)
-        if ($reportName -cnotmatch '^timing-both-[0-9]{8}T[0-9]{6}[.][0-9]{6}Z[.]json$') {throw 'incomplete comparison'}
+        # stderr may arrive before buffered stdout on a failed gate.
+        $reportName=Get-SeriesReportName (Get-Content -LiteralPath (Join-Path $out 'comparison.log') -TotalCount 13)
         $report=Join-Path $area "host/$($ids[0])/$reportName"
         $hash=[Native]::Hash($report)
         $result=Get-Content $report -Raw|ConvertFrom-Json

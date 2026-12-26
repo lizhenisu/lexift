@@ -360,6 +360,13 @@ impl Job {
             (Phase::Ready, Control::Start) => {
                 self.window_epoch = window_epoch;
                 self.diagnostics.started = Some(Instant::now());
+                #[cfg(feature = "native-tests")]
+                {
+                    self.diagnostics.opening = guarded::Opening {
+                        control: qpc_100ns().unwrap_or_default(),
+                        ..Default::default()
+                    };
+                }
                 if self.audio_configuration.is_some() {
                     return Err(Error::new("Recording audio preparation is pending"));
                 }
@@ -382,7 +389,16 @@ impl Job {
                         self.audio.mode,
                         self.request.video,
                     )?);
+                    #[cfg(feature = "native-tests")]
+                    {
+                        self.diagnostics.opening.writer = qpc_100ns().unwrap_or_default();
+                    }
                     self.authorize(gate, false)?;
+                    #[cfg(feature = "native-tests")]
+                    {
+                        self.diagnostics.opening.permit = self.fresh;
+                        self.diagnostics.opening.grant = qpc_100ns().unwrap_or_default();
+                    }
                     Ok(())
                 })();
                 if let Err(error) = started {
@@ -541,6 +557,7 @@ impl Job {
             &self.request,
             d.first_encoded_qpc,
             sealed_qpc,
+            &d.opening,
         );
         (self.listener)(Notice::Finished {
             identity: self.request.identity,
@@ -712,6 +729,10 @@ impl Job {
                     return self.seal(None);
                 }
                 if self.phase == Phase::Starting {
+                    #[cfg(feature = "native-tests")]
+                    {
+                        self.diagnostics.opening.first_frame = qpc_100ns().unwrap_or_default();
+                    }
                     // Media time zero is the WGC sample's QPC, not the later
                     // moment GPU readback/initialization happened to finish.
                     let offset = lexift_media::clock::capture_offset(
@@ -997,6 +1018,10 @@ impl Job {
         self.diagnostics.submit.record(started.elapsed());
         if self.diagnostics.first_submitted.is_none() {
             self.diagnostics.first_submitted = self.diagnostics.started.map(|s| s.elapsed());
+            #[cfg(feature = "native-tests")]
+            {
+                self.diagnostics.opening.submitted = qpc_100ns().unwrap_or_default();
+            }
         }
         self.observe_encoded();
         Ok(())

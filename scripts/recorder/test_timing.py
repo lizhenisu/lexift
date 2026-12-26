@@ -43,7 +43,59 @@ def host_files(index, dpi, start=200):
             "lifetime-review.json": '{"cycles":40,"sound_cycles":20}'}
 
 
+def opening_events():
+    rows = [json.loads(s) for s in host_files(0, 96)["recording-timing.jsonl"].splitlines()]
+    for row in rows:
+        row["opening_100ns"] = [row["start_before"]+n*10000 for n in (43, 69, 70, 100, 135, 172)]
+    return rows
+
+
 class Timing(unittest.TestCase):
+    def test_opening_parts_sum_to_the_original_endpoint_even_on_a_different_qpc_frequency(self):
+        events = opening_events()
+        for row in events:
+            row["qpc_frequency"] *= 3
+            for name in ("start_before", "start_after", "finish_before", "finish_after"):
+                row[name] *= 3
+            row["start_before"] += 1
+        rows = host.align(events, 40, 96)
+        for row in rows:
+            self.assertAlmostEqual(sum(row["opening_ms"].values()), row["start_ms"])
+            self.assertEqual(row["opening_ms"]["writer_to_permit"], 1)
+            self.assertEqual(row["opening_ms"]["submit_to_encoded"], 28)
+        self.assertLess(rows[0]["opening_ms"]["input_to_control"], 43)
+        for row in events:
+            del row["opening_100ns"]
+        original = host.align(events, 40, 96)
+        self.assertEqual(host.summarize(rows), host.summarize(original))
+
+    def test_opening_rejects_partial_out_of_range_and_malformed_counters(self):
+        events = opening_events()
+        values = events[3].pop("opening_100ns")
+        with self.assertRaisesRegex(AssertionError, "partial opening"):
+            host.align(events, 40, 96)
+        for invalid in [None, {}, values[:-1], values+[1], [True]+values[1:],
+                        [float(values[0])]+values[1:], [events[3]["start_before"]-1]+values[1:],
+                        list(reversed(values)), values[:-1]+[events[3]["encoded_100ns"]+1]]:
+            events[3]["opening_100ns"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(AssertionError, "opening trace"):
+                host.align(events, 40, 96)
+
+    def test_opening_requires_all_phases_and_reports_each_rate_and_audio_mode(self):
+        stamp = "20261223T120000.0000000Z"
+        files = host_files(0, 96)
+        with patch.object(Path, "read_text", lambda p, **kw: files[p.name]):
+            with self.assertRaisesRegex(AssertionError, "details unavailable"):
+                host.opening(stamp)
+            files["recording-timing.jsonl"] = "\n".join(map(json.dumps, opening_events()))
+            report = host.opening(stamp)
+            self.assertEqual(report["overall"]["samples"], 40)
+            for key, values in (("frame_rate", (30, 60)), ("audio", ("silent", "system"))):
+                for group in values:
+                    self.assertEqual(report[key][group]["samples"], 20)
+                    self.assertEqual(report[key][group]["permit_to_grant"]["p95_ms"], 30)
+            self.assertNotIn("gates", report)
+
     def test_failed_summary_uses_exclusive_creation_and_keeps_the_triggering_group(self):
         data = clips(1)[0]+clips(3)[0]
         data[0]["sealed_us"] = data[80]["sealed_us"] = 2000001
