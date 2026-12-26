@@ -106,3 +106,12 @@ pwsh -NoProfile -NonInteractive -File scripts/translation-service/prepare-keys.p
 - [Windows 凭据管理器](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)中的目标使用 `LexiftNext.Verification.v1/` 前缀及本轮随机标识，不使用普通应用的命名空间。仅限本次登录会话，注销失效。拒绝保存时不回退到磁盘。**同一登录会话中的其他程序可能访问凭据。** 入口只处理用户直接输入的值，清零本地缓冲。程序不读取剪贴板，粘贴时仍应留意系统剪贴板历史与同步。
 - [离线检查](check-keys.ps1)只对另外创建的全新目录使用[隐藏桌面探针](EntryProbe.cs)，检查输入掩码、只读字段、取消和合成值写入。测试只清除该探针当次生成的合成凭据，不接受人工录入目录或外部键名参数。不得在个人账户提示框自动填入任何信息。
 - 线上测试前另行确认服务、DeepL Free 或 Pro、允许的请求数、字符或 token 上限。只使用约定的固定样本，限制到相应官方地址。任何失败和超时均计入配额，禁止自动重试。禁止输出用户密钥、请求头、服务响应正文或测试凭据目标。
+
+## 受授权的线上样本
+
+仅当操作者已明确同意服务、请求次数及额度，且使用上述本轮专用录入目录时，才可使用[线上执行器](approved.ps1)。正常测试和 `-Check` 不会运行它。普通安装程序没有此测试入口。
+
+1. 执行 `cargo test --offline --release --locked -p lexift-translation --lib`。取得本轮单元测试可执行文件，核对路径和 SHA256，检查完整名称 `client::allowance::approved_online_translation` 被忽略。不得批量执行忽略的测试。
+2. `-TestExecutable` 和 `-TestSha256` 绑定该单元测试程序，`-EntrySha256` 绑定已交给用户的离线入口。只在本地指定 `-Session` 对应的 32 位目录名。不要把真实密钥或配置值作为参数、脚本内容或环境变量。`-Authorized` 只用于已经获得的授权。
+3. `-Service` 允许 DeepLAuto、DeepLFree、DeepLPro 或 DeepSeekFlash。翻译上限 `-Translations` 为 1 或 2，表示依次取固定英译中、中译英样本。DeepL 的 `-SourceCharacters` 需能覆盖选中的输入，最高 200。DeepLAuto 在内存中按[官方标识](https://developers.deepl.com/docs/getting-started/auth)选择对应地址，显式版本不符则拒绝。DeepSeek 的 `-ModelLists` 必须等于翻译次数，`-OutputTokens` 为每次输出上限 1 到 256，限制到 [Flash 流式非思考模式](https://api-docs.deepseek.com/api/create-chat-completion)。
+4. 线上测试不接受外部文本或自定义服务地址，不读取产品配置。每轮每服务只开放一次，调用开始前原子新建空标记，拒绝重复执行。失败保留标记和汇总，不自动重试。回执只保留调用计数、合成输入字数、耗时、进度次数和固定判定，测试结果不可推算计费金额或完整翻译质量。

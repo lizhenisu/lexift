@@ -104,10 +104,10 @@ pub(super) fn authorized() -> Result<(Budget, Secret)> {
     // The service is inferred in memory only. No credential goes to a
     // second origin on failure, and the caller cannot choose an arbitrary URL.
     if provider == Provider::DeepL {
-        let detected = if key.expose().ends_with(b":fx") {
-            Service::Free
-        } else {
-            Service::Pro
+        let detected = match Store::deepl_origin(&key) {
+            url if url == Service::Free.base() => Service::Free,
+            url if url == Service::Pro.base() => Service::Pro,
+            _ => return Err(Error::Restricted),
         };
         if plan.starts_with("DeepLAuto ") {
             budget.service = detected;
