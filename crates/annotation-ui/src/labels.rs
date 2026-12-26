@@ -161,7 +161,8 @@ labels! {
     Brightness:"亮度","Brightness";
     Hex:"十六进制颜色","Hex color";
     Invalid:"请检查输入值","Check the value";
-    TextError:"文字过长或格式无效","Text too long or invalid";
+    TextLimit:"文字超过 64 KiB，请缩短后重试。","Text exceeds 64 KiB. Shorten it to continue.";
+    TextError:"无法应用文字，请检查格式。","Check the text formatting and try again.";
     EditText:"编辑文字","Edit text";
 }
 

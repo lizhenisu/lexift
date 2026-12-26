@@ -13,7 +13,7 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, TitleBar,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, Paste, Textarea},
+        input::{Input, Paste},
         menu::{ContextMenuExt as _, DropdownMenu as _},
         spinner::Spinner,
         v_flex,
@@ -549,55 +549,12 @@ impl PictureEditor {
         let [x, y] = self
             .layout
             .screen([form.request.at.0.into(), form.request.at.1.into()]);
-        let width = self.layout.width().min(360.);
-        let left = x.clamp(0., (self.layout.width() - width).max(0.));
-        let top = y.clamp(0., (self.layout.height() - 154.).max(0.));
-        Some(
-            v_flex()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(width))
-                .gap_2()
-                .p_2()
-                .rounded_lg()
-                .shadow_md()
-                .bg(cx.theme().background)
-                .border_1()
-                .border_color(cx.theme().primary)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Textarea::new(&form.field)
-                        .w_full()
-                        .h(px(82.))
-                        .appearance(false)
-                        .accessibility_id("picture-text-input")
-                        .aria_label(L::Text.get(cx)),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            text_button("picture-text-cancel", L::Cancel, cx)
-                                .ghost()
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.close_text(false, cx);
-                                    this.focus.focus(w, cx);
-                                })),
-                        )
-                        .child(
-                            text_button("picture-text-apply", L::Done, cx)
-                                .primary()
-                                .tooltip("Ctrl+Enter")
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.close_text(true, cx);
-                                    this.focus.focus(w, cx);
-                                })),
-                        ),
-                )
-                .into_any_element(),
-        )
+        Some(form.view(
+            lexift_annotation_ui::TextSurface::Picture,
+            [x, y, self.layout.width(), self.layout.height()],
+            cx,
+            Self::submit_text,
+        ))
     }
     fn modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let resize = matches!(self.draft, Some(Draft::Resize(_)));

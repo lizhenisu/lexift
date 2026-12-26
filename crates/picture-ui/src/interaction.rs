@@ -1,9 +1,8 @@
 use crate::{labels::Label, *};
 use gpui_kit::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent,
-    component::input::{InputEvent, InputState, TextareaState},
+    component::input::{InputEvent, InputState},
 };
-use lexift_annotation::TextRequest;
 use lexift_picture::{Axis, ResizeDraft, image_crop::Crop};
 
 pub(super) enum Gesture {
@@ -11,10 +10,6 @@ pub(super) enum Gesture {
     Draw,
     Crop,
     Move { start: [f64; 2] },
-}
-pub(super) struct EditInput {
-    pub field: Entity<TextareaState>,
-    pub request: TextRequest,
 }
 mod resize;
 pub use resize::DimensionClipboard;
@@ -360,43 +355,24 @@ impl PictureEditor {
         let Some(request) = self.canvas.read(cx).text_request() else {
             return;
         };
-        let placeholder = Label::Text.get(cx);
-        let field = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(3)
-                .soft_wrap(true)
-                .default_value(request.text.content.clone())
-                .placeholder(placeholder)
-        });
-        field.update(cx, |field, cx| field.focus(window, cx));
-        self.edit_input = Some(EditInput { field, request });
+        self.edit_input = Some(EditInput::new(request, window, cx, |editor| {
+            editor.edit_input.as_mut()
+        }));
         cx.notify();
     }
     pub(super) fn close_text(&mut self, apply: bool, cx: &mut Context<Self>) {
-        if self
-            .edit_input
-            .as_ref()
-            .is_some_and(|e| e.field.read(cx).is_composing())
+        if let Some(form) = &mut self.edit_input
+            && form.finish(apply, &self.canvas, cx)
         {
-            return;
+            self.edit_input = None;
+            cx.notify();
         }
-        let Some(form) = self.edit_input.take() else {
-            return;
-        };
-        let mut text = form.request.text.clone();
-        text.content = form.field.read(cx).value().to_string();
-        let success = self.canvas.update(cx, |canvas, cx| {
-            if apply && (!text.content.is_empty() || form.request.target.is_some()) {
-                canvas.commit_text(&form.request, text, cx)
-            } else {
-                canvas.cancel(cx)
-            }
-        });
-        if !success && self.canvas.read(cx).text_editing() {
-            self.edit_input = Some(form);
-            self.fail(Error::InvalidSize, cx);
+    }
+    pub(super) fn submit_text(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_text(apply, cx);
+        if self.edit_input.is_none() {
+            self.focus.focus(window, cx);
         }
-        cx.notify();
     }
 
     pub(super) fn shortcuts(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
@@ -445,8 +421,7 @@ impl PictureEditor {
                 return false;
             }
             if key == "escape" || key == "enter" && ctrl {
-                self.close_text(key == "enter", cx);
-                self.focus.focus(window, cx);
+                self.submit_text(key == "enter", window, cx);
                 return true;
             }
             return false;

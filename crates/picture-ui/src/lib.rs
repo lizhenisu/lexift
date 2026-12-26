@@ -32,9 +32,9 @@ use gpui_kit::{
     Window,
 };
 pub use interaction::DimensionClipboard;
-use interaction::{Draft, EditInput, Gesture};
+use interaction::{Draft, Gesture};
 use lexift_annotation::{Key, Session, Tool};
-use lexift_annotation_ui::{Action, Canvas, CanvasEvent, Host, Toolbar, ToolbarEvent};
+use lexift_annotation_ui::{Action, Canvas, CanvasEvent, EditInput, Host, Toolbar, ToolbarEvent};
 use lexift_picture::{Change, Error, PinAction, PinId, PinState, Screen};
 use lexift_ui::Appearance;
 use rendering::{Installed, Job, Running};
@@ -181,14 +181,7 @@ impl PictureEditor {
                 }
             }
         });
-        let theme = cx.observe_global_in::<Appearance>(window, |this, window, cx| {
-            if let Some(form) = &this.edit_input {
-                let hint = labels::Label::Text.get(cx);
-                form.field
-                    .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
-            }
-            cx.notify();
-        });
+        let theme = cx.observe_global::<Appearance>(|_, cx| cx.notify());
         let keys = Self::shortcuts(window, cx);
         let release = cx.on_release(|this, cx| {
             #[cfg(feature = "native-tests")]
@@ -303,7 +296,7 @@ impl PictureEditor {
             || self
                 .edit_input
                 .as_ref()
-                .is_some_and(|t| t.field.read(cx).is_composing())
+                .is_some_and(|t| t.field.read(cx).is_composing() || t.too_long(cx))
     }
     fn request_recognition(
         &mut self,
@@ -390,13 +383,20 @@ impl PictureEditor {
         }
         cx.notify();
     }
+    /// A delayed end-edit request cannot displace a newer modal draft.
+    pub fn editing_text(&self) -> bool {
+        self.edit_input.is_some()
+    }
     pub fn set_editing(&mut self, editing: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.pin.is_none() || self.editing == editing {
             return;
         }
         if !editing {
-            self.cancel_gesture(cx);
             self.close_text(true, cx);
+            if self.edit_input.is_some() {
+                return;
+            }
+            self.cancel_gesture(cx);
             self.dismiss_draft(cx);
             self.sync_document(cx);
         }

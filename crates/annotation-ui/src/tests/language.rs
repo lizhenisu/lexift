@@ -91,3 +91,48 @@ fn inline_text_stays_uncommitted_and_localized_until_explicit_accept(cx: &mut Te
         assert!(matches!(&session.objects[0].extra, Extra::Text(text) if text.content == "xy字"));
     });
 }
+
+#[gpui_kit::test]
+fn inline_byte_limit_survives_submit_and_escape_never_creates_text(cx: &mut TestAppContext) {
+    init(cx);
+    let f = ViewFixture::open(cx);
+    f.canvas.update(cx, |canvas, cx| {
+        canvas.set_tool(Tool::Text, cx);
+    });
+    cx.run_until_parked();
+    f.canvas.update(cx, |canvas, cx| {
+        assert!(canvas.begin((594., 465.), 1., cx));
+        assert!(canvas.finish((594., 465.), false, cx));
+    });
+    cx.run_until_parked();
+    let limit = lexift_annotation::MAX_TEXT_BYTES;
+    let valid = "文".repeat(limit / 3) + "a";
+    assert_eq!(valid.len(), limit);
+    f.frame(cx, |w, cx| w.input(&valid, cx));
+    f.frame(cx, |w, cx| {
+        assert!(w.try_find("anno-text-error").is_none());
+        assert_ne!(w.find("anno-text-done").disabled(), Some(true));
+        w.input("b", cx);
+        w.press("ctrl-enter", cx);
+    });
+    switch(cx, Language::SimplifiedChinese);
+    f.frame(cx, |w, cx| {
+        let panel = w.find("anno-text-editor").bounds();
+        assert!(panel.right() <= px(1200.) && panel.bottom() <= px(600.));
+        assert_eq!(
+            w.find("anno-text-error").label(),
+            Some("文字超过 64 KiB，请缩短后重试。")
+        );
+        assert!(w.find("anno-text-done").disabled() == Some(true));
+        assert!(w.find("input-state").focused() == Some(true));
+        assert!(f.layer.read(cx).draft_snapshot(cx).is_none());
+        assert!(f.canvas.read(cx).text_editing());
+        w.press("escape", cx);
+    });
+    f.frame(cx, |w, cx| {
+        assert!(w.try_find("anno-text-editor").is_none());
+        assert!(f.canvas.read(cx).snapshot().objects.is_empty());
+        assert!(!f.canvas.read(cx).text_editing());
+        w.remove_window();
+    });
+}

@@ -705,6 +705,12 @@ impl Editor {
         }
         true
     }
+    pub fn owns_text(&self, request: &TextRequest) -> bool {
+        self.text
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(&active.identity, &request.identity))
+    }
+
     pub fn text_request(&self) -> Option<TextRequest> {
         self.text.clone()
     }

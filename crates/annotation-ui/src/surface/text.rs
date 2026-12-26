@@ -1,28 +1,18 @@
 //! A single native input entity, mounted only on the screen that owns the anchor.
 use super::*;
-use crate::labels::Label;
+use crate::{EditInput, TextSurface, labels::Label};
 use gpui_kit::{
-    AnyElement, Focusable as _, InteractiveElement as _, MouseButton, Role,
-    StatefulInteractiveElement as _, TestSupportExt as _, WeakFocusHandle,
+    AnyElement, Focusable as _, InteractiveElement as _, Role, StatefulInteractiveElement as _,
+    WeakFocusHandle,
     assets::IconName,
-    component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        input::{Textarea, TextareaState},
-        v_flex,
-    },
-    prelude::FluentBuilder as _,
+    component::{ActiveTheme as _, Icon},
 };
-use lexift_annotation::{Kind, TextRequest};
+use lexift_annotation::Kind;
 
 pub(super) struct Inline {
-    request: TextRequest,
-    input: Entity<TextareaState>,
+    draft: EditInput,
     previous: Option<WeakFocusHandle>,
     _keys: Subscription,
-    _locale: Subscription,
-    error: bool,
 }
 
 impl AnnotationView {
@@ -33,7 +23,12 @@ impl AnnotationView {
             // canvas shortcut. A later click or another display owns its
             // own focus and must never be redirected by this retirement.
             if let Some(field) = old
-                && field.input.read(cx).focus_handle(cx).is_focused(window)
+                && field
+                    .draft
+                    .field
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
                 && let Some(previous) = field.previous.and_then(|handle| handle.upgrade())
             {
                 previous.focus(window, cx);
@@ -69,13 +64,8 @@ impl AnnotationView {
             return;
         }
         let previous = window.focused(cx).map(|handle| handle.downgrade());
-        let label = Label::EditText.get(cx);
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(3)
-                .soft_wrap(true)
-                .placeholder(label)
-                .default_value(request.text.content.clone())
+        let draft = EditInput::new(request, window, cx, |view| {
+            view.inline.as_mut().map(|form| &mut form.draft)
         });
         let id = window.window_handle();
         let weak = cx.weak_entity();
@@ -97,7 +87,7 @@ impl AnnotationView {
                 if this
                     .inline
                     .as_ref()
-                    .is_none_or(|form| form.input.read(cx).is_composing())
+                    .is_none_or(|form| form.draft.field.read(cx).is_composing())
                 {
                     return;
                 }
@@ -105,38 +95,24 @@ impl AnnotationView {
                 this.submit(commit, cx);
             });
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
-        // Mount this observer only while this particular display owns the
-        // editor. A language change must never reconstruct a composing field.
-        let locale = cx.observe_global_in::<lexift_ui::Appearance>(window, |view, window, cx| {
-            if let Some(form) = &view.inline {
-                let hint = Label::EditText.get(cx);
-                form.input
-                    .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
-                cx.notify();
-            }
-        });
         self.inline = Some(Inline {
             previous,
-            input,
-            request,
-            error: false,
+            draft,
             _keys: keys,
-            _locale: locale,
         });
         cx.notify();
     }
     /// Only the display that owns the draft may snapshot it for desktop export.
     pub fn draft_snapshot(&self, cx: &App) -> Option<Session> {
-        let field = self.inline.as_ref()?;
-        let input = field.input.read(cx);
-        if input.is_composing() {
+        let draft = &self.inline.as_ref()?.draft;
+        let input = draft.field.read(cx);
+        if input.is_composing() || draft.too_long(cx) {
             return None;
         }
         self.canvas
             .read(cx)
             .editor()
-            .snapshot_with_text(&field.request, &input.value())
+            .snapshot_with_text(&draft.request, &input.value())
     }
     pub fn commit_input(&mut self, cx: &mut Context<Self>) -> bool {
         if self.inline.is_some() {
@@ -145,97 +121,26 @@ impl AnnotationView {
         !self.canvas.read(cx).text_editing()
     }
     fn submit(&mut self, commit: bool, cx: &mut Context<Self>) {
-        let Some(field) = self.inline.as_mut() else {
-            return;
-        };
-        if field.input.read(cx).is_composing() {
-            return;
-        }
-        let mut text = field.request.text.clone();
-        text.content = field.input.read(cx).value().to_string();
-        if !commit || (field.request.target.is_none() && text.content.is_empty()) {
-            self.canvas.update(cx, |doc, cx| doc.cancel(cx));
-        } else if !self
-            .canvas
-            .update(cx, |doc, cx| doc.commit_text(&field.request, text, cx))
-        {
-            field.error = true;
-            cx.notify();
+        if let Some(field) = self.inline.as_mut() {
+            field.draft.finish(commit, &self.canvas, cx);
         }
     }
     pub(super) fn inline_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let field = self.inline.as_ref()?;
+        let draft = &self.inline.as_ref()?.draft;
         let origin = self.viewport.display;
         let factor = self.viewport.scale;
-        let width = origin.width() as f32 / factor;
-        let height = origin.height() as f32 / factor;
-        let panel_w = width.clamp(1., 348.);
-        let panel_h = height.min(if field.error { 180. } else { 150. });
-        let x = ((field.request.at.0 - origin.left as f32) / factor - 9.)
-            .clamp(0., (width - panel_w).max(0.));
-        let y = ((field.request.at.1 - origin.top as f32) / factor - 9.)
-            .clamp(0., (height - panel_h).max(0.));
-        Some(
-            v_flex()
-                .id("anno-text-editor")
-                .test_support()
-                .accessibility_id("anno-text-editor")
-                .role(Role::Group)
-                .aria_label(Label::EditText.get(cx))
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(panel_w))
-                .h(px(panel_h))
-                .p_2()
-                .gap_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().primary)
-                .bg(cx.theme().background)
-                .shadow_md()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Textarea::new(&field.input)
-                        .appearance(false)
-                        .w_full()
-                        .h(px(88.))
-                        .aria_label(Label::Text.get(cx))
-                        .accessibility_id("anno-text-input"),
-                )
-                .when(field.error, |view| {
-                    view.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                            .child(Label::TextError.get(cx)),
-                    )
-                })
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            Button::new("anno-text-cancel")
-                                .small()
-                                .ghost()
-                                .label(Label::Cancel.get(cx))
-                                .accessibility_id("anno-text-cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.submit(false, cx))),
-                        )
-                        .child(
-                            Button::new("anno-text-done")
-                                .small()
-                                .primary()
-                                .label(Label::Done.get(cx))
-                                .accessibility_id("anno-text-done")
-                                .tooltip("Ctrl+Enter")
-                                .on_click(cx.listener(|this, _, _, cx| this.submit(true, cx))),
-                        ),
-                )
-                .into_any_element(),
-        )
+        let anchor = draft.request.at;
+        Some(draft.view(
+            TextSurface::Screen,
+            [
+                (anchor.0 - origin.left as f32) / factor - 9.,
+                (anchor.1 - origin.top as f32) / factor - 9.,
+                origin.width() as f32 / factor,
+                origin.height() as f32 / factor,
+            ],
+            cx,
+            |view, commit, _, cx| view.submit(commit, cx),
+        ))
     }
     pub(super) fn handles(&self, cx: &App) -> Vec<AnyElement> {
         let Some(frame) = &self.shown else {

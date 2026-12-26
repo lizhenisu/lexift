@@ -83,7 +83,6 @@ labels! {
     Discard:"放弃更改","Discard";
     Apply:"应用","Apply";
     Cancel:"取消","Cancel";
-    Text:"编辑文字","Edit text";
     Processing:"正在处理图片…","Processing image…";
     Saving:"正在保存图片…","Saving image…";
     Retry:"重试","Retry";

@@ -280,6 +280,14 @@ impl Desktop {
             return Ok(());
         };
         let Some(pin) = entry.pin else { return Ok(()) };
+        if !active {
+            // EndEdit crossed the dispatcher while a new field was opening.
+            // Keep the native editing role and focus until that field resolves.
+            let owner = view(entry.handle, cx).ok_or(Error::Stale)?;
+            if cx.update(|cx| owner.read(cx).editing_text()) {
+                return Ok(());
+            }
+        }
         if active == (self.pictures.pins.editing() == Some(pin)) {
             return Ok(());
         }
