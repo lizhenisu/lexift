@@ -316,7 +316,11 @@ pub(super) fn run(
     // SAFETY: Dedicated short-lived worker. No app or third-party UI is hosted
     // on its thread. Physical coordinates are required for the entire stream.
     unsafe {
-        if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_invalid() {
+        // A DPI-unaware thread can return -1. Only null means failure.
+        if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            .0
+            .is_null()
+        {
             return Err(Failure::Unavailable);
         }
         RoInitialize(RO_INIT_MULTITHREADED).map_err(unavailable)?;

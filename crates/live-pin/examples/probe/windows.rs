@@ -369,7 +369,12 @@ pub(super) fn run() -> Check<()> {
     }
     // SAFETY: Per-monitor awareness applies only to this fixture thread.
     unsafe {
-        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            .0
+            .is_null()
+        {
+            return Err("dpi");
+        }
     }
     let bounds = Rect::new(x, y, x + w, y + h);
     match (mode.as_str(), other) {
