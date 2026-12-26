@@ -47,3 +47,11 @@ python -I -B scripts/capture-core/timing.py --export $id
 - [会话测试](../../crates/capture/tests/session.rs)覆盖切换、撤销、刷新时序、输出重试与跨屏遮罩。[文档测试](../../crates/annotation/tests/document.rs)覆盖全部 16 种对象实际成像、擦除和序号、撤销重做、文字目标身份、限额及预览与导出的区别。
 
 这里的多屏、DPI 和遮挡是内存合成条件。真实桌面冻结、UIA、键盘鼠标与输入法、窗口穿透、GPU 资源、文件对话框、系统剪贴板和贴图需要在原生套件单独验收。CPU 计时反映当前机器及构建负载，不足以单独判定实际交互帧率。
+
+## 字形排版回归
+
+对比两个源码树时，让每棵树使用自己独立的 Cargo 构建目录及输出目录。核对两个版本的 [text_layout](../../crates/annotation/examples/text_layout.rs) 内容一致，分别执行 `cargo build --locked --release -p lexift-annotation --example text_layout`，保存程序摘要。确保本机已安装 Arial、微软雅黑。交替运行基线与变更版本，避免在后台同时编译或跑其他计时。
+
+在仓库根目录为每次运行分配唯一的 32 位小写十六进制编号。先以独占创建写入 `target/m10/text-<编号>.log`，前两行依次为 `id=<编号>` 和 `sha256=<大写程序摘要>`，随后追加用该编号作唯一参数的测量程序的完整输出。程序将 96、120 DPI 合成数据和 UTF-8 光标位置写入 `target/m10/text-<编号>/`。逐次核对运行前后程序摘要不变。
+
+运行 `python -I -B scripts/capture-core/test_lettering.py` 核对负控。运行 `python -I -B scripts/capture-core/lettering.py --trial <编号> <大写程序摘要> --trial <另一编号> <另一大写程序摘要>` 复算。可用相同参数格式最多指定 16 个独立进程结果。对照程序检查计时样本数、合法字节边界、文字几何、每份 PNG 校验和及 FFmpeg 独立解码，并比较所有成品的完整 RGBA。字体、系统或渲染后端不同的结果不混为同一批。
